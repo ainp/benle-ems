@@ -1,0 +1,170 @@
+[
+  {
+    "method": "GET",
+    "url": "/admin-api/system/tenant/get-id-by-name?name=%E6%9C%AC%E4%B9%90%E6%88%8F%E5%89%A7",
+    "status": 200,
+    "bodyLength": 28,
+    "postData": null
+  },
+  {
+    "method": "POST",
+    "url": "/admin-api/system/auth/login",
+    "status": 200,
+    "bodyLength": 168,
+    "postData": "{\"tenantName\":\"本乐戏剧\",\"username\":\"13603079156\",\"password\":\"abc123\",\"rememberMe\":false}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dict-data/list-all-simple",
+    "status": 200,
+    "bodyLength": 379744,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/auth/get-permission-info",
+    "status": 200,
+    "bodyLength": 67625,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLength": 5043,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/follow/page?pageNo=1&pageSize=15&deptIds%5B0%5D=120",
+    "status": 200,
+    "bodyLength": 8687,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/visit/page?pageNo=1&pageSize=15&deptIds%5B0%5D=120&referralType=0&referralName=&durationStart=0&durationEnd=180&durations%5B0%5D=0&durations%5B1%5D=180",
+    "status": 200,
+    "bodyLength": 26227,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/achievement/report/setting",
+    "status": 200,
+    "bodyLength": 69,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order/page?pageNo=1&pageSize=10&status=10&achievementQuery=true&achievementStatus=hold&deptIds%5B0%5D=120",
+    "status": 200,
+    "bodyLength": 9804,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLength": 5043,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/follow/page?pageNo=1&pageSize=15&deptIds%5B0%5D=120",
+    "status": 200,
+    "bodyLength": 8687,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474,
+    "postData": null
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/visit/page?pageNo=1&pageSize=15&deptIds%5B0%5D=120&referralType=0&referralName=&durationStart=0&durationEnd=180&durations%5B0%5D=0&durations%5B1%5D=180",
+    "status": 200,
+    "bodyLength": 26227,
+    "postData": null
+  }
+]

@@ -1,0 +1,56 @@
+[
+  {
+    "timestamp": "2026-02-26T04:25:05.985Z",
+    "method": "POST",
+    "url": "https://api.beloveddrama.com/admin-api/system/captcha/get",
+    "postData": "{\"captchaType\":\"blockPuzzle\"}"
+  },
+  {
+    "timestamp": "2026-02-26T04:25:07.028Z",
+    "method": "GET",
+    "url": "https://api.beloveddrama.com/admin-api/system/tenant/get-id-by-name?name=%E6%9C%AC%E4%B9%90%E6%88%8F%E5%89%A7",
+    "postData": null
+  },
+  {
+    "timestamp": "2026-02-26T04:25:07.058Z",
+    "method": "POST",
+    "url": "https://api.beloveddrama.com/admin-api/system/auth/login",
+    "postData": "{\"tenantName\":\"本乐戏剧\",\"username\":\"13603079156\",\"password\":\"abc123\",\"rememberMe\":false}"
+  },
+  {
+    "timestamp": "2026-02-26T04:25:07.160Z",
+    "method": "GET",
+    "url": "https://api.beloveddrama.com/admin-api/system/dict-data/list-all-simple",
+    "postData": null
+  },
+  {
+    "timestamp": "2026-02-26T04:25:07.434Z",
+    "method": "GET",
+    "url": "https://api.beloveddrama.com/admin-api/system/auth/get-permission-info",
+    "postData": null
+  },
+  {
+    "timestamp": "2026-02-26T04:25:07.863Z",
+    "method": "GET",
+    "url": "https://api.beloveddrama.com/admin-api/system/notify-message/get-unread-count",
+    "postData": null
+  },
+  {
+    "timestamp": "2026-02-26T04:25:10.942Z",
+    "method": "GET",
+    "url": "https://api.beloveddrama.com/admin-api/system/dept/list-all-simple/by/user",
+    "postData": null
+  },
+  {
+    "timestamp": "2026-02-26T04:25:10.942Z",
+    "method": "GET",
+    "url": "https://api.beloveddrama.com/admin-api/system/dept/list-all-simple",
+    "postData": null
+  },
+  {
+    "timestamp": "2026-02-26T04:25:12.825Z",
+    "method": "GET",
+    "url": "https://api.beloveddrama.com/admin-api/system/dept/list-all-simple/by/user",
+    "postData": null
+  }
+]

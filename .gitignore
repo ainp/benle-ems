@@ -1,0 +1,15 @@
+# 系统文件
+.DS_Store
+node_modules/
+
+# 环境变量（敏感数据）
+.env
+.env.local
+.env.production
+
+# IDE
+.vscode/
+.idea/
+
+# Claude Code 自动生成的记忆文件（不纳入版本控制）
+.claude/
