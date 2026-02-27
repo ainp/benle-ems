@@ -11,22 +11,30 @@
 - [x] 产出 `research_leads.md` 研究报告 ✅ 已完成
 - [x] 产出 `./output/schema/student_leads.md` 表结构推测文档 ✅ 已完成（含 ER 图）
 - [x] 产出核心实体关联 ER 图（Mermaid 格式）✅ 已包含在 schema 文档中
-- [ ] Git 提交并触发强制审批卡点 ⏳ 待执行
+- [x] Git 提交并触发强制审批卡点 ✅ Commit: e95efd9
 
 ### 任务 4.2：转化与复杂订单流（等待 4.1 审批后启动）
-- [ ] 严格按顺序执行 `订单生成` -> `合同生成` -> `报名` 流程
-- [ ] 逆向折扣算法与优惠叠加规则
-- [ ] 记录订单与合同的关联 ID 逻辑流转
-- [ ] 拦截支付状态轮询/回调接口细节
-- [ ] 产出 `research_finance.md`
-- [ ] 产出 `./output/schema/` 相关表结构文档
+- [x] 严格按顺序执行 `订单生成` -> `合同生成` -> `报名` 流程 ✅ 已探测完整流程
+- [x] 逆向折扣算法与优惠叠加规则 ✅ 四大优惠类型(组合/券/码/调价)+钱包抵扣
+- [x] 记录订单与合同的关联 ID 逻辑流转 ✅ trade_order → trade_order_item → trade_order_agreement
+- [x] 拦截支付状态轮询/回调接口细节 ✅ supervise监管平台为主, 回调URL: /app-api/trade/order/update-paid
+- [x] 产出 `research_finance.md` ✅ 已完成（含9大章节）
+- [x] 产出 `./output/schema/trade_order.md` 表结构文档 ✅ 已完成（10张表+ER图+价格计算公式）
+- [x] 回溯更新 `student_leads.md` 添加订单关联 ✅ 已更新
+- [ ] Git 提交并触发强制审批卡点
 
 ### 任务 4.3：教务执行闭环（等待 4.2 审批后启动）
-- [ ] 严格按顺序执行 `排班` -> `上课` -> `扣课时费` 流程
-- [ ] 挖掘排班冲突检测的 API 逻辑
-- [ ] 分析课时余额变化逻辑与退课/请假返还机制
-- [ ] 产出 `research_education.md`
-- [ ] 产出 `./output/schema/` 相关表结构文档
+- [x] 严格按顺序执行 `排班` -> `上课` -> `扣课时费` 流程 ✅ 完整闭环：Classes→Schedule→Attendance→Deduct
+- [x] 挖掘排班冲突检测的 API 逻辑 ✅ 未发现独立冲突检测API，排课使用batch批量生成
+- [x] 分析课时余额变化逻辑与退课/请假返还机制 ✅
+  - 到课/迟到扣课时(deduct)，请假/缺课不扣
+  - 快照字段(snapPeriodRemains/snapTuitionRemains)记录扣费时刻余额
+  - 课时调整审批流：7种类型×7种方式，支持跨学期转课
+  - 转课=两条配对记录(转出F5+转入F6)同时审核
+- [x] 产出 `research_education.md` ✅ 已完成（含9章：总览、核心实体、计费模型、路由映射、字典汇总、时段模型、人脸考勤、设计建议、API汇总）
+- [x] 产出 `./output/schema/education.md` ✅ 已完成（8张表+ER图+跨模块FK汇总）
+- [x] 回溯更新 `student_leads.md` 添加教务关联 ✅ 已更新
+- [ ] Git 提交并触发强制审批卡点
 
 ### 任务 4.4：数据模型推演
 - [ ] 为所有发现的实体生成规范化的 Schema 文档

@@ -1,0 +1,2592 @@
+{
+  "bpm_oa_leave_type": [
+    {
+      "label": "病假",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "事假",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "婚假",
+      "value": "3",
+      "status": 0
+    }
+  ],
+  "class_hour_adjust_check_status": [
+    {
+      "label": "待审核",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "审核通过",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "已驳回",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "已取消",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "自动处理",
+      "value": "5",
+      "status": 0
+    },
+    {
+      "label": "已撤回",
+      "value": "6",
+      "status": 0
+    }
+  ],
+  "class_hour_adjust_type": [
+    {
+      "label": "增加课时数&学费",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "减少课时数&学费情况A",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "减少课时数&学费情况B",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "减少课时数&学费情况C",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "减少课时数&学费情况D",
+      "value": "5",
+      "status": 0
+    },
+    {
+      "label": "减少课时数&学费情况X",
+      "value": "6",
+      "status": 0
+    },
+    {
+      "label": "增加or减少-预收款-课时&学费",
+      "value": "7",
+      "status": 0
+    }
+  ],
+  "class_hour_adjust_type_permitted": [
+    {
+      "label": "增加课时数&学费",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "减少课时数&学费情况A",
+      "value": "2",
+      "status": 0
+    }
+  ],
+  "class_hour_adjust_way": [
+    {
+      "label": "①手动修正-作废订单（订单校区）",
+      "value": "F1",
+      "status": 0
+    },
+    {
+      "label": "②手动修正-课时调整（实时校区）",
+      "value": "F2",
+      "status": 0
+    },
+    {
+      "label": "③批量修正-后台处理（实时校区）",
+      "value": "F3",
+      "status": 0
+    },
+    {
+      "label": "④手动修正-矫正退款",
+      "value": "F4",
+      "status": 0
+    },
+    {
+      "label": "⑤手动修正-转课转出（实时校区）",
+      "value": "F5",
+      "status": 0
+    },
+    {
+      "label": "⑥手动修正-转课转入（实时校区）",
+      "value": "F6",
+      "status": 0
+    },
+    {
+      "label": "⑧手动修正-内部转移（实时校区）",
+      "value": "F8",
+      "status": 1
+    }
+  ],
+  "class_hour_log_type": [
+    {
+      "label": "考勤",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "购课",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "调整",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "订正",
+      "value": "6",
+      "status": 0
+    }
+  ],
+  "class_max_students": [
+    {
+      "label": "15人满班",
+      "value": "15pps",
+      "status": 0
+    },
+    {
+      "label": "12人满班",
+      "value": "12pps",
+      "status": 1
+    },
+    {
+      "label": "13人满班",
+      "value": "13pps",
+      "status": 0
+    },
+    {
+      "label": "8人满班",
+      "value": "8pps",
+      "status": 1
+    },
+    {
+      "label": "10人满班",
+      "value": "10pps",
+      "status": 0
+    },
+    {
+      "label": "18人满班",
+      "value": "18pps",
+      "status": 0
+    }
+  ],
+  "class_min_students": [
+    {
+      "label": "最低5人开班",
+      "value": "5pps",
+      "status": 0
+    },
+    {
+      "label": "最低8人开班",
+      "value": "8pps",
+      "status": 0
+    },
+    {
+      "label": "最低3人开班",
+      "value": "3pps",
+      "status": 0
+    }
+  ],
+  "class_seats": [
+    {
+      "label": "16个座位",
+      "value": "seat16",
+      "status": 0
+    },
+    {
+      "label": "18个座位",
+      "value": "seat18",
+      "status": 0
+    },
+    {
+      "label": "15个座位",
+      "value": "seat15",
+      "status": 0
+    },
+    {
+      "label": "12个座位",
+      "value": "seat12",
+      "status": 0
+    },
+    {
+      "label": "10个座位",
+      "value": "seat10",
+      "status": 0
+    },
+    {
+      "label": "22个座位",
+      "value": "seat22",
+      "status": 0
+    }
+  ],
+  "class_status": [
+    {
+      "label": "①待开课",
+      "value": "status1",
+      "status": 0
+    },
+    {
+      "label": "②开课中-有座位",
+      "value": "status2",
+      "status": 0
+    },
+    {
+      "label": "③开课中-无座位",
+      "value": "status3",
+      "status": 0
+    },
+    {
+      "label": "④已结课",
+      "value": "status4",
+      "status": 0
+    }
+  ],
+  "class_target_hours": [
+    {
+      "label": "30课时",
+      "value": "30units",
+      "status": 0
+    },
+    {
+      "label": "60课时",
+      "value": "60units",
+      "status": 0
+    },
+    {
+      "label": "45课时",
+      "value": "45units",
+      "status": 0
+    },
+    {
+      "label": "20课时",
+      "value": "20units",
+      "status": 0
+    },
+    {
+      "label": "12课时",
+      "value": "12units",
+      "status": 0
+    }
+  ],
+  "class_time_period": [
+    {
+      "label": "春秋时段01【周六08:30-10:00】",
+      "value": "CQSD01",
+      "status": 0
+    },
+    {
+      "label": "春秋时段01【周六08:30-10:00】",
+      "value": "CQSD01",
+      "status": 0
+    },
+    {
+      "label": "春秋时段01【周六09:00-10:30】",
+      "value": "CQSD02",
+      "status": 0
+    },
+    {
+      "label": "春秋时段01【周六09:00-10:30】",
+      "value": "CQSD02",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段01【上午08:30-10:00】",
+      "value": "HSSD01",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段01【上午08:30-10:00】",
+      "value": "HSSD01",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段01【上午09:00-10:30】",
+      "value": "HSSD02",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段01【上午09:00-10:30】",
+      "value": "HSSD02",
+      "status": 0
+    },
+    {
+      "label": "春秋时段02【周六10:30-12:00】",
+      "value": "CQSD03",
+      "status": 0
+    },
+    {
+      "label": "春秋时段02【周六10:30-12:00】",
+      "value": "CQSD03",
+      "status": 0
+    },
+    {
+      "label": "春秋时段02【周六10:45-12:15】",
+      "value": "CQSD04",
+      "status": 0
+    },
+    {
+      "label": "春秋时段02【周六10:45-12:15】",
+      "value": "CQSD04",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段02【上午10:30-12:00】",
+      "value": "HSSD03",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段02【上午10:30-12:00】",
+      "value": "HSSD03",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段02【上午10:45-12:15】",
+      "value": "HSSD04",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段02【上午10:45-12:15】",
+      "value": "HSSD04",
+      "status": 0
+    },
+    {
+      "label": "春秋时段03【周六14:00-15:30】",
+      "value": "CQSD05",
+      "status": 0
+    },
+    {
+      "label": "春秋时段03【周六14:00-15:30】",
+      "value": "CQSD05",
+      "status": 0
+    },
+    {
+      "label": "春秋时段03【周六14:30-16:00】",
+      "value": "CQSD06",
+      "status": 0
+    },
+    {
+      "label": "春秋时段03【周六14:30-16:00】",
+      "value": "CQSD06",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段03【下午14:00-15:30】",
+      "value": "HSSD05",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段03【下午14:00-15:30】",
+      "value": "HSSD05",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段03【下午14:30-16:00】",
+      "value": "HSSD06",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段03【下午14:30-16:00】",
+      "value": "HSSD06",
+      "status": 0
+    },
+    {
+      "label": "春秋时段04【周六16:00-17:30】",
+      "value": "CQSD07",
+      "status": 0
+    },
+    {
+      "label": "春秋时段04【周六16:00-17:30】",
+      "value": "CQSD07",
+      "status": 0
+    },
+    {
+      "label": "春秋时段04【周六16:30-18:00】",
+      "value": "CQSD08",
+      "status": 0
+    },
+    {
+      "label": "春秋时段04【周六16:30-18:00】",
+      "value": "CQSD08",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段04【下午16:00-17:30】",
+      "value": "HSSD07",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段04【下午16:00-17:30】",
+      "value": "HSSD07",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段04【下午16:30-18:00】",
+      "value": "HSSD08",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段04【下午16:30-18:00】",
+      "value": "HSSD08",
+      "status": 0
+    },
+    {
+      "label": "春秋时段05【周日08:30-10:00】",
+      "value": "CQSD09",
+      "status": 0
+    },
+    {
+      "label": "春秋时段05【周日08:30-10:00】",
+      "value": "CQSD09",
+      "status": 0
+    },
+    {
+      "label": "春秋时段05【周日09:00-10:30】",
+      "value": "CQSD10",
+      "status": 0
+    },
+    {
+      "label": "春秋时段05【周日09:00-10:30】",
+      "value": "CQSD10",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段05【下午17:00-18:30】",
+      "value": "HSSD09",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段05【下午17:00-18:30】",
+      "value": "HSSD09",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段05【下午17:30-19:00】",
+      "value": "HSSD10",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段05【下午17:30-19:00】",
+      "value": "HSSD10",
+      "status": 0
+    },
+    {
+      "label": "春秋时段06【周日10:30-12:00】",
+      "value": "CQSD11",
+      "status": 0
+    },
+    {
+      "label": "春秋时段06【周日10:30-12:00】",
+      "value": "CQSD11",
+      "status": 0
+    },
+    {
+      "label": "春秋时段06【周日10:45-12:15】",
+      "value": "CQSD12",
+      "status": 0
+    },
+    {
+      "label": "春秋时段06【周日10:45-12:15】",
+      "value": "CQSD12",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段06【晚上19:00-20:30】",
+      "value": "HSSD11",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段06【晚上19:00-20:30】",
+      "value": "HSSD11",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段06【晚上19:30-21:00】",
+      "value": "HSSD12",
+      "status": 0
+    },
+    {
+      "label": "寒暑时段06【晚上19:30-21:00】",
+      "value": "HSSD12",
+      "status": 0
+    },
+    {
+      "label": "春秋时段07【周日14:00-15:30】",
+      "value": "CQSD13",
+      "status": 0
+    },
+    {
+      "label": "春秋时段07【周日14:00-15:30】",
+      "value": "CQSD13",
+      "status": 0
+    },
+    {
+      "label": "春秋时段07【周日14:30-16:00】",
+      "value": "CQSD14",
+      "status": 0
+    },
+    {
+      "label": "春秋时段07【周日14:30-16:00】",
+      "value": "CQSD14",
+      "status": 0
+    },
+    {
+      "label": "春秋时段08【周日16:00-17:30】",
+      "value": "CQSD15",
+      "status": 0
+    },
+    {
+      "label": "春秋时段08【周日16:00-17:30】",
+      "value": "CQSD15",
+      "status": 0
+    },
+    {
+      "label": "春秋时段08【周日16:30-18:00】",
+      "value": "CQSD16",
+      "status": 0
+    },
+    {
+      "label": "春秋时段08【周日16:30-18:00】",
+      "value": "CQSD16",
+      "status": 0
+    },
+    {
+      "label": "春秋时段09【周二17:00-18:30】",
+      "value": "CQSD17",
+      "status": 0
+    },
+    {
+      "label": "春秋时段09【周二17:00-18:30】",
+      "value": "CQSD17",
+      "status": 0
+    },
+    {
+      "label": "春秋时段09【周二17:30-19:00】",
+      "value": "CQSD18",
+      "status": 0
+    },
+    {
+      "label": "春秋时段09【周二17:30-19:00】",
+      "value": "CQSD18",
+      "status": 0
+    },
+    {
+      "label": "春秋时段10【周三17:00-18:30】",
+      "value": "CQSD19",
+      "status": 0
+    },
+    {
+      "label": "春秋时段10【周三17:00-18:30】",
+      "value": "CQSD19",
+      "status": 0
+    },
+    {
+      "label": "春秋时段10【周三17:30-19:00】",
+      "value": "CQSD20",
+      "status": 0
+    },
+    {
+      "label": "春秋时段10【周三17:30-19:00】",
+      "value": "CQSD20",
+      "status": 0
+    },
+    {
+      "label": "春秋时段11【周四17:00-18:30】",
+      "value": "CQSD21",
+      "status": 0
+    },
+    {
+      "label": "春秋时段11【周四17:00-18:30】",
+      "value": "CQSD21",
+      "status": 0
+    },
+    {
+      "label": "春秋时段11【周四17:30-19:00】",
+      "value": "CQSD22",
+      "status": 0
+    },
+    {
+      "label": "春秋时段11【周四17:30-19:00】",
+      "value": "CQSD22",
+      "status": 0
+    },
+    {
+      "label": "春秋时段12【周五17:00-18:30】",
+      "value": "CQSD23",
+      "status": 0
+    },
+    {
+      "label": "春秋时段12【周五17:00-18:30】",
+      "value": "CQSD23",
+      "status": 0
+    },
+    {
+      "label": "春秋时段12【周五17:30-19:00】",
+      "value": "CQSD24",
+      "status": 0
+    },
+    {
+      "label": "春秋时段12【周五17:30-19:00】",
+      "value": "CQSD24",
+      "status": 0
+    },
+    {
+      "label": "春秋时段13【周二19:00-20:30】",
+      "value": "CQSD29",
+      "status": 0
+    },
+    {
+      "label": "春秋时段13【周二19:00-20:30】",
+      "value": "CQSD29",
+      "status": 0
+    },
+    {
+      "label": "春秋时段13【周二19:30-21:00】",
+      "value": "CQSD30",
+      "status": 0
+    },
+    {
+      "label": "春秋时段13【周二19:30-21:00】",
+      "value": "CQSD30",
+      "status": 0
+    },
+    {
+      "label": "春秋时段14【周三19:00-20:30】",
+      "value": "CQSD31",
+      "status": 0
+    },
+    {
+      "label": "春秋时段14【周三19:00-20:30】",
+      "value": "CQSD31",
+      "status": 0
+    },
+    {
+      "label": "春秋时段14【周三19:30-21:00】",
+      "value": "CQSD32",
+      "status": 0
+    },
+    {
+      "label": "春秋时段14【周三19:30-21:00】",
+      "value": "CQSD32",
+      "status": 0
+    },
+    {
+      "label": "春秋时段15【周四19:00-20:30】",
+      "value": "CQSD33",
+      "status": 0
+    },
+    {
+      "label": "春秋时段15【周四19:00-20:30】",
+      "value": "CQSD33",
+      "status": 0
+    },
+    {
+      "label": "春秋时段15【周四19:30-21:00】",
+      "value": "CQSD34",
+      "status": 0
+    },
+    {
+      "label": "春秋时段15【周四19:30-21:00】",
+      "value": "CQSD34",
+      "status": 0
+    },
+    {
+      "label": "春秋时段16【周五19:00-20:30】",
+      "value": "CQSD35",
+      "status": 0
+    },
+    {
+      "label": "春秋时段16【周五19:00-20:30】",
+      "value": "CQSD35",
+      "status": 0
+    },
+    {
+      "label": "春秋时段16【周五19:30-21:00】",
+      "value": "CQSD36",
+      "status": 0
+    },
+    {
+      "label": "春秋时段16【周五19:30-21:00】",
+      "value": "CQSD36",
+      "status": 0
+    },
+    {
+      "label": "春秋时段17【周六17:00-18:30】",
+      "value": "CQSD25",
+      "status": 0
+    },
+    {
+      "label": "春秋时段17【周六17:00-18:30】",
+      "value": "CQSD25",
+      "status": 0
+    },
+    {
+      "label": "春秋时段17【周六17:30-19:00】",
+      "value": "CQSD26",
+      "status": 0
+    },
+    {
+      "label": "春秋时段17【周六17:30-19:00】",
+      "value": "CQSD26",
+      "status": 0
+    },
+    {
+      "label": "春秋时段18【周日17:00-18:30】",
+      "value": "CQSD27",
+      "status": 0
+    },
+    {
+      "label": "春秋时段18【周日17:00-18:30】",
+      "value": "CQSD27",
+      "status": 0
+    },
+    {
+      "label": "春秋时段18【周日17:30-19:00】",
+      "value": "CQSD28",
+      "status": 0
+    },
+    {
+      "label": "春秋时段18【周日17:30-19:00】",
+      "value": "CQSD28",
+      "status": 0
+    },
+    {
+      "label": "春秋时段19【周六19:00-20:30】",
+      "value": "CQSD37",
+      "status": 0
+    },
+    {
+      "label": "春秋时段19【周六19:00-20:30】",
+      "value": "CQSD37",
+      "status": 0
+    },
+    {
+      "label": "春秋时段19【周六19:30-21:00】",
+      "value": "CQSD38",
+      "status": 0
+    },
+    {
+      "label": "春秋时段19【周六19:30-21:00】",
+      "value": "CQSD38",
+      "status": 0
+    },
+    {
+      "label": "春秋时段20【周日19:00-20:30】",
+      "value": "CQSD39",
+      "status": 0
+    },
+    {
+      "label": "春秋时段20【周日19:00-20:30】",
+      "value": "CQSD39",
+      "status": 0
+    },
+    {
+      "label": "春秋时段20【周日19:30-21:00】",
+      "value": "CQSD40",
+      "status": 0
+    },
+    {
+      "label": "春秋时段20【周日19:30-21:00】",
+      "value": "CQSD40",
+      "status": 0
+    }
+  ],
+  "classes_annual_tag": [
+    {
+      "label": "KP1",
+      "value": "KP1",
+      "status": 0
+    },
+    {
+      "label": "KP2",
+      "value": "KP2",
+      "status": 0
+    },
+    {
+      "label": "KP3",
+      "value": "KP3",
+      "status": 0
+    },
+    {
+      "label": "SD1",
+      "value": "SD1",
+      "status": 0
+    },
+    {
+      "label": "SD1E",
+      "value": "SD1E",
+      "status": 0
+    },
+    {
+      "label": "SD2",
+      "value": "SD2",
+      "status": 0
+    },
+    {
+      "label": "LD3",
+      "value": "LD3",
+      "status": 0
+    },
+    {
+      "label": "LD1E",
+      "value": "LD1E",
+      "status": 0
+    },
+    {
+      "label": "LD2",
+      "value": "LD2",
+      "status": 0
+    },
+    {
+      "label": "TL1",
+      "value": "TL1",
+      "status": 0
+    },
+    {
+      "label": "TL2",
+      "value": "TL2",
+      "status": 0
+    },
+    {
+      "label": "TL3",
+      "value": "TL3",
+      "status": 0
+    }
+  ],
+  "classes_attendance_gateway": [
+    {
+      "label": "人脸",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "人脸",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "手动操作",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "手动操作",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "自动",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "自动",
+      "value": "3",
+      "status": 0
+    }
+  ],
+  "classes_attendance_status": [
+    {
+      "label": "未点名",
+      "value": "0",
+      "status": 0
+    },
+    {
+      "label": "未点名",
+      "value": "0",
+      "status": 0
+    },
+    {
+      "label": "到课",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "到课",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "迟到",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "迟到",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "请假",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "请假",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "缺课",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "缺课",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "已补课",
+      "value": "5",
+      "status": 0
+    },
+    {
+      "label": "已补课",
+      "value": "5",
+      "status": 0
+    }
+  ],
+  "classes_attendance_status_modify": [
+    {
+      "label": "到课",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "到课",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "请假",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "请假",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "迟到",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "迟到",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "缺席",
+      "value": "9",
+      "status": 0
+    },
+    {
+      "label": "缺席",
+      "value": "9",
+      "status": 0
+    }
+  ],
+  "classes_remedial_type": [
+    {
+      "label": "无须补课",
+      "value": "8",
+      "status": 0
+    },
+    {
+      "label": "待补课",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "补课待上课",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "单独补课",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "不补课",
+      "value": "9",
+      "status": 0
+    },
+    {
+      "label": "已补课",
+      "value": "7",
+      "status": 0
+    },
+    {
+      "label": "当月补",
+      "value": "6",
+      "status": 0
+    }
+  ],
+  "classes_stage_tag": [
+    {
+      "label": "一期",
+      "value": "stage1",
+      "status": 0
+    },
+    {
+      "label": "二期",
+      "value": "stage2",
+      "status": 0
+    },
+    {
+      "label": "三期",
+      "value": "stage3",
+      "status": 0
+    },
+    {
+      "label": "四期",
+      "value": "stage4",
+      "status": 0
+    }
+  ],
+  "classes_status": [
+    {
+      "label": "①待开课",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "②开课中-有座位",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "③开课中-无座位",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "④已结课",
+      "value": "4",
+      "status": 0
+    }
+  ],
+  "classes_student_status": [
+    {
+      "label": "在读",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "在读",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "暂停上课",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "暂停上课",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "已退出",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "已退出",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "已退费",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "已退费",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "已调班",
+      "value": "5",
+      "status": 0
+    },
+    {
+      "label": "已调班",
+      "value": "5",
+      "status": 0
+    },
+    {
+      "label": "其它",
+      "value": "6",
+      "status": 0
+    },
+    {
+      "label": "其它",
+      "value": "6",
+      "status": 0
+    },
+    {
+      "label": "未就读",
+      "value": "0",
+      "status": 0
+    },
+    {
+      "label": "未就读",
+      "value": "0",
+      "status": 0
+    }
+  ],
+  "classes_student_tag": [
+    {
+      "label": "AK",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "BM",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "CG",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "FS",
+      "value": "4",
+      "status": 0
+    }
+  ],
+  "classes_tag_type": [
+    {
+      "label": "课程细分类",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "上课时段",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "名称存档",
+      "value": "3",
+      "status": 0
+    }
+  ],
+  "classes_type": [
+    {
+      "label": "普通班",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "一对一",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "体验班",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "其它",
+      "value": "5",
+      "status": 0
+    }
+  ],
+  "classroom_status": [
+    {
+      "label": "正常",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "暂停",
+      "value": "2",
+      "status": 0
+    }
+  ],
+  "course_grade": [
+    {
+      "label": "二年级",
+      "value": "grade_2",
+      "status": 0
+    },
+    {
+      "label": "三年级",
+      "value": "grade_3",
+      "status": 0
+    },
+    {
+      "label": "四年级",
+      "value": "grade_4",
+      "status": 0
+    }
+  ],
+  "course_season": [
+    {
+      "label": "2016寒",
+      "value": "2016_winter",
+      "status": 0
+    },
+    {
+      "label": "2016春",
+      "value": "2016_spring",
+      "status": 0
+    },
+    {
+      "label": "2016暑",
+      "value": "2016_summer",
+      "status": 0
+    },
+    {
+      "label": "2016秋",
+      "value": "2016_autumn",
+      "status": 0
+    },
+    {
+      "label": "2017寒",
+      "value": "2017_winter",
+      "status": 0
+    },
+    {
+      "label": "2017春",
+      "value": "2017_spring",
+      "status": 0
+    },
+    {
+      "label": "2017暑",
+      "value": "2017_summer",
+      "status": 0
+    },
+    {
+      "label": "2017秋",
+      "value": "2017_autumn",
+      "status": 0
+    },
+    {
+      "label": "2018寒",
+      "value": "2018_winter",
+      "status": 0
+    },
+    {
+      "label": "2018春",
+      "value": "2018_spring",
+      "status": 0
+    },
+    {
+      "label": "2018暑",
+      "value": "2018_summer",
+      "status": 0
+    },
+    {
+      "label": "2018秋",
+      "value": "2018_autumn",
+      "status": 0
+    },
+    {
+      "label": "2019寒",
+      "value": "2019_winter",
+      "status": 0
+    },
+    {
+      "label": "2019春",
+      "value": "2019_spring",
+      "status": 0
+    },
+    {
+      "label": "2019暑",
+      "value": "2019_summer",
+      "status": 0
+    },
+    {
+      "label": "2019秋",
+      "value": "2019_autumn",
+      "status": 0
+    },
+    {
+      "label": "2020寒",
+      "value": "2020_winter",
+      "status": 0
+    },
+    {
+      "label": "2020春",
+      "value": "2020_spring",
+      "status": 0
+    },
+    {
+      "label": "2020暑",
+      "value": "2020_summer",
+      "status": 0
+    },
+    {
+      "label": "2020秋",
+      "value": "2020_autumn",
+      "status": 0
+    },
+    {
+      "label": "2021寒",
+      "value": "2021_winter",
+      "status": 0
+    },
+    {
+      "label": "2021春",
+      "value": "2021_spring",
+      "status": 0
+    },
+    {
+      "label": "2021暑",
+      "value": "2021_summer",
+      "status": 0
+    },
+    {
+      "label": "2021秋",
+      "value": "2021_autumn",
+      "status": 0
+    },
+    {
+      "label": "2022寒",
+      "value": "2022_winter",
+      "status": 0
+    },
+    {
+      "label": "2022春",
+      "value": "2022_spring",
+      "status": 0
+    },
+    {
+      "label": "2022暑",
+      "value": "2022_summer",
+      "status": 0
+    },
+    {
+      "label": "2022秋",
+      "value": "2022_autumn",
+      "status": 0
+    },
+    {
+      "label": "2023寒",
+      "value": "2023_winter",
+      "status": 0
+    },
+    {
+      "label": "2023春",
+      "value": "2023_spring",
+      "status": 0
+    },
+    {
+      "label": "2023暑",
+      "value": "2023_summer",
+      "status": 0
+    },
+    {
+      "label": "2023秋",
+      "value": "2023_autumn",
+      "status": 0
+    },
+    {
+      "label": "2024寒",
+      "value": "2024_winter",
+      "status": 0
+    },
+    {
+      "label": "2024春",
+      "value": "2024_spring",
+      "status": 0
+    },
+    {
+      "label": "2024暑",
+      "value": "2024_summer",
+      "status": 0
+    },
+    {
+      "label": "2024秋",
+      "value": "2024_autumn",
+      "status": 0
+    },
+    {
+      "label": "2025寒",
+      "value": "2025_winter",
+      "status": 0
+    },
+    {
+      "label": "2025春",
+      "value": "2025_spring",
+      "status": 0
+    },
+    {
+      "label": "2025暑",
+      "value": "2025_summer",
+      "status": 0
+    },
+    {
+      "label": "2025秋",
+      "value": "2025_autumn",
+      "status": 0
+    },
+    {
+      "label": "2026寒",
+      "value": "2026_winter",
+      "status": 0
+    },
+    {
+      "label": "2026春",
+      "value": "2026_spring",
+      "status": 0
+    },
+    {
+      "label": "2026暑",
+      "value": "2026_summer",
+      "status": 0
+    },
+    {
+      "label": "2026秋",
+      "value": "2026_autumn",
+      "status": 0
+    },
+    {
+      "label": "2027寒",
+      "value": "2027_winter",
+      "status": 0
+    },
+    {
+      "label": "2027春",
+      "value": "2027_spring",
+      "status": 0
+    },
+    {
+      "label": "2027暑",
+      "value": "2027_summer",
+      "status": 0
+    },
+    {
+      "label": "2027秋",
+      "value": "2027_autumn",
+      "status": 0
+    },
+    {
+      "label": "2028寒",
+      "value": "2028_winter",
+      "status": 0
+    },
+    {
+      "label": "2028春",
+      "value": "2028_spring",
+      "status": 0
+    },
+    {
+      "label": "2028暑",
+      "value": "2028_summer",
+      "status": 0
+    },
+    {
+      "label": "2028秋",
+      "value": "2028_autumn",
+      "status": 0
+    },
+    {
+      "label": "2029寒",
+      "value": "2029_winter",
+      "status": 0
+    },
+    {
+      "label": "2029春",
+      "value": "2029_spring",
+      "status": 0
+    },
+    {
+      "label": "2029暑",
+      "value": "2029_summer",
+      "status": 0
+    },
+    {
+      "label": "2029秋",
+      "value": "2029_autumn",
+      "status": 0
+    },
+    {
+      "label": "2030寒",
+      "value": "2030_winter",
+      "status": 0
+    },
+    {
+      "label": "2030春",
+      "value": "2030_spring",
+      "status": 0
+    },
+    {
+      "label": "2030暑",
+      "value": "2030_summer",
+      "status": 0
+    },
+    {
+      "label": "2030秋",
+      "value": "2030_autumn",
+      "status": 0
+    },
+    {
+      "label": "2031寒",
+      "value": "2031_winter",
+      "status": 0
+    },
+    {
+      "label": "2031春",
+      "value": "2031_spring",
+      "status": 0
+    },
+    {
+      "label": "2031暑",
+      "value": "2031_summer",
+      "status": 0
+    },
+    {
+      "label": "2031秋",
+      "value": "2031_autumn",
+      "status": 0
+    },
+    {
+      "label": "2032寒",
+      "value": "2032_winter",
+      "status": 0
+    },
+    {
+      "label": "2032春",
+      "value": "2032_spring",
+      "status": 0
+    },
+    {
+      "label": "2032暑",
+      "value": "2032_summer",
+      "status": 0
+    },
+    {
+      "label": "2032秋",
+      "value": "2032_autumn",
+      "status": 0
+    },
+    {
+      "label": "2033寒",
+      "value": "2033_winter",
+      "status": 0
+    },
+    {
+      "label": "2033春",
+      "value": "2033_spring",
+      "status": 0
+    },
+    {
+      "label": "2033暑",
+      "value": "2033_summer",
+      "status": 0
+    },
+    {
+      "label": "2033秋",
+      "value": "2033_autumn",
+      "status": 0
+    },
+    {
+      "label": "2025年",
+      "value": "2025_Y",
+      "status": 0
+    },
+    {
+      "label": "2026年",
+      "value": "2026_Y",
+      "status": 0
+    },
+    {
+      "label": "2027年",
+      "value": "2027_Y",
+      "status": 0
+    },
+    {
+      "label": "2028年",
+      "value": "2028_Y",
+      "status": 0
+    },
+    {
+      "label": "2029年",
+      "value": "2029_Y",
+      "status": 0
+    },
+    {
+      "label": "3030年",
+      "value": "3030_Y",
+      "status": 0
+    }
+  ],
+  "course_showing_season": [
+    {
+      "label": "2026寒",
+      "value": "2026_winter",
+      "status": 1
+    },
+    {
+      "label": "2026年",
+      "value": "2026_Y",
+      "status": 1
+    },
+    {
+      "label": "2027暑",
+      "value": "2027_summer",
+      "status": 1
+    },
+    {
+      "label": "2025春",
+      "value": "2025_spring",
+      "status": 1
+    },
+    {
+      "label": "2025秋",
+      "value": "2025_autumn",
+      "status": 1
+    },
+    {
+      "label": "2025寒",
+      "value": "2025_winter",
+      "status": 1
+    },
+    {
+      "label": "2027年",
+      "value": "2027_Y",
+      "status": 1
+    },
+    {
+      "label": "2026春",
+      "value": "2026_spring",
+      "status": 1
+    },
+    {
+      "label": "2026秋",
+      "value": "2026_autumn",
+      "status": 1
+    },
+    {
+      "label": "2026暑",
+      "value": "2026_summer",
+      "status": 1
+    },
+    {
+      "label": "2027春",
+      "value": "2027_spring",
+      "status": 1
+    },
+    {
+      "label": "2025暑",
+      "value": "2025_summer",
+      "status": 1
+    },
+    {
+      "label": "2027秋",
+      "value": "2027_autumn",
+      "status": 1
+    },
+    {
+      "label": "2027寒",
+      "value": "2027_winter",
+      "status": 1
+    },
+    {
+      "label": "2028年",
+      "value": "2028_Y",
+      "status": 1
+    },
+    {
+      "label": "2028春",
+      "value": "2028_spring",
+      "status": 1
+    }
+  ],
+  "enroll_tag": [
+    {
+      "label": "01-多班同时上课正常",
+      "value": "01",
+      "status": 0
+    },
+    {
+      "label": "02-中途转班上课正常",
+      "value": "02",
+      "status": 0
+    },
+    {
+      "label": "03-负数课时正常",
+      "value": "03",
+      "status": 0
+    }
+  ],
+  "grades_H_tag": [
+    {
+      "label": "高一",
+      "value": "grades_H1_tag",
+      "status": 0
+    },
+    {
+      "label": "高二",
+      "value": "grades_H2_tag",
+      "status": 0
+    },
+    {
+      "label": "高三",
+      "value": "grades_H3_tag",
+      "status": 0
+    },
+    {
+      "label": "高中毕业后1年",
+      "value": "grades_H4_tag",
+      "status": 0
+    },
+    {
+      "label": "高中毕业后2年",
+      "value": "grades_H5_tag",
+      "status": 0
+    },
+    {
+      "label": "高中毕业后3年",
+      "value": "grades_H6_tag",
+      "status": 0
+    },
+    {
+      "label": "高中毕业后4年",
+      "value": "grades_H7_tag",
+      "status": 0
+    },
+    {
+      "label": "高中毕业后5年",
+      "value": "grades_H8_tag",
+      "status": 0
+    }
+  ],
+  "grades_K_tag": [
+    {
+      "label": "托管",
+      "value": "grades_K1_tag",
+      "status": 0
+    },
+    {
+      "label": "小班",
+      "value": "grades_K2_tag",
+      "status": 0
+    },
+    {
+      "label": "中班",
+      "value": "grades_K3_tag",
+      "status": 0
+    },
+    {
+      "label": "大班",
+      "value": "grades_K4_tag",
+      "status": 0
+    },
+    {
+      "label": "学前班",
+      "value": "grades_K5_tag",
+      "status": 0
+    },
+    {
+      "label": "学前班or一年级",
+      "value": "gradeerror",
+      "status": 0
+    }
+  ],
+  "grades_M_tag": [
+    {
+      "label": "初一",
+      "value": "grades_M1_tag",
+      "status": 0
+    },
+    {
+      "label": "初二",
+      "value": "grades_M2_tag",
+      "status": 0
+    },
+    {
+      "label": "初三",
+      "value": "grades_M3_tag",
+      "status": 0
+    }
+  ],
+  "grades_P_tag": [
+    {
+      "label": "一年级",
+      "value": "grades_P1_tag",
+      "status": 0
+    },
+    {
+      "label": "二年级",
+      "value": "grades_P2_tag",
+      "status": 0
+    },
+    {
+      "label": "三年级",
+      "value": "grades_P3_tag",
+      "status": 0
+    },
+    {
+      "label": "四年级",
+      "value": "grades_P4_tag",
+      "status": 0
+    },
+    {
+      "label": "五年级",
+      "value": "grades_P5_tag",
+      "status": 0
+    },
+    {
+      "label": "六年级",
+      "value": "grades_P6_tag",
+      "status": 0
+    }
+  ],
+  "homework_draft_status": [
+    {
+      "label": "未提交",
+      "value": "0",
+      "status": 0
+    },
+    {
+      "label": "已保存",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "待发送",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "手动发送成功",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "160",
+      "value": "160",
+      "status": 0
+    },
+    {
+      "label": "自动发送成功",
+      "value": "4",
+      "status": 0
+    },
+    {
+      "label": "已取消",
+      "value": "5",
+      "status": 0
+    },
+    {
+      "label": "已弃用",
+      "value": "6",
+      "status": 0
+    }
+  ],
+  "homework_reply_status": [
+    {
+      "label": "未提交",
+      "value": "0",
+      "status": 1
+    },
+    {
+      "label": "未批改",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "已批改",
+      "value": "2",
+      "status": 0
+    }
+  ],
+  "rectify_student_status": [
+    {
+      "label": "待改进",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "已改进",
+      "value": "2",
+      "status": 0
+    }
+  ],
+  "schedule_period": [
+    {
+      "label": "课耗1课时",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "课耗1课时",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "课耗2课时",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "课耗2课时",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "课耗3课时",
+      "value": "3",
+      "status": 0
+    },
+    {
+      "label": "课耗3课时",
+      "value": "3",
+      "status": 0
+    }
+  ],
+  "schedule_period_time_rel": [
+    {
+      "label": "课耗1课时",
+      "value": "schedule_time_range1",
+      "status": 0
+    },
+    {
+      "label": "课耗1课时",
+      "value": "schedule_time_range1",
+      "status": 0
+    },
+    {
+      "label": "课耗2课时",
+      "value": "schedule_time_range",
+      "status": 0
+    },
+    {
+      "label": "课耗2课时",
+      "value": "schedule_time_range",
+      "status": 0
+    },
+    {
+      "label": "课耗3课时",
+      "value": "schedule_time_range3",
+      "status": 0
+    },
+    {
+      "label": "课耗3课时",
+      "value": "schedule_time_range3",
+      "status": 0
+    }
+  ],
+  "schedule_status": [
+    {
+      "label": "未上课",
+      "value": "0",
+      "status": 0
+    },
+    {
+      "label": "已上课",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "暂停",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "已取消",
+      "value": "3",
+      "status": 0
+    }
+  ],
+  "schedule_time_range": [
+    {
+      "label": "08:30-10:00",
+      "value": "SKSDLB01",
+      "status": 0
+    },
+    {
+      "label": "08:30-10:00",
+      "value": "SKSDLB01",
+      "status": 0
+    },
+    {
+      "label": "09:00-10:30",
+      "value": "SKSDLB02",
+      "status": 0
+    },
+    {
+      "label": "09:00-10:30",
+      "value": "SKSDLB02",
+      "status": 0
+    },
+    {
+      "label": "08:45-10:15",
+      "value": "SKSDLB13",
+      "status": 0
+    },
+    {
+      "label": "08:45-10:15",
+      "value": "SKSDLB13",
+      "status": 0
+    },
+    {
+      "label": "10:30-12:00",
+      "value": "SKSDLB03",
+      "status": 0
+    },
+    {
+      "label": "10:30-12:00",
+      "value": "SKSDLB03",
+      "status": 0
+    },
+    {
+      "label": "11:00-12:30",
+      "value": "SKSDLB34",
+      "status": 0
+    },
+    {
+      "label": "11:00-12:30",
+      "value": "SKSDLB34",
+      "status": 0
+    },
+    {
+      "label": "10:45-12:15",
+      "value": "SKSDLB04",
+      "status": 0
+    },
+    {
+      "label": "10:45-12:15",
+      "value": "SKSDLB04",
+      "status": 0
+    },
+    {
+      "label": "09:30-11:00",
+      "value": "SKSDLB24",
+      "status": 0
+    },
+    {
+      "label": "09:30-11:00",
+      "value": "SKSDLB24",
+      "status": 0
+    },
+    {
+      "label": "14:00-15:30",
+      "value": "SKSDLB05",
+      "status": 0
+    },
+    {
+      "label": "14:00-15:30",
+      "value": "SKSDLB05",
+      "status": 0
+    },
+    {
+      "label": "14:15-15:45",
+      "value": "SKSDLB051",
+      "status": 0
+    },
+    {
+      "label": "14:15-15:45",
+      "value": "SKSDLB051",
+      "status": 0
+    },
+    {
+      "label": "14:30-16:00",
+      "value": "SKSDLB06",
+      "status": 0
+    },
+    {
+      "label": "14:30-16:00",
+      "value": "SKSDLB06",
+      "status": 0
+    },
+    {
+      "label": "16:00-17:30",
+      "value": "SKSDLB07",
+      "status": 0
+    },
+    {
+      "label": "16:00-17:30",
+      "value": "SKSDLB07",
+      "status": 0
+    },
+    {
+      "label": "15:30-17:00",
+      "value": "SKSDLB15",
+      "status": 0
+    },
+    {
+      "label": "15:30-17:00",
+      "value": "SKSDLB15",
+      "status": 0
+    },
+    {
+      "label": "16:15-17:45",
+      "value": "SKSDLB16",
+      "status": 0
+    },
+    {
+      "label": "16:15-17:45",
+      "value": "SKSDLB16",
+      "status": 0
+    },
+    {
+      "label": "15:45-17:15",
+      "value": "SKSDLB25",
+      "status": 0
+    },
+    {
+      "label": "15:45-17:15",
+      "value": "SKSDLB25",
+      "status": 0
+    },
+    {
+      "label": "16:30-18:00",
+      "value": "SKSDLB08",
+      "status": 0
+    },
+    {
+      "label": "16:30-18:00",
+      "value": "SKSDLB08",
+      "status": 0
+    },
+    {
+      "label": "17:00-18:30",
+      "value": "SKSDLB09",
+      "status": 0
+    },
+    {
+      "label": "17:00-18:30",
+      "value": "SKSDLB09",
+      "status": 0
+    },
+    {
+      "label": "17:15-18:45",
+      "value": "SKSDLB091",
+      "status": 0
+    },
+    {
+      "label": "17:15-18:45",
+      "value": "SKSDLB091",
+      "status": 0
+    },
+    {
+      "label": "17:20-18:50",
+      "value": "SKSDLB092",
+      "status": 0
+    },
+    {
+      "label": "17:20-18:50",
+      "value": "SKSDLB092",
+      "status": 0
+    },
+    {
+      "label": "17:30-19:00",
+      "value": "SKSDLB10",
+      "status": 0
+    },
+    {
+      "label": "17:30-19:00",
+      "value": "SKSDLB10",
+      "status": 0
+    },
+    {
+      "label": "17:45-19:15",
+      "value": "SKSDLB26",
+      "status": 0
+    },
+    {
+      "label": "17:45-19:15",
+      "value": "SKSDLB26",
+      "status": 0
+    },
+    {
+      "label": "17:50-19:20",
+      "value": "SKSDLB27",
+      "status": 0
+    },
+    {
+      "label": "17:50-19:20",
+      "value": "SKSDLB27",
+      "status": 0
+    },
+    {
+      "label": "19:00-20:30",
+      "value": "SKSDLB11",
+      "status": 0
+    },
+    {
+      "label": "19:00-20:30",
+      "value": "SKSDLB11",
+      "status": 0
+    },
+    {
+      "label": "18:30-20:00",
+      "value": "SKSDLB21",
+      "status": 0
+    },
+    {
+      "label": "18:30-20:00",
+      "value": "SKSDLB21",
+      "status": 0
+    },
+    {
+      "label": "19:30-21:00",
+      "value": "SKSDLB12",
+      "status": 0
+    },
+    {
+      "label": "19:30-21:00",
+      "value": "SKSDLB12",
+      "status": 0
+    },
+    {
+      "label": "19:15-20:45",
+      "value": "SKSDLB14",
+      "status": 0
+    },
+    {
+      "label": "19:15-20:45",
+      "value": "SKSDLB14",
+      "status": 0
+    },
+    {
+      "label": "19:20-20:50",
+      "value": "SKSDLB23",
+      "status": 0
+    },
+    {
+      "label": "19:20-20:50",
+      "value": "SKSDLB23",
+      "status": 0
+    },
+    {
+      "label": "22:00-23:30",
+      "value": "SKSDLB22",
+      "status": 1
+    },
+    {
+      "label": "22:00-23:30",
+      "value": "SKSDLB22",
+      "status": 1
+    },
+    {
+      "label": "10:00-12:00",
+      "value": "SKSDLB033",
+      "status": 1
+    },
+    {
+      "label": "10:00-12:00",
+      "value": "SKSDLB033",
+      "status": 1
+    }
+  ],
+  "schedule_time_range1": [
+    {
+      "label": "09:00-10:00",
+      "value": "1KSSDLB01",
+      "status": 0
+    },
+    {
+      "label": "09:00-10:00",
+      "value": "1KSSDLB01",
+      "status": 0
+    }
+  ],
+  "schedule_time_range3": [
+    {
+      "label": "09:00-11:15",
+      "value": "309",
+      "status": 0
+    },
+    {
+      "label": "09:00-11:15",
+      "value": "309",
+      "status": 0
+    },
+    {
+      "label": "09:30-11:50",
+      "value": "3KSSDLB05",
+      "status": 0
+    },
+    {
+      "label": "09:30-11:50",
+      "value": "3KSSDLB05",
+      "status": 0
+    },
+    {
+      "label": "10:00-12:20",
+      "value": "308",
+      "status": 0
+    },
+    {
+      "label": "10:00-12:20",
+      "value": "308",
+      "status": 0
+    },
+    {
+      "label": "13:30-15:45",
+      "value": "3KSSDLB06",
+      "status": 0
+    },
+    {
+      "label": "13:30-15:45",
+      "value": "3KSSDLB06",
+      "status": 0
+    },
+    {
+      "label": "13:45-16:00",
+      "value": "310",
+      "status": 0
+    },
+    {
+      "label": "13:45-16:00",
+      "value": "310",
+      "status": 0
+    },
+    {
+      "label": "14:00-16:15",
+      "value": "314",
+      "status": 0
+    },
+    {
+      "label": "14:00-16:15",
+      "value": "314",
+      "status": 0
+    },
+    {
+      "label": "14:30-16:45",
+      "value": "313",
+      "status": 0
+    },
+    {
+      "label": "14:30-16:45",
+      "value": "313",
+      "status": 0
+    },
+    {
+      "label": "15:30-17:45",
+      "value": "316",
+      "status": 0
+    },
+    {
+      "label": "15:30-17:45",
+      "value": "316",
+      "status": 0
+    },
+    {
+      "label": "16:00-18:15",
+      "value": "3KSSDLB04",
+      "status": 0
+    },
+    {
+      "label": "16:00-18:15",
+      "value": "3KSSDLB04",
+      "status": 0
+    },
+    {
+      "label": "16:15-18:30",
+      "value": "311",
+      "status": 0
+    },
+    {
+      "label": "16:15-18:30",
+      "value": "311",
+      "status": 0
+    },
+    {
+      "label": "16:30-18:45",
+      "value": "315",
+      "status": 0
+    },
+    {
+      "label": "16:30-18:45",
+      "value": "315",
+      "status": 0
+    },
+    {
+      "label": "18:30-20:45",
+      "value": "3KSSDLB07",
+      "status": 0
+    },
+    {
+      "label": "18:30-20:45",
+      "value": "3KSSDLB07",
+      "status": 0
+    },
+    {
+      "label": "14:00-16:00",
+      "value": "3KSSDLB03",
+      "status": 1
+    },
+    {
+      "label": "14:00-16:00",
+      "value": "3KSSDLB03",
+      "status": 1
+    },
+    {
+      "label": "10:00-12:00",
+      "value": "3KSSDLB02",
+      "status": 1
+    },
+    {
+      "label": "10:00-12:00",
+      "value": "3KSSDLB02",
+      "status": 1
+    },
+    {
+      "label": "08:00-10:00",
+      "value": "3KSSDLB01",
+      "status": 1
+    },
+    {
+      "label": "08:00-10:00",
+      "value": "3KSSDLB01",
+      "status": 1
+    }
+  ],
+  "schedule_type": [
+    {
+      "label": "手动排课",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "重复排课",
+      "value": "2",
+      "status": 0
+    }
+  ],
+  "showing_season": [
+    {
+      "label": "2025春",
+      "value": "2025_spring",
+      "status": 1
+    },
+    {
+      "label": "2025寒",
+      "value": "2025_winter",
+      "status": 1
+    },
+    {
+      "label": "2024秋",
+      "value": "2024_autumn",
+      "status": 1
+    },
+    {
+      "label": "2025暑",
+      "value": "2025_summer",
+      "status": 1
+    },
+    {
+      "label": "2025秋",
+      "value": "2025_autumn",
+      "status": 1
+    },
+    {
+      "label": "2026寒",
+      "value": "2026_winter",
+      "status": 1
+    },
+    {
+      "label": "2026春",
+      "value": "2026_spring",
+      "status": 1
+    },
+    {
+      "label": "2026暑",
+      "value": "2026_summer",
+      "status": 1
+    },
+    {
+      "label": "2026秋",
+      "value": "2026_autumn",
+      "status": 1
+    },
+    {
+      "label": "2026年",
+      "value": "2026_Y",
+      "status": 1
+    }
+  ],
+  "summary_report_content_type": [
+    {
+      "label": "教师寄语",
+      "value": "comment",
+      "status": 0
+    },
+    {
+      "label": "综合表现",
+      "value": "summary",
+      "status": 0
+    },
+    {
+      "label": "阅读策略",
+      "value": "reading",
+      "status": 0
+    },
+    {
+      "label": "语篇",
+      "value": "language",
+      "status": 0
+    },
+    {
+      "label": "思维品质",
+      "value": "thinking",
+      "status": 0
+    },
+    {
+      "label": "单词",
+      "value": "word",
+      "status": 0
+    },
+    {
+      "label": "写作",
+      "value": "writing",
+      "status": 0
+    },
+    {
+      "label": "语法",
+      "value": "grammar",
+      "status": 0
+    }
+  ],
+  "summary_report_option_type": [
+    {
+      "label": "选择题",
+      "value": "1",
+      "status": 0
+    },
+    {
+      "label": "雷达图",
+      "value": "2",
+      "status": 0
+    },
+    {
+      "label": "引用数据",
+      "value": "3",
+      "status": 0
+    }
+  ]
+}

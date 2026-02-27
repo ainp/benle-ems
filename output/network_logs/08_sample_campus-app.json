@@ -1,0 +1,16 @@
+[
+  {
+    "deptId": 127,
+    "payAppId": 7,
+    "remark": "校区对应的公司编码为506",
+    "id": 18,
+    "createTime": 1766471906000
+  },
+  {
+    "deptId": 126,
+    "payAppId": 7,
+    "remark": "校区对应的公司编码为503",
+    "id": 17,
+    "createTime": 1756698493000
+  }
+]

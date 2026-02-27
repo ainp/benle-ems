@@ -1,0 +1,32 @@
+[
+  {
+    "classesId": 856,
+    "scheduleId": 16119,
+    "studentId": 16714,
+    "remedialType": 1,
+    "attendanceId": 184158,
+    "teacherId": 303,
+    "classroomId": 91,
+    "remedialTime": 1746358200000,
+    "status": 2,
+    "remark": "",
+    "id": 3600,
+    "deptId": 120,
+    "createTime": 1746242543000,
+    "scheduleDate": [
+      2025,
+      3,
+      29
+    ],
+    "scheduleTime": [
+      9,
+      0
+    ],
+    "studentName": "何佳",
+    "classesName": "东莞校区2025春英文戏剧课程黎玉玲Anna01A语音B教室-03月15日",
+    "classroomName": "C教室",
+    "teacherName": "黎玉玲Anna",
+    "scheduleDateString": "2025-03-29",
+    "startTimeString": "09:00"
+  }
+]

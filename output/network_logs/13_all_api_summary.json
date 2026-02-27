@@ -1,0 +1,404 @@
+[
+  {
+    "method": "GET",
+    "url": "/admin-api/system/tenant/get-id-by-name?name=%E6%9C%AC%E4%B9%90%E6%88%8F%E5%89%A7",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "POST",
+    "url": "/admin-api/system/auth/login",
+    "status": 200,
+    "bodyLength": 168
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/auth/get-permission-info",
+    "status": 200,
+    "bodyLength": 67625
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/info/page?pageNo=1&pageSize=100&deptIdList%5B0%5D=120&statusList%5B0%5D=1&statusList%5B1%5D=2&statusList%5B2%5D=3&scheduleCount%5B0%5D=0&scheduleCount%5B1%5D=64&staticPresentRate%5B0%5D=0&staticPresentRate%5B1%5D=100&staticAttendRate%5B0%5D=0&staticAttendRate%5B1%5D=100&staticLeaveRate%5B0%5D=0&staticLeaveRate%5B1%5D=100&dynamicLeaveRate%5B0%5D=0&dynamicLeaveRate%5B1%5D=100&baseFulledRate%5B0%5D=0&baseFulledRate%5B1%5D=150&approxDynamicFulledRate%5B0%5D=0&approxDynamicFulledRate%5B1%5D=150&accurateDynamicFulledRate%5B0%5D=0&accurateDynamicFulledRate%5B1%5D=120&roundedDynamicFulledRate%5B0%5D=0&roundedDynamicFulledRate%5B1%5D=120&fullTargetedClassHourRange%5B0%5D=0&fullTargetedClassHourRange%5B1%5D=1200&attended=false",
+    "status": 200,
+    "bodyLength": 48
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/info/page?pageNo=1&pageSize=100&deptIdList%5B0%5D=120&statusList%5B0%5D=1&statusList%5B1%5D=2&statusList%5B2%5D=3&scheduleCount%5B0%5D=0&scheduleCount%5B1%5D=64&staticPresentRate%5B0%5D=0&staticPresentRate%5B1%5D=100&staticAttendRate%5B0%5D=0&staticAttendRate%5B1%5D=100&staticLeaveRate%5B0%5D=0&staticLeaveRate%5B1%5D=100&dynamicLeaveRate%5B0%5D=0&dynamicLeaveRate%5B1%5D=100&baseFulledRate%5B0%5D=0&baseFulledRate%5B1%5D=150&approxDynamicFulledRate%5B0%5D=0&approxDynamicFulledRate%5B1%5D=150&accurateDynamicFulledRate%5B0%5D=0&accurateDynamicFulledRate%5B1%5D=120&roundedDynamicFulledRate%5B0%5D=0&roundedDynamicFulledRate%5B1%5D=120&fullTargetedClassHourRange%5B0%5D=0&fullTargetedClassHourRange%5B1%5D=1200&attended=false",
+    "status": 200,
+    "bodyLength": 48
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/user/list-all-simple",
+    "status": 200,
+    "bodyLength": 6929
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/detail?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&queryType=batch",
+    "status": 200,
+    "bodyLength": 37269
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/detail?pageNo=1&pageSize=20&startDate=&endDate=&deptIdList%5B0%5D=120&queryType=batch",
+    "status": 200,
+    "bodyLength": 37269
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/attendance/tbd?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&mode=today",
+    "status": 200,
+    "bodyLength": 53
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/attendance/tbd?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&mode=today",
+    "status": 200,
+    "bodyLength": 53
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/attendance/tbd?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&mode=today",
+    "status": 200,
+    "bodyLength": 53
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/user/list-all-simple",
+    "status": 200,
+    "bodyLength": 6929
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/detail?pageNo=1&pageSize=20&endDate=2026-02-27%2000%3A00%3A00&deptIdList%5B0%5D=120&queryType=attendance",
+    "status": 200,
+    "bodyLength": 97342
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/attendance/summary?pageNo=1&pageSize=20&endDate=2026-02-27%2000%3A00%3A00&deptIdList%5B0%5D=120&queryType=attendance",
+    "status": 200,
+    "bodyLength": 27345
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/detail?pageNo=1&pageSize=20&startDate=&endDate=2026-02-27%2000%3A00%3A00&deptIdList%5B0%5D=120&queryType=attendance",
+    "status": 200,
+    "bodyLength": 97342
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule/page/attendance/summary?pageNo=1&pageSize=20&startDate=&endDate=2026-02-27%2000%3A00%3A00&deptIdList%5B0%5D=120&queryType=attendance",
+    "status": 200,
+    "bodyLength": 27345
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/user/list-all-simple",
+    "status": 200,
+    "bodyLength": 6929
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/attendance/page/detail?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&status=2",
+    "status": 200,
+    "bodyLength": 58834
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/attendance/page/detail?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&status=2",
+    "status": 200,
+    "bodyLength": 58834
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/user/list-all-simple",
+    "status": 200,
+    "bodyLength": 6929
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/remedial/page/detail?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&statusList%5B0%5D=2",
+    "status": 200,
+    "bodyLength": 503
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/remedial/page/detail?pageNo=1&pageSize=20&deptIdList%5B0%5D=120&statusList%5B0%5D=2",
+    "status": 200,
+    "bodyLength": 503
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/spu/list-all-simple",
+    "status": 200,
+    "bodyLength": 14751
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLength": 5043
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLength": 5043
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/page?pageNo=1&pageSize=10&status=1&overall=true",
+    "status": 200,
+    "bodyLength": 5020
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/page?pageNo=1&pageSize=10&status=1&overall=true",
+    "status": 200,
+    "bodyLength": 5020
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLength": 5043
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/page?pageNo=1&pageSize=10&overall=true",
+    "status": 200,
+    "bodyLength": 6380
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/page?pageNo=1&pageSize=10&overall=true",
+    "status": 200,
+    "bodyLength": 6380
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/page?pageNo=1&pageSize=10&overall=true",
+    "status": 200,
+    "bodyLength": 6380
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/attendance/page/detail?pageNo=1&pageSize=30&statusList%5B0%5D=3&statusList%5B1%5D=4&deptId=101&recordGateway=2&scheduleTime%5B0%5D=2026-02-27%2000%3A00%3A00&scheduleTime%5B1%5D=2026-02-27%2023%3A59%3A59",
+    "status": 200,
+    "bodyLength": 48
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLength": 28
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLength": 1474
+  },
+  {
+    "method": "PATCH",
+    "url": "/admin-api/classes/homework/sync/corrects-count/batch",
+    "status": 200,
+    "bodyLength": 31
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/homework/page?pageNo=1&pageSize=20&deptIdList%5B0%5D=120",
+    "status": 200,
+    "bodyLength": 36257
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/homework/statistics?pageNo=1&pageSize=20&deptIdList%5B0%5D=120",
+    "status": 200,
+    "bodyLength": 115
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/homework/page?pageNo=1&pageSize=20&deptIdList%5B0%5D=120",
+    "status": 200,
+    "bodyLength": 36257
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/homework/statistics?pageNo=1&pageSize=20&deptIdList%5B0%5D=120",
+    "status": 200,
+    "bodyLength": 115
+  }
+]

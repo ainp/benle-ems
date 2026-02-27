@@ -154,9 +154,14 @@ erDiagram
     MARKETING_LEADS }o--o| SYSTEM_USERS : "N:1 salesSubUserId (副销售)"
     MARKETING_LEADS }o--o| SYSTEM_USERS : "N:1 receptionistUserId (前台接待)"
     MARKETING_LEADS ||--o{ LEADS_REFERRAL : "1:N 转介绍"
+    MARKETING_LEADS ||--o{ TRADE_ORDER : "1:N 订单(leadsId)"
     STUDENT_INFO ||--o{ STUDENT_TAG : "1:N 标签"
+    STUDENT_INFO ||--o{ TRADE_ORDER : "1:N 订单(studentId)"
+    STUDENT_INFO ||--o{ STUDENT_CLASS_HOUR : "1:N 课时余额"
+    STUDENT_INFO ||--o{ CLASSES_ATTENDANCE : "1:N 考勤记录"
     STUDENT_INFO }o--|| SYSTEM_USERS : "N:1 userId (家长账号)"
     SYSTEM_DEPT ||--o{ SYSTEM_DEPT : "自引用 parentId"
+    SYSTEM_DEPT ||--o{ TRADE_ORDER : "1:N 订单(deptId)"
 
     MARKETING_LEADS {
         bigint id PK

@@ -1,0 +1,32 @@
+[
+  {
+    "scheduleId": null,
+    "classesId": 39,
+    "status": 3,
+    "count": 147
+  },
+  {
+    "scheduleId": null,
+    "classesId": 39,
+    "status": 0,
+    "count": 18
+  },
+  {
+    "scheduleId": null,
+    "classesId": 51,
+    "status": 3,
+    "count": 127
+  },
+  {
+    "scheduleId": null,
+    "classesId": 51,
+    "status": 2,
+    "count": 8
+  },
+  {
+    "scheduleId": null,
+    "classesId": 55,
+    "status": 3,
+    "count": 147
+  }
+]

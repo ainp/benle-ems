@@ -1,0 +1,30 @@
+{
+  "appId": 15,
+  "channelId": 70,
+  "channelCode": "supervise",
+  "channelName": "印象城-应急码",
+  "merchantOrderId": "19468",
+  "subject": "英文戏剧课程",
+  "body": "英文戏剧课程",
+  "notifyUrl": "http://127.0.0.1:48080/app-api/trade/order/update-paid",
+  "price": 310000,
+  "channelFeeRate": 0,
+  "channelFeePrice": 0,
+  "status": 10,
+  "userIp": "0.0.0.0",
+  "expireTime": 1772271935000,
+  "successTime": 1772099447000,
+  "extensionId": 21563,
+  "no": "P202602261750461",
+  "refundPrice": 0,
+  "channelUserId": "",
+  "channelOrderNo": "SUPERVISE-P-P202602261750461",
+  "id": 19686,
+  "appName": "028微信+028支付宝",
+  "createTime": 1772099135000,
+  "updateTime": 1772099447000,
+  "extension": {
+    "no": "P202602261750461",
+    "channelNotifyData": "{\"status\":10,\"outTradeNo\":\"P202602261750461\",\"channelOrderNo\":\"SUPERVISE-P-P202602261750461\",\"channelUserId\":\"\",\"successTime\":1772099446912,\"rawData\":\"SUPERVISE_SUCCESS\",\"displayMode\":null,\"displayContent\":null,\"channelErrorCode\":null,\"channelErrorMsg\":null}"
+  }
+}
