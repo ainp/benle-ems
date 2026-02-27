@@ -1,0 +1,1171 @@
+[
+  {
+    "method": "GET",
+    "url": "/admin-api/system/tenant/get-id-by-name?name=%E6%9C%AC%E4%B9%90%E6%88%8F%E5%89%A7",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":1,\"msg\":\"\"}"
+  },
+  {
+    "method": "POST",
+    "url": "/admin-api/system/auth/login",
+    "status": 200,
+    "bodyLen": 168,
+    "bodyPreview": "{\"code\":0,\"data\":{\"userId\":436,\"accessToken\":\"7d253ce12a564977a22190a1a0ee3df0\",\"refreshToken\":\"f4d96772d8de40d7b8a16a981ac5f7f9\",\"expiresTime\":1773044633563},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/auth/get-permission-info",
+    "status": 200,
+    "bodyLen": 67625,
+    "bodyPreview": "{\"code\":0,\"data\":{\"user\":{\"id\":436,\"nickname\":\"吕金鉴\",\"avatar\":\"\",\"socialUserId\":null},\"roles\":[\"super_admin\"],\"permissions\":[\"\",\"classes:feedback:create\",\"classes:remedial:delete\",\"mp:draft:delete\",\"pr"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/follow/page?pageNo=1&pageSize=15&deptIds%5B0%5D=120",
+    "status": 200,
+    "bodyLen": 8687,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"studentId\":21757,\"deptId\":120,\"categoryId\":65,\"contactType\":2,\"intention\":5,\"followUpProgress\":null,\"detail\":\"了解本乐课程体系和戏剧化教学\",\"result\":null,\"followTime\":1769914263000,\"book"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/visit/page?pageNo=1&pageSize=15&deptIds%5B0%5D=120&referralType=0&referralName=&durationStart=0&durationEnd=180&durations%5B0%5D=0&durations%5B1%5D=180",
+    "status": 200,
+    "bodyLen": 26227,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"userId\":20301,\"studentId\":21833,\"deptId\":120,\"visitedTime\":1769839242000,\"startTime\":1769842842000,\"endTime\":1769848242000,\"validTurn\":true,\"nickname\":\"yoki\",\"dayOfBirth\":["
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/leads/get?id=21671",
+    "status": 200,
+    "bodyLen": 619,
+    "bodyPreview": "{\"code\":0,\"data\":{\"studentId\":21833,\"userId\":20301,\"intention\":null,\"followUpProgress\":1,\"detail\":null,\"interestCourses\":null,\"campusId\":120,\"channel\":\"CC\",\"detailChannel\":null,\"customChannel\":null,\"i"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/tag/list/by/student?studentId=21833",
+    "status": 200,
+    "bodyLen": 29,
+    "bodyPreview": "{\"code\":0,\"data\":[],\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/user/get?id=434",
+    "status": 200,
+    "bodyLen": 361,
+    "bodyPreview": "{\"code\":0,\"data\":{\"username\":\"15790451760\",\"nickname\":\"孙乐怡Echo\",\"remark\":\"CC\",\"deptId\":120,\"extraDeptIds\":[],\"socialUserId\":null,\"postIds\":[],\"email\":\"\",\"mobile\":\"\",\"sex\":0,\"avatar\":\"\",\"id\":434,\"statu"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/achievement/report/setting",
+    "status": 200,
+    "bodyLen": 69,
+    "bodyPreview": "{\"code\":0,\"data\":{\"lockAtTime\":1767196800000,\"locked\":true},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order/page?pageNo=1&pageSize=10&status=10&achievementQuery=true&achievementStatus=hold&deptIds%5B0%5D=120",
+    "status": 200,
+    "bodyLen": 11764,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"id\":19460,\"no\":\"o202602261601281\",\"createTime\":1772092888000,\"type\":0,\"terminal\":15,\"userId\":2017,\"leadsId\":1951,\"deptId\":120,\"studentId\":1966,\"sellerId\":434,\"sellerName\":\""
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/leads-level-log/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/leads-level-log/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order-adjust-price/page?pageNo=1&pageSize=10&deptIds%5B0%5D=120&checkStatusList%5B0%5D=0",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/spu/list-all-simple",
+    "status": 200,
+    "bodyLen": 14751,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":657,\"name\":\"2025寒英文戏剧课程\",\"price\":10000,\"marketPrice\":10000,\"costPrice\":10000,\"stock\":894865,\"categoryId\":67,\"salesCount\":0,\"virtualSalesCount\":0,\"browseCount\":0,\"seasonTag\":\"20"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/pay/campus-app/get/by/campus?campusId=120",
+    "status": 200,
+    "bodyLen": 123,
+    "bodyPreview": "{\"code\":0,\"data\":{\"deptId\":120,\"payAppId\":19,\"remark\":\"校区对应的公司编码(旧)021,(新)020\",\"id\":3,\"createTime\":1705915254000},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 7699,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"studentId\":21536,\"userId\":20050,\"leadsId\":21374,\"deptId\":113,\"periodType\":2,\"orderId\":19478,\"orderItemId\":34124,\"seasonTag\":\"2026_summer\",\"courseTag\":null,\"rootCategoryId\":"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 7699,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"studentId\":21536,\"userId\":20050,\"leadsId\":21374,\"deptId\":113,\"periodType\":2,\"orderId\":19478,\"orderItemId\":34124,\"seasonTag\":\"2026_summer\",\"courseTag\":null,\"rootCategoryId\":"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/info-modify/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 13550,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"studentId\":21544,\"name\":null,\"originName\":\"蔡明澄\",\"nickname\":null,\"mobile\":\"13798999397\",\"originMobile\":\"15798999397\",\"mobileRelation\":null,\"subMobileList\":null,\"originProfil"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order-discount-log/page?pageNo=1&pageSize=10&promotionType=1",
+    "status": 200,
+    "bodyLen": 4490,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"deptId\":113,\"userId\":20050,\"studentId\":21536,\"leadsId\":21374,\"orderId\":19478,\"beforePrice\":6396.00,\"discountPrice\":900.00,\"afterPrice\":5496.00,\"promotionType\":1,\"content\":\""
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order-discount-log/page?pageNo=1&pageSize=10&promotionType=1",
+    "status": 200,
+    "bodyLen": 4490,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"deptId\":113,\"userId\":20050,\"studentId\":21536,\"leadsId\":21374,\"orderId\":19478,\"beforePrice\":6396.00,\"discountPrice\":900.00,\"afterPrice\":5496.00,\"promotionType\":1,\"content\":\""
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/course-concession/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 628,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"满2000减500优惠券\",\"description\":\"优惠描述\",\"lifespanType\":1,\"startDate\":\"2024-01-28\",\"endDate\":\"2024-02-10\",\"concessionType\":1,\"allowParallel\":true,\"fullAmount\":2000,\"fullPe"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/course-concession/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 628,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"满2000减500优惠券\",\"description\":\"优惠描述\",\"lifespanType\":1,\"startDate\":\"2024-01-28\",\"endDate\":\"2024-02-10\",\"concessionType\":1,\"allowParallel\":true,\"fullAmount\":2000,\"fullPe"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/course-concession-plan/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 2738,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"concessionId\":null,\"deptId\":101,\"name\":\"新春活动\",\"studentList\":[{\"姓名\":\"李华\",\"手机号码\":\"13800138900\"},{\"姓名\":\"刘谦\",\"手机号码\":\"13800138500\"},{\"姓名\":\"刘备\",\"手机号码\":\"13888138000\"}],\"studentCou"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/course-concession-plan/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 2738,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"concessionId\":null,\"deptId\":101,\"name\":\"新春活动\",\"studentList\":[{\"姓名\":\"李华\",\"手机号码\":\"13800138900\"},{\"姓名\":\"刘谦\",\"手机号码\":\"13800138500\"},{\"姓名\":\"刘备\",\"手机号码\":\"13888138000\"}],\"studentCou"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/course-user-concession/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 4883,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"满2000减500优惠券\",\"description\":\"优惠描述\",\"studentId\":47,\"orderId\":null,\"concessionId\":2,\"status\":1,\"startDate\":\"2024-01-28\",\"endDate\":\"2024-02-10\",\"concessionType\":1,\"allo"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/course-user-concession/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 4883,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"满2000减500优惠券\",\"description\":\"优惠描述\",\"studentId\":47,\"orderId\":null,\"concessionId\":2,\"status\":1,\"startDate\":\"2024-01-28\",\"endDate\":\"2024-02-10\",\"concessionType\":1,\"allo"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/code/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 5498,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"endDate\":\"2026-10-31\",\"concessionType\":1,\"fullAmount\":2001,\"manager\":\"魏欢笑Demi\",\"managerId\":216,\"code\":\"1A18DD28\",\"deductAmount\":1999,\"discount\":0.99,\"orderId\":19048,\"seller"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/promotion/code/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 5498,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"endDate\":\"2026-10-31\",\"concessionType\":1,\"fullAmount\":2001,\"manager\":\"魏欢笑Demi\",\"managerId\":216,\"code\":\"1A18DD28\",\"deductAmount\":1999,\"discount\":0.99,\"orderId\":19048,\"seller"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order-adjust-price/page?pageNo=1&pageSize=10&deptIds%5B0%5D=120&checkStatusList%5B0%5D=0",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "POST",
+    "url": "/admin-api/promotion/statistics/concession",
+    "status": 200,
+    "bodyLen": 4744,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"deptId\":118,\"deptName\":\"体育中心校区\",\"creatorName\":null,\"sellerName\":null,\"concessionType\":null,\"adjustOperateType\":null,\"concessionPlanId\":null,\"planName\":null,\"concessionId\":null,\"cod"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/finance/process-audit/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/finance/process-audit/page?pageNo=1&pageSize=10&deptId=120",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/finance/process-audit-rule/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 333,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"id\":1,\"name\":\"课时修正通用规则\",\"deptId\":null,\"general\":true,\"auditProcessType\":1,\"deprecated\":false,\"expression\":\"[{\\\"userId\\\":248,\\\"auditType\\\":40,\\\"sort\\\":0},{\\\"userId\\\":1,\\\"aud"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/income-rectify/movement-overview?createTime%5B0%5D=2026-02-01%2000%3A00%3A00&createTime%5B1%5D=2026-02-27%2023%3A59%3A59&queryType=dept",
+    "status": 200,
+    "bodyLen": 626,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"deptId\":118,\"deptName\":\"体育中心校区\",\"studentName\":null,\"refundTuition\":4198.00,\"refundPeriod\":30.00,\"delayTuition\":0.00,\"delayPeriod\":0.00,\"immediateTuition\":0.00,\"immediatePeriod\":0.0"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/income-rectify/movement-overview?createTime%5B0%5D=2026-02-01%2000%3A00%3A00&createTime%5B1%5D=2026-02-27%2023%3A59%3A59&queryType=creator",
+    "status": 200,
+    "bodyLen": 631,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"deptId\":118,\"deptName\":\"体育中心校区\",\"studentName\":null,\"refundTuition\":4198.00,\"refundPeriod\":30.00,\"delayTuition\":0.00,\"delayPeriod\":0.00,\"immediateTuition\":0.00,\"immediatePeriod\":0.0"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/income-rectify/movement-overview?createTime%5B0%5D=2026-02-01%2000%3A00%3A00&createTime%5B1%5D=2026-02-27%2023%3A59%3A59&queryType=student",
+    "status": 200,
+    "bodyLen": 627,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"deptId\":118,\"deptName\":\"体育中心校区\",\"studentName\":\"刘曦遥\",\"refundTuition\":4198.00,\"refundPeriod\":30.00,\"delayTuition\":0.00,\"delayPeriod\":0.00,\"immediateTuition\":0.00,\"immediatePeriod\":0."
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/movement-overview?createTime%5B0%5D=2026-02-01%2000%3A00%3A00&createTime%5B1%5D=2026-02-27%2023%3A59%3A59&queryType=dept",
+    "status": 200,
+    "bodyLen": 1925,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"deptId\":117,\"deptName\":\"湾仔沙校区\",\"studentName\":null,\"period\":60.00,\"tuition\":1999.00,\"negativePeriod\":-282.00,\"negativeTuition\":-13549.50,\"creatorName\":null},{\"deptId\":118,\"deptName\""
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/movement-overview?createTime%5B0%5D=2026-02-01%2000%3A00%3A00&createTime%5B1%5D=2026-02-27%2023%3A59%3A59&queryType=creator",
+    "status": 200,
+    "bodyLen": 2471,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"deptId\":118,\"deptName\":\"体育中心校区\",\"studentName\":null,\"period\":11908.00,\"tuition\":1193721.74,\"negativePeriod\":-11818.00,\"negativeTuition\":-1185338.34,\"creatorName\":\"刘美君Maggie\"},{\"dept"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/class-hour-adjust/movement-overview?createTime%5B0%5D=2026-02-01%2000%3A00%3A00&createTime%5B1%5D=2026-02-27%2023%3A59%3A59&queryType=student",
+    "status": 200,
+    "bodyLen": 2475,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"deptId\":null,\"deptName\":\"体育中心校区\",\"studentName\":\"蒋思慧\",\"period\":400.00,\"tuition\":36751.50,\"negativePeriod\":-400.00,\"negativeTuition\":-36751.50,\"creatorName\":null},{\"deptId\":null,\"dep"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/pay/reconciliation-record/get/frequently?times=3&totalAmount=30000&orderCreateTime%5B0%5D=2025-11-27%2000%3A00%3A00&orderCreateTime%5B1%5D=2026-02-27%2023%3A59%3A59",
+    "status": 200,
+    "bodyLen": 412,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":null,\"tradeNo\":null,\"orderNo\":null,\"bizType\":null,\"productName\":null,\"orderCreateTime\":null,\"finishTime\":null,\"payAccount\":\"system\",\"totalAmount\":2114627.84,\"receivedAmount\":nu"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order-supervise-pay/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 5346,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"orderId\":19478,\"orderNo\":\"o202602271607421\",\"paymentNo\":\"\",\"payTime\":1772180204000,\"image\":null,\"imageList\":\"https://statics.beloveddrama.com/order/supervise/tmp_9b250a7287"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/trade/order-supervise-pay/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 5346,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"orderId\":19478,\"orderNo\":\"o202602271607421\",\"paymentNo\":\"\",\"payTime\":1772180204000,\"image\":null,\"imageList\":\"https://statics.beloveddrama.com/order/supervise/tmp_9b250a7287"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/pay/reconciliation-record/page?pageNo=1&pageSize=20",
+    "status": 200,
+    "bodyLen": 13457,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"id\":11221,\"tradeNo\":\"4200003063202602269316357056\",\"orderNo\":\"TB27I1-0P24LT6-B13N\",\"bizType\":\"收入\",\"productName\":null,\"orderCreateTime\":1772097922000,\"finishTime\":1772097922"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/pay/reconciliation-record/page?pageNo=1&pageSize=20",
+    "status": 200,
+    "bodyLen": 13457,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"id\":11221,\"tradeNo\":\"4200003063202602269316357056\",\"orderNo\":\"TB27I1-0P24LT6-B13N\",\"bizType\":\"收入\",\"productName\":null,\"orderCreateTime\":1772097922000,\"finishTime\":1772097922"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/pay/app/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 3148,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"020微信+020支付宝\",\"status\":0,\"remark\":null,\"orderNotifyUrl\":\"http://127.0.0.1:48080/app-api/trade/order/update-paid\",\"refundNotifyUrl\":\"https://api.beloveddrama.com/admi"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/pay/notify/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 3097,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"appId\":9,\"type\":1,\"dataId\":19696,\"status\":10,\"merchantOrderId\":\"19478\",\"nextNotifyTime\":1772180205000,\"lastExecuteTime\":1772180205000,\"notifyTimes\":1,\"maxNotifyTimes\":9,\"no"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/pay/app/list",
+    "status": 200,
+    "bodyLen": 3237,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"name\":\"商城应用\",\"status\":0,\"remark\":null,\"orderNotifyUrl\":\"http://127.0.0.1:48080/app-api/trade/order/update-paid\",\"refundNotifyUrl\":\"http://127.0.0.1:48080/admin-api/trade/after-sale"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/student/page/detail?pageNo=1&pageSize=50&deptIdList%5B0%5D=120&statusList%5B0%5D=2&queryAll=false",
+    "status": 200,
+    "bodyLen": 53,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":null,\"total\":null},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/teacher/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 970,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"classesId\":1584,\"userId\":390,\"type\":2,\"remark\":null,\"id\":1595,\"createTime\":1772180338000},{\"classesId\":1583,\"userId\":390,\"type\":2,\"remark\":null,\"id\":1594,\"createTime\":17721"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/tag/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 1129,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"tag\":\"a_voice\",\"tagType\":1,\"remark\":null,\"classesId\":1584,\"id\":6542,\"createTime\":1772180339000},{\"tag\":\"HSSD08\",\"tagType\":2,\"remark\":null,\"classesId\":1584,\"id\":6541,\"create"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/feedback/page/detail?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/user/list-all-simple",
+    "status": 200,
+    "bodyLen": 6929,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":1,\"nickname\":\"本乐戏剧\"},{\"id\":126,\"nickname\":\"赖逸阳Nick\"},{\"id\":127,\"nickname\":\"威尔肯\"},{\"id\":129,\"nickname\":\"孙玮聪Bob\"},{\"id\":130,\"nickname\":\"刘美君Maggie\"},{\"id\":131,\"nickname\":\"梁佩树Shure"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/schedule-interval/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 3083,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"type\":2,\"classesId\":1577,\"courseId\":714,\"startTime\":[17,30],\"endTime\":[19,0],\"teacherId\":299,\"classroomId\":108,\"assistantId\":null,\"subjectId\":null,\"remark\":null,\"dayOfWeek\""
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/course-info/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 426,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"课程3\",\"remark\":\"6\",\"description\":null,\"rootCategoryId\":15,\"sort\":1,\"hidden\":false,\"id\":3,\"createTime\":1700055323000},{\"name\":\"第二课程\",\"remark\":null,\"description\":null,\""
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/classroom-info/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 1969,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"E教室\",\"deptId\":114,\"maxStudent\":18,\"status\":2,\"remark\":null,\"alias\":null,\"type\":1,\"sort\":0,\"maxStudentChild\":20,\"proportion\":0.00,\"maxOccupancy\":1,\"id\":133,\"createTim"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/classroom-info/page?pageNo=1&pageSize=10&deptId=120",
+    "status": 200,
+    "bodyLen": 1968,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"name\":\"B教室\",\"deptId\":120,\"maxStudent\":15,\"status\":2,\"remark\":null,\"alias\":null,\"type\":1,\"sort\":0,\"maxStudentChild\":20,\"proportion\":0.00,\"maxOccupancy\":1,\"id\":127,\"createTim"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dict-data/page?pageSize=100&dictType=course_showing_season",
+    "status": 200,
+    "bodyLen": 3274,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"sort\":16,\"label\":\"2028年\",\"value\":\"2028_Y\",\"optionValue\":\"2028_Y\",\"dictType\":\"course_showing_season\",\"status\":1,\"colorType\":\"\",\"cssClass\":\"\",\"remark\":null,\"id\":3369,\"createT"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/classes/info/list/by-dept-id?deptIdList%5B0%5D=120",
+    "status": 200,
+    "bodyLen": 77478,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"name\":\"东莞校区2026寒英文戏剧课程张静如Ruby0304C2阅读C教室-02月02日\",\"yearlyName\":null,\"abbr\":\"26寒C2阅读C教室东莞校区\",\"yearlyAbbr\":null,\"maxStudent\":15,\"deduct\":2.00,\"benefit\":1.00,\"status\":4,\"startTime\":176"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/badge-record/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/badge-record/page?pageNo=1&pageSize=10&deptId=120",
+    "status": 200,
+    "bodyLen": 6813,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"id\":412,\"categoryId\":23,\"categoryName\":\"具备独特创造力\",\"badgeId\":94,\"studentId\":1888,\"studentName\":\"覃少竑\",\"classesId\":1388,\"classesName\":\"东莞校区2025秋英文戏剧课程马天欣Stacy16B1阅读D教室-09月12日\","
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/member/tag/list-all-simple",
+    "status": 200,
+    "bodyLen": 124,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"name\":\"绿色\",\"id\":1,\"createTime\":1692494472000},{\"name\":\"黄色\",\"id\":2,\"createTime\":1692494487000}],\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/member/level/list-all-simple",
+    "status": 200,
+    "bodyLen": 357,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":1,\"name\":\"青铜\",\"icon\":\"http://127.0.0.1:48080/admin-api/infra/file/4/get/59a1d52ebd38cc843fb5fafc30bce85f15d6ac22c8227dc3fe775d064f71ca6e.png\"},{\"id\":2,\"name\":\"白银\",\"icon\":\"http:"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/member/group/list-all-simple",
+    "status": 200,
+    "bodyLen": 50,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":1,\"name\":\"哈哈哈\"}],\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/member/user/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 5119,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"mobile\":\"15089266723\",\"socialUserId\":null,\"email\":null,\"idNo\":null,\"status\":0,\"nickname\":\"黄铖安\",\"avatar\":\"\",\"name\":\"黄铖安\",\"sex\":0,\"areaId\":null,\"areaName\":null,\"birthday\":nul"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/member/user/page?pageNo=1&pageSize=10",
+    "status": 200,
+    "bodyLen": 5119,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[{\"mobile\":\"15089266723\",\"socialUserId\":null,\"email\":null,\"idNo\":null,\"status\":0,\"nickname\":\"黄铖安\",\"avatar\":\"\",\"name\":\"黄铖安\",\"sex\":0,\"areaId\":null,\"areaName\":null,\"birthday\":nul"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/knowledge/badge-categories/list",
+    "status": 200,
+    "bodyLen": 3474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":1,\"parentId\":0,\"name\":\"健\",\"description\":\"【主要指身体健康与心理健全】能自主适应日常活动和环境变化；用积极向上的心态；有情绪调节能力，以及面对压力时的心理韧性。\",\"sort\":1,\"image\":null,\"createTime\":1749540224000},{\"id\":2,\"parentId\":1,\"na"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/knowledge/badge-categories/list",
+    "status": 200,
+    "bodyLen": 3474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":1,\"parentId\":0,\"name\":\"健\",\"description\":\"【主要指身体健康与心理健全】能自主适应日常活动和环境变化；用积极向上的心态；有情绪调节能力，以及面对压力时的心理韧性。\",\"sort\":1,\"image\":null,\"createTime\":1749540224000},{\"id\":2,\"parentId\":1,\"na"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/knowledge/rectify-categories/get/list",
+    "status": 200,
+    "bodyLen": 2201,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":1,\"parentId\":0,\"name\":\"学习能力\",\"description\":\"\",\"sort\":1,\"status\":0,\"type\":1,\"createTime\":1754469175000},{\"id\":2,\"parentId\":1,\"name\":\"拼读弱\",\"description\":\"\",\"sort\":1,\"status\":0,\"t"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/leads/get/conversion/rate?pageNo=1&pageSize=15&levelTagList%5B0%5D=1ZHJD&statisticsTime%5B0%5D=2026-02-01%2000%3A00%3A00&statisticsTime%5B1%5D=2026-03-01%2000%3A00%3A00&amountRange%5B0%5D=10000&amountRange%5B1%5D=10000000&dealt=0",
+    "status": 200,
+    "bodyLen": 101,
+    "bodyPreview": "{\"code\":0,\"data\":{\"studentCount\":18,\"payPrice\":14818400,\"orderCount\":25,\"leadsCount\":21575},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/marketing/visit/get/conversion/rate?pageNo=1&pageSize=15&visitedTime%5B0%5D=2026-02-01%2000%3A00%3A00&visitedTime%5B1%5D=2026-03-01%2000%3A00%3A00&levelTag=1ZHJD&statisticsTime%5B0%5D=2026-02-01%2000%3A00%3A00&statisticsTime%5B1%5D=2026-03-01%2000%3A00%3A00&amountRange%5B0%5D=10000&amountRange%5B1%5D=10000000&dealt=0",
+    "status": 200,
+    "bodyLen": 79,
+    "bodyPreview": "{\"code\":0,\"data\":{\"studentCount\":5,\"payPrice\":2633100,\"orderCount\":6},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/category/list",
+    "status": 200,
+    "bodyLen": 5043,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"parentId\":15,\"name\":\"A语音\",\"picUrl\":\"https://statics.beloveddrama.com/1f63f00f5e34ffc07e795ac086288c50f87c00c924383488c0445b2495e46bc5.png\",\"bigPicUrl\":\"\",\"sort\":0,\"status\":1,\"allow"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/tag-change-log/page?pageNo=1&pageSize=10&changeTagType=2&status=1",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/student/tag-change-log/page?pageNo=1&pageSize=10&deptId=120&changeTagType=2&status=1",
+    "status": 200,
+    "bodyLen": 48,
+    "bodyPreview": "{\"code\":0,\"data\":{\"list\":[],\"total\":0},\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple/by/user",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/notify-message/get-unread-count",
+    "status": 200,
+    "bodyLen": 28,
+    "bodyPreview": "{\"code\":0,\"data\":0,\"msg\":\"\"}"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/system/dept/list-all-simple",
+    "status": 200,
+    "bodyLen": 1474,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":100,\"name\":\"本乐戏剧\",\"parentId\":0,\"campus\":false,\"marketType\":null},{\"id\":120,\"name\":\"东莞校区\",\"parentId\":100,\"campus\":true,\"marketType\":\"一级市场\"},{\"id\":121,\"name\":\"南朗校区\",\"parentId\":10"
+  },
+  {
+    "method": "GET",
+    "url": "/admin-api/product/spu/list-all-simple",
+    "status": 200,
+    "bodyLen": 14751,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"id\":657,\"name\":\"2025寒英文戏剧课程\",\"price\":10000,\"marketPrice\":10000,\"costPrice\":10000,\"stock\":894865,\"categoryId\":67,\"salesCount\":0,\"virtualSalesCount\":0,\"browseCount\":0,\"seasonTag\":\"20"
+  },
+  {
+    "method": "POST",
+    "url": "/admin-api/classes/statistic/student/period/all",
+    "status": 200,
+    "bodyLen": 3022,
+    "bodyPreview": "{\"code\":0,\"data\":[{\"totalPeriod\":0.00,\"periodRemains\":0.00,\"totalTuition\":0.00,\"tuitionRemains\":0.00,\"classesId\":null,\"classesName\":null,\"deptId\":101,\"deptName\":\"测试--珠海斗门校区\",\"courseName\":null,\"courseI"
+  }
+]

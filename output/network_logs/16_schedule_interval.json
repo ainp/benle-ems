@@ -1,0 +1,252 @@
+[
+  {
+    "type": 2,
+    "classesId": 1577,
+    "courseId": 714,
+    "startTime": [
+      17,
+      30
+    ],
+    "endTime": [
+      19,
+      0
+    ],
+    "teacherId": 299,
+    "classroomId": 108,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 1,
+    "startTimeString": "17:30",
+    "endTimeString": "19:00",
+    "id": 1808,
+    "createTime": 1769930072000
+  },
+  {
+    "type": 2,
+    "classesId": 1577,
+    "courseId": 714,
+    "startTime": [
+      16,
+      0
+    ],
+    "endTime": [
+      17,
+      30
+    ],
+    "teacherId": 299,
+    "classroomId": 108,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 1,
+    "startTimeString": "16:00",
+    "endTimeString": "17:30",
+    "id": 1807,
+    "createTime": 1769930042000
+  },
+  {
+    "type": 2,
+    "classesId": 1577,
+    "courseId": 714,
+    "startTime": [
+      14,
+      30
+    ],
+    "endTime": [
+      16,
+      0
+    ],
+    "teacherId": 299,
+    "classroomId": 108,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 1,
+    "startTimeString": "14:30",
+    "endTimeString": "16:00",
+    "id": 1806,
+    "createTime": 1769930027000
+  },
+  {
+    "type": 2,
+    "classesId": 1541,
+    "courseId": 661,
+    "startTime": [
+      16,
+      0
+    ],
+    "endTime": [
+      17,
+      30
+    ],
+    "teacherId": 239,
+    "classroomId": 52,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 7,
+    "startTimeString": "16:00",
+    "endTimeString": "17:30",
+    "id": 1805,
+    "createTime": 1769771655000
+  },
+  {
+    "type": 2,
+    "classesId": 1541,
+    "courseId": 661,
+    "startTime": [
+      14,
+      30
+    ],
+    "endTime": [
+      16,
+      0
+    ],
+    "teacherId": 239,
+    "classroomId": 52,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 7,
+    "startTimeString": "14:30",
+    "endTimeString": "16:00",
+    "id": 1804,
+    "createTime": 1769771643000
+  },
+  {
+    "type": 2,
+    "classesId": 1537,
+    "courseId": 661,
+    "startTime": [
+      16,
+      0
+    ],
+    "endTime": [
+      17,
+      30
+    ],
+    "teacherId": 306,
+    "classroomId": 48,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 7,
+    "startTimeString": "16:00",
+    "endTimeString": "17:30",
+    "id": 1803,
+    "createTime": 1769771584000
+  },
+  {
+    "type": 2,
+    "classesId": 1537,
+    "courseId": 661,
+    "startTime": [
+      14,
+      30
+    ],
+    "endTime": [
+      16,
+      0
+    ],
+    "teacherId": 306,
+    "classroomId": 48,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 7,
+    "startTimeString": "14:30",
+    "endTimeString": "16:00",
+    "id": 1802,
+    "createTime": 1769771554000
+  },
+  {
+    "type": 2,
+    "classesId": 1538,
+    "courseId": 661,
+    "startTime": [
+      16,
+      0
+    ],
+    "endTime": [
+      17,
+      30
+    ],
+    "teacherId": 219,
+    "classroomId": 47,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 7,
+    "startTimeString": "16:00",
+    "endTimeString": "17:30",
+    "id": 1801,
+    "createTime": 1769771448000
+  },
+  {
+    "type": 2,
+    "classesId": 1538,
+    "courseId": 661,
+    "startTime": [
+      14,
+      30
+    ],
+    "endTime": [
+      16,
+      0
+    ],
+    "teacherId": 219,
+    "classroomId": 47,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 3,
+    "dayOfWeekList": null,
+    "intervalTimes": 7,
+    "startTimeString": "14:30",
+    "endTimeString": "16:00",
+    "id": 1800,
+    "createTime": 1769771437000
+  },
+  {
+    "type": 2,
+    "classesId": 1571,
+    "courseId": 714,
+    "startTime": [
+      16,
+      0
+    ],
+    "endTime": [
+      17,
+      30
+    ],
+    "teacherId": 289,
+    "classroomId": 11,
+    "assistantId": null,
+    "subjectId": null,
+    "remark": null,
+    "dayOfWeek": 6,
+    "dayOfWeekList": null,
+    "intervalTimes": 1,
+    "startTimeString": "16:00",
+    "endTimeString": "17:30",
+    "id": 1799,
+    "createTime": 1769328351000
+  }
+]

@@ -1,0 +1,62 @@
+[
+  {
+    "totalPeriod": 0,
+    "periodRemains": 0,
+    "totalTuition": 0,
+    "tuitionRemains": 0,
+    "classesId": null,
+    "classesName": null,
+    "deptId": 101,
+    "deptName": "测试--珠海斗门校区",
+    "courseName": null,
+    "courseId": null
+  },
+  {
+    "totalPeriod": 0,
+    "periodRemains": 0,
+    "totalTuition": 0,
+    "tuitionRemains": 0,
+    "classesId": null,
+    "classesName": null,
+    "deptId": 102,
+    "deptName": "测试--珠海吉大新华校区",
+    "courseName": null,
+    "courseId": null
+  },
+  {
+    "totalPeriod": 0,
+    "periodRemains": 0,
+    "totalTuition": 0,
+    "tuitionRemains": 0,
+    "classesId": null,
+    "classesName": null,
+    "deptId": 113,
+    "deptName": "斗门井岸校区",
+    "courseName": null,
+    "courseId": null
+  },
+  {
+    "totalPeriod": 0,
+    "periodRemains": 0,
+    "totalTuition": 0,
+    "tuitionRemains": 0,
+    "classesId": null,
+    "classesName": null,
+    "deptId": 114,
+    "deptName": "斗门珠峰校区",
+    "courseName": null,
+    "courseId": null
+  },
+  {
+    "totalPeriod": 0,
+    "periodRemains": 0,
+    "totalTuition": 0,
+    "tuitionRemains": 0,
+    "classesId": null,
+    "classesName": null,
+    "deptId": 115,
+    "deptName": "中珠校区",
+    "courseName": null,
+    "courseId": null
+  }
+]

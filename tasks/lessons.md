@@ -67,3 +67,13 @@
 15. **考勤快照字段是审计关键**：每条考勤记录保存扣费时刻的余额快照(snapPeriodRemains/snapTuitionRemains)，新系统应设计独立的课时变更日志表
 16. **课时调整成对出现**：跨学期转课操作会同时生成转出(F5)和转入(F6)两条记录，checkTime相同，必须原子处理
 17. **班级命名嵌入大量元信息**：全名包含8个维度(校区+学期+课程+教师+代号+级别+细分+教室-日期)，新系统应使用结构化字段替代
+
+### 二次审查经验（任务 4.6）
+18. **page.request.get 不共享页面认证**：直接用 `page.request.get` 发API调用会401，token 从 localStorage 提取的值格式不对（可能是数字而非字符串）。**必须使用页面导航+网络拦截方式**探测数据
+19. **"报名办理"是操作页面不是列表页**：`/student/order/index` 加载的是课程列表和支付配置，用于创建新报名，不是查看报名记录
+20. **student_class_hour 是"报读"的实际数据**：订单支付后生成课时记录，每个 orderItem 按 seasonTag 拆分为多条 class_hour
+21. **学生信息分两张表**：`student_info`(基础) + `student_detail`(扩展)，通过 studentId 关联
+22. **金额单位确认扩展**：student_class_hour 的 tuition/unitPrice 是**元(DECIMAL)**，pay_wallet 是**分(INT)**，promotion_code 的 fullAmount/deductAmount 是**元(INT)** —— 新系统必须统一
+23. **到访记录含结构化问卷(questionnaire)**：JSON 字段包含 source/phonics/purpose/freeTime/experience 等字段
+24. **优惠码是最活跃的优惠渠道**：10,825条 vs 优惠券104条 vs 组合优惠147条
+25. **学生详情页加载 7 个关联 API**：info/get → leads/get/by/student → wallet/get/by/student → detail/get → classes/student → class-hour/list → referral/get/list

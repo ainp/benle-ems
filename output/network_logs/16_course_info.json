@@ -1,0 +1,32 @@
+[
+  {
+    "name": "课程3",
+    "remark": "6",
+    "description": null,
+    "rootCategoryId": 15,
+    "sort": 1,
+    "hidden": false,
+    "id": 3,
+    "createTime": 1700055323000
+  },
+  {
+    "name": "第二课程",
+    "remark": null,
+    "description": null,
+    "rootCategoryId": 15,
+    "sort": 2,
+    "hidden": false,
+    "id": 2,
+    "createTime": 1693298471000
+  },
+  {
+    "name": "默认课程",
+    "remark": null,
+    "description": null,
+    "rootCategoryId": 60,
+    "sort": 1,
+    "hidden": false,
+    "id": 1,
+    "createTime": 1693298453000
+  }
+]

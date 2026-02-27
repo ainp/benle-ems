@@ -1,0 +1,72 @@
+[
+  {
+    "id": 657,
+    "name": "2025寒英文戏剧课程",
+    "price": 10000,
+    "marketPrice": 10000,
+    "costPrice": 10000,
+    "stock": 894865,
+    "categoryId": 67,
+    "salesCount": 0,
+    "virtualSalesCount": 0,
+    "browseCount": 0,
+    "seasonTag": "2025_winter",
+    "periodType": 1
+  },
+  {
+    "id": 656,
+    "name": "2024秋英文戏剧课程",
+    "price": 10000,
+    "marketPrice": 10000,
+    "costPrice": 10000,
+    "stock": 893994,
+    "categoryId": 67,
+    "salesCount": 0,
+    "virtualSalesCount": 0,
+    "browseCount": 0,
+    "seasonTag": "2024_autumn",
+    "periodType": 1
+  },
+  {
+    "id": 732,
+    "name": "2028寒英文戏剧课程",
+    "price": 10000,
+    "marketPrice": 10000,
+    "costPrice": 10000,
+    "stock": 242099893,
+    "categoryId": 67,
+    "salesCount": 0,
+    "virtualSalesCount": 0,
+    "browseCount": 0,
+    "seasonTag": "2028_winter",
+    "periodType": 1
+  },
+  {
+    "id": 736,
+    "name": "2028春英文戏剧课程",
+    "price": 10000,
+    "marketPrice": 10000,
+    "costPrice": 10000,
+    "stock": 89999903,
+    "categoryId": 67,
+    "salesCount": 0,
+    "virtualSalesCount": 0,
+    "browseCount": 0,
+    "seasonTag": "2028_spring",
+    "periodType": 1
+  },
+  {
+    "id": 737,
+    "name": "2028秋英文戏剧课程",
+    "price": 10000,
+    "marketPrice": 10000,
+    "costPrice": 10000,
+    "stock": 170999991,
+    "categoryId": 67,
+    "salesCount": 0,
+    "virtualSalesCount": 0,
+    "browseCount": 0,
+    "seasonTag": "2028_autumn",
+    "periodType": 1
+  }
+]

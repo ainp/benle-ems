@@ -1,0 +1,13 @@
+[
+  {
+    "id": 1,
+    "name": "课时修正通用规则",
+    "deptId": null,
+    "general": true,
+    "auditProcessType": 1,
+    "deprecated": false,
+    "expression": "[{\"userId\":248,\"auditType\":40,\"sort\":0},{\"userId\":1,\"auditType\":10,\"sort\":1},{\"userId\":284,\"auditType\":50,\"sort\":2}]",
+    "remark": "6",
+    "createTime": 1747121901000
+  }
+]
