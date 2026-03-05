@@ -1,15 +1,43 @@
-# 系统文件
-.DS_Store
+# 依赖
 node_modules/
 
-# 环境变量（敏感数据）
+# Next.js
+.next/
+out/
+
+# 环境变量（敏感数据 - .local 文件含真实密钥，绝不提交）
 .env
 .env.local
-.env.production
+.env.development.local
+.env.production.local
+
+# 系统文件
+.DS_Store
+*.pem
 
 # IDE
 .vscode/
 .idea/
 
-# Claude Code 自动生成的记忆文件（不纳入版本控制）
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Prisma
+prisma/*.db
+
+# 测试
+coverage/
+test-results/
+playwright-report/
+blob-report/
+tests/e2e/.auth/
+tests/e2e/ab/screenshots/
+tests/e2e/ab/reports/
+
+# Docker volumes
+postgres_data/
+meilisearch_data/
+
+# Claude Code
 .claude/
