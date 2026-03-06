@@ -77,3 +77,59 @@
 23. **到访记录含结构化问卷(questionnaire)**：JSON 字段包含 source/phonics/purpose/freeTime/experience 等字段
 24. **优惠码是最活跃的优惠渠道**：10,825条 vs 优惠券104条 vs 组合优惠147条
 25. **学生详情页加载 7 个关联 API**：info/get → leads/get/by/student → wallet/get/by/student → detail/get → classes/student → class-hour/list → referral/get/list
+
+### Phase 2 实现经验
+26. **User 模型字段注意**：Prisma 中 User 模型用 `nickname` 而非 `name`，引用 User 关联时 select 要用 `{ id: true, nickname: true }`，而 Student/Campus/Course 等实体用 `name`
+27. **`@radix-ui/react-badge` 不存在**：npm 中没有这个包，Badge 组件是纯 HTML/CSS 实现无需 Radix 依赖
+28. **zsh 路径中括号需引号**：创建 `(auth)` / `(dashboard)` 等 Next.js 路由组目录时，路径必须用单引号包裹避免 zsh glob 展开
+29. **ESLint prefer-const**：Next.js build 时 `let` 声明后未重新赋值会报 error（不是 warning），必须用 `const`
+30. **Prisma JSON 字段类型**：Zod `z.record(z.unknown())` 生成的类型与 Prisma 的 `InputJsonValue` 不兼容，需要 `as Prisma.InputJsonValue` 类型断言
+31. **不是所有模型都有 deletedAt**：Attendance, Refund, Role 等模型没有 `deletedAt` 字段，查询时不能假设存在该字段。写 service 前先确认模型定义
+32. **User 模型必填字段**：创建 User 时 `username` 和 `passwordHash` 是必填字段；`campusId` 是关联字段需用 `campus: { connect: { id } }` 方式
+33. **use-fetch hooks 签名**：`usePaginatedFetch<T>()` 不接受 URL 参数，返回 `fetchData(url)` 函数；`useMutation()` 不接受参数，返回 `mutate(url, method, body?)` 函数
+34. **scripts 目录排除**：迁移脚本等非应用代码需要在 tsconfig.json 的 exclude 中排除，否则 Next.js build 会检查并报错
+35. **Playwright getByLabel 需要 htmlFor/id 关联**：原生 `<label>` 标签必须有 `htmlFor` 且对应 `<input>` 必须有 `id`，否则 `getByLabel()` 无法定位。shadcn/ui 的 `FormLabel`+`FormControl` 自动关联，但手写 `<label>` 需手动添加
+36. **Playwright E2E 表单提交用 waitForResponse**：`useMutation` + `dynamic()` 组件可能导致对话框不自动关闭（`res.json()` 挂起），应使用 `page.waitForResponse()` 验证 API 响应 + 手动关闭对话框 + 刷新验证数据
+37. **Playwright 筛选区域定位**：筛选栏通常用 `<div>` 而非 `<form>`，测试中不要用 `page.locator("form")` 定位筛选器，用 `getByText` 或 `getByPlaceholder` 定位具体元素
+
+### React 18 / Next.js 开发模式经验
+42. **React 18 Strict Mode 下 useRef 初始值被 cleanup 覆盖**：`useMutation` 中 `mountedRef` 初始值为 `true`，effect cleanup 设为 `false`。Strict Mode 模拟卸载时 cleanup 执行了 `mountedRef.current = false`，但 effect body 没有重置为 `true`。结果所有 mutation 请求在 `if (!mountedRef.current) return null` 处被拦截，返回 null。**修复：在 useEffect body 中显式设 `mountedRef.current = true`**
+43. **用户停用需立即生效**：JWT 策略下 token 在过期前一直有效，停用用户不会被立即踢下线。解决方案：在 jwt callback 中每次请求从 DB 校验用户状态（轻量 select status + deletedAt），发现停用/删除则标记 `token.disabled = true`，session callback 检测后返回空 session 触发登出
+
+### A/B 双轨对比测试经验
+38. **旧系统 API token 注入无效**：通过 POST `/system/auth/login` 获取 token 后注入 localStorage 并刷新，页面仍停留在登录页。原因可能是芋道系统前端 Vuex/Pinia store 中缓存了认证状态，仅 localStorage 不够。**UI 登录是更可靠的方式**
+39. **旧系统 hash 路由不可预测**：`/#/student/leads`、`/#/student/info` 等猜测路由全部失败（页面停留在首页）。必须通过**侧边栏菜单导航**或**权限 API 获取真实路由**（验证了 lessons.md #12）
+40. **A/B 对比测试应用软断言**：旧系统作为对比基准，其路由/DOM 结构不完全可控。对旧系统的断言应用"软断言"（`console.warn` 而非 `expect`），避免旧系统问题阻断整个测试流程。硬断言仅用于新系统验证
+41. **storageState 跨域限制**：Playwright `storageState` 保存的是特定域名的 cookies/localStorage，用于旧系统时需要在同一 `BrowserContext` 中创建，不能跨新旧系统共享
+44. **凭证修改需 credentialVersion 机制**：JWT 策略下修改用户密码/登录名后，旧 token 仍有效直到过期。解决方案：User 模型增加 `credentialVersion` 字段，每次凭证变更自增，jwt callback 的 DB 校验中比对版本号不一致则强制登出。复用现有 60 秒 DB_CHECK_INTERVAL，无需额外的 token 黑名单
+45. **自定义分页按钮必须双向 disabled**：使用简易 `上一页/下一页` 按钮时，`上一页` 有 `disabled={page <= 1}` 但很容易遗漏 `下一页` 的 `disabled={page >= Math.ceil(total / pageSize)}`。**通用分页组件 `DataTablePagination` 已正确处理**，但手写分页按钮的页面（settings/promotions/finance）全部遗漏。教训：优先使用通用组件，避免重复手写分页逻辑
+
+### 环境配置与部署经验
+46. **环境变量文件命名严格遵守 Next.js 规范**：开发环境用 `.env.development`(模板) + `.env.development.local`(真实密钥)。绝不创建 `.env.local`（这个文件会覆盖所有环境的变量，破坏环境隔离）。已在 INSTRUCTIONS.md 6.3 和 8.2 节有明确规定
+47. **开发模式架构：所有服务均以容器运行**：docker-compose.dev.yml 包含 app-claude(Next.js) + postgres-claude + meilisearch-claude + tunnel-claude。Tunnel 通过容器名 `http://app-claude:3000` 代理，符合内部通信闭环原则。端口映射 20300:3000
+48. **`.env.development` 模板文件中严禁真实密钥**：AUTH_SECRET 和 CF_TUNNEL_TOKEN 等敏感数据只能出现在 `.env.development.local` 中。模板文件用 `<GENERATE: ...>` 或 `<DEV_CLOUDFLARE_TUNNEL_TOKEN>` 占位符。已在 INSTRUCTIONS.md 6.4 节有明确规定
+
+### 测试数据管理经验
+49. **现有测试数据和密码逻辑不可擅自修改**：已通过测试迭代的数据（用户名、密码、mustChangePassword 等）绝不删除或改动。只可新增数据。如因数据库结构变化需重新注入，必须基于原有数据生成
+50. **RBAC 测试需专用用户**：`mustChangePassword: true` 的用户（sales_1、teacher_1_1 等）在 E2E 测试中改密后密码变化，导致测试不可重复运行。解决方案：新增专用测试用户（test_sales、test_teacher、test_sales_5），设置 `mustChangePassword: false`，密码固定 `abc123`，与原用户拥有相同角色和校区
+51. **任何功能/代码修改必须先沟通获得用户同意**：不得擅自修改已通过测试的逻辑。遇到问题先提出方案，经用户确认后再执行
+52. **开发环境不使用 `npm run dev`**：所有服务（包括 Next.js）均以 Docker 容器运行（`app-claude`）。绝不在主机上运行 `npm run dev`。容器通过 `./deploy.sh dev up` 一键启动
+53. **每次修改必须通过 Tunnel 验证**：代码修改、功能测试通过后，必须用 Playwright 登录 Cloudflare Tunnel 域名（`https://ems-dev-claude.ben-le.net`）验证有效性。不能只在 localhost 测试就认为完成
+
+### API 权限与前端交互经验
+54. **表单下拉数据源的权限问题（举一反三）**：当前端表单需要从 API 获取下拉选项（如课程顾问列表、校区列表）时，必须确保该 API 对当前用户角色可访问。例如 `/api/users` 需要 `settings:read` 权限，但 sales 角色在线索表单中需要选择课程顾问。解决方案：API 增加 `simple=true` 模式，仅返回 `id` + `nickname`，权限降级为"仅登录"，完整模式仍需原有权限。**规则：每次遇到权限问题，必须全局搜索所有调用相同 API 的前端组件，检查是否存在同类问题，一并修复**
+55. **举一反三原则（铁律）**：修复任何 bug 或问题后，必须全局搜索同类型/相关的问题，检查是否存在类似情况并一并解决。不能只修一个点就结束，要系统性地排查：(1) 搜索相同 API 的所有调用方 (2) 搜索相同模式的所有页面 (3) 检查不同角色下的功能可用性
+56. **每次代码修改后必须重启容器**：容器模式下热更新不可靠，修改代码后必须执行 `docker restart app-claude` 并等待 `Ready` 输出，然后再用 Playwright 验证。标准流程：修改代码 → `docker restart app-claude` → 等待就绪 → Playwright 测试验证
+
+### 业务规则经验
+58. **数据行级过滤设计模式**：通过 `getDataScope(ctx)` 在 API Route 层判定数据范围（all/campus/sales/teacher），然后注入到 Schema 查询参数中，由 Service 层统一处理 WHERE 条件。这种模式避免了在 Service 层引入认证上下文的耦合，保持了 Schema → Service → API 的清晰分层。过滤参数由 API 层强制注入、前端无法绕过
+59. **receptionist 权限扩展原则**：receptionist（前台）定位为"校区管理员助理"，权限等同 campus_admin 除了 settings:read/write。数据范围为校区级（campusId 过滤），不做行级过滤。修改 permissions.ts 时需逐项确认，避免遗漏
+60. **行级过滤的边界判断**：不是所有模块都需要行级过滤。courses/categories/skus（课程目录）、class-hours（课时记录关联太深）、promotions（优惠活动）保持校区级可读即可。过度过滤会导致业务流转断裂（如 sales 看不到课程无法下单）
+
+57. **角色分层互斥 + 单校区限制**：角色分两层，不可混选：
+    - **管理层**（可多校区）：super_admin、campus_admin、finance
+    - **执行层**（单校区）：sales、teacher、receptionist
+    - 选了管理层角色后执行层被禁用（灰色不可点），反之亦然
+    - 取消所有角色后互斥解除
+    - 如需一人兼任两层角色，创建多个账号解决
+    - 实现文件：`settings/page.tsx` 中 `isRoleDisabled()` + `isSingleCampus` + `toggleRole()` 联动

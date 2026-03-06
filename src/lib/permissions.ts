@@ -1,0 +1,76 @@
+/**
+ * 角色权限定义
+ * 6 种角色：super_admin / campus_admin / sales / teacher / finance / receptionist
+ */
+
+export const ROLES = {
+  SUPER_ADMIN: "super_admin",
+  CAMPUS_ADMIN: "campus_admin",
+  SALES: "sales",
+  TEACHER: "teacher",
+  RECEPTIONIST: "receptionist",
+  FINANCE: "finance",
+} as const;
+
+export type RoleCode = (typeof ROLES)[keyof typeof ROLES];
+
+/** 模块级权限定义 */
+const PERMISSIONS: Record<string, RoleCode[]> = {
+  // 营销模块
+  "marketing:read": ["super_admin", "campus_admin", "sales", "receptionist"],
+  "marketing:write": ["super_admin", "campus_admin", "sales", "receptionist"],
+
+  // 学生模块
+  "students:read": ["super_admin", "campus_admin", "sales", "teacher", "receptionist"],
+  "students:write": ["super_admin", "campus_admin", "sales", "receptionist"],
+
+  // 课程模块
+  "products:read": ["super_admin", "campus_admin", "sales", "teacher", "receptionist"],
+  "products:write": ["super_admin", "campus_admin", "receptionist"],
+
+  // 订单模块
+  "orders:read": ["super_admin", "campus_admin", "sales", "finance", "receptionist"],
+  "orders:write": ["super_admin", "campus_admin", "sales", "receptionist"],
+
+  // 财务模块
+  "finance:read": ["super_admin", "campus_admin", "finance", "receptionist"],
+  "finance:write": ["super_admin", "finance", "receptionist"],
+
+  // 教务模块
+  "classes:read": ["super_admin", "campus_admin", "teacher", "receptionist"],
+  "classes:write": ["super_admin", "campus_admin", "teacher", "receptionist"],
+
+  // 课时模块
+  "class-hours:read": ["super_admin", "campus_admin", "sales", "teacher", "finance", "receptionist"],
+  "class-hours:write": ["super_admin", "campus_admin", "receptionist"],
+
+  // 优惠模块
+  "promotions:read": ["super_admin", "campus_admin", "sales", "finance", "receptionist"],
+  "promotions:write": ["super_admin", "campus_admin", "receptionist"],
+
+  // 报表模块
+  "reports:read": ["super_admin", "campus_admin", "receptionist"],
+
+  // 合同模块
+  "agreements:read": ["super_admin", "campus_admin", "sales", "finance", "receptionist"],
+  "agreements:write": ["super_admin", "campus_admin", "sales", "receptionist"],
+
+  // 系统设置
+  "settings:read": ["super_admin", "campus_admin"],
+  "settings:write": ["super_admin", "campus_admin"],
+};
+
+/** 检查用户角色是否有权限 */
+export function hasPermission(
+  userRoles: RoleCode[],
+  permission: string
+): boolean {
+  const allowedRoles = PERMISSIONS[permission];
+  if (!allowedRoles) return false;
+  return userRoles.some((role) => allowedRoles.includes(role));
+}
+
+/** 检查用户是否为超级管理员 */
+export function isSuperAdmin(roles: RoleCode[]): boolean {
+  return roles.includes(ROLES.SUPER_ADMIN);
+}

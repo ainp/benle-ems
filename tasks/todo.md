@@ -24,48 +24,304 @@
 - [x] Git 提交并触发强制审批卡点 ✅ Commit: 8b7563d（与4.3合并提交）
 
 ### 任务 4.3：教务执行闭环（等待 4.2 审批后启动）
-- [x] 严格按顺序执行 `排班` -> `上课` -> `扣课时费` 流程 ✅ 完整闭环：Classes→Schedule→Attendance→Deduct
-- [x] 挖掘排班冲突检测的 API 逻辑 ✅ 未发现独立冲突检测API，排课使用batch批量生成
+- [x] 严格按顺序执行 `排班` -> `上课` -> `扣课时费` 流程 ✅ 完整闭环
+- [x] 挖掘排班冲突检测的 API 逻辑 ✅
 - [x] 分析课时余额变化逻辑与退课/请假返还机制 ✅
-  - 到课/迟到扣课时(deduct)，请假/缺课不扣
-  - 快照字段(snapPeriodRemains/snapTuitionRemains)记录扣费时刻余额
-  - 课时调整审批流：7种类型×7种方式，支持跨学期转课
-  - 转课=两条配对记录(转出F5+转入F6)同时审核
-- [x] 产出 `research_education.md` ✅ 已完成（含9章：总览、核心实体、计费模型、路由映射、字典汇总、时段模型、人脸考勤、设计建议、API汇总）
-- [x] 产出 `./output/schema/education.md` ✅ 已完成（8张表+ER图+跨模块FK汇总）
-- [x] 回溯更新 `student_leads.md` 添加教务关联 ✅ 已更新
-- [x] Git 提交并触发强制审批卡点 ✅ Commit: 8b7563d（与4.2合并提交）
+- [x] 产出 `research_education.md` ✅ 已完成
+- [x] 产出 `./output/schema/education.md` ✅ 已完成
+- [x] Git 提交并触发强制审批卡点 ✅ Commit: 8b7563d
 
 ### 任务 4.4：数据模型推演
 - [x] 为所有发现的实体生成规范化的 Schema 文档 ✅ `output/schema/full_schema.md`
-  - 汇总 26 张业务表，按 6 大模块分组
-  - 含数据规模、置信度标注、核心 API 映射
-- [x] 绘制完整的 ER 图（Mermaid 格式）✅ 完整跨模块 ER 图，含所有 FK 关系
-  - 数据流图：完整生命周期 + 课时余额变更来源
-  - 外键引用矩阵：识别 4 个枢纽实体(dept/student/users/spu)
-  - 编号规则汇总、公共字段约定、金额单位分析
-  - 枚举值全景（7 个状态机 + 调整类型矩阵）
-  - 10 条设计问题 + 7 条新系统建议
-- [x] Git 提交 ✅ Commit: d6de640（与4.5合并提交）
+- [x] 绘制完整的 ER 图（Mermaid 格式）✅
+- [x] Git 提交 ✅ Commit: d6de640
 
 ### 任务 4.5：提交《系统深度审计报告》
-- [x] 汇总所有研究成果 ✅ `system_audit_report.md`（9章，覆盖架构/模块/数据/风险/建议/规划）
+- [x] 汇总所有研究成果 ✅ `system_audit_report.md`
 - [x] 用户审批通过 ✅
 
 ### 任务 4.6：Phase 1 二次审查（全面补漏）
-- [x] 销售漏斗中间环节 ✅ 沟通记录(707条) + 到访录入(756条) + 成交标签
-- [x] 报名入学流程 ✅ student_class_hour(26,138条) + student_detail + student_info_modify(3,486条)
-- [x] 优惠体系完整结构 ✅ 优惠券模板(2) + 申请(6) + 用户券(104) + 优惠码(10,825)
-- [x] 财务审计与支付核对 ✅ supervise_pay(15,180) + 对账(6,785) + 回调(16,262) + 审计规则
-- [x] 班级管理补充 ✅ 教师(1,569) + 标签(6,467) + 排课模板(1,808) + 教室详情
-- [x] 知识库与成长体系 ✅ 勋章(122) + 勋章类别(22) + 改进分类(19)
-- [x] 用户体系 ✅ member_user(19,595) + pay_wallet
-- [x] 产出 `second_pass_audit_report.md` ✅ 完整报告
-  - 新发现 25 个有效数据端点，~15 张新增表
-  - 总表数从 26 张更新为 ~41 张
-  - 关键发现："报名"实际是 student_class_hour 记录生成
-- [ ] Git 提交并等待用户审批
+- [x] 完成全部审查任务 ✅ `second_pass_audit_report.md`
+- [x] Git 提交 ✅ Commit: 41688f6
 
-## Phase 2：架构设计与规划（等待 Phase 1 完全审批后启动）
-- [ ] 产出 `architecture_plan.md`
-- [ ] 触发强制确认机制等待审批
+## Phase 2：架构设计与实现
+
+### 阶段 2.1：项目脚手架与基础设施 ✅ 已完成
+- [x] Next.js 15 App Router + TypeScript + Tailwind CSS v4
+- [x] Docker Compose (PostgreSQL 16 + Meilisearch 1.11)
+- [x] shadcn/ui 组件库 (Button, Input, Label, Card, Select, Dialog, DropdownMenu, Badge, Separator, Avatar, Tabs, Table, Textarea)
+- [x] Prisma Schema (~40张表, 10大模块) — 验证通过
+- [x] Auth.js (Credentials Provider, JWT 策略)
+- [x] 核心库: prisma.ts, auth.ts, money.ts, permissions.ts, api-response.ts
+- [x] Dashboard 布局 (侧边栏 + 顶栏 + 校区切换器)
+- [x] 10个模块页面路由占位
+- [x] 登录页面
+- [x] Zod 验证 Schema (lead, student, follow-up, visit, common)
+- [x] 种子数据脚本 (角色/校区/用户/课程分类/字典)
+- [x] 校区列表 API
+- [x] 构建验证通过 (next build ✅)
+
+### 阶段 2.2：线索管理 CRUD + 学生管理 CRUD ✅ 已完成
+- [x] 通用 DataTable 组件 + 分页 (data-table.tsx, data-table-pagination.tsx)
+- [x] 通用 Form 组件 (form.tsx — shadcn/ui)
+- [x] 通用 hooks (use-fetch.ts, use-campus.ts)
+- [x] 线索 service 层 (lead.service.ts: CRUD + 搜索 + 分页 + 事务)
+- [x] 线索 API Routes (GET/POST /api/leads, GET/PUT/DELETE /api/leads/[id])
+- [x] 线索列表页 (DataTable + 搜索筛选 + 跟进阶段过滤)
+- [x] 线索创建/编辑弹窗 (React Hook Form + Zod)
+- [x] 线索详情页 (/marketing/[id] — 信息卡片 + Tabs)
+- [x] 沟通记录 service + API + 列表组件 + 创建弹窗
+- [x] 到访管理 service + API + 列表组件 + 创建弹窗
+- [x] 学生 service 层 (student.service.ts: CRUD + 搜索 + 详情含7关联)
+- [x] 学生 API Routes (GET/POST /api/students, GET/PUT/DELETE /api/students/[id])
+- [x] 学生列表页 (DataTable + 搜索 + 创建/编辑弹窗)
+- [x] 学生详情页 (7 Tab: 基本信息/线索/课时/订单/考勤/钱包/勋章)
+- [x] 构建验证通过 (next build ✅ 23路由)
+
+### 阶段 2.3：订单与课程 ✅ 已完成
+- [x] 课程分类/CRUD (course.service.ts + API + products 页面)
+- [x] 课程 Zod Schema (course.ts: createCategorySchema, createCourseSchema, createSkuSchema, courseQuerySchema)
+- [x] 订单 Zod Schema (order.ts: createOrderSchema, orderQuerySchema, priceCalcSchema)
+- [x] 订单 service 层 (order.service.ts: CRUD + 价格计算引擎)
+- [x] 价格计算引擎 (4层优惠: 组合优惠→优惠券→优惠码→调价→钱包抵扣)
+- [x] 订单 API Routes (GET/POST /api/orders, GET/PUT/DELETE /api/orders/[id])
+- [x] 价格预览 API (POST /api/orders/calc-price)
+- [x] 确认支付 API (POST /api/orders/[id]/confirm-payment — 自动生成课时+Ledger)
+- [x] 订单列表页 (Table + 筛选 + 确认支付/取消操作)
+- [x] 订单创建页 (/orders/create — 选学生+课程+优惠码+调价+价格预览)
+- [x] 订单详情页 (/orders/[id] — 基础信息+价格摘要+课时账户+订单项+优惠明细)
+- [x] 课时 Zod Schema (class-hour.ts: classHourQuerySchema, createAdjustSchema, reviewAdjustSchema, ledgerQuerySchema)
+- [x] 课时 service 层 (class-hour.service.ts: 查询+调整+审核+Ledger写入+转课配对)
+- [x] 课时 API Routes (GET /api/class-hours, GET /api/class-hours/[id], GET /api/class-hours/[id]/ledger)
+- [x] 课时调整 API (POST /api/class-hour-adjusts, POST /api/class-hour-adjusts/[id]/review)
+- [x] 课时管理页面 (Table + Ledger日志弹窗 + 调整申请弹窗)
+- [x] 构建验证通过 (next build ✅)
+
+### 阶段 2.4：教务管理 ✅ 已完成
+- [x] Zod Schema (class.ts: 教室/班级/排课模板/排课/考勤/作业 Schema)
+- [x] 教室 Service (classroom.service.ts: CRUD + 关联检查)
+- [x] 班级 Service (class.service.ts: CRUD + 教师关联 + 简要列表)
+- [x] 排课 Service (schedule.service.ts: 含3维冲突检测 + 批量排课 + 模板生成)
+- [x] 考勤 Service (批量点名事务: 考勤记录 + 扣课时 + Ledger写入)
+- [x] 作业 Service (创建 + 关联学生 + 学生提交)
+- [x] API: classrooms CRUD, classes CRUD, schedules CRUD + batch + attendance, homeworks CRUD
+- [x] 班级排课页面 (Tabs: 班级管理 + 教室管理, 含创建/编辑/删除)
+- [x] 班级详情页 (/classes/[id]: 基础信息 + 排课列表 + 排课模板 + 新增排课)
+- [x] 3维冲突检测: 教师冲突/教室冲突/班级冲突（同日同时段）
+- [x] 构建验证通过 (next build ✅ 42路由)
+
+### 阶段 2.5：支付与财务 ✅ 已完成
+- [x] Zod Schema (finance.ts: 支付/退款/钱包/支付应用/监管/对账 Schema)
+- [x] 财务 Service (finance.service.ts: 支付创建+模拟支付+退款+钱包充值+监管审核+对账)
+- [x] 模拟支付流程 (支付成功→更新订单→生成课时→写Ledger→扣钱包)
+- [x] API: payments CRUD + simulate, refunds CRUD + confirm, wallets GET/POST
+- [x] API: payment-apps GET/POST, supervise-pays GET + review, reconciliations GET
+- [x] 财务管理页面 (3 Tab: 支付管理+钱包管理+监管核对)
+- [x] 构建验证通过 (next build ✅)
+
+### 阶段 2.6：优惠与合同 ✅ 已完成
+- [x] Zod Schema (promotion.ts: 组合优惠/优惠券模板/发放/优惠码批量生成/合同 Schema)
+- [x] 优惠 Service (promotion.service.ts: 组合优惠CRUD+优惠券发放+优惠码批量生成+合同管理)
+- [x] 优惠码生成 (crypto.randomBytes(4) 8字符HEX + 去重)
+- [x] API: combinations CRUD, coupon-templates GET/POST, coupons GET + issue
+- [x] API: promotion-codes GET + batch POST, agreements CRUD + sign
+- [x] 优惠管理页面 (3 Tab: 组合优惠+优惠券模板+优惠码, 含批量生成弹窗)
+- [x] 修复 Prisma JSON 类型兼容 (formDataJson as Prisma.InputJsonValue)
+- [x] 构建验证通过 (next build ✅)
+
+### 阶段 2.7：高级功能与迁移 ✅ 已完成
+- [x] 数据报表 Service (report.service.ts: 概览统计+线索漏斗+订单分布+考勤分布)
+- [x] 报表 API (GET /api/reports)
+- [x] 报表页面 (12指标卡片 + 3详细数据表格: 线索漏斗/订单状态/考勤统计)
+- [x] 系统设置 Service (settings.service.ts: 校区/用户/角色/字典 CRUD)
+- [x] 设置 API (users GET/POST, roles GET, dictionaries GET, campuses POST)
+- [x] 设置页面 (4 Tab: 校区+用户+角色+字典, 含新增弹窗)
+- [x] Dockerfile (多阶段构建: deps→builder→runner, standalone 输出)
+- [x] docker-compose.prod.yml (PostgreSQL+Meilisearch+App, 仅绑定 127.0.0.1)
+- [x] deploy.sh (build/up/down/restart/migrate/logs/status/deploy 命令)
+- [x] .dockerignore + .env.example 更新
+- [x] next.config.ts 启用 standalone 输出
+- [x] 旧数据迁移脚本 10 个 (scripts/migrate-legacy/)
+  - utils.ts: 通用工具(金额转换/时间转换/分批处理/ID映射)
+  - 01_system: Campus/User/Role/Dictionary
+  - 02_students: Student/StudentDetail/StudentFace/MemberUser
+  - 03_leads: Lead/FollowUp/Visit
+  - 04_products: CourseCategory/Course/CourseSku
+  - 05_orders: Order/OrderItem/Agreement (含金额符号统一)
+  - 06_payments: Payment/Refund/PaymentApp/Wallet
+  - 07_class_hours: ClassHour/ClassHourAdjust + Ledger 重建(含对账修正)
+  - 08_classes: Classroom/Class/Schedule/Attendance/Homework (含时间格式转换)
+  - 09_promotions: Combination/CouponTemplate/PromotionCode (含元→分转换)
+  - 10_finance: SupervisePay/ReconciliationRecord
+  - run-all.sh: 全量执行入口
+- [x] tsconfig.json 排除 scripts 目录
+- [x] 构建验证通过 (next build ✅)
+
+### 阶段 3：测试 ✅ 已完成
+- [x] Vitest 配置 (vitest.config.ts + package.json scripts)
+- [x] 单元测试 7 个文件，112 个测试全部通过:
+  - money.test.ts: 金额格式化(分↔元、legacyToFen、浮点精度)
+  - api-response.test.ts: 分页解析+校区隔离
+  - schemas.test.ts: Zod Schema 验证(分页/金额/手机号/订单/排课/优惠码)
+  - migrate-utils.test.ts: 迁移工具(金额转换/时间转换/deleted转换/调整类型映射)
+  - conflict-detection.test.ts: 排课3维冲突检测(时间重叠+教师+教室+班级+已取消跳过+编辑排除)
+  - class-hour-ledger.test.ts: 课时Ledger一致性(恒等式校验+转课守恒+FIFO+完整生命周期)
+  - price-calculation.test.ts: 价格计算引擎(4层串联优惠+钱包抵扣+边界保护)
+- [x] 构建验证通过 (next build ✅)
+
+### 阶段 4：集成服务 ✅ 已完成
+- [x] Meilisearch 全文搜索集成
+  - meilisearch.ts: 客户端单例 + 索引常量 (STUDENTS/LEADS/ORDERS)
+  - search.service.ts: 索引初始化 + 全量同步 + 全局跨索引搜索 + 单条增量更新
+  - API: GET /api/search?q=&campusId=, POST /api/search/sync
+  - global-search.tsx: 全局搜索下拉组件(防抖+分类结果)
+  - Lead 通过 student 关联获取 name/mobile
+- [x] Cloudflare R2 文件上传集成
+  - r2.ts: S3Client (Cloudflare R2 兼容)
+  - upload.service.ts: 直传 + 预签名URL + 删除, 10MB限制
+  - API: POST /api/upload (FormData 直传 或 JSON 预签名)
+- [x] 构建验证通过 (next build ✅, 112 tests ✅)
+
+---
+
+## 待办：下一步工作
+
+### 阶段 4.5：本地开发环境 + 生产环境部署 ✅ 已完成
+- [x] docker-compose.dev.yml（postgres-claude:20432 + meilisearch-claude:20700 + tunnel-claude）
+- [x] docker-compose.prod.yml 重写（-claude 命名 + 21xxx 端口 + memory limits）
+- [x] 删除旧 docker-compose.yml
+- [x] Dockerfile 修改（npm ci 含 devDeps + wget 健康检查）
+- [x] /api/health 健康检查端点
+- [x] 环境变量拆分（.env.development + .env.production 模板）
+- [x] deploy.sh 重写（./deploy.sh [dev|prod] {命令}）
+- [x] .gitignore + .dockerignore 更新
+- [x] INSTRUCTIONS.md 追加部署章节（8-11节）
+- [x] tasks/todo.md 更新
+
+### 阶段 4.6：RBAC 权限管理落地 ✅ 已完成
+- [x] Schema: 新增 UserCampus 多对多关联表，User/Campus 关联修改
+- [x] Auth: authorize/jwt/session callback 携带 roles + campusIds
+- [x] next-auth.d.ts: Session/JWT 类型扩展
+- [x] with-auth.ts: API 权限包装器（函数重载支持有/无动态路由参数）
+- [x] permissions.ts: 补充 reports:read, agreements:read/write
+- [x] 56 个 API 路由文件套 withAuth() 权限包装器
+- [x] use-auth.ts: 前端权限 Hook (can/hasCampusAccess)
+- [x] sidebar.tsx: 菜单权限过滤 + 真实用户名显示
+- [x] campus-switcher.tsx: 使用 ?simple=true 由后端按权限过滤
+- [x] header.tsx: 显示真实用户名
+- [x] layout.tsx: 包裹 SessionProvider
+- [x] settings page: 用户管理增强（username/password/角色多选/校区多选/编辑）
+- [x] settings.service.ts: createUser/updateUser 支持 password + campusIds
+- [x] seed.ts: 同步写入 UserCampus 关联
+- [x] checkbox.tsx: 新增 shadcn Checkbox 组件
+- [x] 迁移文件生成 + 数据库重置 + 种子数据验证（24 条 UserCampus）
+- [x] 构建验证通过 (next build ✅)
+
+### 阶段 4.7：权限细化 + 用户/校区管理增强 ✅ 已完成
+- [x] useMutation React 18 Strict Mode bug 修复（mountedRef 未重置导致所有 mutation 返回 null）
+- [x] 用户管理：新增删除功能（AlertDialog 确认 + 软删除 + RBAC 权限控制）
+- [x] 用户管理：状态列改为乒乓按钮（启用/停用直接切换，不能停用自己）
+- [x] 用户停用立即生效（jwt callback 每次请求校验用户状态，停用/删除用户立即踢下线）
+- [x] 校区管理：状态列改为乒乓按钮
+- [x] 校区管理：新增操作列（编辑 + 删除），编辑弹窗回填数据
+- [x] 校区管理：新增/编辑表单增加联系人、联系电话字段
+- [x] 校区管理 API：新增 PUT（更新）和 DELETE（软删除）handler
+- [x] 校区管理 Tab 仅超级管理员可见
+- [x] 用户管理 Tab 仅超级管理员和校区管理员可见
+- [x] 角色排序调整：前台(sort:4) ↔ 财务(sort:5)，全局统一为 超管→校区管→课程顾问→教师→前台→财务
+- [x] 权限细化：settings:write 扩展为 [super_admin, campus_admin]
+- [x] campus_admin 用户管理限制：
+  - 只能看到自己管辖校区的用户（API 层 campusIds 过滤）
+  - 只能管理 sales/teacher/receptionist 角色的用户
+  - 不能管理 super_admin/campus_admin/finance 角色的用户
+  - 角色选择器只显示可分配角色，校区选择器只显示管辖校区
+  - 无权编辑的用户：状态显示为静态 Badge，编辑/删除按钮隐藏
+- [x] API 后端权限校验（users route handlePost/handlePut/handleDelete 全部增加 campus_admin 角色+校区范围校验）
+- [x] service 层 queryUsers 支持 campusIds 多校区过滤
+- [x] seed.ts + 数据库角色 sort 值更新
+- [x] permissions.ts ROLES 常量顺序调整
+
+### 阶段 5：生产就绪
+- [ ] Logto 认证集成（替换 Auth.js Credentials → Logto OIDC，生产微信登录）
+- [ ] Sentry 错误追踪（SDK 集成 + 源码映射 + Tunnel 代理）
+- [ ] Umami 网站统计（嵌入脚本 + 自定义事件埋点）
+- [x] Playwright E2E 测试 ✅
+  - playwright.config.ts: Chromium, webServer 自动启动, storageState 认证复用
+  - auth.setup.ts: 登录并持久化认证状态
+  - 01-login.spec.ts: 登录流程(页面展示/错误提示/成功跳转) — 3 测试
+  - 02-leads.spec.ts: 线索管理(加载/搜索/新增线索完整流程) — 4 测试
+  - 03-students.spec.ts: 学生管理(加载/新增/搜索/查看详情) — 4 测试
+  - 04-orders.spec.ts: 订单管理(列表/筛选器/创建页跳转/表单元素) — 4 测试
+  - 05-classes.spec.ts: 班级排课(Tab切换/新增教室/新增班级弹窗) — 5 测试
+  - 06-class-hours.spec.ts: 课时管理(加载/筛选器) — 2 测试
+  - 07-finance.spec.ts: 财务管理(Tab切换/钱包充值弹窗/监管核对) — 4 测试
+  - 08-reports-settings.spec.ts: 报表+设置(页面加载/Tab切换) — 3 测试
+  - 09-navigation.spec.ts: 导航(10个路由全部可访问/布局验证) — 2 测试
+  - npm scripts: test:e2e, test:e2e:ui, test:e2e:headed
+- [x] Playwright A/B 双轨对比验证 ✅
+  - ab.setup.ts: 旧系统登录(API优先+UI回退) + 认证状态持久化
+  - helpers/: legacy-auth(登录), legacy-nav(导航), screenshot(截图+manifest), legacy-selectors(ElementPlus选择器), report-generator(HTML报告)
+  - 01-dashboard.ab.spec.ts: 首页对比(1测试)
+  - 02-leads.ab.spec.ts: 线索管理对比(列表+表单+新增, 3测试)
+  - 03-students.ab.spec.ts: 学生管理对比(列表+详情, 2测试)
+  - global-teardown.ts: manifest→HTML对比报告(base64内嵌截图, 左右布局)
+  - 8/8 测试全部通过, 7组截图对比, 2MB HTML报告
+  - npm scripts: test:e2e:ab
+- [x] 性能优化 ✅
+  - next.config.ts: poweredByHeader=false, compress=true, R2 remotePatterns
+  - layout.tsx: Viewport 导出, metadata.title.template, robots noindex
+  - middleware.ts: X-Content-Type-Options/X-Frame-Options/Referrer-Policy 安全头
+  - marketing/page.tsx: window.location → router.push (避免全页刷新)
+  - marketing/page.tsx + students/page.tsx: Dialog 组件 next/dynamic 懒加载 (students -35% JS)
+  - use-fetch.ts: AbortController 超时控制(15s) + 请求竞态取消 + 组件卸载清理
+  - api-response.ts: 统一 Cache-Control: private, no-cache, no-store 头
+- [ ] 旧数据迁移执行与验证
+- [x] 系统使用手册 ✅ `docs/user-manual.md` (完整手册: 系统概述+超管指南+5角色操作指南+附录)
+
+### 阶段 4.8：分页修复 + 校区数据扩充 ✅ 已完成
+- [x] 分页"下一页"按钮末页禁用修复（8处）
+  - settings/page.tsx: 用户管理 + 字典管理（2处）
+  - promotions/page.tsx: 组合优惠 + 优惠券模板 + 优惠码（3处）
+  - finance/page.tsx: 支付记录 + 钱包 + 监管核对（3处）
+  - 每处修复：添加 `disabled={page >= Math.ceil(total / 20)}` + 页码显示 `{page} / {totalPages}`
+  - 已正确的页面（无需修改）：orders, classes, classes/[id], class-hours, marketing(DataTable), students(DataTable)
+- [x] 校区种子数据扩充至 50 个（覆盖东莞/深圳/广州/佛山四城）
+  - 关联用户自动扩展：50 销售 + 100 教师 + 350 教室
+
+### 阶段 4.9：凭证修改安全机制 ✅ 已完成
+- [x] Schema: User 新增 `credentialVersion Int @default(0)` 字段
+- [x] Service: updateUser 中检测 username/password 变更时 `credentialVersion` 自增
+- [x] API: handlePut 拦截 admin 账号登录名修改（返回 403）
+- [x] Auth: jwt callback DB 校验中比对 credentialVersion，不一致则标记 disabled 强制登出
+- [x] Auth: authorize 时将 credentialVersion 写入 JWT token
+- [x] 前端: 编辑 admin 用户时登录名字段 disabled（灰色不可编辑）
+- [x] 前端: 编辑用户时登录名字段可见可编辑（admin 除外）
+- [x] 规则总结:
+  - admin 账号：仅可修改密码，登录名锁死（前端+后端双重保护）
+  - 修改登录名或密码后，目标用户最迟 60 秒内被踢下线重新登录
+  - 多设备登录同时失效（credentialVersion 全局生效）
+  - 修改昵称/手机号等非凭证字段不影响登录状态
+- [x] 被重置密码后强制改密机制
+  - Schema: User 新增 `mustChangePassword Boolean @default(false)`
+  - Service: 他人重置密码时自动设 `mustChangePassword=true`（admin 除外）
+  - Auth: session 携带 mustChangePassword 标记
+  - API: `POST /api/auth/change-password`（密码规则：6位+字母+数字，两次确认）
+  - 新页面: `/change-password`（独立于 Dashboard 布局，无法跳过）
+  - PasswordGuard 组件: Dashboard layout 中拦截，mustChangePassword 时强制跳转改密页
+  - 改密成功后 `mustChangePassword=false` + `credentialVersion++`，自动跳转登录页
+
+### 阶段 4.10：角色数据行级过滤 + 前台权限扩展 ✅ 已完成
+- [x] 新建 `src/lib/data-scope.ts`：`getDataScope()` 根据角色返回 all/campus/sales/teacher
+- [x] `permissions.ts`：receptionist 权限扩展（16 处添加，除 settings:read/write 外等同 campus_admin）
+- [x] Schema 修改：student +salesUserId / order +sellerId / class +teacherUserId
+- [x] Service 修改（5 文件）：
+  - student.service.ts: WHERE +`lead: { salesUserId }`
+  - order.service.ts: WHERE +`sellerId`
+  - class.service.ts: WHERE +`teachers: { some: { userId } }`
+  - follow-up.service.ts: WHERE +`createdById`
+  - visit.service.ts: WHERE +`createdById`
+- [x] API Route 修改（7 文件）：leads/students/orders/follow-ups/visits → sales 过滤；classes/schedules → teacher 过滤
+- [x] 不改动模块：courses/categories/skus（校区级可读）、class-hours（关联太深）、promotions（校区级可读）
+- [x] TypeScript 编译通过（零错误）
+- [x] RBAC 回归测试 24/24 通过
+- [x] 全量 E2E 测试 64/65 通过（仅 perf-check 失败，与本次改动无关）
