@@ -2,8 +2,10 @@ import { SessionProvider } from "next-auth/react";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
 import { PasswordGuard } from "@/components/layout/password-guard";
+import { TabBar } from "@/components/layout/tab-bar";
+import { TabKeepAlive } from "@/components/layout/tab-keep-alive";
 
-/** Dashboard 布局：侧边栏 + 顶栏 + 内容区 */
+/** Dashboard 布局：侧边栏 + 顶栏 + Tab栏 + KeepAlive内容区 */
 export default function DashboardLayout({
   children,
 }: {
@@ -16,7 +18,10 @@ export default function DashboardLayout({
           <Sidebar />
           <div className="flex flex-1 flex-col overflow-hidden">
             <Header />
-            <main className="flex-1 min-h-0 overflow-y-auto p-6">{children}</main>
+            <TabBar />
+            <main className="flex-1 min-h-0 overflow-hidden">
+              <TabKeepAlive>{children}</TabKeepAlive>
+            </main>
           </div>
         </div>
       </PasswordGuard>

@@ -9,9 +9,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useCampusStore } from "@/hooks/use-campus";
+import { useTabStore } from "@/hooks/use-tab-store";
+import { useRouter } from "next/navigation";
 
 export function CampusSwitcher() {
   const { campusId, campusList, setCampus, setCampusList } = useCampusStore();
+  const clearAllTabs = useTabStore((s) => s.clearAll);
+  const router = useRouter();
 
   // 加载校区列表（后端按用户权限过滤）
   useEffect(() => {
@@ -46,7 +50,11 @@ export function CampusSwitcher() {
       value={campusId ?? undefined}
       onValueChange={(value) => {
         const campus = campusList.find((c) => c.id === value);
-        if (campus) setCampus(campus.id, campus.name);
+        if (campus) {
+          setCampus(campus.id, campus.name);
+          clearAllTabs();
+          router.push("/");
+        }
       }}
     >
       <SelectTrigger className="w-full">

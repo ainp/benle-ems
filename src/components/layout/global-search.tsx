@@ -3,7 +3,9 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Input } from "@/components/ui/input";
-import { Search, User, Target, ShoppingCart } from "lucide-react";
+import { Search, User, Target, ShoppingCart, AlertCircle } from "lucide-react";
+import { useCampusStore } from "@/hooks/use-campus";
+import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
 
 interface SearchResult {
   students: Array<{ id: string; name: string; mobile: string | null; campusName: string | null }>;
@@ -14,31 +16,49 @@ interface SearchResult {
 
 export function GlobalSearch() {
   const router = useRouter();
+  const campusId = useCampusStore((s) => s.campusId);
+  const { openTab, setActive } = useTabStore();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult | null>(null);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [searchError, setSearchError] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
 
   // 防抖搜索
   const doSearch = useCallback((q: string) => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (!q.trim()) { setResults(null); setOpen(false); return; }
+    if (!q.trim()) {
+      setResults(null);
+      setOpen(false);
+      setSearchError(false);
+      return;
+    }
 
     debounceRef.current = setTimeout(async () => {
       setLoading(true);
+      setSearchError(false);
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+        const params = new URLSearchParams({ q });
+        if (campusId) params.set("campusId", campusId);
+        const res = await fetch(`/api/search?${params}`);
         const json = await res.json();
         if (json.success) {
           setResults(json.data);
           setOpen(true);
+        } else {
+          setSearchError(true);
+          setOpen(true);
         }
-      } catch { /* 搜索失败静默 */ }
+      } catch {
+        setSearchError(true);
+        setOpen(true);
+      }
       setLoading(false);
     }, 300);
-  }, []);
+  }, [campusId]);
 
   useEffect(() => { doSearch(query); }, [query, doSearch]);
 
@@ -53,22 +73,38 @@ export function GlobalSearch() {
     return () => document.removeEventListener("mousedown", handleClick);
   }, []);
 
+  // Esc 关闭并清空
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key === "Escape") {
+      setOpen(false);
+      setQuery("");
+      inputRef.current?.blur();
+    }
+  }
+
+  // 点击结果：打开 Tab + 导航
   function navigate(path: string) {
     setOpen(false);
     setQuery("");
+    const title = getTabTitle(path);
+    openTab(path, title);
+    setActive(path);
     router.push(path);
   }
 
   const hasResults = results && results.totalHits > 0;
+  const searched = query.trim().length > 0 && !loading;
 
   return (
     <div ref={containerRef} className="relative w-full max-w-sm">
       <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
       <Input
+        ref={inputRef}
         placeholder="搜索学生、线索、订单..."
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        onFocus={() => results && results.totalHits > 0 && setOpen(true)}
+        onFocus={() => query.trim() && (hasResults || searched) && setOpen(true)}
+        onKeyDown={handleKeyDown}
         className="pl-9 h-9"
       />
       {loading && (
@@ -80,8 +116,15 @@ export function GlobalSearch() {
       {/* 搜索结果下拉 */}
       {open && (
         <div className="absolute top-full left-0 right-0 z-50 mt-1 max-h-80 overflow-auto rounded-md border bg-popover p-1 shadow-md">
-          {!hasResults ? (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">无结果</p>
+          {searchError ? (
+            <div className="flex items-center justify-center gap-2 px-3 py-6 text-sm text-destructive">
+              <AlertCircle className="h-4 w-4" />
+              <span>搜索服务异常，请稍后重试</span>
+            </div>
+          ) : !hasResults ? (
+            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+              未找到与&ldquo;{query.trim()}&rdquo;相关的内容
+            </p>
           ) : (
             <>
               {results.students.length > 0 && (

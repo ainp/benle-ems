@@ -38,7 +38,7 @@ export function middleware(request: NextRequest) {
 
   // 已登录访问登录页 → 重定向到首页
   if (isLoggedIn && pathname === "/login") {
-    return NextResponse.redirect(new URL("/marketing", request.url));
+    return NextResponse.redirect(new URL("/", request.url));
   }
 
   return NextResponse.next();

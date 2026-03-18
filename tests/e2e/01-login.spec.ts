@@ -30,7 +30,7 @@ test.describe("登录流程", () => {
     // 登录按钮应显示 loading 状态
     await expect(page.getByRole("button", { name: "登录中..." })).toBeVisible();
 
-    // 应跳转到 /marketing
-    await expect(page).toHaveURL(/\/marketing/, { timeout: 15_000 });
+    // 应跳转到首页
+    await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
   });
 });

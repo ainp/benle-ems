@@ -14,8 +14,8 @@ setup("登录并保存认证状态", async ({ page }) => {
   await page.getByLabel("密码").fill("abc123");
   await page.getByRole("button", { name: "登录" }).click();
 
-  // 等待跳转到 /marketing（登录成功后的默认页）
-  await expect(page).toHaveURL(/\/marketing/, { timeout: 15_000 });
+  // 等待跳转到首页（登录成功后的默认页）
+  await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
 
   // 保存认证状态供后续测试使用
   await page.context().storageState({ path: authFile });

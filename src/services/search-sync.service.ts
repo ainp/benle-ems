@@ -20,6 +20,7 @@ interface LeadDoc {
   mobile: string | null;
   campusId: string;
   campusName: string | null;
+  salesUserId: string | null;
   followUpProgress: number;
   intention: number;
   channel: string | null;
@@ -41,6 +42,15 @@ interface OrderDoc {
 
 /** 初始化 Meilisearch 索引和筛选/排序属性 */
 export async function initSearchIndexes() {
+  // 先确保索引存在并指定主键（避免多 *Id 字段导致主键推断失败）
+  await Promise.all([
+    meili.createIndex(INDEXES.STUDENTS, { primaryKey: "id" }).catch(() => {}),
+    meili.createIndex(INDEXES.LEADS, { primaryKey: "id" }).catch(() => {}),
+    meili.createIndex(INDEXES.ORDERS, { primaryKey: "id" }).catch(() => {}),
+  ]);
+  // 等待索引创建任务完成
+  await new Promise((r) => setTimeout(r, 500));
+
   const studentsIndex = meili.index(INDEXES.STUDENTS);
   const leadsIndex = meili.index(INDEXES.LEADS);
   const ordersIndex = meili.index(INDEXES.ORDERS);
@@ -49,7 +59,7 @@ export async function initSearchIndexes() {
     studentsIndex.updateFilterableAttributes(["campusId", "gender"]),
     studentsIndex.updateSortableAttributes(["createdAt"]),
     studentsIndex.updateSearchableAttributes(["name", "mobile", "nickname"]),
-    leadsIndex.updateFilterableAttributes(["campusId", "followUpProgress", "intention"]),
+    leadsIndex.updateFilterableAttributes(["campusId", "salesUserId", "followUpProgress", "intention"]),
     leadsIndex.updateSortableAttributes(["createdAt"]),
     leadsIndex.updateSearchableAttributes(["name", "mobile"]),
     ordersIndex.updateFilterableAttributes(["campusId", "status"]),
@@ -73,7 +83,7 @@ export async function syncStudents() {
     campusId: s.campus?.id ?? null, campusName: s.campus?.name ?? null,
     gender: s.gender, createdAt: s.createdAt.getTime(),
   }));
-  await meili.index(INDEXES.STUDENTS).addDocuments(docs);
+  await meili.index(INDEXES.STUDENTS).addDocuments(docs, { primaryKey: "id" });
   return docs.length;
 }
 
@@ -89,10 +99,11 @@ export async function syncLeads() {
   const docs: LeadDoc[] = leads.map((l) => ({
     id: l.id, name: l.student.name, mobile: l.student.mobile,
     campusId: l.campusId, campusName: l.campus?.name ?? null,
+    salesUserId: l.salesUserId,
     followUpProgress: l.followUpProgress, intention: l.intention,
     channel: l.channel, createdAt: l.createdAt.getTime(),
   }));
-  await meili.index(INDEXES.LEADS).addDocuments(docs);
+  await meili.index(INDEXES.LEADS).addDocuments(docs, { primaryKey: "id" });
   return docs.length;
 }
 
@@ -110,7 +121,7 @@ export async function syncOrders() {
     campusName: o.campus.name, campusId: o.campusId,
     status: o.status, payPrice: o.payPrice, createdAt: o.createdAt.getTime(),
   }));
-  await meili.index(INDEXES.ORDERS).addDocuments(docs);
+  await meili.index(INDEXES.ORDERS).addDocuments(docs, { primaryKey: "id" });
   return docs.length;
 }
 

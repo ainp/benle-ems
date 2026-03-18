@@ -62,6 +62,7 @@ services:
       - AUTH_URL=https://ems-dev-claude.ben-le.net
       - NODE_ENV=production
       - NEXT_TELEMETRY_DISABLED=1
+      - HOSTNAME=0.0.0.0
     command: sh -c "npm install --include=dev && npx prisma generate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js"
     depends_on:
       postgres-claude:
