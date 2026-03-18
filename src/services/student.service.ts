@@ -4,26 +4,44 @@ import type {
   UpdateStudentInput,
   UpdateStudentDetailInput,
   StudentQueryInput,
+  StudentFormInput,
 } from "@/schemas/student";
 
-/** 创建学生 */
-export async function createStudent(input: CreateStudentInput) {
+/** 创建学生（支持同时携带 detail 字段，salesUserId 非空时自动创建线索） */
+export async function createStudent(input: CreateStudentInput | StudentFormInput, salesUserId?: string) {
+  const { name, nickname, mobile, gender, birthday, campusId } = input;
+  const detailFields: Record<string, unknown> = {};
+  for (const key of ["campusSchoolId", "schoolClass", "grade", "detailAddress"] as const) {
+    if (key in input && (input as Record<string, unknown>)[key]) detailFields[key] = (input as Record<string, unknown>)[key];
+  }
   return prisma.$transaction(async (tx) => {
     const student = await tx.student.create({
       data: {
-        name: input.name,
-        nickname: input.nickname,
-        mobile: input.mobile || null,
-        gender: input.gender,
-        birthday: input.birthday ? new Date(input.birthday) : null,
-        campusId: input.campusId,
+        name,
+        nickname,
+        mobile: mobile || null,
+        gender,
+        birthday: birthday ? new Date(birthday) : null,
+        campusId,
       },
     });
 
     // 同步创建详情表
     await tx.studentDetail.create({
-      data: { studentId: student.id },
+      data: { studentId: student.id, ...detailFields },
     });
+
+    // sales 角色创建学生时自动创建线索
+    if (salesUserId && campusId) {
+      await tx.lead.create({
+        data: {
+          studentId: student.id,
+          campusId,
+          salesUserId,
+          createdById: salesUserId,
+        },
+      });
+    }
 
     return student;
   });
@@ -31,20 +49,36 @@ export async function createStudent(input: CreateStudentInput) {
 
 /** 查询学生列表 */
 export async function queryStudents(input: StudentQueryInput) {
-  const { campusId, page, pageSize, keyword, salesUserId } = input;
+  const { campusId, page, pageSize, keyword, salesUserId, teacherUserId } = input;
   const skip = (page - 1) * pageSize;
 
-  const where = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const where: Record<string, any> = {
     campusId,
     deletedAt: null,
-    ...(salesUserId && { lead: { salesUserId } }),
-    ...(keyword && {
-      OR: [
-        { name: { contains: keyword, mode: "insensitive" as const } },
-        { mobile: { contains: keyword } },
-      ],
-    }),
   };
+  // sales 角色：只看自己名下学生（通过 lead.salesUserId）
+  if (salesUserId) {
+    where.lead = { salesUserId };
+  }
+  // teacher 角色：只看自己任教班级中有考勤记录的学生
+  if (teacherUserId) {
+    where.attendances = {
+      some: {
+        schedule: {
+          class: {
+            teachers: { some: { userId: teacherUserId } },
+          },
+        },
+      },
+    };
+  }
+  if (keyword) {
+    where.OR = [
+      { name: { contains: keyword, mode: "insensitive" as const } },
+      { mobile: { contains: keyword } },
+    ];
+  }
 
   const [data, total] = await Promise.all([
     prisma.student.findMany({
@@ -69,7 +103,15 @@ export async function getStudentById(id: string) {
   return prisma.student.findFirst({
     where: { id, deletedAt: null },
     include: {
-      detail: true,
+      detail: {
+        include: {
+          campusSchool: {
+            include: {
+              schoolDict: { select: { id: true, name: true, level: true, district: true } },
+            },
+          },
+        },
+      },
       tags: true,
       campus: { select: { id: true, name: true } },
       lead: {
@@ -117,7 +159,6 @@ export async function getStudentById(id: string) {
           },
         },
       },
-      wallet: true,
       badgeRecords: {
         orderBy: { createdAt: "desc" },
         take: 20,

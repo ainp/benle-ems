@@ -1,0 +1,193 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import { Plus, Search, Eye, ShoppingCart, XCircle, CheckCircle } from "lucide-react";
+import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
+import { useCampusStore } from "@/hooks/use-campus";
+import { formatMoney } from "@/lib/money";
+import { toast } from "sonner";
+
+interface OrderRow {
+  id: string; no: string; status: number; totalPrice: number; discountPrice: number;
+  payPrice: number; createdAt: string; payTime: string | null;
+  student: { id: string; name: string }; campus: { id: string; name: string };
+  seller: { id: string; nickname: string } | null;
+  items: { id: string; courseName: string; skuName: string | null; period: number; originalPrice: number; payPrice: number }[];
+  _count: { agreements: number };
+}
+
+const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+  0: { label: "待支付", variant: "outline" }, 10: { label: "已支付", variant: "default" },
+  20: { label: "已完成", variant: "secondary" }, 30: { label: "已取消", variant: "destructive" },
+};
+
+export default function OrdersPage() {
+  const router = useRouter();
+  const { data: orders, total, loading, fetchData } = usePaginatedFetch<OrderRow>();
+  const { mutate } = useMutation();
+  const { campusId } = useCampusStore();
+  const [page, setPage] = useState(1);
+  const [keyword, setKeyword] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+
+  const loadOrders = useCallback(() => {
+    if (!campusId) return;
+    const params = new URLSearchParams({ page: String(page), pageSize: "20", campusId });
+    if (keyword) params.set("keyword", keyword);
+    if (statusFilter !== "all") params.set("status", statusFilter);
+    fetchData(`/api/orders?${params}`);
+  }, [campusId, page, keyword, statusFilter, fetchData]);
+
+  useEffect(() => { loadOrders(); }, [loadOrders]);
+
+  async function handleConfirmPayment(order: OrderRow) {
+    if (!confirm(`确认订单「${order.no}」已支付？将自动生成课时记录。`)) return;
+    const result = await mutate(`/api/orders/${order.id}/confirm-payment`, "POST");
+    if (result) { toast.success("支付确认成功，课时已生成"); loadOrders(); }
+    else toast.error("操作失败");
+  }
+
+  async function handleCancelOrder(order: OrderRow) {
+    if (!confirm(`确定取消订单「${order.no}」吗？`)) return;
+    const result = await mutate(`/api/orders/${order.id}`, "PUT", { _action: "cancel" });
+    if (result) { toast.success("订单已取消"); loadOrders(); }
+    else toast.error("取消失败");
+  }
+
+  const totalPages = Math.ceil(total / 20);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold">订单管理</h1>
+          <p className="mt-1 text-sm text-muted-foreground">管理订单、合同和报名记录</p>
+        </div>
+        <Button onClick={() => router.push("/orders/create")}><Plus className="mr-2 h-4 w-4" />新建订单</Button>
+      </div>
+      <div className="flex items-center gap-3">
+        <div className="relative flex-1 max-w-sm">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input placeholder="搜索订单号/学生名..."  value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && loadOrders()}
+            className="pl-9" />
+        </div>
+        <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1); }}>
+          <SelectTrigger className="w-[140px]"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部状态</SelectItem>
+            <SelectItem value="0">待支付</SelectItem>
+            <SelectItem value="10">已支付</SelectItem>
+            <SelectItem value="20">已完成</SelectItem>
+            <SelectItem value="30">已取消</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {loading ? (
+        <p className="text-center text-muted-foreground py-8">加载中...</p>
+      ) : orders.length === 0 ? (
+        <div className="text-center py-16">
+          <ShoppingCart className="mx-auto h-12 w-12 text-muted-foreground/50" />
+          <p className="mt-4 text-muted-foreground">暂无订单</p>
+        </div>
+      ) : (
+        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>订单号</TableHead>
+                <TableHead>学生</TableHead>
+                <TableHead>课程</TableHead>
+                <TableHead className="text-right">原价</TableHead>
+                <TableHead className="text-right">实付</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead>创建时间</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {orders.map((order) => {
+                const st = STATUS_MAP[order.status] || { label: "未知", variant: "outline" as const };
+                return (
+                  <TableRow key={order.id}>
+                    <TableCell className="font-mono text-xs">{order.no}</TableCell>
+                    <TableCell>{order.student.name}</TableCell>
+                    <TableCell>
+                      <div className="space-y-0.5">
+                        {order.items.map((item) => (
+                          <div key={item.id} className="text-xs">
+                            {item.courseName}
+                            <span className="text-muted-foreground ml-1">
+                              {item.period}课时
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right">{formatMoney(order.totalPrice)}</TableCell>
+                    <TableCell className="text-right font-medium">{formatMoney(order.payPrice)}</TableCell>
+                    <TableCell>
+                      <Badge variant={st.variant}>{st.label}</Badge>
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {new Date(order.createdAt).toLocaleDateString("zh-CN")}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="icon" className="h-7 w-7"
+                          onClick={() => router.push(`/orders/${order.id}`)}>
+                          <Eye className="h-3.5 w-3.5" />
+                        </Button>
+                        {order.status === 0 && (
+                          <>
+                            <Button variant="ghost" size="icon" className="h-7 w-7 text-green-600"
+                              onClick={() => handleConfirmPayment(order)} title="确认支付">
+                              <CheckCircle className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive"
+                              onClick={() => handleCancelOrder(order)} title="取消订单">
+                              <XCircle className="h-3.5 w-3.5" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      {total > 0 && (
+        <div className="flex items-center justify-between">
+          <p className="text-sm text-muted-foreground">共 {total} 个订单</p>
+          {totalPages > 1 && (
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" disabled={page <= 1}
+                onClick={() => setPage((p) => p - 1)}>上一页</Button>
+              <span className="flex items-center text-sm text-muted-foreground">
+                {page} / {totalPages}
+              </span>
+              <Button variant="outline" size="sm" disabled={page >= totalPages}
+                onClick={() => setPage((p) => p + 1)}>下一页</Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

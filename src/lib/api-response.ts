@@ -1,0 +1,80 @@
+import { NextResponse } from "next/server";
+
+/** 统一 API 响应格式 */
+export interface ApiResponse<T = unknown> {
+  success: boolean;
+  data: T;
+  error?: {
+    code: string;
+    message: string;
+  };
+  meta?: {
+    page: number;
+    pageSize: number;
+    total: number;
+  };
+}
+
+// 默认缓存控制：私有 + 短期缓存（适合后台管理系统）
+const DEFAULT_CACHE_HEADERS = {
+  "Cache-Control": "private, no-store",
+};
+
+/** 成功响应 */
+export function success<T>(data: T, meta?: ApiResponse["meta"]) {
+  const body: ApiResponse<T> = { success: true, data };
+  if (meta) body.meta = meta;
+  return NextResponse.json(body, { headers: DEFAULT_CACHE_HEADERS });
+}
+
+/** 分页成功响应 */
+export function paginated<T>(
+  data: T[],
+  total: number,
+  page: number,
+  pageSize: number
+) {
+  return success(data, { page, pageSize, total });
+}
+
+/** 错误响应 */
+export function error(code: string, message: string, status = 400) {
+  return NextResponse.json(
+    {
+      success: false,
+      data: null,
+      error: { code, message },
+    } satisfies ApiResponse,
+    { status, headers: DEFAULT_CACHE_HEADERS }
+  );
+}
+
+/** 未认证 */
+export function unauthorized(message = "未登录或登录已过期") {
+  return error("UNAUTHORIZED", message, 401);
+}
+
+/** 无权限 */
+export function forbidden(message = "无权限访问") {
+  return error("FORBIDDEN", message, 403);
+}
+
+/** 未找到 */
+export function notFound(message = "资源不存在") {
+  return error("NOT_FOUND", message, 404);
+}
+
+/** 解析分页参数 */
+export function parsePagination(searchParams: URLSearchParams) {
+  const page = Math.max(1, Number(searchParams.get("page")) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize")) || 20));
+  return { page, pageSize, skip: (page - 1) * pageSize };
+}
+
+/** 应用校区数据隔离 */
+export function enforceCampusScope(campusId: string | null) {
+  if (!campusId) {
+    throw new Error("必须选择校区");
+  }
+  return { campusId };
+}

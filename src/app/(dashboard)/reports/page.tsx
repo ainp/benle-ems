@@ -1,0 +1,181 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import { useCampusStore } from "@/hooks/use-campus";
+import { formatMoney } from "@/lib/money";
+
+interface DashboardStats {
+  leadCount: number; studentCount: number; orderCount: number; paidOrderCount: number;
+  totalRevenue: number; classCount: number; scheduleCount: number; attendanceCount: number;
+  totalPeriod: number; periodRemains: number; totalTuition: number; tuitionRemains: number;
+  refundCount: number; refundAmount: number;
+}
+interface ReportData {
+  dashboard: DashboardStats;
+  leadFunnel: { stage: number; count: number }[];
+  orderStatus: { status: number; count: number; totalAmount: number }[];
+  attendance: { status: number; count: number }[];
+}
+
+const leadStageMap: Record<number, string> = {
+  0: "未跟进", 1: "初次沟通", 2: "需求确认", 3: "方案报价",
+  4: "协商谈判", 5: "到访体验", 6: "已转化", 7: "已流失",
+};
+const orderStatusMap: Record<number, string> = { 0: "待支付", 10: "已支付", 20: "已完成", 30: "已取消" };
+const attendanceStatusMap: Record<number, string> = { 1: "到课", 2: "迟到", 3: "请假", 4: "缺课" };
+
+// ========== 主页面 ==========
+
+export default function ReportsPage() {
+  const { campusId } = useCampusStore();
+  const [data, setData] = useState<ReportData | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const loadReports = useCallback(() => {
+    if (!campusId) return;
+    setLoading(true);
+    fetch(`/api/reports?campusId=${campusId}`)
+      .then((r) => r.json())
+      .then((json) => {
+        if (json.success) setData(json.data);
+      })
+      .finally(() => setLoading(false));
+  }, [campusId]);
+
+  useEffect(() => { loadReports(); }, [loadReports]);
+
+  if (loading) return <p className="text-center text-muted-foreground py-16">加载中...</p>;
+  if (!data) return <p className="text-center text-destructive py-16">加载失败</p>;
+
+  const d = data.dashboard;
+  const conversionRate = d.leadCount > 0 ? ((d.paidOrderCount / d.leadCount) * 100).toFixed(1) : "0";
+  const consumeRate = d.totalPeriod > 0 ? (((d.totalPeriod - d.periodRemains) / d.totalPeriod) * 100).toFixed(1) : "0";
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">数据报表</h1>
+        <p className="mt-1 text-sm text-muted-foreground">销售、教务和财务数据概览</p>
+      </div>
+
+      {/* 核心指标卡片 */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard title="线索总数" value={d.leadCount} />
+        <StatCard title="学生总数" value={d.studentCount} />
+        <StatCard title="订单总数" value={d.orderCount} sub={`已支付 ${d.paidOrderCount} 单`} />
+        <StatCard title="转化率" value={`${conversionRate}%`} sub="已支付订单 / 线索" />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard title="累计营收" value={`¥${formatMoney(d.totalRevenue)}`} />
+        <StatCard title="退款金额" value={`¥${formatMoney(d.refundAmount)}`} sub={`${d.refundCount} 笔`} />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard title="班级数" value={d.classCount} />
+        <StatCard title="排课数" value={d.scheduleCount} />
+        <StatCard title="考勤总数" value={d.attendanceCount} />
+        <StatCard title="课时消耗率" value={`${consumeRate}%`} sub={`已消耗 ${d.totalPeriod - d.periodRemains} / ${d.totalPeriod}`} />
+      </div>
+
+      {/* 详细数据表格 */}
+      <div className="grid gap-6 lg:grid-cols-3">
+        {/* 线索漏斗 */}
+        <Card>
+          <CardHeader><CardTitle className="text-base">线索跟进阶段分布</CardTitle></CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>阶段</TableHead>
+                  <TableHead className="text-right">数量</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.leadFunnel.map((item) => (
+                  <TableRow key={item.stage}>
+                    <TableCell>{leadStageMap[item.stage] ?? `阶段${item.stage}`}</TableCell>
+                    <TableCell className="text-right font-medium">{item.count}</TableCell>
+                  </TableRow>
+                ))}
+                {data.leadFunnel.length === 0 && (
+                  <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">暂无数据</TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+
+        {/* 订单状态 */}
+        <Card>
+          <CardHeader><CardTitle className="text-base">订单状态分布</CardTitle></CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>状态</TableHead>
+                  <TableHead className="text-right">数量</TableHead>
+                  <TableHead className="text-right">金额</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.orderStatus.map((item) => (
+                  <TableRow key={item.status}>
+                    <TableCell>{orderStatusMap[item.status] ?? `状态${item.status}`}</TableCell>
+                    <TableCell className="text-right font-medium">{item.count}</TableCell>
+                    <TableCell className="text-right">¥{formatMoney(item.totalAmount)}</TableCell>
+                  </TableRow>
+                ))}
+                {data.orderStatus.length === 0 && (
+                  <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">暂无数据</TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+
+        {/* 考勤统计 */}
+        <Card>
+          <CardHeader><CardTitle className="text-base">考勤状态分布</CardTitle></CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>状态</TableHead>
+                  <TableHead className="text-right">次数</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.attendance.map((item) => (
+                  <TableRow key={item.status}>
+                    <TableCell>{attendanceStatusMap[item.status] ?? `状态${item.status}`}</TableCell>
+                    <TableCell className="text-right font-medium">{item.count}</TableCell>
+                  </TableRow>
+                ))}
+                {data.attendance.length === 0 && (
+                  <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">暂无数据</TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function StatCard({ title, value, sub }: { title: string; value: string | number; sub?: string }) {
+  return (
+    <Card>
+      <CardContent className="pt-6">
+        <p className="text-sm text-muted-foreground">{title}</p>
+        <p className="mt-1 text-2xl font-semibold">{value}</p>
+        {sub && <p className="mt-1 text-xs text-muted-foreground">{sub}</p>}
+      </CardContent>
+    </Card>
+  );
+}

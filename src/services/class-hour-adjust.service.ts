@@ -1,0 +1,176 @@
+import { prisma } from "@/lib/prisma";
+import type { CreateAdjustInput, ReviewAdjustInput } from "@/schemas/class-hour";
+
+function generateAdjustNo(): string {
+  const d = new Date();
+  const date = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  return `A${date}${String(Math.floor(Math.random() * 999999)).padStart(6, "0")}`;
+}
+
+export async function createAdjust(input: CreateAdjustInput) {
+  const classHour = await prisma.classHour.findUnique({ where: { id: input.classHourId } });
+  if (!classHour) throw new Error("课时记录不存在");
+
+  if (input.adjustType === "TRANSFER_OUT") {
+    if (!input.targetClassHourId) throw new Error("转课需指定目标课时记录");
+    const target = await prisma.classHour.findUnique({ where: { id: input.targetClassHourId } });
+    if (!target) throw new Error("目标课时记录不存在");
+
+    return prisma.$transaction(async (tx) => {
+      const outNo = generateAdjustNo();
+      const inNo = generateAdjustNo();
+
+      const outAdjust = await tx.classHourAdjust.create({
+        data: {
+          no: outNo,
+          studentId: input.studentId,
+          classHourId: input.classHourId,
+          campusId: input.campusId,
+          adjustType: "TRANSFER_OUT",
+          operatePeriod: -input.operatePeriod,
+          operateTuition: -input.operateTuition,
+          status: 1,
+          remark: input.remark,
+        },
+      });
+
+      const inAdjust = await tx.classHourAdjust.create({
+        data: {
+          no: inNo,
+          studentId: input.studentId,
+          classHourId: input.targetClassHourId!,
+          campusId: input.campusId,
+          adjustType: "TRANSFER_IN",
+          operatePeriod: input.operatePeriod,
+          operateTuition: input.operateTuition,
+          status: 1,
+          pairedAdjustId: outAdjust.id,
+          remark: input.remark,
+        },
+      });
+
+      await tx.classHourAdjust.update({
+        where: { id: outAdjust.id },
+        data: { pairedAdjustId: inAdjust.id },
+      });
+
+      return { out: outAdjust, in: inAdjust };
+    });
+  }
+
+  const delta = input.adjustType === "DEDUCT" ? -input.operatePeriod : input.operatePeriod;
+  const tDelta = input.adjustType === "DEDUCT" ? -input.operateTuition : input.operateTuition;
+
+  return prisma.classHourAdjust.create({
+    data: {
+      no: generateAdjustNo(),
+      studentId: input.studentId,
+      classHourId: input.classHourId,
+      campusId: input.campusId,
+      adjustType: input.adjustType,
+      operatePeriod: delta,
+      operateTuition: tDelta,
+      status: 1,
+      remark: input.remark,
+    },
+  });
+}
+
+export async function reviewAdjust(adjustId: string, input: ReviewAdjustInput, checkerId: string) {
+  const adjust = await prisma.classHourAdjust.findUnique({ where: { id: adjustId } });
+  if (!adjust) throw new Error("调整记录不存在");
+  if (adjust.status !== 1) throw new Error("该调整已审核");
+
+  return prisma.$transaction(async (tx) => {
+    await tx.classHourAdjust.update({
+      where: { id: adjustId },
+      data: {
+        status: input.status,
+        checkerId,
+        checkTime: new Date(),
+        checkComment: input.checkComment,
+      },
+    });
+
+    if (input.status === 3) return { approved: false };
+    if (!adjust.classHourId) throw new Error("课时记录 ID 缺失");
+    const classHour = await tx.classHour.findUnique({ where: { id: adjust.classHourId } });
+    if (!classHour) throw new Error("课时记录不存在");
+
+    const newRemains = classHour.periodRemains + adjust.operatePeriod;
+    const newTuitionRemains = classHour.tuitionRemains + adjust.operateTuition;
+
+    if (newRemains < 0) throw new Error("课时余额不足");
+    await tx.classHour.update({
+      where: { id: adjust.classHourId },
+      data: {
+        periodRemains: newRemains,
+        tuitionRemains: Math.max(0, newTuitionRemains),
+      },
+    });
+
+    const entryTypeMap: Record<string, string> = {
+      ADD: "ADJUST_ADD",
+      DEDUCT: "ADJUST_DEDUCT",
+      TRANSFER_OUT: "TRANSFER_OUT",
+      TRANSFER_IN: "TRANSFER_IN",
+    };
+
+    await tx.classHourLedger.create({
+      data: {
+        classHourId: adjust.classHourId,
+        entryType: entryTypeMap[adjust.adjustType] as "ADJUST_ADD" | "ADJUST_DEDUCT" | "TRANSFER_OUT" | "TRANSFER_IN",
+        delta: adjust.operatePeriod,
+        balanceAfter: newRemains,
+        sourceType: "adjust",
+        sourceId: adjust.id,
+        description: `课时调整（${adjust.adjustType}）${adjust.operatePeriod > 0 ? "+" : ""}${adjust.operatePeriod}课时`,
+        operatorId: checkerId,
+      },
+    });
+
+    if (adjust.pairedAdjustId) {
+      const paired = await tx.classHourAdjust.findUnique({ where: { id: adjust.pairedAdjustId } });
+      if (paired && paired.status === 1 && paired.classHourId) {
+        await tx.classHourAdjust.update({
+          where: { id: paired.id },
+          data: {
+            status: input.status,
+            checkerId,
+            checkTime: new Date(),
+            checkComment: input.checkComment,
+          },
+        });
+
+        const pairedCH = await tx.classHour.findUnique({ where: { id: paired.classHourId } });
+        if (pairedCH) {
+          const pNewRemains = pairedCH.periodRemains + paired.operatePeriod;
+          const pNewTuition = pairedCH.tuitionRemains + paired.operateTuition;
+
+          await tx.classHour.update({
+            where: { id: paired.classHourId },
+            data: {
+              periodRemains: Math.max(0, pNewRemains),
+              tuitionRemains: Math.max(0, pNewTuition),
+            },
+          });
+
+          await tx.classHourLedger.create({
+            data: {
+              classHourId: paired.classHourId,
+              entryType: entryTypeMap[paired.adjustType] as "TRANSFER_OUT" | "TRANSFER_IN",
+              delta: paired.operatePeriod,
+              balanceAfter: Math.max(0, pNewRemains),
+              sourceType: "adjust",
+              sourceId: paired.id,
+              description: `课时调整（${paired.adjustType}）${paired.operatePeriod > 0 ? "+" : ""}${paired.operatePeriod}课时`,
+              operatorId: checkerId,
+            },
+          });
+        }
+      }
+    }
+
+    return { approved: true };
+  });
+}

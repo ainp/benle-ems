@@ -78,12 +78,12 @@
 ### 5.3 容器化与单机编排架构 (Docker Compose Orchestration)
 作为 DevOps 专家，你的架构设计必须包含系统性的 `docker-compose.yml` 规划。在设计单机 VPS 部署方案时，必须遵循以下逻辑并在规划中明确体现：
 1. **环境分离与交付流 (Dev/Prod Separation)**: 必须一次性制定出包含“本地开发环境”和“远程 VPS 生产环境”的完整部署方案。**铁律：所有项目必须在本地测试完成并经过我验证通过后，才允许向生产环境部署。**
-2. **容器命名统一规范 (Container Naming Convention)**: 所有的服务容器名称 (`container_name`) 必须严格且统一地使用 `XXXX-codex` 的后缀格式。例如：前端容器必须命名为 `web-codex`，后端 API 命名为 `api-codex`，数据库命名为 `postgres-codex`，反向代理命名为 `nginx-codex` 等。这能确保在主机上运行多套环境或与其它服务共存时的绝对隔离，并提供极高的日志辨识度。
+2. **容器命名统一规范 (Container Naming Convention)**: 所有的服务容器名称 (`container_name`) 必须严格且统一地使用 `XXXX-claude` 的后缀格式。例如：前端容器必须命名为 `web-claude`，后端 API 命名为 `api-claude`，数据库命名为 `postgres-claude`，反向代理命名为 `nginx-claude` 等。这能确保在主机上运行多套环境或与其它服务共存时的绝对隔离，并提供极高的日志辨识度。
 3. **端口分配规范 (Strict Port Constraints)**: 无论是开发环境还是生产环境，所有 Docker 容器暴露或映射的端口，**必须被严格限定在 `20000` ～ `29999` 的范围内**。
-4. **零公网暴露与隧道网关 (Zero-Trust & Cloudflare Tunnel)**: 无论是开发还是生产环境，所有对外提供的服务**必须且只能通过 Cloudflare Tunnel (`cloudflared` 容器，如 `tunnel-codex`) 进行反向代理暴露**。绝对不允许使用 `http://localhost:端口` 或直接通过 VPS 的 `公网IP:端口` 访问。
-   - **开发环境访问域名**: `https://ems-dev-codex.ben-le.net`
-   - **生产环境访问域名**: `https://ems-codex.ben-le.net`
-5. **内部通信闭环 (Internal Communication)**: 系统的对内服务（如前后端 API 交互、数据库连接）禁止走外网。必须直接使用规范化后的 Docker **容器名 (Container Name)** 进行内部局域网调用（例如根据命名规范使用 `http://api-codex:20080`），或通过容器化的 Nginx 进行内部反向代理，以最大化提升网络效率与安全性。
+4. **零公网暴露与隧道网关 (Zero-Trust & Cloudflare Tunnel)**: 无论是开发还是生产环境，所有对外提供的服务**必须且只能通过 Cloudflare Tunnel (`cloudflared` 容器，如 `tunnel-claude`) 进行反向代理暴露**。绝对不允许使用 `http://localhost:端口` 或直接通过 VPS 的 `公网IP:端口` 访问。
+   - **开发环境访问域名**: `https://ems-dev-claude.ben-le.net`
+   - **生产环境访问域名**: `https://ems-claude.ben-le.net`
+5. **内部通信闭环 (Internal Communication)**: 系统的对内服务（如前后端 API 交互、数据库连接）禁止走外网。必须直接使用规范化后的 Docker **容器名 (Container Name)** 进行内部局域网调用（例如根据命名规范使用 `http://api-claude:20080`），或通过容器化的 Nginx 进行内部反向代理，以最大化提升网络效率与安全性。
 6. **数据持久化 (Volume Management)**: 为所有有状态服务（PostgreSQL 数据目录、Meilisearch 索引等）设计明确的 Docker Named Volumes，确保容器销毁/更新不会导致核心数据丢失。
 7. **弹性与自愈 (Resilience & Health Checks)**: 必须规划合理的启动顺序与健康检查。例如，API 容器必须使用 `depends_on` 配合 `condition: service_healthy`，等待 DB 容器的 PostgreSQL 真正 Ready 后再启动；配置 `restart: unless-stopped` 策略以应对意外宕机。
 
@@ -116,7 +116,7 @@
 - 建立专门的 `env.mjs` 或 `env.ts` 文件。如果 VPS 上漏配了某个支付密钥或 Token，系统应在启动时立刻抛出明确的错误并 Crash，绝不能带着缺失的密钥运行导致脏数据。
 
 ### 6.3 隔离与部署策略 (Isolation Strategy)
-- **本地开发 (Dev)**: 使用 `.env.local` 存储开发用密钥，且该文件必须被加入 `.gitignore`。需特别配置开发环境专用的 Cloudflare Tunnel Token。
+- **本地开发 (Dev)**: 使用 `.env.development.local` 存储开发用密钥，且该文件必须被加入 `.gitignore`。需特别配置开发环境专用的 Cloudflare Tunnel Token。
 - **生产环境 (Prod - VPS)**: 生产密钥将通过 `Docker Compose` 的 `environment` 字段或 `.env` 注入到容器中。需配置独立的生产环境 Cloudflare Tunnel Token。
 - **双环境网关 Token 物理隔离**: 系统必须明确区分两个维度的网关凭据。你在设计配置模板时，开发环境请使用 `<DEV_CLOUDFLARE_TUNNEL_TOKEN>` 占位符，生产环境请使用 `<PROD_CLOUDFLARE_TUNNEL_TOKEN>` 占位符。
 
@@ -143,11 +143,165 @@
 
 ### 7.4 强制审批卡点 (Mandatory Approval Gate)
 - 在完成阶段性 Git 提交后，**你必须立即挂起当前线程，停止一切后续动作**。
-- 向我汇报当前状态：“我已经完成 [任务名称]，相关教训已写入 lessons.md，当前状态已更新至 todo.md，并已完成 Git 提交 (附带 Commit Hash)。请问是否批准进入下一步？”
-- **未经我极其明确的回复（如“批准”、“同意”或“继续”），绝对不允许擅自开启下一个子任务或生成任何新代码。**
+- 向我汇报当前状态：”我已经完成 [任务名称]，相关教训已写入 lessons.md，当前状态已更新至 todo.md，并已完成 Git 提交 (附带 Commit Hash)。请问是否批准进入下一步？”
+- **未经我极其明确的回复（如”批准”、”同意”或”继续”），绝对不允许擅自开启下一个子任务或生成任何新代码。**
 
 ---
-## 8. 当前即刻行动指令 (Immediate Action)
+## 8. 开发环境搭建指南 (Development Setup)
+
+### 8.1 前置要求
+- Node.js 20+
+- Docker Desktop（Mac/Windows）或 Docker Engine（Linux）
+- npm（随 Node.js 安装）
+
+### 8.2 首次搭建步骤
+
+```bash
+# 1. 克隆项目
+git clone <repo-url> && cd ems
+
+# 2. 配置环境变量
+#    .env.development 是模板文件（可提交 Git），含占位符
+#    创建 .env.development.local 填入真实敏感数据（不提交 Git）：
+cp .env.development .env.development.local
+#    必须在 .env.development.local 中覆盖以下变量：
+#    - AUTH_SECRET: 生成真实密钥（openssl rand -base64 32）
+#    - CF_TUNNEL_TOKEN: 从 Cloudflare Dashboard 获取开发环境 Token
+
+# 3. 启动所有容器（App + DB + 搜索 + Tunnel）
+./deploy.sh dev up
+#    app-claude 容器会自动执行 npm install + npm run dev
+
+# 4. 数据库迁移 + 种子数据（通过容器内执行）
+docker exec app-claude npx prisma migrate deploy
+docker exec app-claude npx prisma db seed
+
+# 5. 访问应用
+#    通过 Tunnel: https://ems-dev-claude.ben-le.net（推荐，必须验证）
+#    本地调试: http://localhost:20300
+```
+
+> **重要**：
+> - 开发和生产环境均以 Docker 容器运行，**不使用 `npm run dev` 在主机运行**
+> - Tunnel 通过容器名 `http://app-claude:3000` 代理到应用容器，符合内部通信闭环原则（5.3.5）
+> - 每次修改代码、功能测试通过后，**必须通过 Playwright 登录 Tunnel 域名验证有效性**
+
+### 8.3 日常开发命令
+
+| 命令 | 说明 |
+|------|------|
+| `./deploy.sh dev up` | 启动所有开发容器（含 app-claude） |
+| `./deploy.sh dev down` | 停止所有开发容器 |
+| `./deploy.sh dev status` | 查看容器状态 |
+| `./deploy.sh dev logs` | 查看容器日志 |
+| `docker exec app-claude npm run build` | 生产构建（在容器内执行） |
+| `npm test` | 运行 Vitest 单元测试 |
+| `npm run test:e2e` | 运行 Playwright E2E 测试 |
+| `npx prisma studio` | 打开 Prisma 数据库管理界面 |
+| `npx prisma migrate dev` | 创建新迁移 |
+
+### 8.4 端口分配
+
+| 服务 | 开发端口 | 生产端口 | 说明 |
+|------|----------|----------|------|
+| PostgreSQL | 20432 | 21432 | 数据库 |
+| Meilisearch | 20700 | 21700 | 全文搜索 |
+| Next.js App | 20300 | 21300 | Web 应用（容器 app-claude） |
+
+---
+## 9. 生产环境部署指南 (Production Deployment)
+
+### 9.1 VPS 前置要求
+- Docker Engine + Docker Compose v2
+- Cloudflare 账号 + 已配置域名的 Tunnel
+
+### 9.2 首次部署步骤
+
+```bash
+# 1. 上传项目到 VPS（或 git clone）
+
+# 2. 创建生产密钥文件
+cp .env.production .env.production.local
+
+# 3. 编辑 .env.production.local，替换所有 <GENERATE: ...> 占位符
+#    必须生成的密钥:
+#    - POSTGRES_PASSWORD: openssl rand -base64 32
+#    - AUTH_SECRET: openssl rand -base64 32
+#    - MEILI_MASTER_KEY: openssl rand -base64 32
+#    - CF_TUNNEL_TOKEN: 从 Cloudflare Dashboard 获取
+
+# 4. 完整部署（构建 + 启动 + 迁移）
+./deploy.sh prod deploy
+
+# 5. 执行种子数据（首次部署）
+./deploy.sh prod seed
+
+# 6. 验证
+#    访问: https://ems-claude.ben-le.net
+```
+
+### 9.3 更新部署
+
+```bash
+# 拉取最新代码后
+./deploy.sh prod deploy
+```
+
+### 9.4 常用运维命令
+
+| 命令 | 说明 |
+|------|------|
+| `./deploy.sh prod status` | 查看服务状态 |
+| `./deploy.sh prod logs` | 查看应用日志 |
+| `./deploy.sh prod restart` | 重启应用 |
+| `./deploy.sh prod down` | 停止所有服务 |
+
+---
+## 10. Cloudflare Tunnel 配置指南
+
+### 10.1 创建 Tunnel
+
+1. 登录 [Cloudflare Zero Trust Dashboard](https://one.dash.cloudflare.com)
+2. Networks → Tunnels → Create a tunnel
+3. 选择 Cloudflared 连接器
+4. 复制 Tunnel Token
+
+### 10.2 配置路由
+
+**开发环境 Tunnel:**
+- 域名: `ems-dev-claude.ben-le.net`
+- 服务: `http://app-claude:3000`
+- Token 写入 `.env.development.local` 的 `CF_TUNNEL_TOKEN`
+
+**生产环境 Tunnel:**
+- 域名: `ems-claude.ben-le.net`
+- 服务: `http://app-claude:3000`
+- Token 写入 `.env.production.local` 的 `CF_TUNNEL_TOKEN`
+
+### 10.3 安全须知
+- 开发和生产必须使用**不同的** Tunnel 实例和 Token
+- Token 只存放在 `.local` 文件中，绝不提交到 Git
+- VPS 上不需要开放任何入站端口（Cloudflare Tunnel 是出站连接）
+
+---
+## 11. 敏感数据管理清单 (Secrets Checklist)
+
+| 变量 | 获取方式 | 环境 |
+|------|----------|------|
+| `POSTGRES_PASSWORD` | `openssl rand -base64 32` | prod |
+| `AUTH_SECRET` | `openssl rand -base64 32` | prod |
+| `MEILI_MASTER_KEY` | `openssl rand -base64 32` | prod |
+| `CF_TUNNEL_TOKEN` | Cloudflare Dashboard | dev + prod（各一个） |
+| `R2_ACCOUNT_ID` | Cloudflare Dashboard → R2 | prod |
+| `R2_ACCESS_KEY_ID` | Cloudflare Dashboard → R2 → API Tokens | prod |
+| `R2_SECRET_ACCESS_KEY` | 同上 | prod |
+| `SENTRY_DSN` | Sentry 项目设置 | prod（可选） |
+| `UMAMI_WEBSITE_ID` | Umami 管理面板 | prod（可选） |
+
+**铁律**: 所有密钥只存在 `.env.*.local` 文件中，这些文件已被 `.gitignore` 排除。
+
+---
+## 12. 当前即刻行动指令 (Immediate Action)
 请阅读并深刻理解上述所有准则。
 现在，我们从 Phase 1 开始。请严格按照“任务 4.5：执行流程策略”：
 1. 初始化 `./tasks/todo.md` 和 `./tasks/lessons.md`。

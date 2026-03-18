@@ -24,10 +24,8 @@ export const updateStudentSchema = createStudentSchema.partial().extend({
 
 /** 更新学生详细信息 */
 export const updateStudentDetailSchema = z.object({
-  nurserySchool: z.string().max(200).optional(),
-  primarySchool: z.string().max(200).optional(),
-  middleSchool: z.string().max(200).optional(),
-  highSchool: z.string().max(200).optional(),
+  campusSchoolId: z.string().max(50).nullable().optional(),
+  schoolClass: z.string().max(100).optional(),
   grade: z.string().max(50).optional(),
   parentName: z.string().max(100).optional(),
   parentRelation: z.string().max(50).optional(),
@@ -39,6 +37,14 @@ export const updateStudentDetailSchema = z.object({
   wechatId: z.string().max(100).optional(),
 });
 
+/** 学生表单 schema（创建时同时携带 detail 字段） */
+export const studentFormSchema = createStudentSchema.extend({
+  campusSchoolId: z.string().max(50).nullable().optional(),
+  schoolClass: z.string().max(100).optional(),
+  grade: z.string().max(50).optional(),
+  detailAddress: z.string().max(500).optional(),
+});
+
 /** 学生列表查询 */
 export const studentQuerySchema = z.object({
   campusId: z.string().min(1, "请选择校区"),
@@ -46,9 +52,11 @@ export const studentQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
   keyword: z.string().optional(),
   salesUserId: z.string().optional(), // sales 角色行级过滤
+  teacherUserId: z.string().optional(), // teacher 角色行级过滤
 });
 
 export type CreateStudentInput = z.infer<typeof createStudentSchema>;
 export type UpdateStudentInput = z.infer<typeof updateStudentSchema>;
 export type UpdateStudentDetailInput = z.infer<typeof updateStudentDetailSchema>;
+export type StudentFormInput = z.infer<typeof studentFormSchema>;
 export type StudentQueryInput = z.infer<typeof studentQuerySchema>;

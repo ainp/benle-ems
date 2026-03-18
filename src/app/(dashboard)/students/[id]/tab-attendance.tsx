@@ -1,0 +1,40 @@
+"use client";
+
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { format } from "date-fns";
+import { ATTENDANCE_STATUS } from "./types";
+import type { StudentDetail } from "./types";
+
+// 考勤 Tab：考勤记录列表
+export function TabAttendance({ attendances }: { attendances: StudentDetail["attendances"] }) {
+  if (attendances.length === 0) {
+    return <p className="py-8 text-center text-muted-foreground">暂无考勤记录</p>;
+  }
+
+  return (
+    <div className="space-y-2">
+      {attendances.map((att) => (
+        <Card key={att.id}>
+          <CardContent className="p-4 flex items-center justify-between text-sm">
+            <div>
+              <span className="font-medium">{att.schedule.class.name}</span>
+              <p className="text-xs text-muted-foreground">
+                {format(new Date(att.schedule.scheduleDate), "yyyy-MM-dd")}{" "}
+                {att.schedule.startTime}-{att.schedule.endTime}
+              </p>
+            </div>
+            <div className="text-right">
+              <Badge variant={att.status <= 2 ? "default" : "outline"}>
+                {ATTENDANCE_STATUS[att.status] || "未知"}
+              </Badge>
+              {att.deduct > 0 && (
+                <p className="text-xs text-muted-foreground mt-1">扣 {att.deduct} 课时</p>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}

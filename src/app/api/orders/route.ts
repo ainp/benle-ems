@@ -10,12 +10,24 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
 
-    // sales 角色强制过滤为自己的订单
+    // 数据权限过滤：
+    // - super_admin: 无过滤
+    // - campus_admin/receptionist/finance: 强制 campusId 过滤
+    // - sales: 强制 sellerId = 当前用户
+    // - teacher: 无权访问订单
     const scope = getDataScope(ctx);
+    if (scope === "teacher") {
+      return error("FORBIDDEN", "教师角色无权访问订单", 403);
+    }
+
     const sellerId = scope === "sales" ? ctx.userId : undefined;
+    // 校区级角色强制使用所属校区过滤，忽略前端传参
+    const campusId = scope === "campus"
+      ? ctx.campusIds[0]
+      : (sp.get("campusId") || undefined);
 
     const parsed = orderQuerySchema.safeParse({
-      campusId: sp.get("campusId") || undefined,
+      campusId,
       studentId: sp.get("studentId") || undefined,
       status: sp.get("status") || undefined,
       keyword: sp.get("keyword") || undefined,

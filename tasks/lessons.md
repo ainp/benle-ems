@@ -126,6 +126,8 @@
 59. **receptionist 权限扩展原则**：receptionist（前台）定位为"校区管理员助理"，权限等同 campus_admin 除了 settings:read/write。数据范围为校区级（campusId 过滤），不做行级过滤。修改 permissions.ts 时需逐项确认，避免遗漏
 60. **行级过滤的边界判断**：不是所有模块都需要行级过滤。courses/categories/skus（课程目录）、class-hours（课时记录关联太深）、promotions（优惠活动）保持校区级可读即可。过度过滤会导致业务流转断裂（如 sales 看不到课程无法下单）
 
+61. **StudentDetail.detailAddress 即"住宅小区"**：旧系统中的"住宅小区"字段对应新系统 `StudentDetail.detailAddress`，不需要新增独立字段
+
 57. **角色分层互斥 + 单校区限制**：角色分两层，不可混选：
     - **管理层**（可多校区）：super_admin、campus_admin、finance
     - **执行层**（单校区）：sales、teacher、receptionist
@@ -133,3 +135,123 @@
     - 取消所有角色后互斥解除
     - 如需一人兼任两层角色，创建多个账号解决
     - 实现文件：`settings/page.tsx` 中 `isRoleDisabled()` + `isSingleCampus` + `toggleRole()` 联动
+
+### 数据权限过滤规则（铁律，不可擅自修改）
+62. **各角色数据过滤矩阵**（适用于学生管理、线索管理等所有业务页面）：
+    | 角色 | 过滤方式 | 说明 |
+    |------|---------|------|
+    | super_admin | 无过滤 | 全局权限 |
+    | campus_admin | campusId | 所属校区全部数据 |
+    | receptionist | campusId | 同 campus_admin（仅缺用户管理权限） |
+    | finance | campusId | 校区级 |
+    | sales | salesUserId（行级） | 只看自己名下的学生/线索 |
+    | teacher | teacherUserId（行级） | 只看自己任教班级中的学生 |
+    - **sales 过滤路径**：学生通过 `lead.salesUserId` 过滤，线索通过 `salesUserId` 过滤
+    - **teacher 过滤路径**：学生通过 `attendances → schedule → class → class_teachers.userId` 过滤
+    - **sales 创建学生时**：自动创建对应 Lead 记录（salesUserId = 当前用户），保证新学生对自己可见
+    - **sales 创建线索时**：自动填充 salesUserId = 当前用户
+    - **绝不可将行级过滤降级为校区级过滤**：之前错误地移除了 students 的 salesUserId 过滤，已回滚
+    - 修改任何过滤逻辑前，必须先规划方案并获得用户确认
+
+63. **开发环境必须使用生产构建模式（`npm run build && npm run start`），禁止 `npm run dev`**
+    - dev 模式下 main-app.js 达 7.6MB 未压缩，通过 Cloudflare Tunnel 下载需 29 秒
+    - 生产构建后 First Load JS 仅 102KB，SPA 导航 ~550ms
+    - docker-compose.dev.yml command: `npm install --include=dev && npx prisma generate && npm run build && npm run start`
+    - 代码修改后 `docker restart app-claude` 自动重新构建（约 30s）
+    - `.next/cache` 挂载为 Docker volume 加速增量构建
+    - `NODE_ENV=production` 时 Next.js 加载 `.env.production`，AUTH_SECRET 等敏感变量必须通过 docker-compose 环境变量提供
+
+64. **tsconfig.json 必须排除 tests 目录**
+    - 生产构建 `next build` 会检查 tsconfig include 的所有文件的类型
+    - 测试文件使用 Playwright 类型，与 Next.js 不兼容
+    - exclude 数组: `["node_modules", "scripts", "tests"]`
+
+65. **shadcn CommandList 滚动修复**
+    - 默认 `max-h-[300px]` 在 Dialog 内 Popover 中不可靠
+    - 修复：移除 command.tsx 中 CommandList 默认 max-h，由消费者用 inline style 控制
+    - 关键：Command 组件默认 `overflow-hidden` 会裁剪子元素滚动区域，需覆盖移除
+    - 使用 `overflowY: "scroll"`（非 auto）强制显示滚动条
+
+66. **API 数据权限必须在路由层强制执行，不依赖前端传参**
+    - 所有列表 API 必须使用 `getDataScope(ctx)` 判断数据范围
+    - `scope === "campus"` 强制 `ctx.campusIds[0]`，忽略前端 campusId 参数
+    - `scope === "sales"` 强制 `sellerId = ctx.userId`
+    - `scope === "teacher"` 根据模块决定：拒绝（订单/财务）或过滤（课时/学生）
+    - 所有详情/修改/删除 API 必须先查询数据再行级权限校验
+    - 举一反三：修复一个 API 后全局搜索同类 API 一并修复
+
+67. **sidebar hideForRoles 使用 useAuth 时必须解构 roles**
+    - `const { session, can, roles } = useAuth()` 缺少 roles 解构会导致 TS 编译错误
+    - 修改 sidebar 新增属性时要检查是否需要额外的 hook 返回值
+
+68. **standalone 模式部署陷阱**
+    - `next start` 在 `output: "standalone"` 模式下返回空响应（不工作），必须用 `node .next/standalone/server.js`
+    - standalone 输出不包含 `public/` 和 `.next/static/`，需手动复制：`cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/`
+    - 不复制静态文件会导致 CSS 等资源 404
+
+69. **docker restart 不会重新读取 compose 文件变更**
+    - 修改 docker-compose.yml 中的 `command` 后，`docker restart` 不生效
+    - 必须使用 `docker compose -f docker-compose.dev.yml up -d app-claude` 重建容器
+    - `docker restart` 仅重启现有容器（使用旧配置）
+
+70. **Colima 作为 macOS Docker 运行时**
+    - 如果 docker 命令失败，先检查 `colima status`，未运行则 `colima start`
+    - Colima 是 Docker Desktop 的轻量替代方案
+
+71. **withAuth 已处理权限检查**
+    - `withAuth(handler, { permission: "settings:write" })` 已在包装器中完成权限校验
+    - API handler 内部不需要再手动检查 `ctx.permissions`
+    - AuthContext 类型上没有 `permissions` 属性，手动访问会导致 TS 错误
+
+72. **容器构建期间 E2E 测试会失败**
+    - `docker restart app-claude` 触发重新构建（约 30s-60s），期间服务不可用
+    - 运行 Playwright 前需等待容器就绪：`while ! curl -s http://localhost:20300/api/health | grep -q 200; do sleep 5; done`
+
+73. **学校字典导入脚本需要 DATABASE_URL 环境变量**
+    - 容器外执行时需手动提供：`DATABASE_URL="postgresql://ems:ems_dev_2026@localhost:20432/ems?schema=public" npx tsx scripts/import-school-dict.ts <file> <city>`
+
+74. **Campus 模型新增 city 字段**
+    - 用于学校字典按城市自动过滤
+    - campuses API simple 模式已包含 city 字段返回
+
+75. **表格滚动：flex 布局方案（最终方案）**
+    - **问题根因**：Dashboard layout 的 `main` 有 `overflow-y-auto`，内部表格即使加了 `max-height` + `overflow-y-auto`，main 会优先滚动整个页面，表格滚动条不出现
+    - **不可靠方案**：inline style `max-height: calc(100vh - 300px)` 在 main 滚动容器内不稳定
+    - **最终方案**：flex 列布局逐层传递高度约束
+      - layout.tsx: `<main className="flex-1 min-h-0 overflow-y-auto p-6">`（加 `min-h-0`）
+      - 页面根: `<div className="h-full flex flex-col gap-4">`
+      - Tabs: `className="flex-1 min-h-0 flex flex-col"`
+      - TabsContent: `className="flex-1 min-h-0"`
+      - Tab 组件根: `<div className="h-full flex flex-col gap-4">`
+      - 表格容器: `<div className="rounded-md border flex-1 min-h-0 overflow-y-auto">`
+      - 固定区域（筛选栏/分页）: 加 `shrink-0`
+    - **关键**：`min-h-0` 是 flex 子元素缩小到内容以下的必要条件
+    - shadcn Table 组件内部**不能有包裹 div**（已移除），否则阻断 sticky
+    - `TableHeader` 设为 `sticky top-0 z-10 bg-background`
+
+76. **任何功能改动后必须自己先用 Playwright 验证**
+    - 不要让用户替你检查效果
+    - admin 登录密码是 `abc123`（不是 admin123）
+    - Playwright storageState 可能过期，必要时重新登录
+
+77. **Docker Compose 环境变量插值 vs 容器 env_file 是两回事**
+    - compose 文件中 `${CF_TUNNEL_TOKEN}` 这类变量插值，只从**宿主机环境变量**或 `docker compose --env-file` 指定的文件读取
+    - 容器配置中的 `env_file:` 只影响容器内部环境变量，**不参与** compose 文件的 `${}` 插值
+    - 敏感变量（如 CF_TUNNEL_TOKEN）在 `.env.development.local` 中，直接 `docker compose up -d` 会因读不到变量导致 tunnel 容器启动失败（Error 1033）
+    - **必须通过 `./deploy.sh dev up` 启动**（已内置 `--env-file .env.development.local`），或手动加 `--env-file .env.development.local` 参数
+
+78. **API 响应格式统一为 `{ success, data, meta: { total, page, pageSize } }`**
+    - `usePaginatedFetch` 已正确读取 `json.meta?.total`
+    - 手写 fetch 时容易误写为 `j.total`（得到 undefined），导致分页不渲染（`totalPages = NaN`）
+    - **必须用 `j.meta?.total ?? 0`**，或更保险的 `j.meta?.total ?? j.total ?? 0`
+
+79. **"滚动问题"可能根因不是 CSS，而是数据/分页逻辑错误**
+    - 用户反馈"无法滚动"时，可能实际情况是：数据只显示了部分（如 20/675 条），没有分页翻页也没有表格滚动
+    - 先检查 API 响应和分页逻辑，再去改 CSS 布局
+    - 用 Playwright 检查时，不仅看 scrollHeight，还要检查 total、分页按钮是否存在于 DOM
+
+80. **表格滚动双保险方案**
+    - 主约束：`flex-1 min-h-0`（flex 布局链）
+    - 兜底约束：`style={{ maxHeight: "calc(100vh - Xpx)" }}`（inline style，与 DataTable 组件一致）
+    - 两者同时使用：flex 链正常时 flex 生效，flex 链断裂时 maxHeight 兜底
+    - X 值根据嵌套深度调整：顶层 300px，嵌套一层 360px

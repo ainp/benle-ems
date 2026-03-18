@@ -1,0 +1,50 @@
+import { NextRequest } from "next/server";
+import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { paymentQuerySchema } from "@/schemas/finance";
+import { queryPayments, createPaymentForOrder } from "@/services/finance.service";
+import { success, paginated, error } from "@/lib/api-response";
+import { getDataScope } from "@/lib/data-scope";
+
+async function handleGet(request: NextRequest, ctx: AuthContext) {
+  try {
+    const sp = request.nextUrl.searchParams;
+
+    // 校区级角色（campus_admin/finance/receptionist）强制 campusId 过滤
+    const scope = getDataScope(ctx);
+    const campusId = scope === "campus"
+      ? ctx.campusIds[0]
+      : (sp.get("campusId") || undefined);
+
+    const parsed = paymentQuerySchema.safeParse({
+      orderId: sp.get("orderId") || undefined,
+      status: sp.get("status") || undefined,
+      startDate: sp.get("startDate") || undefined,
+      endDate: sp.get("endDate") || undefined,
+      campusId,
+      page: sp.get("page"),
+      pageSize: sp.get("pageSize"),
+    });
+    if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+    const result = await queryPayments(parsed.data);
+    return paginated(result.data, result.total, result.page, result.pageSize);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "查询支付失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+/** POST /api/payments — 为订单创建支付单 */
+async function handlePost(request: NextRequest, _ctx: AuthContext) {
+  try {
+    const body = await request.json();
+    if (!body.orderId) return error("VALIDATION_ERROR", "请指定订单 ID");
+    const payment = await createPaymentForOrder(body.orderId);
+    return success(payment);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "创建支付失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+export const GET = withAuth(handleGet, { permission: "finance:read" });
+export const POST = withAuth(handlePost, { permission: "finance:write" });

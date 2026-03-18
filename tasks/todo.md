@@ -325,3 +325,49 @@
 - [x] TypeScript 编译通过（零错误）
 - [x] RBAC 回归测试 24/24 通过
 - [x] 全量 E2E 测试 64/65 通过（仅 perf-check 失败，与本次改动无关）
+
+## 学生信息增强：学校管理 + 年级级联 + 班级 + 住宅小区
+
+- [x] Step 1: Prisma Schema + Migration（School 模型、StudentDetail 重构）
+- [x] Step 2: Backend（school schema + service + API route）
+- [x] Step 3: 前端组件（popover/command/GradeCascader/ResidentialCombobox/SchoolSelect）
+- [x] Step 4: 设置页改造（SchoolsTab + 侧边栏权限放开 + Tab 权限调整）
+- [x] Step 5: 学生表单改造（学校信息区域 + 编辑回填）
+- [x] Step 6: 学生详情页更新（显示新字段）
+- [x] Step 7: 年级自动升级脚本（cron-grade-promotion.ts）
+- [x] Step 8: 验证（tsc ✓ | RBAC 24/24 ✓ | E2E 64/65 ✓）
+
+## 功能优化与增强
+
+### 钱包功能移除 ✅ 已完成
+- [x] 全栈移除钱包相关功能（Wallet 模型保留但代码层清除）
+- [x] 订单创建页移除钱包抵扣逻辑
+- [x] 价格计算引擎移除钱包抵扣层
+- [x] 财务页面移除钱包管理 Tab
+- [x] 学生详情页移除钱包 Tab
+- [x] E2E 测试更新（63/63 通过）
+
+### 课程分类树形选择器 ✅ 已完成
+- [x] 课程创建/编辑弹窗中分类下拉改为树形结构（父分类加粗、子分类缩进+└前缀）
+
+### 教材自动添加 ✅ 已完成
+- [x] 订单创建页：选择课程 SKU 后按 `Math.floor(totalPeriod / 40)` 自动计算教材数量
+- [x] 自动查找 categoryType="material" 的商品
+- [x] 添加/移除课程项时自动更新教材数量
+
+### 学校管理重构：SchoolDict 统一数据源 + CampusSchool ✅ 已完成
+- [x] Step 1: Prisma Schema 变更（删除 School → 新增 CampusSchool + SchoolDict 唯一约束 + Campus.city 必填）
+- [x] Migration: 20260315100000_school_to_campus_school（清除旧数据 + Campus.city 回填）
+- [x] Step 2: Backend（school.ts schema 重写 + CampusSchool service + campus-schools API + school-dicts import API + CSV 模板下载）
+- [x] Step 3: 前端（SchoolsTab → CampusSchool 管理 + SchoolDictSection 增加导入 + CampusesTab city 必填 + SchoolSelect 重写 + student 表单/详情页适配）
+- [x] Step 4: 删除旧文件（schools/route.ts + import-school-dict.ts）
+- [x] TypeScript 零错误验证
+
+### 微信集成准备 ✅ 已完成
+- [x] 架构规划: 服务号(推送通知) + 小程序(业务功能)
+- [x] 环境变量模板: .env.development + .env.production 添加微信/支付凭证占位
+
+### 容器部署修复 ✅ 已完成
+- [x] standalone 模式修复: `next start` → `node .next/standalone/server.js`
+- [x] 静态文件复制: `cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/`
+- [x] docker-compose.dev.yml command 更新

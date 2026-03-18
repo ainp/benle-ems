@@ -81,6 +81,16 @@ While your core identity is a Principal Staff Engineer, you must dynamically ado
 
 ## Initialization Instructions
 When you first start a session or receive a new overarching task:
-1. Read `tasks/lessons.md` to avoid past mistakes.
+1. **强制读取上下文（必须执行，不可跳过）**：
+   - 读取 `tasks/lessons.md`（经验教训，避免重复犯错）
+   - 读取 `INSTRUCTIONS.md`（项目技术指令，含环境配置铁律）
+   - 检查 MEMORY.md 中的"铁律"部分是否已加载
+   - **确认已读后**，在回复开头标注：`✅ 上下文已加载`
 2. Create or update `tasks/todo.md`.
 3. Ask the user if they want to proceed with **[A] 大改动/规划阶段 (Big Change - Phase 1)** or **[B] 小改动/直接修复 (Small Change - Phase 2)**.
+
+**⚠️ 关键行为约束（铁律，优先级最高）：**
+- **任何功能修改和代码修改必须先向用户提出方案，获得明确同意后再执行**
+- **现有测试数据和密码逻辑绝不擅自修改或删除**，只可新增测试数据
+- **绝不创建 `.env.local`**，开发环境用 `.env.development.local`
+- 遇到问题先停下来与用户沟通，不要自行尝试多种方案导致连锁问题

@@ -1,0 +1,32 @@
+import { NextRequest } from "next/server";
+import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { createClassroomSchema } from "@/schemas/class";
+import { queryClassrooms, createClassroom } from "@/services/classroom.service";
+import { success, error } from "@/lib/api-response";
+
+async function handleGet(request: NextRequest, _ctx: AuthContext) {
+  try {
+    const campusId = request.nextUrl.searchParams.get("campusId") || undefined;
+    const data = await queryClassrooms(campusId);
+    return success(data);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "查询教室失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+async function handlePost(request: NextRequest, _ctx: AuthContext) {
+  try {
+    const body = await request.json();
+    const parsed = createClassroomSchema.safeParse(body);
+    if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+    const classroom = await createClassroom(parsed.data);
+    return success(classroom);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "创建教室失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+export const GET = withAuth(handleGet, { permission: "classes:read" });
+export const POST = withAuth(handlePost, { permission: "classes:write" });

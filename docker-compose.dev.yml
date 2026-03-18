@@ -1,0 +1,97 @@
+# 开发环境 Docker Compose
+# 所有服务均以容器运行：App + DB + 搜索 + Cloudflare Tunnel
+# 一条命令启动：./deploy.sh dev up
+#
+# 开发流程：
+#   1. ./deploy.sh dev up       — 启动所有容器
+#   2. 访问 https://ems-dev-claude.ben-le.net 或 http://localhost:20300
+#   3. 代码修改后：docker restart app-claude（自动重新构建）
+
+services:
+  postgres-claude:
+    image: postgres:16-alpine
+    container_name: postgres-claude
+    restart: unless-stopped
+    ports:
+      - "20432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ems}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ems_dev_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-ems}
+    volumes:
+      - postgres_data_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ems}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  meilisearch-claude:
+    image: getmeili/meilisearch:v1.11
+    container_name: meilisearch-claude
+    restart: unless-stopped
+    ports:
+      - "20700:7700"
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-ems_meili_dev_key}
+      MEILI_NO_ANALYTICS: "true"
+    volumes:
+      - meilisearch_data_dev:/meili_data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:7700/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  app-claude:
+    image: node:20-alpine
+    container_name: app-claude
+    restart: unless-stopped
+    working_dir: /app
+    ports:
+      - "20300:3000"
+    volumes:
+      - .:/app
+      - app_node_modules:/app/node_modules
+      - app_next_cache:/app/.next/cache
+    environment:
+      - DATABASE_URL=postgresql://ems:ems_dev_2026@postgres-claude:5432/ems?schema=public
+      - MEILI_URL=http://meilisearch-claude:7700
+      - MEILI_MASTER_KEY=${MEILI_MASTER_KEY:-ems_meili_dev_key}
+      - AUTH_SECRET=${AUTH_SECRET:-0IKa9KSTPjORSEQ4RT0lmsRCW3aOOLZtzzgDJTF1mY}
+      - AUTH_URL=https://ems-dev-claude.ben-le.net
+      - NODE_ENV=production
+      - NEXT_TELEMETRY_DISABLED=1
+    command: sh -c "npm install --include=dev && npx prisma generate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js"
+    depends_on:
+      postgres-claude:
+        condition: service_healthy
+      meilisearch-claude:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  tunnel-claude:
+    image: cloudflare/cloudflared:latest
+    container_name: tunnel-claude
+    restart: unless-stopped
+    env_file:
+      - .env.development.local
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+    environment:
+      - TUNNEL_TRANSPORT_PROTOCOL=http2
+    depends_on:
+      postgres-claude:
+        condition: service_healthy
+      meilisearch-claude:
+        condition: service_healthy
+
+volumes:
+  postgres_data_dev:
+  meilisearch_data_dev:
+  app_node_modules:
+  app_next_cache:

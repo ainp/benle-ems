@@ -1,0 +1,95 @@
+import { NextRequest } from "next/server";
+import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { updateOrderSchema } from "@/schemas/order";
+import {
+  getOrderById,
+  updateOrder,
+  cancelOrder,
+  deleteOrder,
+} from "@/services/order.service";
+import { success, error, notFound } from "@/lib/api-response";
+import { getDataScope } from "@/lib/data-scope";
+
+type RouteParams = { params: Promise<{ id: string }> };
+
+/** 检查当前用户是否有权访问该订单 */
+function checkOrderAccess(order: { campusId: string; sellerId: string | null }, ctx: AuthContext): string | null {
+  const scope = getDataScope(ctx);
+  if (scope === "all") return null;
+  if (scope === "teacher") return "教师角色无权访问订单";
+  if (scope === "campus" && order.campusId !== ctx.campusIds[0]) {
+    return "无权访问其他校区的订单";
+  }
+  if (scope === "sales" && order.sellerId !== ctx.userId) {
+    return "无权访问其他顾问的订单";
+  }
+  return null;
+}
+
+async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
+  try {
+    const { id } = await params;
+    const order = await getOrderById(id);
+    if (!order) return notFound("订单不存在");
+
+    const denied = checkOrderAccess(order, ctx);
+    if (denied) return error("FORBIDDEN", denied, 403);
+
+    return success(order);
+  } catch (e) {
+    return error("INTERNAL_ERROR", "获取订单详情失败", 500);
+  }
+}
+
+async function handlePut(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
+  try {
+    const { id } = await params;
+
+    // 先查询订单，检查行级权限
+    const existing = await getOrderById(id);
+    if (!existing) return notFound("订单不存在");
+
+    const denied = checkOrderAccess(existing, ctx);
+    if (denied) return error("FORBIDDEN", denied, 403);
+
+    const body = await request.json();
+
+    // 特殊操作：取消订单
+    if (body._action === "cancel") {
+      const result = await cancelOrder(id);
+      return success(result);
+    }
+
+    const parsed = updateOrderSchema.safeParse(body);
+    if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+
+    const order = await updateOrder(id, parsed.data);
+    return success(order);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "更新订单失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
+  try {
+    const { id } = await params;
+
+    // 先查询订单，检查行级权限
+    const existing = await getOrderById(id);
+    if (!existing) return notFound("订单不存在");
+
+    const denied = checkOrderAccess(existing, ctx);
+    if (denied) return error("FORBIDDEN", denied, 403);
+
+    await deleteOrder(id);
+    return success({ deleted: true });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "删除订单失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+export const GET = withAuth(handleGet, { permission: "orders:read" });
+export const PUT = withAuth(handlePut, { permission: "orders:write" });
+export const DELETE = withAuth(handleDelete, { permission: "orders:write" });

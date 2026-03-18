@@ -1,0 +1,188 @@
+import { NextRequest } from "next/server";
+import { queryUsers, createUser, updateUser, deleteUser } from "@/services/settings.service";
+import { success, paginated, error, forbidden } from "@/lib/api-response";
+import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { prisma } from "@/lib/prisma";
+import { isSuperAdmin, hasPermission } from "@/lib/permissions";
+
+const CAMPUS_ADMIN_ALLOWED_ROLES = ["sales", "teacher", "receptionist"];
+
+async function handleGet(request: NextRequest, ctx: AuthContext) {
+  try {
+    const sp = request.nextUrl.searchParams;
+    const simple = sp.get("simple") === "true";
+    const campusId = sp.get("campusId") || undefined;
+
+    if (simple) {
+      const isSuper = isSuperAdmin(ctx.roles);
+      const where: Record<string, unknown> = { status: 1, deletedAt: null };
+      if (!isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
+      if (campusId) where.userCampuses = { some: { campusId } };
+      const users = await prisma.user.findMany({
+        where,
+        select: { id: true, nickname: true },
+        orderBy: { nickname: "asc" },
+        take: 200,
+      });
+      return success(users);
+    }
+
+    if (!hasPermission(ctx.roles, "settings:read")) {
+      return forbidden("无权限: settings:read");
+    }
+
+    const page = parseInt(sp.get("page") || "1", 10);
+    const pageSize = parseInt(sp.get("pageSize") || "20", 10);
+
+    const scopedCampusIds = isSuperAdmin(ctx.roles) ? undefined : ctx.campusIds;
+    const result = await queryUsers({ campusId, campusIds: scopedCampusIds, page, pageSize });
+    return paginated(result.data, result.total, result.page, result.pageSize);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "查询失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+function validateCampusAdminRoles(roleIds: string[] | undefined, allowed: string[], allRoles: { id: string; code: string }[]): string | null {
+  if (!roleIds || roleIds.length === 0) return null;
+  for (const rid of roleIds) {
+    const r = allRoles.find((x) => x.id === rid);
+    if (!r || !allowed.includes(r.code)) return `无权分配角色: ${r?.code ?? rid}`;
+  }
+  return null;
+}
+
+async function handlePost(request: NextRequest, ctx: AuthContext) {
+  try {
+    const body = await request.json();
+    if (!body.nickname) return error("VALIDATION_ERROR", "请输入昵称");
+
+    // campus_admin 只能创建允许的角色
+    if (!isSuperAdmin(ctx.roles)) {
+      const allRoles = await prisma.role.findMany({ select: { id: true, code: true } });
+      const err = validateCampusAdminRoles(body.roleIds, CAMPUS_ADMIN_ALLOWED_ROLES, allRoles);
+      if (err) return error("FORBIDDEN", err, 403);
+
+      // campus_admin 创建的用户校区必须在自己管辖范围内
+      const campusIds: string[] = body.campusIds || [];
+      if (campusIds.some((cId: string) => !ctx.campusIds.includes(cId))) {
+        return error("FORBIDDEN", "只能为自己管辖的校区创建用户", 403);
+      }
+    }
+
+    const user = await createUser(body);
+    return success(user);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "创建失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+async function handlePut(request: NextRequest, ctx: AuthContext) {
+  try {
+    const body = await request.json();
+    if (!body.id) return error("VALIDATION_ERROR", "缺少用户 ID");
+    const { id, ...data } = body;
+
+    // admin 账号保护：登录名不可修改
+    if (data.username) {
+      const targetUser = await prisma.user.findUnique({ where: { id }, select: { username: true } });
+      if (targetUser?.username === "admin" && data.username !== "admin") {
+        return error("FORBIDDEN", "admin 账号登录名不可修改", 403);
+      }
+    }
+
+    // campus_admin 权限校验
+    if (!isSuperAdmin(ctx.roles)) {
+      // 检查目标用户是否在管辖范围内
+      const targetUser = await prisma.user.findUnique({
+        where: { id },
+        include: {
+          userCampuses: { select: { campusId: true } },
+          userRoles: { include: { role: { select: { code: true } } } },
+        },
+      });
+      if (!targetUser) return error("NOT_FOUND", "用户不存在", 404);
+
+      // 目标用户现有角色必须在允许范围内
+      const targetRoleCodes = targetUser.userRoles.map((ur) => ur.role.code);
+      const hasRestrictedRole = targetRoleCodes.some(
+        (code) => !CAMPUS_ADMIN_ALLOWED_ROLES.includes(code)
+      );
+      if (hasRestrictedRole) {
+        return error("FORBIDDEN", "无权编辑该用户", 403);
+      }
+
+      // 新分配的角色也必须在允许范围内
+      const allRoles = await prisma.role.findMany({ select: { id: true, code: true } });
+      const err = validateCampusAdminRoles(data.roleIds, CAMPUS_ADMIN_ALLOWED_ROLES, allRoles);
+      if (err) return error("FORBIDDEN", err, 403);
+    }
+
+    const user = await updateUser(id, data, ctx.userId);
+    return success(user);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "更新失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+async function handleDelete(request: NextRequest, ctx: AuthContext) {
+  try {
+    const sp = request.nextUrl.searchParams;
+    const id = sp.get("id");
+    if (!id) return error("VALIDATION_ERROR", "缺少用户 ID");
+
+    // 不能删除自己
+    if (id === ctx.userId) {
+      return error("FORBIDDEN", "不能删除自己的账号", 403);
+    }
+
+    const isSuper = isSuperAdmin(ctx.roles);
+    const isCampusAdmin = ctx.roles.includes("campus_admin");
+
+    if (!isSuper && !isCampusAdmin) {
+      return error("FORBIDDEN", "无删除权限", 403);
+    }
+
+    // campus_admin 权限校验
+    if (!isSuper) {
+      const targetUser = await prisma.user.findUnique({
+        where: { id },
+        include: {
+          userCampuses: { select: { campusId: true } },
+          userRoles: { include: { role: { select: { code: true } } } },
+        },
+      });
+      if (!targetUser) return error("NOT_FOUND", "用户不存在", 404);
+
+      // 目标用户角色必须在允许范围内（不能删除 super_admin / campus_admin / finance）
+      const targetRoleCodes = targetUser.userRoles.map((ur) => ur.role.code);
+      const hasRestrictedRole = targetRoleCodes.some(
+        (code) => !CAMPUS_ADMIN_ALLOWED_ROLES.includes(code)
+      );
+      if (hasRestrictedRole) {
+        return error("FORBIDDEN", "无权删除该用户", 403);
+      }
+
+      // 目标用户校区必须在管辖范围内
+      const targetCampusIds = targetUser.userCampuses.map((uc) => uc.campusId);
+      const hasAccess = targetCampusIds.length > 0 &&
+        targetCampusIds.every((cId) => ctx.campusIds.includes(cId));
+      if (!hasAccess) {
+        return error("FORBIDDEN", "只能删除自己管辖校区的用户", 403);
+      }
+    }
+
+    await deleteUser(id);
+    return success({ id });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "删除失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+export const GET = withAuth(handleGet); // simple 模式仅登录，完整模式内部检查 settings:read
+export const POST = withAuth(handlePost, { permission: "settings:write" });
+export const PUT = withAuth(handlePut, { permission: "settings:write" });
+export const DELETE = withAuth(handleDelete, { permission: "settings:write" });

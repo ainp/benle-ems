@@ -1,0 +1,107 @@
+// 系统设置页面共享类型定义
+
+export interface CampusSchoolRow {
+  id: string;
+  sort: number;
+  campusId: string;
+  schoolDict: {
+    id: string;
+    name: string;
+    level: string;
+    district: string;
+    address: string | null;
+    city: string;
+  };
+}
+
+export interface CampusRow {
+  id: string;
+  name: string;
+  shortName: string | null;
+  address: string | null;
+  contactName: string | null;
+  contactMobile: string | null;
+  status: number;
+  sort: number;
+  priceTier: number;
+  city: string;
+}
+
+export interface SchoolDictRow {
+  id: string;
+  name: string;
+  level: string;
+  city: string;
+  district: string;
+  address: string | null;
+}
+
+export interface UserRow {
+  id: string;
+  nickname: string;
+  username: string;
+  mobile: string | null;
+  email: string | null;
+  status: number;
+  campus: { id: string; name: string } | null;
+  userRoles: Array<{ role: { id: string; name: string; code: string } }>;
+  userCampuses: Array<{ campus: { id: string; name: string } }>;
+}
+
+export interface RoleRow {
+  id: string;
+  name: string;
+  code: string;
+  sort: number;
+}
+
+export interface DictRow {
+  id: string;
+  dictType: string;
+  label: string;
+  value: string;
+  sort: number;
+  status: number;
+}
+
+export interface CategoryOption {
+  id: string;
+  name: string;
+  sort?: number;
+  children?: CategoryOption[];
+}
+
+export interface CourseSkuRow {
+  id: string;
+  name: string | null;
+  price: number;
+  priceB: number | null;
+  period: number;
+}
+
+export interface CourseRow {
+  id: string;
+  name: string;
+  seasonTag: string | null;
+  status: number;
+  description: string | null;
+  category: { id: string; name: string };
+  skus: CourseSkuRow[];
+  _count: { orderItems: number; classes: number };
+}
+
+export interface GoodsRow {
+  id: string;
+  name: string;
+  categoryType: string;
+  price: number;
+  priceB: number | null;
+  description: string | null;
+  status: number;
+  sort: number;
+}
+
+export const goodsCategoryTypeLabels: Record<string, string> = {
+  material: "教材教辅",
+  other: "其他",
+};

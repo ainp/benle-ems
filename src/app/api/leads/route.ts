@@ -39,16 +39,21 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 }
 
 /** POST /api/leads — 创建线索 */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
+    // sales 角色创建线索时，自动设为自己名下
+    const scope = getDataScope(ctx);
+    if (scope === "sales" && !body.salesUserId) {
+      body.salesUserId = ctx.userId;
+    }
     const parsed = createLeadSchema.safeParse(body);
 
     if (!parsed.success) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
     }
 
-    const lead = await createLead(parsed.data);
+    const lead = await createLead(parsed.data, ctx.userId);
     return success(lead);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建线索失败";
