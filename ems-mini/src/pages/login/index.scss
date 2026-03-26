@@ -1,0 +1,49 @@
+.login-page {
+  padding: 80px 40px;
+
+  .login-header {
+    text-align: center;
+    margin-bottom: 60px;
+
+    .login-title {
+      display: block;
+      font-size: 48px;
+      font-weight: bold;
+      color: #333;
+    }
+
+    .login-subtitle {
+      display: block;
+      font-size: 28px;
+      color: #999;
+      margin-top: 16px;
+    }
+  }
+
+  .login-form {
+    .form-item {
+      margin-bottom: 32px;
+
+      .label {
+        display: block;
+        font-size: 28px;
+        color: #333;
+        margin-bottom: 12px;
+      }
+
+      .input {
+        background: #fff;
+        padding: 20px 24px;
+        border-radius: 12px;
+        font-size: 28px;
+        border: 1px solid #eee;
+      }
+    }
+
+    .login-btn {
+      margin-top: 40px;
+      border-radius: 12px;
+      font-size: 32px;
+    }
+  }
+}

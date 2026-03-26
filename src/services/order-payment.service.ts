@@ -13,6 +13,8 @@ export async function confirmPayment(orderId: string) {
 
     if (!order) throw new Error("订单不存在");
     if (order.status !== 0) throw new Error("订单状态不允许确认支付");
+    if (order.approvalStatus === 1) throw new Error("订单待审批，审批通过后才能确认支付");
+    if (order.approvalStatus === 3) throw new Error("订单审批已被拒绝，无法确认支付");
 
     // 更新订单状态
     await tx.order.update({

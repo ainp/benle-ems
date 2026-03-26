@@ -1,0 +1,122 @@
+.detail-page {
+  padding: 20px;
+
+  .loading {
+    text-align: center;
+    padding: 120px 0;
+    color: #999;
+    font-size: 28px;
+  }
+
+  .section {
+    background: #fff;
+    border-radius: 16px;
+    padding: 28px;
+    margin-bottom: 20px;
+
+    .section-title {
+      font-size: 30px;
+      font-weight: bold;
+      color: #333;
+      display: block;
+      margin-bottom: 20px;
+    }
+
+    .info-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+
+      .info-label {
+        font-size: 26px;
+        color: #999;
+      }
+
+      .info-value {
+        font-size: 26px;
+        color: #333;
+
+        &.mono {
+          font-family: monospace;
+        }
+
+        &.price {
+          color: #e74c3c;
+          font-weight: bold;
+          font-size: 30px;
+        }
+
+        &.discount {
+          color: #52c41a;
+        }
+      }
+    }
+
+    .policy-card {
+      background: #f9f9f9;
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 12px;
+
+      .policy-name {
+        font-size: 28px;
+        font-weight: 500;
+        color: #333;
+      }
+
+      .policy-amount {
+        font-size: 26px;
+        color: #e74c3c;
+        margin-top: 8px;
+      }
+
+      .policy-desc {
+        font-size: 24px;
+        color: #999;
+        margin-top: 8px;
+      }
+    }
+  }
+
+  .action-section {
+    .comment-input {
+      width: 100%;
+      min-height: 160px;
+      background: #f9f9f9;
+      border-radius: 12px;
+      padding: 20px;
+      font-size: 26px;
+      margin-bottom: 24px;
+      box-sizing: border-box;
+    }
+
+    .action-buttons {
+      display: flex;
+      gap: 20px;
+
+      .reject-btn,
+      .approve-btn {
+        flex: 1;
+        border-radius: 12px;
+        font-size: 30px;
+      }
+
+      .reject-btn {
+        background: #fff;
+        color: #e74c3c;
+        border: 1px solid #e74c3c;
+      }
+    }
+  }
+
+  .done-banner {
+    text-align: center;
+    padding: 40px;
+    background: #f6ffed;
+    border-radius: 16px;
+    color: #52c41a;
+    font-size: 30px;
+    font-weight: bold;
+  }
+}

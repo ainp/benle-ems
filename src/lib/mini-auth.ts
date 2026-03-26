@@ -1,0 +1,95 @@
+/**
+ * 小程序 JWT 认证中间件
+ * 独立于 Next-Auth 的认证体系，专门给小程序 API 使用
+ */
+
+import { SignJWT, jwtVerify } from "jose";
+import { NextRequest, NextResponse } from "next/server";
+import { unauthorized } from "./api-response";
+
+const JWT_SECRET_KEY = new TextEncoder().encode(
+  process.env.AUTH_SECRET || "fallback-secret-key"
+);
+
+/** JWT payload 结构 */
+export interface MiniTokenPayload {
+  userId: string;
+  roles: string[];
+  campusIds: string[];
+}
+
+/** 签发小程序 JWT（有效期7天） */
+export async function signMiniToken(payload: MiniTokenPayload): Promise<string> {
+  return new SignJWT({ ...payload })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("7d")
+    .sign(JWT_SECRET_KEY);
+}
+
+/** 验证小程序 JWT */
+export async function verifyMiniToken(token: string): Promise<MiniTokenPayload> {
+  const { payload } = await jwtVerify(token, JWT_SECRET_KEY);
+  return {
+    userId: payload.userId as string,
+    roles: payload.roles as string[],
+    campusIds: payload.campusIds as string[],
+  };
+}
+
+/** 小程序认证上下文 */
+export interface MiniAuthContext {
+  userId: string;
+  roles: string[];
+  campusIds: string[];
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type RouteContext = { params: Promise<any> };
+
+/** 无动态路由参数的 handler */
+type HandlerWithoutParams = (request: NextRequest, ctx: MiniAuthContext) => Promise<NextResponse>;
+
+/** 有动态路由参数的 handler */
+type HandlerWithParams<T extends RouteContext> = (request: NextRequest, ctx: MiniAuthContext, routeCtx: T) => Promise<NextResponse>;
+
+/** 小程序 API 认证包装器 — 无参数 */
+export function withMiniAuth(
+  handler: HandlerWithoutParams
+): (request: NextRequest) => Promise<NextResponse>;
+
+/** 小程序 API 认证包装器 — 有参数 */
+export function withMiniAuth<T extends RouteContext>(
+  handler: HandlerWithParams<T>
+): (request: NextRequest, routeContext: T) => Promise<NextResponse>;
+
+/** 实现 */
+export function withMiniAuth(
+  handler: HandlerWithoutParams | HandlerWithParams<RouteContext>
+) {
+  return async (request: NextRequest, routeContext?: RouteContext): Promise<NextResponse> => {
+    try {
+      const authHeader = request.headers.get("Authorization");
+      if (!authHeader?.startsWith("Bearer ")) {
+        return unauthorized("缺少认证令牌");
+      }
+
+      const token = authHeader.slice(7);
+      const payload = await verifyMiniToken(token);
+
+      const ctx: MiniAuthContext = {
+        userId: payload.userId,
+        roles: payload.roles,
+        campusIds: payload.campusIds,
+      };
+
+      if (routeContext !== undefined) {
+        return await (handler as HandlerWithParams<RouteContext>)(request, ctx, routeContext);
+      }
+      return await (handler as HandlerWithoutParams)(request, ctx);
+    } catch (e) {
+      console.error("[withMiniAuth] 认证失败:", e);
+      return unauthorized("认证令牌无效或已过期");
+    }
+  };
+}

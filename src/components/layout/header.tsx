@@ -13,10 +13,17 @@ import {
 import { LogOut, User } from "lucide-react";
 import { GlobalSearch } from "./global-search";
 import { useAuth } from "@/hooks/use-auth";
+import { useTabStore } from "@/hooks/use-tab-store";
 
 export function Header() {
   const { session } = useAuth();
   const userName = session?.user?.name || "用户";
+  const clearTabs = useTabStore((s) => s.clearAll);
+
+  const handleSignOut = () => {
+    clearTabs();
+    signOut({ callbackUrl: "/login" });
+  };
 
   return (
     <header className="flex h-14 items-center justify-between border-b bg-background px-6">
@@ -34,7 +41,7 @@ export function Header() {
             个人设置
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => signOut({ callbackUrl: "/login" })}>
+          <DropdownMenuItem onClick={handleSignOut}>
             <LogOut className="mr-2 h-4 w-4" />
             退出登录
           </DropdownMenuItem>

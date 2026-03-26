@@ -63,6 +63,17 @@ services:
       - NODE_ENV=production
       - NEXT_TELEMETRY_DISABLED=1
       - HOSTNAME=0.0.0.0
+      # 微信服务号
+      - WECHAT_APP_ID=${WECHAT_APP_ID}
+      - WECHAT_APP_SECRET=${WECHAT_APP_SECRET}
+      - WECHAT_TOKEN=${WECHAT_TOKEN}
+      - WECHAT_ENCODING_AES_KEY=${WECHAT_ENCODING_AES_KEY:-}
+      # 微信小程序
+      - WECHAT_MINI_APP_ID=${WECHAT_MINI_APP_ID}
+      - WECHAT_MINI_APP_SECRET=${WECHAT_MINI_APP_SECRET}
+      # 微信模板消息
+      - WECHAT_APPROVAL_TEMPLATE_ID=${WECHAT_APPROVAL_TEMPLATE_ID:-}
+      - WECHAT_APPROVAL_RESULT_TEMPLATE_ID=${WECHAT_APPROVAL_RESULT_TEMPLATE_ID:-}
     command: sh -c "npm install --include=dev && npx prisma generate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js"
     depends_on:
       postgres-claude:

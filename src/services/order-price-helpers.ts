@@ -2,7 +2,127 @@
 // 内部辅助模块，由 order-price.service.ts 调用
 
 import { prisma } from "@/lib/prisma";
-import type { PriceCalcItem, DiscountLogEntry } from "./order-price.service";
+import type {
+  PriceCalcItem,
+  DiscountLogEntry,
+  DiscountPolicyCalcEntry,
+} from "./order-price.service";
+
+// ========== 优惠政策（新版） ==========
+
+/**
+ * 应用优惠政策折扣
+ * - type=1 (AMOUNT_OFF): 固定减免 policy.value（分）
+ *   - scope=1 时仅对年报项（period≥160）生效
+ * - type=2 (FIXED_PRICE): 特殊定价，policy.value 为单季价格（分）
+ *   - 按课时数计算：fixedPrice = value × (period / 40)
+ *   - 仅对课程项生效，商品项不参与
+ *   - 适用于所有课时类型（季报、年报等）
+ * 多个政策可累加，按 sort 顺序依次应用
+ */
+export async function applyDiscountPolicies(
+  calcItems: PriceCalcItem[],
+  discountPolicyIds: string[],
+  currentPrice: number,
+  discountLogs: DiscountLogEntry[],
+  customAmounts: Record<string, number> = {}
+): Promise<{
+  currentPrice: number;
+  policyEntries: DiscountPolicyCalcEntry[];
+}> {
+  const policies = await prisma.discountPolicy.findMany({
+    where: { id: { in: discountPolicyIds }, status: 1 },
+    orderBy: [{ sort: "asc" }, { createdAt: "asc" }],
+  });
+
+  const policyEntries: DiscountPolicyCalcEntry[] = [];
+
+  for (const policy of policies) {
+    let discount = 0;
+
+    if (policy.type === 1) {
+      // 固定减免：value=0 表示需要自定义金额输入
+      const amount = policy.value > 0 ? policy.value : (customAmounts[policy.id] || 0);
+      if (amount <= 0) continue; // 无金额则跳过
+      // scope=1 时仅对年报项（period≥160）生效
+      if (policy.scope === 1) {
+        const annualTotal = calcItems
+          .filter((i) => i.skuId !== null && i.period >= 160)
+          .reduce((s, i) => s + i.payPrice, 0);
+        discount = Math.min(amount, annualTotal, currentPrice);
+      } else {
+        discount = Math.min(amount, currentPrice);
+      }
+    } else if (policy.type === 2) {
+      // 特殊定价：value 是单季价格（分），按 period/40 计算每项固定价
+      // 仅对课程项生效，商品项不参与
+      let totalCourseDiscount = 0;
+      for (const item of calcItems) {
+        if (item.skuId === null) continue; // 跳过商品项
+        const quarters = item.period / 40;
+        const fixedPrice = Math.round(policy.value * quarters) * item.quantity;
+        const itemDiscount = Math.max(0, item.payPrice - fixedPrice);
+        totalCourseDiscount += itemDiscount;
+      }
+      discount = Math.min(totalCourseDiscount, currentPrice);
+    }
+
+    if (discount > 0 && currentPrice > 0) {
+      if (policy.type === 2) {
+        // 特殊定价：精确分摊到每个课程项，商品项不受影响
+        let remaining = discount;
+        for (const item of calcItems) {
+          if (item.skuId === null) continue;
+          const quarters = item.period / 40;
+          const fixedPrice = Math.round(policy.value * quarters) * item.quantity;
+          const itemDiscount = Math.min(Math.max(0, item.payPrice - fixedPrice), remaining);
+          item.discountPolicyPrice += itemDiscount;
+          item.payPrice -= itemDiscount;
+          remaining -= itemDiscount;
+        }
+      } else if (policy.type === 1 && policy.scope === 1) {
+        // 固定减免+仅年报：仅从年报课程项中分摊
+        const annualItems = calcItems.filter((i) => i.skuId !== null && i.period >= 160);
+        const annualTotal = annualItems.reduce((s, i) => s + i.payPrice, 0);
+        if (annualTotal > 0) {
+          const ratio = discount / annualTotal;
+          for (const item of annualItems) {
+            const itemDiscount = Math.round(item.payPrice * ratio);
+            item.discountPolicyPrice += itemDiscount;
+            item.payPrice -= itemDiscount;
+          }
+        }
+      } else {
+        // 通用按比例分摊
+        const ratio = discount / currentPrice;
+        for (const item of calcItems) {
+          const itemDiscount = Math.round(item.payPrice * ratio);
+          item.discountPolicyPrice += itemDiscount;
+          item.payPrice -= itemDiscount;
+        }
+      }
+
+      discountLogs.push({
+        discountType: 6,
+        discountName: policy.name,
+        discountId: policy.id,
+        beforePrice: currentPrice,
+        discountPrice: discount,
+        afterPrice: currentPrice - discount,
+      });
+
+      policyEntries.push({
+        policyId: policy.id,
+        policyName: policy.name,
+        discountAmount: discount,
+      });
+
+      currentPrice -= discount;
+    }
+  }
+
+  return { currentPrice, policyEntries };
+}
 
 // ========== 优惠券 ==========
 

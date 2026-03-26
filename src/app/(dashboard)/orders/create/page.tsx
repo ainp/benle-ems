@@ -8,6 +8,7 @@ import { StudentCombobox } from "@/components/student-combobox";
 import { CourseItemsCard } from "./course-items-card";
 import { GoodsItemsCard } from "./goods-items-card";
 import { DepositCard } from "./deposit-card";
+import { DiscountPolicyCard } from "./discount-policy-card";
 import { PriceSummaryCard } from "./price-summary-card";
 import { useCreateOrder } from "./use-create-order";
 
@@ -18,15 +19,14 @@ export default function CreateOrderPage() {
     studentId, setStudentId,
     items, goodsItems,
     availableDeposits, selectedDepositIds,
-    promotionCode, setPromotionCode,
-    adjustPrice, setAdjustPrice,
+    discountPolicies, selectedPolicyIds, itemPeriods, customPolicyAmounts,
     remark, setRemark,
-    priceResult, setPriceResult,
+    priceResult,
     calcLoading, submitting,
     selectedDepositTotal, hasItems, rawTotal,
     addItem, removeItem,
     addGoodsItem, removeGoodsItem, updateGoodsQuantity,
-    toggleDeposit, calcPrice, handleSubmit,
+    toggleDeposit, togglePolicy, updateCustomAmount, calcPrice, handleSubmit,
   } = useCreateOrder();
 
   // 未选择校区时提示
@@ -92,26 +92,20 @@ export default function CreateOrderPage() {
             onToggleDeposit={toggleDeposit}
           />
 
-          {/* 优惠与备注 */}
+          <DiscountPolicyCard
+            policies={discountPolicies}
+            selectedIds={selectedPolicyIds}
+            onToggle={togglePolicy}
+            itemPeriods={itemPeriods}
+            customAmounts={customPolicyAmounts}
+            onCustomAmountChange={updateCustomAmount}
+          />
+
+          {/* 备注 */}
           <Card>
-            <CardHeader><CardTitle className="text-base">优惠与备注</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">优惠码</label>
-                  <Input value={promotionCode} onChange={(e) => { setPromotionCode(e.target.value); setPriceResult(null); }}
-                    placeholder="输入优惠码" />
-                </div>
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">调价（元，负数为减价）</label>
-                  <Input type="number" value={adjustPrice} onChange={(e) => { setAdjustPrice(e.target.value); setPriceResult(null); }}
-                    placeholder="0.00" />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">备注</label>
-                <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="订单备注" />
-              </div>
+            <CardHeader><CardTitle className="text-base">备注</CardTitle></CardHeader>
+            <CardContent>
+              <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="订单备注（可选）" />
             </CardContent>
           </Card>
         </div>
@@ -124,6 +118,7 @@ export default function CreateOrderPage() {
             hasItems={hasItems}
             calcLoading={calcLoading}
             submitting={submitting}
+            hasDiscountPolicies={selectedPolicyIds.length > 0 && discountPolicies.some((p) => selectedPolicyIds.includes(p.id) && p.needApproval)}
             onCalcPrice={calcPrice}
             onSubmit={handleSubmit}
           />

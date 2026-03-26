@@ -1,11 +1,12 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { updateOrderSchema } from "@/schemas/order";
+import { updateOrderSchema, resubmitOrderSchema } from "@/schemas/order";
 import {
   getOrderById,
   updateOrder,
   cancelOrder,
   deleteOrder,
+  resubmitOrder,
 } from "@/services/order.service";
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
@@ -57,6 +58,14 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
     // 特殊操作：取消订单
     if (body._action === "cancel") {
       const result = await cancelOrder(id);
+      return success(result);
+    }
+
+    // 特殊操作：审批拒绝后重新提交
+    if (body._action === "resubmit") {
+      const parsed = resubmitOrderSchema.safeParse(body);
+      if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+      const result = await resubmitOrder(id, parsed.data);
       return success(result);
     }
 

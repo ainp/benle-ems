@@ -4,7 +4,7 @@
 export type { PriceCalcResult } from "./order-price.service";
 export { calculatePrice } from "./order-price.service";
 
-export { createOrder } from "./order-crud.service";
+export { createOrder, resubmitOrder } from "./order-crud.service";
 export { confirmPayment } from "./order-payment.service";
 
 export {

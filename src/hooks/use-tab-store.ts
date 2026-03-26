@@ -107,7 +107,6 @@ const ROUTE_TITLES: Record<string, string> = {
   "/finance": "财务管理",
   "/classes": "班级排课",
   "/class-hours": "课时管理",
-  "/promotions": "优惠管理",
   "/reports": "数据报表",
   "/settings": "系统设置",
 };

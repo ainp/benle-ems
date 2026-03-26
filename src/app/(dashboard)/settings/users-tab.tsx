@@ -76,13 +76,14 @@ export function UsersTab() {
                 <TableHead>手机号</TableHead>
                 <TableHead>角色</TableHead>
                 <TableHead>管理校区</TableHead>
+                <TableHead>微信</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {users.length === 0 ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">暂无用户</TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">暂无用户</TableCell></TableRow>
               ) : users.map((u) => (
                 <TableRow key={u.id}>
                   <TableCell className="font-medium">{u.nickname}</TableCell>
@@ -99,6 +100,11 @@ export function UsersTab() {
                       {u.userCampuses.map((uc) => <Badge key={uc.campus.id} variant="secondary" className="text-xs">{uc.campus.name}</Badge>)}
                       {u.userCampuses.length === 0 && <span className="text-xs text-muted-foreground">-</span>}
                     </div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={u.wechatMpOpenId ? "default" : "secondary"} className="text-xs">
+                      {u.wechatMpOpenId ? "已绑定" : "未绑定"}
+                    </Badge>
                   </TableCell>
                   <TableCell>
                     {canEditUser(u) ? (

@@ -21,7 +21,10 @@ export const createOrderSchema = z.object({
   sellerId: z.string().optional(),
   items: z.array(orderItemInputSchema).default([]),
   goodsItems: z.array(goodsItemInputSchema).default([]),
-  // 优惠
+  // 优惠（新版：优惠政策）
+  discountPolicyIds: z.array(z.string()).default([]), // 选中的优惠政策 ID
+  discountPolicyAmounts: z.record(z.string(), z.number().int().min(1)).default({}), // 自定义金额（分）：policyId → amount
+  // 旧版优惠（兼容历史订单，新订单不再使用）
   combinationId: z.string().optional(),
   couponIds: z.array(z.string()).optional(),
   promotionCode: z.string().optional(),
@@ -46,6 +49,7 @@ export const orderQuerySchema = paginationSchema.extend({
   campusId: z.string().optional(),
   studentId: z.string().optional(),
   status: z.coerce.number().int().optional(),
+  approvalStatus: z.coerce.number().int().optional(),
   keyword: z.string().optional(), // 订单号/学生名
   startDate: z.string().optional(),
   endDate: z.string().optional(),
@@ -58,6 +62,8 @@ export const priceCalcSchema = z.object({
   goodsItems: z.array(goodsItemInputSchema).default([]),
   studentId: z.string().min(1),
   campusId: z.string().min(1),
+  discountPolicyIds: z.array(z.string()).default([]),
+  discountPolicyAmounts: z.record(z.string(), z.number().int().min(1)).default({}), // 自定义金额（分）
   combinationId: z.string().optional(),
   couponIds: z.array(z.string()).optional(),
   promotionCode: z.string().optional(),
@@ -68,7 +74,15 @@ export const priceCalcSchema = z.object({
   { message: "至少添加一个课程或商品" }
 );
 
+/** 审批拒绝后重新提交（仅允许修改优惠政策和备注） */
+export const resubmitOrderSchema = z.object({
+  discountPolicyIds: z.array(z.string()).default([]),
+  discountPolicyAmounts: z.record(z.string(), z.number().int().min(1)).default({}),
+  remark: z.string().optional(),
+});
+
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 export type UpdateOrderInput = z.infer<typeof updateOrderSchema>;
 export type OrderQueryInput = z.infer<typeof orderQuerySchema>;
 export type PriceCalcInput = z.infer<typeof priceCalcSchema>;
+export type ResubmitOrderInput = z.infer<typeof resubmitOrderSchema>;

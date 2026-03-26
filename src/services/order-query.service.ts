@@ -9,6 +9,7 @@ export async function queryOrders(input: OrderQueryInput) {
     campusId,
     studentId,
     status,
+    approvalStatus,
     keyword,
     startDate,
     endDate,
@@ -22,6 +23,7 @@ export async function queryOrders(input: OrderQueryInput) {
   if (campusId) where.campusId = campusId;
   if (studentId) where.studentId = studentId;
   if (status !== undefined) where.status = status;
+  if (approvalStatus !== undefined) where.approvalStatus = approvalStatus;
   if (sellerId) where.sellerId = sellerId;
   if (startDate || endDate) {
     where.createdAt = {
@@ -78,6 +80,21 @@ export async function getOrderById(id: string) {
       items: true,
       agreements: true,
       discountLogs: { orderBy: { createdAt: "asc" } },
+      orderDiscounts: {
+        select: {
+          id: true,
+          discountPolicyId: true,
+          discountAmount: true,
+          discountPolicy: {
+            select: { name: true, type: true, value: true, description: true },
+          },
+        },
+      },
+      approval: {
+        include: {
+          approverUser: { select: { id: true, nickname: true } },
+        },
+      },
       classHours: {
         select: {
           id: true,
@@ -109,6 +126,8 @@ export async function cancelOrder(id: string) {
   if (!order) throw new Error("订单不存在");
   if (order.status === 10)
     throw new Error("已支付订单不能直接取消，请走退款流程");
+  if (order.approvalStatus === 1)
+    throw new Error("订单待审批中，请等待审批完成后再操作");
 
   return prisma.$transaction(async (tx) => {
     // 恢复优惠券

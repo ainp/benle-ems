@@ -7,7 +7,6 @@ const ROUTES = [
   { name: "财务管理", path: "/finance" },
   { name: "班级排课", path: "/classes" },
   { name: "课时管理", path: "/class-hours" },
-  { name: "优惠管理", path: "/promotions" },
   { name: "数据报表", path: "/reports" },
   { name: "系统设置", path: "/settings" },
 ];

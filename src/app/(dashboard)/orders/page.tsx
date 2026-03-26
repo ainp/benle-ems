@@ -18,7 +18,7 @@ import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 
 interface OrderRow {
-  id: string; no: string; status: number; totalPrice: number; discountPrice: number;
+  id: string; no: string; status: number; approvalStatus: number; totalPrice: number; discountPrice: number;
   payPrice: number; createdAt: string; payTime: string | null;
   student: { id: string; name: string }; campus: { id: string; name: string };
   seller: { id: string; nickname: string } | null;
@@ -139,7 +139,11 @@ export default function OrdersPage() {
                     <TableCell className="text-right">{formatMoney(order.totalPrice)}</TableCell>
                     <TableCell className="text-right font-medium">{formatMoney(order.payPrice)}</TableCell>
                     <TableCell>
-                      <Badge variant={st.variant}>{st.label}</Badge>
+                      <div className="flex gap-1 flex-wrap">
+                        <Badge variant={st.variant}>{st.label}</Badge>
+                        {order.approvalStatus === 1 && <Badge variant="outline" className="text-amber-600 border-amber-300 text-[10px]">待审批</Badge>}
+                        {order.approvalStatus === 3 && <Badge variant="destructive" className="text-[10px]">审批拒绝</Badge>}
+                      </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {new Date(order.createdAt).toLocaleDateString("zh-CN")}
@@ -150,7 +154,7 @@ export default function OrdersPage() {
                           onClick={() => router.push(`/orders/${order.id}`)}>
                           <Eye className="h-3.5 w-3.5" />
                         </Button>
-                        {order.status === 0 && (
+                        {order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2) && (
                           <>
                             <Button variant="ghost" size="icon" className="h-7 w-7 text-green-600"
                               onClick={() => handleConfirmPayment(order)} title="确认支付">

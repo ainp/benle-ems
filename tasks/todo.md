@@ -371,3 +371,35 @@
 - [x] standalone 模式修复: `next start` → `node .next/standalone/server.js`
 - [x] 静态文件复制: `cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/`
 - [x] docker-compose.dev.yml command 更新
+
+### 微信服务号推送 + 小程序审批 ✅ 已完成
+- [x] Step 1: Schema 变更 — User 新增 wechatUnionId/wechatMpOpenId/wechatMiniOpenId + WechatNotification 模型
+- [x] Step 2: 微信基础库 `src/lib/wechat.ts` — access_token 缓存 + 模板消息 + 带参二维码 + code2Session + 签名验证
+- [x] Step 3: 服务号回调 + 扫码绑定 — callback/route.ts + wechat-bind.service.ts + bind-qrcode/unbind/bind-status API
+- [x] Step 4: 审批通知推送 — wechat-notification.service.ts + order-crud/order-approval 触发点
+- [x] Step 5: Web 端 — 用户列表微信列 + 编辑弹窗绑定二维码/解绑
+- [x] Step 6: 小程序认证 — mini-auth.ts JWT + login/binduser/approvals API
+- [x] Step 7: Taro 小程序 — ems-mini/ (login/approval-list/approval-detail/mine)
+- [x] TypeScript 零错误 + 单元测试 111/111 通过
+
+### Phase B：审批阻塞订单流转 ✅ 已完成
+- [x] Service: `confirmPayment()` 新增 approvalStatus 检查（待审批/已拒绝阻止支付）
+- [x] Service: `createPaymentForOrder()` 新增 approvalStatus 检查
+- [x] Service: `simulatePaymentSuccess()` 新增 approvalStatus 检查
+- [x] Service: `cancelOrder()` 新增 approvalStatus 检查（待审批时禁止取消）
+- [x] UI: 订单详情页 — 待审批显示提示 Badge，隐藏支付/取消按钮
+- [x] UI: 订单列表页 — 待审批/拒绝时隐藏操作按钮 + 状态列显示审批 Badge
+- [x] E2E: 新增审批阻塞测试（详情页 UI + API 错误返回）
+- [x] TypeScript 零错误 + E2E 74 passed 0 failed
+
+### Phase C：审批拒绝后编辑重提交 ✅ 已完成
+- [x] Schema: 新增 `resubmitOrderSchema`（discountPolicyIds + discountPolicyAmounts + remark）
+- [x] Service: `resubmitOrder()` — 校验 status=0/approvalStatus=3 → 重算价格 → 更新订单+订单项 → 替换 OrderDiscount/DiscountLog → 删除旧审批/创建新审批 → 微信通知
+- [x] API: `PUT /api/orders/[id]` 新增 `_action: "resubmit"` 分支
+- [x] API: `POST /api/orders/[id]/calc-resubmit` — 基于现有订单项+新策略重算价格预览
+- [x] UI: 订单详情页 `ResubmitDialog` — 订单项只读 + 优惠政策选择 + 价格预览 + 提交
+- [x] UI: approvalStatus===3 时显示"编辑重提交"按钮
+- [x] Service: `getOrderById` 查询增加 `discountPolicyId` 字段返回
+- [x] E2E: 新增重提交 UI + API 测试
+- [x] 全流程验证：创建→拒绝→calc-resubmit→resubmit→approvalStatus回到1
+- [x] TypeScript 零错误 + E2E 74 passed 0 failed

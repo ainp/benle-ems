@@ -13,6 +13,7 @@ interface PriceSummaryCardProps {
   hasItems: boolean;
   calcLoading: boolean;
   submitting: boolean;
+  hasDiscountPolicies?: boolean;
   onCalcPrice: () => void;
   onSubmit: () => void;
 }
@@ -24,6 +25,7 @@ export function PriceSummaryCard({
   hasItems,
   calcLoading,
   submitting,
+  hasDiscountPolicies,
   onCalcPrice,
   onSubmit,
 }: PriceSummaryCardProps) {
@@ -38,7 +40,9 @@ export function PriceSummaryCard({
 
         {priceResult && (
           <>
-            {priceResult.discountLogs.map((log, i) => (
+            {priceResult.discountLogs
+              .filter((log) => log.discountType !== 5) // 定金抵扣已单独显示
+              .map((log, i) => (
               <div key={i} className="flex justify-between text-sm">
                 <span className="text-muted-foreground">{log.discountName}</span>
                 <span className="text-green-600">-{formatMoney(log.discountPrice)}</span>
@@ -79,6 +83,9 @@ export function PriceSummaryCard({
             {submitting ? "提交中..." : "创建订单"}
           </Button>
         </div>
+        {hasDiscountPolicies && (
+          <p className="text-xs text-amber-600 text-center">此订单使用了优惠政策，创建后需审批</p>
+        )}
       </CardContent>
     </Card>
   );

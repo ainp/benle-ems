@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
@@ -32,6 +33,10 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
   const [formCampusIds, setFormCampusIds] = useState<string[]>([]);
   const [allRoles, setAllRoles] = useState<RoleRow[]>([]);
   const [allCampuses, setAllCampuses] = useState<CampusRow[]>([]);
+  const [qrcodeUrl, setQrcodeUrl] = useState<string | null>(null);
+  const [qrcodeLoading, setQrcodeLoading] = useState(false);
+  const [wechatBound, setWechatBound] = useState(false);
+  const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
   const { mutate } = useMutation();
   const { isSuperAdmin: isSuper, campusIds } = useAuth();
 
@@ -40,15 +45,26 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
     fetch("/api/campuses").then((r) => r.json()).then((j) => { if (j.success) setAllCampuses(j.data); }).catch(() => {});
   }, []);
 
+  // 弹窗关闭时清理轮询
+  useEffect(() => {
+    if (!open && pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, [open]);
+
   useEffect(() => {
     if (open && editingUser) {
       setFormNickname(editingUser.nickname); setFormUsername(editingUser.username);
       setFormPassword(""); setFormMobile(editingUser.mobile || "");
       setFormRoleIds(editingUser.userRoles.map((ur) => ur.role.id));
       setFormCampusIds(editingUser.userCampuses.map((uc) => uc.campus.id));
+      setWechatBound(!!editingUser.wechatMpOpenId);
+      setQrcodeUrl(null);
     } else if (open) {
       setFormNickname(""); setFormUsername(""); setFormPassword("");
       setFormMobile(""); setFormRoleIds([]); setFormCampusIds([]);
+      setWechatBound(false); setQrcodeUrl(null);
     }
   }, [open, editingUser]);
 
@@ -81,6 +97,63 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
       setFormCampusIds((prev) => prev.includes(cId) ? [] : [cId]);
     } else {
       setFormCampusIds((prev) => prev.includes(cId) ? prev.filter((id) => id !== cId) : [...prev, cId]);
+    }
+  }
+
+  // 生成绑定二维码并启动轮询
+  const handleGenerateQrcode = useCallback(async () => {
+    if (!editingUser) return;
+    setQrcodeLoading(true);
+    try {
+      const res = await fetch("/api/wechat/bind-qrcode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: editingUser.id }),
+      });
+      const json = await res.json();
+      if (json.success && json.data?.qrcodeUrl) {
+        setQrcodeUrl(json.data.qrcodeUrl);
+        // 启动轮询绑定状态（5秒间隔）
+        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+        pollTimerRef.current = setInterval(async () => {
+          try {
+            const statusRes = await fetch(`/api/wechat/bind-status?userId=${editingUser.id}`);
+            const statusJson = await statusRes.json();
+            if (statusJson.success && statusJson.data?.hasMpBind) {
+              setWechatBound(true);
+              setQrcodeUrl(null);
+              if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+              toast.success("微信绑定成功");
+              onSuccess(); // 刷新列表
+            }
+          } catch { /* 忽略轮询错误 */ }
+        }, 5000);
+      } else {
+        toast.error(json.error?.message || "生成二维码失败");
+      }
+    } catch {
+      toast.error("生成二维码失败");
+    } finally {
+      setQrcodeLoading(false);
+    }
+  }, [editingUser, onSuccess]);
+
+  // 解绑微信
+  async function handleUnbindWechat() {
+    if (!editingUser) return;
+    const res = await fetch("/api/wechat/unbind", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId: editingUser.id }),
+    });
+    const json = await res.json();
+    if (json.success) {
+      setWechatBound(false);
+      toast.success("解绑成功");
+      onSuccess();
+    } else {
+      toast.error("解绑失败");
     }
   }
 
@@ -154,6 +227,35 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
               ))}
             </div>
           </div>
+          {/* 微信绑定区域（仅编辑时显示） */}
+          {editingUser && (
+            <div className="space-y-2">
+              <label className="text-sm font-medium">微信绑定</label>
+              {wechatBound ? (
+                <div className="flex items-center gap-2">
+                  <Badge variant="default" className="text-xs">已绑定</Badge>
+                  <Button variant="outline" size="sm" onClick={handleUnbindWechat}>解除绑定</Button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="secondary" className="text-xs">未绑定</Badge>
+                    <Button variant="outline" size="sm" onClick={handleGenerateQrcode} disabled={qrcodeLoading}>
+                      {qrcodeLoading ? "生成中..." : "生成绑定二维码"}
+                    </Button>
+                  </div>
+                  {qrcodeUrl && (
+                    <div className="flex flex-col items-center gap-2 p-4 border rounded-md bg-muted/30">
+                      <p className="text-xs text-muted-foreground">请使用微信扫描下方二维码关注并绑定</p>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={qrcodeUrl} alt="绑定二维码" className="w-48 h-48" />
+                      <p className="text-xs text-muted-foreground">扫码后将自动完成绑定</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>

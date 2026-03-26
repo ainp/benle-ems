@@ -49,9 +49,14 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 }
 
 /** POST /api/orders — 创建订单 */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
+    // sales 角色自动设置 sellerId 为当前用户
+    const scope = getDataScope(ctx);
+    if (scope === "sales" && !body.sellerId) {
+      body.sellerId = ctx.userId;
+    }
     const parsed = createOrderSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 

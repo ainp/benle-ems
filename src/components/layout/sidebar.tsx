@@ -3,7 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import {
   Users, GraduationCap, ShoppingCart, Calendar, Clock,
-  Gift, BarChart3, Settings, Megaphone, CreditCard, Home,
+  BarChart3, Settings, Megaphone, CreditCard, Home,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CampusSwitcher } from "./campus-switcher";
@@ -27,7 +27,6 @@ const navItems: NavItem[] = [
   { title: "财务管理", href: "/finance", icon: CreditCard, permission: "finance:read" },
   { title: "班级排课", href: "/classes", icon: Calendar, permission: "classes:read" },
   { title: "课时管理", href: "/class-hours", icon: Clock, permission: "class-hours:read" },
-  { title: "优惠管理", href: "/promotions", icon: Gift, permission: "promotions:read" },
   { title: "数据报表", href: "/reports", icon: BarChart3, permission: "reports:read" },
   { title: "系统设置", href: "/settings", icon: Settings },
 ];

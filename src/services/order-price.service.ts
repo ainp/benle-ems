@@ -9,6 +9,7 @@ import {
   applyCombination,
 } from "./order-price-builders";
 import {
+  applyDiscountPolicies,
   applyCoupons,
   applyPromotionCode,
   applyAdjustPrice,
@@ -30,17 +31,24 @@ export interface PriceCalcItem {
   combinationPrice: number;
   couponPrice: number;
   promotionCodePrice: number;
+  discountPolicyPrice: number;
   adjustPrice: number;
   payPrice: number;
 }
 
 export interface DiscountLogEntry {
-  discountType: number; // 1=组合 2=券 3=码 4=调价
+  discountType: number; // 1=组合 2=券 3=码 4=调价 5=定金 6=优惠政策
   discountName: string;
   discountId: string | null;
   beforePrice: number;
   discountPrice: number;
   afterPrice: number;
+}
+
+export interface DiscountPolicyCalcEntry {
+  policyId: string;
+  policyName: string;
+  discountAmount: number;
 }
 
 export interface PriceCalcResult {
@@ -51,6 +59,7 @@ export interface PriceCalcResult {
   depositPrice: number;
   payPrice: number;
   discountLogs: DiscountLogEntry[];
+  discountPolicies: DiscountPolicyCalcEntry[]; // 各优惠政策明细
 }
 
 // ========== 价格计算引擎 ==========
@@ -87,7 +96,19 @@ export async function calculatePrice(
   const totalPrice = calcItems.reduce((s, i) => s + i.originalPrice, 0);
   let currentPrice = totalPrice;
 
-  // 1. 组合优惠
+  // 0. 优惠政策（新版，与旧版组合/券/码互斥：新订单用政策，旧订单用组合/券/码）
+  let policyEntries: DiscountPolicyCalcEntry[] = [];
+  const discountPolicyIds = input.discountPolicyIds ?? [];
+  if (discountPolicyIds.length > 0) {
+    const customAmounts = input.discountPolicyAmounts ?? {};
+    const result = await applyDiscountPolicies(
+      calcItems, discountPolicyIds, currentPrice, discountLogs, customAmounts
+    );
+    currentPrice = result.currentPrice;
+    policyEntries = result.policyEntries;
+  }
+
+  // 1. 组合优惠（旧版，新订单不再使用）
   if (input.combinationId) {
     currentPrice = await applyCombination(
       calcItems, input.combinationId, currentPrice, discountLogs
@@ -142,5 +163,6 @@ export async function calculatePrice(
     depositPrice,
     payPrice: Math.max(0, currentPrice),
     discountLogs,
+    discountPolicies: policyEntries,
   };
 }

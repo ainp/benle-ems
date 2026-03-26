@@ -46,6 +46,8 @@ export interface UserRow {
   campus: { id: string; name: string } | null;
   userRoles: Array<{ role: { id: string; name: string; code: string } }>;
   userCampuses: Array<{ campus: { id: string; name: string } }>;
+  wechatMpOpenId: string | null;
+  wechatMiniOpenId: string | null;
 }
 
 export interface RoleRow {
@@ -104,4 +106,29 @@ export interface GoodsRow {
 export const goodsCategoryTypeLabels: Record<string, string> = {
   material: "教材教辅",
   other: "其他",
+};
+
+export interface DiscountPolicyRow {
+  id: string;
+  name: string;
+  type: number; // 1=固定减免 2=特殊定价
+  value: number; // 金额（分）
+  scope: number; // 1=仅年报
+  needApproval: boolean; // 是否需要审批
+  approverType: number; // 1=campus_admin 2=designated
+  approverUserId: string | null;
+  approverUser: { id: string; nickname: string } | null;
+  description: string | null;
+  sort: number;
+  status: number;
+}
+
+export const discountPolicyTypeLabels: Record<number, string> = {
+  1: "固定减免",
+  2: "特殊定价",
+};
+
+export const approverTypeLabels: Record<number, string> = {
+  1: "校区校长",
+  2: "指定审批人",
 };

@@ -16,6 +16,8 @@ export async function createPaymentForOrder(orderId: string) {
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (!order) throw new Error("订单不存在");
   if (order.status !== 0) throw new Error("订单状态不允许创建支付");
+  if (order.approvalStatus === 1) throw new Error("订单待审批，审批通过后才能创建支付");
+  if (order.approvalStatus === 3) throw new Error("订单审批已被拒绝，无法创建支付");
 
   // 检查是否已有支付单
   const existing = await prisma.payment.findUnique({ where: { orderId } });
@@ -79,6 +81,11 @@ export async function simulatePaymentSuccess(paymentId: string) {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     if (payment.status !== 0) throw new Error("支付单状态不允许");
+
+    // 检查关联订单的审批状态
+    const relatedOrder = await tx.order.findUnique({ where: { id: payment.orderId }, select: { approvalStatus: true } });
+    if (relatedOrder?.approvalStatus === 1) throw new Error("订单待审批，审批通过后才能支付");
+    if (relatedOrder?.approvalStatus === 3) throw new Error("订单审批已被拒绝，无法支付");
 
     // 更新支付单
     await tx.payment.update({

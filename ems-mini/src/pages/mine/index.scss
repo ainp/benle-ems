@@ -1,0 +1,23 @@
+.mine-page {
+  padding: 40px;
+
+  .mine-header {
+    margin-bottom: 60px;
+
+    .mine-title {
+      font-size: 40px;
+      font-weight: bold;
+      color: #333;
+    }
+  }
+
+  .mine-section {
+    .logout-btn {
+      background: #fff;
+      color: #e74c3c;
+      border: 1px solid #e74c3c;
+      border-radius: 12px;
+      font-size: 30px;
+    }
+  }
+}

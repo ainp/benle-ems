@@ -41,6 +41,7 @@ export async function buildCourseItems(
       combinationPrice: 0,
       couponPrice: 0,
       promotionCodePrice: 0,
+      discountPolicyPrice: 0,
       adjustPrice: 0,
       payPrice: originalPrice,
     };
@@ -79,6 +80,7 @@ export async function buildGoodsItems(
       combinationPrice: 0,
       couponPrice: 0,
       promotionCodePrice: 0,
+      discountPolicyPrice: 0,
       adjustPrice: 0,
       payPrice: originalPrice,
     };

@@ -1,0 +1,44 @@
+{
+  "name": "ems-mini",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EMS 教务管理系统 - 审批小程序",
+  "templateInfo": {
+    "name": "default",
+    "typescript": true,
+    "css": "sass"
+  },
+  "scripts": {
+    "build:weapp": "taro build --type weapp",
+    "dev:weapp": "npm run build:weapp -- --watch"
+  },
+  "browserslist": [
+    "last 3 versions",
+    "Android >= 4.1",
+    "ios >= 8"
+  ],
+  "dependencies": {
+    "@tarojs/components": "4.x",
+    "@tarojs/helper": "4.x",
+    "@tarojs/plugin-framework-react": "^4.1.11",
+    "@tarojs/plugin-platform-weapp": "4.x",
+    "@tarojs/react": "^4.1.11",
+    "@tarojs/runtime": "4.x",
+    "@tarojs/shared": "4.x",
+    "@tarojs/taro": "4.x",
+    "react": "^18.0.0",
+    "react-dom": "^18.0.0",
+    "sass": "^1.98.0"
+  },
+  "devDependencies": {
+    "@babel/preset-env": "^7.29.2",
+    "@babel/preset-react": "^7.28.5",
+    "@babel/preset-typescript": "^7.28.5",
+    "@babel/runtime": "^7.24.0",
+    "@tarojs/cli": "4.x",
+    "@tarojs/webpack5-runner": "4.x",
+    "@types/react": "^18.0.0",
+    "babel-preset-taro": "^4.1.11",
+    "typescript": "^5.0.0"
+  }
+}

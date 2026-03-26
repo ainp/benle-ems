@@ -4,6 +4,7 @@ export interface OrderDetail {
   id: string;
   no: string;
   status: number;
+  approvalStatus: number; // 0=不需审批 1=待审批 2=已通过 3=已拒绝
   totalPrice: number;
   discountPrice: number;
   adjustPrice: number;
@@ -25,6 +26,7 @@ export interface OrderDetail {
     combinationPrice: number;
     couponPrice: number;
     promotionCodePrice: number;
+    discountPolicyPrice: number;
     adjustPrice: number;
     payPrice: number;
   }[];
@@ -37,6 +39,24 @@ export interface OrderDetail {
     afterPrice: number;
     createdAt: string;
   }[];
+  orderDiscounts: {
+    id: string;
+    discountPolicyId: string;
+    discountAmount: number;
+    discountPolicy: {
+      name: string;
+      type: number;
+      value: number;
+      description: string | null;
+    };
+  }[];
+  approval: {
+    id: string;
+    status: number;
+    approverUser: { id: string; nickname: string } | null;
+    approverComment: string | null;
+    approvedAt: string | null;
+  } | null;
   classHours: {
     id: string;
     period: number;
@@ -58,4 +78,13 @@ export const DISCOUNT_TYPE_MAP: Record<number, string> = {
   2: "优惠券",
   3: "优惠码",
   4: "调价",
+  5: "定金抵扣",
+  6: "优惠政策",
+};
+
+export const APPROVAL_STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+  0: { label: "无需审批", variant: "secondary" },
+  1: { label: "待审批", variant: "outline" },
+  2: { label: "已通过", variant: "default" },
+  3: { label: "已拒绝", variant: "destructive" },
 };

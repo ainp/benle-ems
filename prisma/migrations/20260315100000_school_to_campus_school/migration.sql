@@ -34,7 +34,7 @@ ALTER TABLE "student_details" RENAME COLUMN "schoolId" TO "campusSchoolId";
 ALTER TABLE "student_details" ADD CONSTRAINT "student_details_campusSchoolId_fkey" FOREIGN KEY ("campusSchoolId") REFERENCES "campus_schools"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- Step 9: SchoolDict 新增唯一约束 (city, name)
-CREATE UNIQUE INDEX "school_dicts_city_name_key" ON "school_dicts"("city", "name");
+CREATE UNIQUE INDEX "school_dicts_city_name_level_key" ON "school_dicts"("city", "name", "level");
 
 -- Step 10: SchoolDict 新增反向关联（无需 DDL，Prisma 层面定义即可）
 

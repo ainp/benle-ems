@@ -102,6 +102,14 @@ model User {
   studentModifyChecks   StudentModifyRequest[] @relation("ModifyChecker")
   badgeRecords          BadgeRecord[]      @relation("BadgeTeacher")
   promotionCodes        PromotionCode[]    @relation("CodeManager")
+  discountPolicies      DiscountPolicy[]   @relation("PolicyApprover")
+  orderApprovals        OrderApproval[]    @relation("OrderApprover")
+  wechatNotifications   WechatNotification[]
+
+  // 微信绑定字段
+  wechatUnionId    String? @unique @db.VarChar(100) // 开放平台 UnionID（跨应用唯一）
+  wechatMpOpenId   String? @unique @db.VarChar(100) // 服务号 OpenID（发模板消息用）
+  wechatMiniOpenId String? @unique @db.VarChar(100) // 小程序 OpenID（小程序登录用）
 
   @@map("users")
 }
@@ -636,6 +644,9 @@ model Order {
   depositPrice Int @default(0) // 定金抵扣
   payPrice     Int @default(0) // 实际支付金额
 
+  // 审批状态：0=不需审批 1=待审批 2=已通过 3=已拒绝
+  approvalStatus Int @default(0)
+
   // 成交状态
   achievementStatus String? @db.VarChar(50)
 
@@ -655,13 +666,16 @@ model Order {
   supervisePays  SupervisePay[]
   classHours     ClassHour[]
   classHourAdjusts ClassHourAdjust[]
-  promotionCodes PromotionCode[] @relation("CodeOrder")
-  coupons        Coupon[]        @relation("CouponOrder")
-  deposits       Deposit[]       @relation("DepositAppliedOrder")
+  promotionCodes  PromotionCode[] @relation("CodeOrder")
+  coupons         Coupon[]        @relation("CouponOrder")
+  deposits        Deposit[]       @relation("DepositAppliedOrder")
+  orderDiscounts  OrderDiscount[]
+  approval        OrderApproval?
 
   @@index([campusId])
   @@index([studentId])
   @@index([status])
+  @@index([approvalStatus])
   @@index([no])
   @@map("orders")
 }
@@ -693,6 +707,7 @@ model OrderItem {
   combinationPrice  Int @default(0) // 组合优惠减免
   couponPrice       Int @default(0) // 优惠券减免
   promotionCodePrice Int @default(0) // 优惠码减免
+  discountPolicyPrice Int @default(0) // 优惠政策减免
   adjustPrice       Int @default(0) // 调价
   payPrice          Int @default(0) // 实付
 
@@ -1626,4 +1641,84 @@ model AuditRule {
   updatedAt DateTime @updatedAt
 
   @@map("audit_rules")
+}
+
+// ========== K. 优惠政策 ==========
+
+/// 优惠政策（可配置的优惠项，类似商品管理）
+model DiscountPolicy {
+  id             String  @id @default(cuid())
+  name           String  @db.VarChar(100) // 政策名称
+  type           Int     @default(1) // 1=固定减免 2=特殊定价
+  value          Int     @default(0) // type=1:减免金额(分) type=2:特殊单季价格(分)
+  scope          Int     @default(1) // 1=仅年报(160课时)
+  needApproval   Boolean @default(true) // 是否需要审批
+  approverType   Int     @default(1) // 1=campus_admin 2=designated(指定用户)
+  approverUserId String? // approverType=2 时的指定审批人
+  description    String? @db.Text // 政策定义/说明
+  sort           Int     @default(0)
+  status         Int     @default(1) // 1=启用 0=停用
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  approverUser   User?           @relation("PolicyApprover", fields: [approverUserId], references: [id])
+  orderDiscounts OrderDiscount[]
+
+  @@map("discount_policies")
+}
+
+/// 订单-优惠政策关联（记录每笔订单使用的优惠政策及实际减免）
+model OrderDiscount {
+  id               String @id @default(cuid())
+  orderId          String
+  discountPolicyId String
+  discountAmount   Int // 实际减免金额（分）
+
+  createdAt DateTime @default(now())
+
+  order          Order          @relation(fields: [orderId], references: [id])
+  discountPolicy DiscountPolicy @relation(fields: [discountPolicyId], references: [id])
+
+  @@index([orderId])
+  @@map("order_discounts")
+}
+
+/// 订单审批（使用优惠政策时需审批）
+model OrderApproval {
+  id              String    @id @default(cuid())
+  orderId         String    @unique
+  status          Int       @default(1) // 1=待审批 2=已通过 3=已拒绝
+  approverUserId  String? // 实际审批人
+  approverComment String?   @db.Text // 审批意见
+  approvedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order        Order @relation(fields: [orderId], references: [id])
+  approverUser User? @relation("OrderApprover", fields: [approverUserId], references: [id])
+
+  @@map("order_approvals")
+}
+
+/// 微信通知日志（记录模板消息推送历史）
+model WechatNotification {
+  id          String   @id @default(cuid())
+  userId      String
+  type        String   @db.VarChar(50)  // approval_pending / approval_result
+  templateId  String   @db.VarChar(100)
+  openId      String   @db.VarChar(100)
+  content     Json     // 模板消息完整请求体快照
+  status      Int      @default(0)      // 0=待发送 1=已发送 2=失败
+  wechatMsgId String?  @db.VarChar(100) // 微信返回的 msgid
+  errorMsg    String?  @db.Text
+  relatedId   String?  @db.VarChar(100) // 关联业务ID(如 orderId)
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([relatedId])
+  @@map("wechat_notifications")
 }

@@ -44,6 +44,17 @@ export interface DepositRow {
   createdAt: string;
 }
 
+export interface DiscountPolicyOption {
+  id: string;
+  name: string;
+  type: number; // 1=固定减免 2=特殊定价
+  value: number; // 金额（分）
+  scope: number;
+  needApproval: boolean;
+  approverType: number;
+  description: string | null;
+}
+
 export interface PriceResult {
   totalPrice: number;
   discountPrice: number;

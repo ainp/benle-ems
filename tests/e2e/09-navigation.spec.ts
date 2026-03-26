@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 test.describe("侧边栏导航", () => {
-  // 10 个页面顺序加载，通过 tunnel 时需更长 timeout
+  // 9 个页面顺序加载，通过 tunnel 时需更长 timeout
   test("所有主要导航链接可访问", async ({ page }, testInfo) => {
     testInfo.setTimeout(120_000);
     const routes = [
@@ -11,7 +11,6 @@ test.describe("侧边栏导航", () => {
       { path: "/class-hours", title: "课时管理" },
       { path: "/classes", title: "班级排课" },
       { path: "/finance", title: "财务管理" },
-      { path: "/promotions", title: "优惠管理" },
       { path: "/reports", title: "数据报表" },
       { path: "/settings", title: "系统设置" },
     ];

@@ -66,12 +66,12 @@ async function loginAs(page: Page, username: string, password = "abc123") {
 test.describe("Admin (super_admin) 权限", () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 
-  test("admin 登录后看到所有 10 个菜单项", async ({ page }) => {
+  test("admin 登录后看到所有 9 个菜单项", async ({ page }) => {
     await loginAs(page, "admin");
 
     const expectedMenus = [
-      "线索管理", "学生管理", "订单管理", "财务管理",
-      "班级排课", "课时管理", "优惠管理", "数据报表", "系统设置",
+      "首页", "线索管理", "学生管理", "订单管理", "财务管理",
+      "班级排课", "课时管理", "数据报表", "系统设置",
     ];
 
     for (const menu of expectedMenus) {
@@ -124,7 +124,7 @@ test.describe("Sales (课程顾问) 权限", () => {
     await loginAs(page, "test_sales");
 
     // sales 有权限的菜单（注意：classes:read 不包含 sales，系统设置对所有用户开放）
-    const visibleMenus = ["线索管理", "学生管理", "订单管理", "课时管理", "优惠管理", "系统设置"];
+    const visibleMenus = ["线索管理", "学生管理", "订单管理", "课时管理", "系统设置"];
     for (const menu of visibleMenus) {
       await expect(page.getByRole("link", { name: menu })).toBeVisible();
     }
@@ -191,7 +191,7 @@ test.describe("Teacher (教师) 权限", () => {
       await expect(page.getByRole("link", { name: menu })).toBeVisible();
     }
 
-    const hiddenMenus = ["线索管理", "财务管理", "数据报表", "优惠管理"];
+    const hiddenMenus = ["线索管理", "财务管理", "数据报表"];
     for (const menu of hiddenMenus) {
       await expect(page.getByRole("link", { name: menu })).not.toBeVisible();
     }

@@ -29,8 +29,10 @@ test.describe("订单管理", () => {
     // 课程项目卡片
     await expect(page.getByText("课程项目")).toBeVisible();
 
-    // 优惠与备注卡片
-    await expect(page.getByText("优惠与备注")).toBeVisible();
+    // 优惠政策卡片
+    const policyCard = page.getByText("优惠政策").first();
+    await policyCard.scrollIntoViewIfNeeded();
+    await expect(policyCard).toBeVisible();
 
     // 价格摘要
     await expect(page.getByText("价格摘要")).toBeVisible();

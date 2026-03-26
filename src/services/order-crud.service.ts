@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
-import type { CreateOrderInput } from "@/schemas/order";
+import type { CreateOrderInput, ResubmitOrderInput } from "@/schemas/order";
 import { calculatePrice } from "./order-price.service";
+import { createOrderApproval } from "./order-approval.service";
+import { sendApprovalNotification } from "./wechat-notification.service";
 
 // ========== 订单号生成 ==========
 
@@ -26,6 +28,8 @@ export async function createOrder(input: CreateOrderInput) {
     goodsItems: input.goodsItems,
     studentId: input.studentId,
     campusId: input.campusId,
+    discountPolicyIds: input.discountPolicyIds,
+    discountPolicyAmounts: input.discountPolicyAmounts,
     combinationId: input.combinationId,
     couponIds: input.couponIds,
     promotionCode: input.promotionCode,
@@ -34,8 +38,17 @@ export async function createOrder(input: CreateOrderInput) {
   });
 
   const orderNo = generateOrderNo();
+  // 检查所选优惠政策中是否有需要审批的
+  const needApproval = await (async () => {
+    const policyIds = input.discountPolicyIds ?? [];
+    if (policyIds.length === 0) return false;
+    const count = await prisma.discountPolicy.count({
+      where: { id: { in: policyIds }, needApproval: true },
+    });
+    return count > 0;
+  })();
 
-  return prisma.$transaction(async (tx) => {
+  const order = await prisma.$transaction(async (tx) => {
     // 1. 创建订单
     const order = await tx.order.create({
       data: {
@@ -51,6 +64,7 @@ export async function createOrder(input: CreateOrderInput) {
         payPrice: priceResult.payPrice,
         remark: input.remark,
         status: 0, // 待支付
+        approvalStatus: needApproval ? 1 : 0, // 1=待审批 0=不需审批
       },
     });
 
@@ -71,6 +85,7 @@ export async function createOrder(input: CreateOrderInput) {
           combinationPrice: item.combinationPrice,
           couponPrice: item.couponPrice,
           promotionCodePrice: item.promotionCodePrice,
+          discountPolicyPrice: item.discountPolicyPrice,
           adjustPrice: item.adjustPrice,
           payPrice: item.payPrice,
         },
@@ -87,7 +102,18 @@ export async function createOrder(input: CreateOrderInput) {
       });
     }
 
-    // 4. 标记优惠券已使用
+    // 4. 创建优惠政策使用记录
+    for (const entry of priceResult.discountPolicies) {
+      await tx.orderDiscount.create({
+        data: {
+          orderId: order.id,
+          discountPolicyId: entry.policyId,
+          discountAmount: entry.discountAmount,
+        },
+      });
+    }
+
+    // 5. 标记优惠券已使用（旧版）
     if (input.couponIds && input.couponIds.length > 0) {
       await tx.coupon.updateMany({
         where: { id: { in: input.couponIds } },
@@ -99,7 +125,7 @@ export async function createOrder(input: CreateOrderInput) {
       });
     }
 
-    // 5. 标记优惠码已使用
+    // 6. 标记优惠码已使用（旧版）
     if (input.promotionCode) {
       await tx.promotionCode.updateMany({
         where: { code: input.promotionCode, status: 1 },
@@ -112,7 +138,7 @@ export async function createOrder(input: CreateOrderInput) {
       });
     }
 
-    // 6. 抵扣定金
+    // 7. 抵扣定金
     if (
       input.depositIds &&
       input.depositIds.length > 0 &&
@@ -130,5 +156,135 @@ export async function createOrder(input: CreateOrderInput) {
 
     return order;
   });
+
+  // 事务外：创建审批记录（使用了优惠政策时）
+  if (needApproval && order) {
+    const approval = await createOrderApproval(
+      order.id,
+      input.campusId,
+      input.discountPolicyIds ?? []
+    );
+    // 异步推送审批通知到微信（不阻塞订单创建）
+    if (approval?.approverUserId) {
+      void sendApprovalNotification(order.id, approval.approverUserId);
+    }
+  }
+
+  return order;
 }
 
+// ========== 审批拒绝后重新提交 ==========
+
+/** 审批拒绝后修改优惠政策并重新提交审批 */
+export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) {
+  // 1. 查询现有订单（含 items 用于重算价格）
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { items: true },
+  });
+  if (!order) throw new Error("订单不存在");
+  if (order.status !== 0) throw new Error("仅待支付订单可重新提交");
+  if (order.approvalStatus !== 3) throw new Error("仅审批被拒绝的订单可重新提交");
+
+  // 2. 从现有订单项重建价格计算输入
+  const courseItems = order.items
+    .filter((i) => i.skuId)
+    .map((i) => ({ skuId: i.skuId!, quantity: i.quantity }));
+  const goodsItems = order.items
+    .filter((i) => i.goodsId && !i.skuId)
+    .map((i) => ({ goodsId: i.goodsId!, quantity: i.quantity }));
+
+  // 3. 用新的优惠政策重新计算价格
+  const priceResult = await calculatePrice({
+    items: courseItems,
+    goodsItems,
+    studentId: order.studentId,
+    campusId: order.campusId,
+    discountPolicyIds: input.discountPolicyIds,
+    discountPolicyAmounts: input.discountPolicyAmounts,
+    adjustPrice: 0,
+    depositIds: [],
+  });
+
+  // 4. 判断新政策是否需要审批
+  const policyIds = input.discountPolicyIds ?? [];
+  let needApproval = false;
+  if (policyIds.length > 0) {
+    const count = await prisma.discountPolicy.count({
+      where: { id: { in: policyIds }, needApproval: true },
+    });
+    needApproval = count > 0;
+  }
+
+  // 5. 事务：更新订单 + 订单项 + 替换 OrderDiscount/DiscountLog
+  await prisma.$transaction(async (tx) => {
+    // 更新订单价格和审批状态
+    await tx.order.update({
+      where: { id: orderId },
+      data: {
+        totalPrice: priceResult.totalPrice,
+        discountPrice: priceResult.discountPrice,
+        adjustPrice: priceResult.adjustPrice,
+        depositPrice: priceResult.depositPrice,
+        payPrice: priceResult.payPrice,
+        remark: input.remark !== undefined ? input.remark : order.remark,
+        approvalStatus: needApproval ? 1 : 0,
+      },
+    });
+
+    // 更新订单项价格（按 skuId/goodsId 匹配）
+    for (const calcItem of priceResult.items) {
+      const existingItem = order.items.find(
+        (i) => (calcItem.skuId && i.skuId === calcItem.skuId) ||
+               (calcItem.goodsId && !calcItem.skuId && i.goodsId === calcItem.goodsId)
+      );
+      if (existingItem) {
+        await tx.orderItem.update({
+          where: { id: existingItem.id },
+          data: {
+            originalPrice: calcItem.originalPrice,
+            combinationPrice: calcItem.combinationPrice,
+            couponPrice: calcItem.couponPrice,
+            promotionCodePrice: calcItem.promotionCodePrice,
+            discountPolicyPrice: calcItem.discountPolicyPrice,
+            adjustPrice: calcItem.adjustPrice,
+            payPrice: calcItem.payPrice,
+          },
+        });
+      }
+    }
+
+    // 删除旧的 OrderDiscount 记录并创建新的
+    await tx.orderDiscount.deleteMany({ where: { orderId } });
+    for (const entry of priceResult.discountPolicies) {
+      await tx.orderDiscount.create({
+        data: {
+          orderId,
+          discountPolicyId: entry.policyId,
+          discountAmount: entry.discountAmount,
+        },
+      });
+    }
+
+    // 删除旧的 DiscountLog 记录并创建新的
+    await tx.discountLog.deleteMany({ where: { orderId } });
+    for (const log of priceResult.discountLogs) {
+      await tx.discountLog.create({
+        data: { orderId, ...log },
+      });
+    }
+
+    // 删除旧的审批记录
+    await tx.orderApproval.deleteMany({ where: { orderId } });
+  });
+
+  // 6. 事务外：创建新审批记录 + 推送通知
+  if (needApproval) {
+    const approval = await createOrderApproval(orderId, order.campusId, policyIds);
+    if (approval?.approverUserId) {
+      void sendApprovalNotification(orderId, approval.approverUserId);
+    }
+  }
+
+  return { success: true, needApproval };
+}
