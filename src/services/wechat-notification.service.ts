@@ -1,11 +1,16 @@
 /**
  * 微信模板消息推送服务
- * 审批通知（给审批人） + 审批结果通知（给销售）
+ * 审批通知（给审批人） + 审批结果通知（给销售） + 家长通知（考勤/补课/余额）
  */
 
 import { prisma } from "@/lib/prisma";
 import { sendTemplateMessage, sendSubscribeMessage } from "@/lib/wechat";
 import type { Prisma } from "@prisma/client";
+
+// 考勤状态文本映射
+const ATTENDANCE_LABEL: Record<number, string> = {
+  1: "到课", 2: "迟到", 3: "请假", 4: "缺课",
+};
 
 // ========== 审批通知（给审批人） ==========
 
@@ -208,5 +213,542 @@ export async function sendApprovalResultNotification(
     });
   } catch (err) {
     console.error("[审批结果通知] 推送失败:", err);
+  }
+}
+
+// ========== 家长通知：考勤结果 ==========
+
+/** 考勤完成后批量通知家长（异步，不阻塞主流程） */
+export async function sendAttendanceNotifications(
+  scheduleId: string,
+  results: { studentId: string; status: number; deducted: number; isRemedial?: boolean }[]
+): Promise<void> {
+  try {
+    const templateId = process.env.WECHAT_ATTENDANCE_TEMPLATE_ID;
+    if (!templateId) {
+      console.log("[考勤通知] 缺少 WECHAT_ATTENDANCE_TEMPLATE_ID 配置，跳过推送");
+      return;
+    }
+
+    // 查排课信息（课程名、上课时间）
+    const schedule = await prisma.schedule.findUnique({
+      where: { id: scheduleId },
+      include: {
+        class: { include: { course: { select: { name: true } } } },
+      },
+    });
+    if (!schedule) return;
+
+    const courseName = schedule.class.course?.name || schedule.class.name;
+    // 微信 time 类型要求格式如 "2026-04-07 09:00"，不支持时间范围
+    const d = new Date(schedule.scheduleDate);
+    const dateStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    const classTime = `${dateStr} ${schedule.startTime}`;
+
+    // 批量查所有学生信息（家长 openId + 手机号，避免 N+1）
+    const studentIds = results.map((r) => r.studentId);
+    const students = await prisma.student.findMany({
+      where: { id: { in: studentIds } },
+      select: {
+        id: true,
+        name: true,
+        mobile: true,
+        memberUser: { select: { id: true, wechatMpOpenId: true } },
+      },
+    });
+
+    const studentMap = new Map(students.map((s) => [s.id, s]));
+
+    // 查每个学生的课时余额（用于通知中显示）
+    const classHours = await prisma.classHour.findMany({
+      where: {
+        studentId: { in: studentIds },
+        courseId: schedule.class.courseId,
+        deprecated: false,
+      },
+      select: { studentId: true, periodRemains: true },
+    });
+    const balanceMap = new Map<string, number>();
+    for (const ch of classHours) {
+      balanceMap.set(ch.studentId, (balanceMap.get(ch.studentId) || 0) + ch.periodRemains);
+    }
+
+    const threshold = parseInt(process.env.CLASS_HOUR_LOW_THRESHOLD || "5", 10);
+
+    // 逐个学生发送通知（补课学生跳过，由补课完成通知覆盖）
+    for (const result of results) {
+      try {
+        if (result.isRemedial) continue;
+        const student = studentMap.get(result.studentId);
+        if (!student?.memberUser?.wechatMpOpenId) continue;
+
+        const openId = student.memberUser.wechatMpOpenId;
+        const memberId = student.memberUser.id;
+        const statusText = ATTENDANCE_LABEL[result.status] || "未知";
+        const balance = balanceMap.get(result.studentId) || 0;
+
+        // 模板字段：thing2=学生姓名, const8=考勤状态, thing13=课程名称, time12=上课时间, number7=剩余课时
+        const data = {
+          thing2: { value: student.name },
+          const8: { value: statusText },
+          thing13: { value: courseName.slice(0, 20) },
+          time12: { value: classTime },
+          number7: { value: String(balance) },
+        };
+
+        // 记录通知日志
+        const notification = await prisma.wechatNotification.create({
+          data: {
+            memberUserId: memberId,
+            type: "attendance_result",
+            templateId,
+            openId,
+            content: { touser: openId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
+            status: 0,
+            relatedId: scheduleId,
+          },
+        });
+
+        const sendResult = await sendTemplateMessage(openId, templateId, data);
+
+        await prisma.wechatNotification.update({
+          where: { id: notification.id },
+          data: {
+            status: sendResult.errcode === 0 ? 1 : 2,
+            wechatMsgId: sendResult.msgid ? String(sendResult.msgid) : null,
+            errorMsg: sendResult.errcode !== 0 ? `${sendResult.errcode}: ${sendResult.errmsg}` : null,
+          },
+        });
+
+        // 课时余额不足提醒（家长）
+        if (result.deducted > 0 && balance <= threshold) {
+          void sendLowBalanceNotification(result.studentId, student.name, courseName, balance, memberId, openId);
+        }
+
+      } catch (err) {
+        console.error(`[考勤通知] 学生 ${result.studentId} 推送失败:`, err);
+      }
+    }
+
+    // Sales 课程顾问低余额通知（独立于家长通知，所有扣了课时的学生都检查）
+    const salesThreshold = parseInt(process.env.SALES_LOW_BALANCE_THRESHOLD || "24", 10);
+    for (const result of results) {
+      try {
+        if (result.deducted <= 0) continue;
+        const balance = balanceMap.get(result.studentId) ?? 0;
+        if (balance > salesThreshold) continue;
+        const student = studentMap.get(result.studentId);
+        if (!student) continue;
+
+        void sendSalesLowBalanceNotification({
+          studentId: result.studentId,
+          studentName: student.name,
+          studentMobile: student.mobile,
+          courseName,
+          remainingHours: balance,
+        });
+      } catch (err) {
+        console.error(`[Sales余额通知] 考勤后检查学生 ${result.studentId} 失败:`, err);
+      }
+    }
+
+  } catch (err) {
+    console.error("[考勤通知] 批量推送失败:", err);
+  }
+}
+
+// ========== 家长通知：补课安排 ==========
+
+/** 补课安排后通知家长（异步） */
+export async function sendRemedialNotification(remedialId: string): Promise<void> {
+  try {
+    const templateId = process.env.WECHAT_REMEDIAL_ARRANGE_TEMPLATE_ID;
+    if (!templateId) {
+      console.log("[补课安排通知] 缺少 WECHAT_REMEDIAL_ARRANGE_TEMPLATE_ID 配置，跳过推送");
+      return;
+    }
+
+    const remedial = await prisma.remedial.findUnique({
+      where: { id: remedialId },
+      include: {
+        student: {
+          select: {
+            name: true,
+            memberUser: { select: { id: true, wechatMpOpenId: true } },
+          },
+        },
+        attendance: {
+          select: {
+            schedule: {
+              select: { class: { select: { name: true, courseId: true, course: { select: { name: true } } } } },
+            },
+          },
+        },
+        // 插班补课：从目标排课获取老师
+        schedule: {
+          select: {
+            scheduleDate: true,
+            startTime: true,
+            teacher: { select: { nickname: true } },
+          },
+        },
+      },
+    });
+
+    if (!remedial?.student?.memberUser?.wechatMpOpenId) {
+      console.log(`[补课安排通知] 学生家长未绑定微信，跳过推送`);
+      return;
+    }
+
+    const openId = remedial.student.memberUser.wechatMpOpenId;
+    const memberId = remedial.student.memberUser.id;
+    const courseName = remedial.attendance?.schedule?.class?.course?.name
+      || remedial.attendance?.schedule?.class?.name || "未知课程";
+
+    // 补课时间：插班补课取目标排课时间，单独补课取自定义时间
+    let timeStr = "待定";
+    if (remedial.remedialType === 1 && remedial.schedule) {
+      const sd = new Date(remedial.schedule.scheduleDate);
+      const sdStr = `${sd.getUTCFullYear()}-${String(sd.getUTCMonth() + 1).padStart(2, "0")}-${String(sd.getUTCDate()).padStart(2, "0")}`;
+      timeStr = `${sdStr} ${remedial.schedule.startTime}`;
+    } else if (remedial.remedialDate) {
+      const rd = new Date(remedial.remedialDate);
+      const rdStr = `${rd.getUTCFullYear()}-${String(rd.getUTCMonth() + 1).padStart(2, "0")}-${String(rd.getUTCDate()).padStart(2, "0")}`;
+      timeStr = remedial.startTime ? `${rdStr} ${remedial.startTime}` : rdStr;
+    }
+
+    // 补课教师：插班补课取目标排课老师
+    const teacherName = remedial.schedule?.teacher?.nickname || "待定";
+
+    // 模板：补课申请成功通知 — thing1=姓名, thing6=补课课程, time2=补课时间, thing5=补课教师
+    const data = {
+      thing1: { value: remedial.student.name },
+      thing6: { value: courseName.slice(0, 20) },
+      time2: { value: timeStr },
+      thing5: { value: teacherName.slice(0, 20) },
+    };
+
+    const notification = await prisma.wechatNotification.create({
+      data: {
+        memberUserId: memberId,
+        type: "remedial_arranged",
+        templateId,
+        openId,
+        content: { touser: openId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
+        status: 0,
+        relatedId: remedialId,
+      },
+    });
+
+    const sendResult = await sendTemplateMessage(openId, templateId, data);
+
+    await prisma.wechatNotification.update({
+      where: { id: notification.id },
+      data: {
+        status: sendResult.errcode === 0 ? 1 : 2,
+        wechatMsgId: sendResult.msgid ? String(sendResult.msgid) : null,
+        errorMsg: sendResult.errcode !== 0 ? `${sendResult.errcode}: ${sendResult.errmsg}` : null,
+      },
+    });
+  } catch (err) {
+    console.error("[补课安排通知] 推送失败:", err);
+  }
+}
+
+/** 补课完成后通知家长（异步） */
+export async function sendRemedialCompleteNotification(remedialId: string): Promise<void> {
+  try {
+    const templateId = process.env.WECHAT_REMEDIAL_COMPLETE_TEMPLATE_ID;
+    if (!templateId) {
+      console.log("[补课完成通知] 缺少 WECHAT_REMEDIAL_COMPLETE_TEMPLATE_ID 配置，跳过推送");
+      return;
+    }
+
+    const remedial = await prisma.remedial.findUnique({
+      where: { id: remedialId },
+      include: {
+        student: {
+          select: {
+            id: true,
+            name: true,
+            memberUser: { select: { id: true, wechatMpOpenId: true } },
+          },
+        },
+        attendance: {
+          select: {
+            schedule: {
+              select: {
+                class: { select: { courseId: true, course: { select: { name: true } }, name: true } },
+              },
+            },
+          },
+        },
+        schedule: {
+          select: { scheduleDate: true, startTime: true, endTime: true },
+        },
+      },
+    });
+
+    if (!remedial?.student?.memberUser?.wechatMpOpenId) {
+      console.log(`[补课完成通知] 学生家长未绑定微信，跳过推送`);
+      return;
+    }
+
+    const openId = remedial.student.memberUser.wechatMpOpenId;
+    const memberId = remedial.student.memberUser.id;
+    const courseName = remedial.attendance?.schedule?.class?.course?.name
+      || remedial.attendance?.schedule?.class?.name || "未知课程";
+
+    // 补课时间
+    let timeStr = "已完成";
+    if (remedial.remedialType === 1 && remedial.schedule) {
+      const sd = new Date(remedial.schedule.scheduleDate);
+      const sdStr = `${sd.getUTCFullYear()}-${String(sd.getUTCMonth() + 1).padStart(2, "0")}-${String(sd.getUTCDate()).padStart(2, "0")}`;
+      timeStr = remedial.schedule.startTime
+        ? `${sdStr} ${remedial.schedule.startTime}~${remedial.schedule.endTime}`
+        : sdStr;
+    } else if (remedial.remedialDate) {
+      const rd = new Date(remedial.remedialDate);
+      const rdStr = `${rd.getUTCFullYear()}-${String(rd.getUTCMonth() + 1).padStart(2, "0")}-${String(rd.getUTCDate()).padStart(2, "0")}`;
+      timeStr = remedial.startTime
+        ? `${rdStr} ${remedial.startTime}~${remedial.endTime}`
+        : rdStr;
+    }
+
+    // 消耗课时
+    const deducted = remedial.deduct || 0;
+
+    // 剩余课时
+    let balanceStr = "-";
+    const courseId = remedial.attendance?.schedule?.class?.courseId;
+    if (courseId) {
+      const ch = await prisma.classHour.aggregate({
+        where: { studentId: remedial.studentId, courseId, deprecated: false },
+        _sum: { periodRemains: true },
+      });
+      balanceStr = String(ch._sum.periodRemains ?? 0);
+    }
+
+    // 模板：补课完成提醒 — thing8=学生姓名, thing1=课程名称, time5=补课时间, character_string4=消耗课时, character_string2=剩余课时
+    const data = {
+      thing8: { value: remedial.student.name },
+      thing1: { value: courseName.slice(0, 20) },
+      time5: { value: timeStr },
+      character_string4: { value: String(deducted) },
+      character_string2: { value: balanceStr },
+    };
+
+    const notification = await prisma.wechatNotification.create({
+      data: {
+        memberUserId: memberId,
+        type: "remedial_completed",
+        templateId,
+        openId,
+        content: { touser: openId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
+        status: 0,
+        relatedId: remedialId,
+      },
+    });
+
+    const sendResult = await sendTemplateMessage(openId, templateId, data);
+
+    await prisma.wechatNotification.update({
+      where: { id: notification.id },
+      data: {
+        status: sendResult.errcode === 0 ? 1 : 2,
+        wechatMsgId: sendResult.msgid ? String(sendResult.msgid) : null,
+        errorMsg: sendResult.errcode !== 0 ? `${sendResult.errcode}: ${sendResult.errmsg}` : null,
+      },
+    });
+  } catch (err) {
+    console.error("[补课完成通知] 推送失败:", err);
+  }
+}
+
+// ========== 家长通知：课时余额不足 ==========
+
+// ========== Sales 通知：课时余额不足 ==========
+
+/**
+ * 检查课时余额并触发 Sales 通知（通用入口）
+ * 各课时变动点只需调用此函数，传入 classHourId 即可
+ */
+export async function checkAndNotifySalesLowBalance(classHourId: string): Promise<void> {
+  try {
+    const threshold = parseInt(process.env.SALES_LOW_BALANCE_THRESHOLD || "24", 10);
+
+    const classHour = await prisma.classHour.findUnique({
+      where: { id: classHourId },
+      include: {
+        student: { select: { id: true, name: true, mobile: true } },
+        course: { select: { name: true } },
+      },
+    });
+    if (!classHour || classHour.deprecated || !classHour.courseId) return;
+
+    // 计算该学生该课程的总余额（跨多条 classHour）
+    const allHours = await prisma.classHour.findMany({
+      where: { studentId: classHour.studentId, courseId: classHour.courseId, deprecated: false },
+      select: { periodRemains: true },
+    });
+    const totalRemains = allHours.reduce((s, h) => s + h.periodRemains, 0);
+    if (totalRemains > threshold) return;
+
+    await sendSalesLowBalanceNotification({
+      studentId: classHour.studentId,
+      studentName: classHour.student.name,
+      studentMobile: classHour.student.mobile,
+      courseName: classHour.course?.name || "未知课程",
+      remainingHours: totalRemains,
+    });
+  } catch (err) {
+    console.error(`[Sales余额通知] classHour ${classHourId} 检查失败:`, err);
+  }
+}
+
+/**
+ * 课时余额不足 → 通知课程顾问（Sales）
+ * 使用"欠费催缴通知"模板（WECHAT_LOW_BALANCE_TEMPLATE_ID）
+ * thing3 字段填学生电话（方便顾问直接联系）
+ * 去重：同学生+同 sales，24 小时内不重复发送
+ */
+async function sendSalesLowBalanceNotification(params: {
+  studentId: string;
+  studentName: string;
+  studentMobile: string | null;
+  courseName: string;
+  remainingHours: number;
+}): Promise<void> {
+  try {
+    const templateId = process.env.WECHAT_LOW_BALANCE_TEMPLATE_ID;
+    if (!templateId) return;
+
+    // 通过 Student → Lead → salesUser 查找课程顾问
+    const lead = await prisma.lead.findFirst({
+      where: { studentId: params.studentId },
+      include: {
+        salesUser: { select: { id: true, wechatMpOpenId: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (!lead?.salesUser?.wechatMpOpenId) {
+      console.log(`[Sales余额通知] 学生 ${params.studentId} 无课程顾问或顾问未绑定微信，跳过`);
+      return;
+    }
+
+    const salesUserId = lead.salesUser.id;
+    const salesOpenId = lead.salesUser.wechatMpOpenId!;
+
+    // 同一自然日（北京时间）去重（同学生+同 sales，仅统计发送成功的记录）
+    const nowBJ = new Date(Date.now() + 8 * 60 * 60 * 1000); // UTC+8
+    const todayStartBJ = new Date(Date.UTC(nowBJ.getUTCFullYear(), nowBJ.getUTCMonth(), nowBJ.getUTCDate()));
+    const todayStartUTC = new Date(todayStartBJ.getTime() - 8 * 60 * 60 * 1000); // 转回 UTC
+    const recentNotification = await prisma.wechatNotification.findFirst({
+      where: {
+        userId: salesUserId,
+        type: "sales_low_balance",
+        relatedId: params.studentId,
+        status: 1,
+        createdAt: { gte: todayStartUTC },
+      },
+    });
+    if (recentNotification) return;
+
+    // "欠费催缴通知"模板：课程顾问版 — thing3 填学生电话（方便顾问直接联系）
+    const data = {
+      thing20: { value: params.studentName.slice(0, 20) },
+      thing3: { value: params.studentMobile || "-" },
+      character_string9: { value: String(params.remainingHours) },
+      const15: { value: "请尽快续费" },
+    };
+
+    const notification = await prisma.wechatNotification.create({
+      data: {
+        userId: salesUserId,
+        type: "sales_low_balance",
+        templateId,
+        openId: salesOpenId,
+        content: { touser: salesOpenId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
+        status: 0,
+        relatedId: params.studentId,
+      },
+    });
+
+    const sendResult = await sendTemplateMessage(salesOpenId, templateId, data);
+
+    await prisma.wechatNotification.update({
+      where: { id: notification.id },
+      data: {
+        status: sendResult.errcode === 0 ? 1 : 2,
+        wechatMsgId: sendResult.msgid ? String(sendResult.msgid) : null,
+        errorMsg: sendResult.errcode !== 0 ? `${sendResult.errcode}: ${sendResult.errmsg}` : null,
+      },
+    });
+  } catch (err) {
+    console.error(`[Sales余额通知] 学生 ${params.studentId} 推送失败:`, err);
+  }
+}
+
+/** 课时余额不足提醒（由考勤通知内部触发，24小时内不重复） */
+async function sendLowBalanceNotification(
+  studentId: string,
+  studentName: string,
+  courseName: string,
+  remainingHours: number,
+  memberUserId: string,
+  openId: string,
+): Promise<void> {
+  try {
+    const templateId = process.env.WECHAT_LOW_BALANCE_TEMPLATE_ID;
+    if (!templateId) return;
+
+    // 同一自然日（北京时间）同学生不重复发送（仅统计发送成功的记录）
+    const nowBJ = new Date(Date.now() + 8 * 60 * 60 * 1000); // UTC+8
+    const todayStartBJ = new Date(Date.UTC(nowBJ.getUTCFullYear(), nowBJ.getUTCMonth(), nowBJ.getUTCDate()));
+    const todayStartUTC = new Date(todayStartBJ.getTime() - 8 * 60 * 60 * 1000); // 转回 UTC
+    const recentNotification = await prisma.wechatNotification.findFirst({
+      where: {
+        memberUserId,
+        type: "class_hour_low",
+        relatedId: studentId,
+        status: 1,
+        createdAt: { gte: todayStartUTC },
+      },
+    });
+    if (recentNotification) return;
+
+    // "欠费催缴通知"模板：家长版 — thing3 填课程名称
+    const data = {
+      thing20: { value: studentName.slice(0, 20) },
+      thing3: { value: courseName.slice(0, 20) },
+      character_string9: { value: String(remainingHours) },
+      const15: { value: "请尽快续费" },
+    };
+
+    const notification = await prisma.wechatNotification.create({
+      data: {
+        memberUserId,
+        type: "class_hour_low",
+        templateId,
+        openId,
+        content: { touser: openId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
+        status: 0,
+        relatedId: studentId,
+      },
+    });
+
+    const sendResult = await sendTemplateMessage(openId, templateId, data);
+
+    await prisma.wechatNotification.update({
+      where: { id: notification.id },
+      data: {
+        status: sendResult.errcode === 0 ? 1 : 2,
+        wechatMsgId: sendResult.msgid ? String(sendResult.msgid) : null,
+        errorMsg: sendResult.errcode !== 0 ? `${sendResult.errcode}: ${sendResult.errmsg}` : null,
+      },
+    });
+  } catch (err) {
+    console.error(`[余额通知] 学生 ${studentId} 推送失败:`, err);
   }
 }
