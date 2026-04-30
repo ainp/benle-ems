@@ -36,7 +36,7 @@ export async function createLead(input: CreateLeadInput, createdById?: string) {
       include: {
         student: true,
         campus: { select: { id: true, name: true } },
-        salesUser: { select: { id: true, nickname: true } },
+        salesUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
       },
     });
 
@@ -74,9 +74,9 @@ export async function queryLeads(input: LeadQueryInput) {
       include: {
         student: { select: { id: true, name: true, mobile: true, gender: true, birthday: true } },
         campus: { select: { id: true, name: true } },
-        salesUser: { select: { id: true, nickname: true } },
-        telemarketingUser: { select: { id: true, nickname: true } },
-        marketerUser: { select: { id: true, nickname: true } },
+        salesUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+        telemarketingUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+        marketerUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
       },
     }),
     prisma.lead.count({ where }),
@@ -92,9 +92,9 @@ export async function getLeadById(id: string) {
     include: {
       student: true,
       campus: { select: { id: true, name: true } },
-      salesUser: { select: { id: true, nickname: true } },
-      telemarketingUser: { select: { id: true, nickname: true } },
-      marketerUser: { select: { id: true, nickname: true } },
+      salesUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+      telemarketingUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+      marketerUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
       followUps: { orderBy: { createdAt: "desc" }, take: 20 },
       visits: { orderBy: { createdAt: "desc" }, take: 20 },
       referrals: true,
@@ -138,7 +138,7 @@ export async function updateLead(id: string, input: UpdateLeadInput) {
       include: {
         student: true,
         campus: { select: { id: true, name: true } },
-        salesUser: { select: { id: true, nickname: true } },
+        salesUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
       },
     });
   });

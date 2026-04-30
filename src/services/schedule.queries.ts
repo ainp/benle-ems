@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { ScheduleQueryInput } from "@/schemas/class";
+import { parseDateUTC } from "@/lib/date-utils";
 
 // ========== 排课查询 ==========
 
@@ -15,8 +16,8 @@ export async function querySchedules(input: ScheduleQueryInput) {
   if (status !== undefined) where.status = status;
   if (startDate || endDate) {
     where.scheduleDate = {
-      ...(startDate && { gte: new Date(startDate) }),
-      ...(endDate && { lte: new Date(endDate) }),
+      ...(startDate && { gte: parseDateUTC(startDate) }),
+      ...(endDate && { lte: parseDateUTC(endDate) }),
     };
   }
 
@@ -29,10 +30,11 @@ export async function querySchedules(input: ScheduleQueryInput) {
       include: {
         class: { select: { id: true, name: true, no: true } },
         campus: { select: { id: true, name: true } },
-        teacher: { select: { id: true, nickname: true } },
-        assistant: { select: { id: true, nickname: true } },
+        teacher: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+        assistant: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
         classroom: { select: { id: true, name: true } },
         _count: { select: { attendances: true } },
+        homeworks: { select: { id: true, title: true, status: true }, take: 1 },
       },
     }),
     prisma.schedule.count({ where }),
@@ -48,8 +50,8 @@ export async function getScheduleById(id: string) {
     include: {
       class: { select: { id: true, name: true, no: true, deduct: true } },
       campus: { select: { id: true, name: true } },
-      teacher: { select: { id: true, nickname: true } },
-      assistant: { select: { id: true, nickname: true } },
+      teacher: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+      assistant: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
       classroom: { select: { id: true, name: true } },
       attendances: {
         include: {

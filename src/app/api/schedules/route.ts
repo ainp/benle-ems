@@ -22,8 +22,8 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       startDate: sp.get("startDate") || undefined,
       endDate: sp.get("endDate") || undefined,
       status: sp.get("status") || undefined,
-      page: sp.get("page"),
-      pageSize: sp.get("pageSize"),
+      page: sp.get("page") || undefined,
+      pageSize: sp.get("pageSize") || undefined,
     });
 
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
@@ -41,11 +41,11 @@ async function handlePost(request: NextRequest, _ctx: AuthContext) {
     const body = await request.json();
     const parsed = createScheduleSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const schedule = await createSchedule(parsed.data);
-    return success(schedule);
+    const { schedule, studentWarnings, holidayWarnings } = await createSchedule(parsed.data);
+    return success({ ...schedule, studentWarnings, holidayWarnings });
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建排课失败";
-    if ((e as Error).message.includes("冲突")) {
+    if ((e as Error).message.includes("冲突") || (e as Error).message.includes("强制停课")) {
       return error("CONFLICT", (e as Error).message, 409);
     }
     return error("INTERNAL_ERROR", message, 500);

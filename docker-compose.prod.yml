@@ -1,9 +1,10 @@
 # 生产环境 Docker Compose
-# 所有服务在容器中运行，通过 Cloudflare Tunnel 暴露
+# 本地 build 镜像 → 传输到 VPS → docker compose up
+# Caddy 自动 HTTPS（Let's Encrypt）
 
 services:
   postgres-claude:
-    image: postgres:16-alpine
+    image: postgres:16.4-alpine
     container_name: postgres-claude
     restart: always
     ports:
@@ -19,6 +20,11 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
     deploy:
       resources:
         limits:
@@ -41,31 +47,59 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
     deploy:
       resources:
         limits:
           memory: 512M
 
   app-claude:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ems-app:latest
     container_name: app-claude
     restart: always
     ports:
+      # 仅环回；公网通过 Caddy 反代访问 https://ems.ben-le.cn
       - "127.0.0.1:21300:3000"
     environment:
-      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres-claude:5432/${POSTGRES_DB}?schema=public"
+      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres-claude:5432/${POSTGRES_DB}?schema=public&connection_limit=10"
       AUTH_SECRET: ${AUTH_SECRET}
       AUTH_URL: ${AUTH_URL}
       MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
       MEILI_URL: "http://meilisearch-claude:7700"
-      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
-      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
-      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
-      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-}
-      R2_PUBLIC_URL: ${R2_PUBLIC_URL:-}
+      QINIU_ACCESS_KEY: ${QINIU_ACCESS_KEY:-}
+      QINIU_SECRET_KEY: ${QINIU_SECRET_KEY:-}
+      QINIU_BUCKET: ${QINIU_BUCKET:-}
+      QINIU_CDN_URL: ${QINIU_CDN_URL:-}
+      # 微信服务号
+      WECHAT_APP_ID: ${WECHAT_APP_ID:-}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
+      WECHAT_TOKEN: ${WECHAT_TOKEN:-}
+      # 微信小程序
+      WECHAT_MINI_APP_ID: ${WECHAT_MINI_APP_ID:-}
+      WECHAT_MINI_APP_SECRET: ${WECHAT_MINI_APP_SECRET:-}
+      # 微信模板消息
+      WECHAT_APPROVAL_TEMPLATE_ID: ${WECHAT_APPROVAL_TEMPLATE_ID:-}
+      WECHAT_OVERDUE_TEMPLATE_ID: ${WECHAT_OVERDUE_TEMPLATE_ID:-}
+      WECHAT_HOMEWORK_ASSIGN_TEMPLATE_ID: ${WECHAT_HOMEWORK_ASSIGN_TEMPLATE_ID:-}
+      WECHAT_HOMEWORK_SUBMIT_TEMPLATE_ID: ${WECHAT_HOMEWORK_SUBMIT_TEMPLATE_ID:-}
+      WECHAT_HOMEWORK_GRADE_TEMPLATE_ID: ${WECHAT_HOMEWORK_GRADE_TEMPLATE_ID:-}
+      # 微信支付
+      WECHAT_PAY_MCH_ID: ${WECHAT_PAY_MCH_ID:-}
+      WECHAT_PAY_API_KEY_V3: ${WECHAT_PAY_API_KEY_V3:-}
+      WECHAT_PAY_SERIAL_NO: ${WECHAT_PAY_SERIAL_NO:-}
+      WECHAT_PAY_PRIVATE_KEY_PATH: /app/certs/apiclient_key.pem
+      WECHAT_PAY_NOTIFY_URL: ${WECHAT_PAY_NOTIFY_URL:-}
+      # 支付宝
+      ALIPAY_APP_ID: ${ALIPAY_APP_ID:-}
+      ALIPAY_PRIVATE_KEY: ${ALIPAY_PRIVATE_KEY:-}
+      ALIPAY_PUBLIC_KEY: ${ALIPAY_PUBLIC_KEY:-}
       NODE_ENV: production
+    volumes:
+      - /opt/ems/certs:/app/certs:ro
     depends_on:
       postgres-claude:
         condition: service_healthy
@@ -77,24 +111,45 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
     deploy:
       resources:
         limits:
           memory: 1G
 
-  tunnel-claude:
-    image: cloudflare/cloudflared:latest
-    container_name: tunnel-claude
+  # Caddy 反代：80 端口 → app-claude:3000
+  # 备案通过后加域名，自动启用 HTTPS（Let's Encrypt）
+  caddy-claude:
+    image: caddy:2.8-alpine
+    container_name: caddy-claude
     restart: always
-    command: tunnel run
-    environment:
-      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN}
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
     depends_on:
       app-claude:
         condition: service_healthy
-    # 生产环境：tunnel 指向 app-claude 容器
-    # Cloudflare Tunnel 配置中将域名 ems-claude.ben-le.net 指向 http://app-claude:3000
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          memory: 128M
 
 volumes:
   postgres_data_prod:
   meilisearch_data_prod:
+  caddy_data:
+  caddy_config:

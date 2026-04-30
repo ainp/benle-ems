@@ -24,6 +24,11 @@ test.describe("学生管理", () => {
     await page.getByPlaceholder("请输入学生姓名").fill(testName);
     await page.getByPlaceholder("学生昵称").fill("测试昵称");
     await page.getByPlaceholder("请输入手机号").fill("13900139000");
+    // 选择课程顾问（必填）— 滚动到底部后选择
+    const dialogEl = page.locator("[role=dialog]");
+    await dialogEl.getByText("请选择课程顾问").click();
+    await page.waitForTimeout(300);
+    await page.locator("[role=option]").first().click();
 
     // 拦截 POST 请求并验证 API 响应
     const responsePromise = page.waitForResponse(

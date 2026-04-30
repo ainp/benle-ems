@@ -46,22 +46,27 @@ export async function POST(request: NextRequest) {
   const event = msg.Event;
   const openId = msg.FromUserName;
 
-  if (msgType === "event") {
-    if (event === "subscribe" && msg.EventKey) {
-      // 新关注 + 带参二维码（EventKey 格式: qrscene_bind:{userId}:{ts}）
-      console.log(`[微信回调] 新关注绑定: openId=${openId}, key=${msg.EventKey}`);
-      const result = await handleScanBind(msg.EventKey, openId);
-      console.log(`[微信回调] 绑定结果: ${result.message}`);
-    } else if (event === "SCAN" && msg.EventKey) {
-      // 已关注用户扫码（EventKey 格式: bind:{userId}:{ts}）
-      console.log(`[微信回调] 扫码绑定: openId=${openId}, key=${msg.EventKey}`);
-      const result = await handleScanBind(msg.EventKey, openId);
-      console.log(`[微信回调] 绑定结果: ${result.message}`);
-    } else if (event === "unsubscribe") {
-      // 取消关注 → 清除服务号 OpenID
-      console.log(`[微信回调] 取消关注: openId=${openId}`);
-      await handleUnsubscribe(openId);
+  // 任何内部异常都不可外泄：微信服务器 5 秒内未拿到 "success" 会展示"服务出现故障"
+  try {
+    if (msgType === "event") {
+      if (event === "subscribe" && msg.EventKey) {
+        // 新关注 + 带参二维码（EventKey 格式: qrscene_bind:{userId}:{ts}）
+        console.log(`[微信回调] 新关注绑定: openId=${openId}, key=${msg.EventKey}`);
+        const result = await handleScanBind(msg.EventKey, openId);
+        console.log(`[微信回调] 绑定结果: ${result.message}`);
+      } else if (event === "SCAN" && msg.EventKey) {
+        // 已关注用户扫码（EventKey 格式: bind:{userId}:{ts}）
+        console.log(`[微信回调] 扫码绑定: openId=${openId}, key=${msg.EventKey}`);
+        const result = await handleScanBind(msg.EventKey, openId);
+        console.log(`[微信回调] 绑定结果: ${result.message}`);
+      } else if (event === "unsubscribe") {
+        // 取消关注 → 清除服务号 OpenID
+        console.log(`[微信回调] 取消关注: openId=${openId}`);
+        await handleUnsubscribe(openId);
+      }
     }
+  } catch (err) {
+    console.error("[微信回调] 处理异常:", err);
   }
 
   // 微信要求返回 "success" 字符串（5秒内）

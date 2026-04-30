@@ -12,13 +12,13 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
 
-    // 特殊查询：获取城市列表
+    // 特殊查询：获取城市列表（不缓存：用户导入新学校后立即可见）
     if (sp.get("cities") === "true") {
       const cities = await getSchoolDictCities();
       return success(cities);
     }
 
-    // 特殊查询：获取指定城市的区划列表
+    // 特殊查询：获取指定城市的区划列表（不缓存）
     const districtCity = sp.get("districts");
     if (districtCity) {
       const districts = await getSchoolDictDistricts(districtCity);

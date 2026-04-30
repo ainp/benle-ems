@@ -65,7 +65,7 @@ export async function getMiniAccessToken(): Promise<string> {
 
 // ========== 模板消息 ==========
 
-interface TemplateMessageData {
+export interface TemplateMessageData {
   [key: string]: { value: string; color?: string };
 }
 

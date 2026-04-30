@@ -1,15 +1,17 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateHomeworkInput } from "@/schemas/class";
+import { parseDateUTC } from "@/lib/date-utils";
 
 /** 创建作业 */
-export async function createHomework(input: CreateHomeworkInput) {
-  const { studentIds, ...data } = input;
+export async function createHomework(input: CreateHomeworkInput & { creatorId: string }) {
+  const { studentIds, creatorId, ...data } = input;
 
   return prisma.$transaction(async (tx) => {
     const homework = await tx.homework.create({
       data: {
         ...data,
-        expiryDate: data.expiryDate ? new Date(data.expiryDate) : undefined,
+        creatorId,
+        expiryDate: data.expiryDate ? parseDateUTC(data.expiryDate) : undefined,
       },
     });
 

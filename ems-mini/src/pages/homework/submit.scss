@@ -1,0 +1,403 @@
+.homework-submit {
+  padding: 20px;
+  padding-bottom: 140px;
+  min-height: 100vh;
+  background: #f5f5f5;
+
+  .empty-state {
+    text-align: center;
+    padding: 120px 0;
+    color: #999;
+    font-size: 28px;
+  }
+
+  .section {
+    background: #fff;
+    border-radius: 16px;
+    padding: 28px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  }
+
+  .header-section {
+    .hw-title {
+      font-size: 32px;
+      font-weight: bold;
+      color: #333;
+      display: block;
+      margin-bottom: 8px;
+    }
+
+    .hw-requirements {
+      font-size: 24px;
+      color: #e74c3c;
+    }
+  }
+
+  .section-title {
+    font-size: 28px;
+    font-weight: bold;
+    color: #333;
+    display: block;
+    margin-bottom: 16px;
+
+    .section-hint {
+      font-size: 22px;
+      color: #999;
+      font-weight: normal;
+    }
+  }
+
+  // 图片网格
+  .image-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+
+    .image-item {
+      position: relative;
+      width: 200px;
+      height: 200px;
+
+      .image-thumb {
+        width: 200px;
+        height: 200px;
+        border-radius: 8px;
+      }
+
+      .remove-btn {
+        position: absolute;
+        top: -10px;
+        right: -10px;
+        width: 40px;
+        height: 40px;
+        background: rgba(0, 0, 0, 0.6);
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+
+        .remove-icon {
+          color: #fff;
+          font-size: 28px;
+          line-height: 1;
+        }
+      }
+    }
+
+    .image-add {
+      width: 200px;
+      height: 200px;
+      border: 2px dashed #d9d9d9;
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+
+      .add-icon {
+        font-size: 48px;
+        color: #bbb;
+        line-height: 1;
+      }
+
+      .add-label {
+        font-size: 22px;
+        color: #bbb;
+        margin-top: 8px;
+      }
+    }
+  }
+
+  // 音频
+  .audio-item {
+    display: flex;
+    align-items: center;
+    padding: 16px;
+    background: #f9f9f9;
+    border-radius: 12px;
+    margin-bottom: 12px;
+
+    .audio-icon {
+      font-size: 32px;
+      margin-right: 12px;
+    }
+
+    .audio-name {
+      flex: 1;
+      font-size: 26px;
+      color: #333;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .audio-duration {
+      font-size: 22px;
+      color: #999;
+      margin-right: 12px;
+    }
+
+    .remove-btn-inline {
+      width: 36px;
+      height: 36px;
+      background: rgba(0, 0, 0, 0.3);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+
+      .remove-icon-small {
+        color: #fff;
+        font-size: 24px;
+        line-height: 1;
+      }
+    }
+  }
+
+  .audio-actions {
+    margin-top: 12px;
+  }
+
+  .audio-btns {
+    display: flex;
+    gap: 20px;
+  }
+
+  .recording-bar {
+    display: flex;
+    align-items: center;
+    padding: 20px;
+    background: #fff5f5;
+    border-radius: 12px;
+    border: 1px solid #ffccc7;
+
+    .recording-indicator {
+      width: 16px;
+      height: 16px;
+      background: #e74c3c;
+      border-radius: 50%;
+      margin-right: 12px;
+      animation: blink 1s infinite;
+    }
+
+    .recording-time {
+      flex: 1;
+      font-size: 28px;
+      color: #e74c3c;
+      font-weight: bold;
+    }
+
+    .stop-btn {
+      padding: 8px 24px;
+      background: #e74c3c;
+      border-radius: 24px;
+
+      .stop-text {
+        color: #fff;
+        font-size: 26px;
+      }
+    }
+  }
+
+  @keyframes blink {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+
+  // 通用操作按钮
+  .action-btn {
+    display: flex;
+    align-items: center;
+    padding: 16px 24px;
+    border: 1px solid #e8e8e8;
+    border-radius: 12px;
+    background: #fafafa;
+
+    .action-icon {
+      font-size: 32px;
+      margin-right: 12px;
+    }
+
+    .action-label {
+      font-size: 26px;
+      color: #666;
+    }
+  }
+
+  // 视频
+  .video-item {
+    position: relative;
+    margin-bottom: 16px;
+
+    .video-preview {
+      width: 100%;
+      border-radius: 12px;
+    }
+
+    .video-remove {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 40px;
+      height: 40px;
+      background: rgba(0, 0, 0, 0.6);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+
+      .remove-icon-small {
+        color: #fff;
+        font-size: 28px;
+        line-height: 1;
+      }
+    }
+  }
+
+  // ==================== 上传进度面板 ====================
+  .upload-panel {
+    border: 1px solid #e8e8e8;
+
+    .upload-task {
+      padding: 16px 0;
+      border-bottom: 1px solid #f0f0f0;
+
+      &:last-child {
+        border-bottom: none;
+      }
+    }
+
+    .task-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .task-icon {
+      font-size: 28px;
+      flex-shrink: 0;
+    }
+
+    .task-name {
+      flex: 1;
+      font-size: 24px;
+      color: #333;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task-stage {
+      font-size: 20px;
+      color: #1890ff;
+      font-weight: bold;
+      flex-shrink: 0;
+    }
+
+    .task-percent {
+      font-size: 22px;
+      color: #666;
+      font-weight: bold;
+      flex-shrink: 0;
+      width: 70px;
+      text-align: right;
+    }
+
+    .task-done {
+      font-size: 22px;
+      color: #27ae60;
+      font-weight: bold;
+      flex-shrink: 0;
+    }
+
+    .task-cancelled {
+      font-size: 22px;
+      color: #999;
+      flex-shrink: 0;
+    }
+
+    .task-error {
+      font-size: 22px;
+      color: #e74c3c;
+      flex-shrink: 0;
+      max-width: 200px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task-cancel {
+      width: 36px;
+      height: 36px;
+      background: rgba(0, 0, 0, 0.08);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+
+      .cancel-icon {
+        font-size: 24px;
+        color: #999;
+        line-height: 1;
+      }
+    }
+
+    .task-progress-wrap {
+      margin-top: 12px;
+    }
+
+    .task-progress-bar {
+      height: 8px;
+      background: #f0f0f0;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .task-progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #1890ff, #36cfc9);
+      border-radius: 4px;
+      transition: width 0.3s ease;
+    }
+
+    .task-speed {
+      font-size: 20px;
+      color: #999;
+      margin-top: 6px;
+      display: block;
+    }
+  }
+
+  // 底部提交栏
+  .bottom-action {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    padding: 20px 32px;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+    background: #fff;
+    box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.06);
+
+    .submit-btn {
+      background: linear-gradient(135deg, #27ae60, #1e8449);
+      border-radius: 44px;
+      height: 88px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+
+      &.disabled {
+        opacity: 0.5;
+      }
+
+      .btn-text {
+        color: #fff;
+        font-size: 30px;
+        font-weight: bold;
+      }
+    }
+  }
+}

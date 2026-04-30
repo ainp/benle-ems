@@ -1,10 +1,23 @@
 import { z } from "zod";
 import { paginationSchema } from "./common";
 
+/** 订单项-期 输入（Phase 3 + P5 双 SKU）*/
+const seasonEnum = z.enum(["spring", "summer", "autumn", "winter"]);
+export const orderItemPeriodInputSchema = z.object({
+  seqNo: z.number().int().min(1),
+  /** rolling SKU 时为 null */
+  season: seasonEnum.nullable().optional(),
+  /** rolling SKU 时为 null */
+  seasonYear: z.number().int().min(2000).max(2100).nullable().optional(),
+  classId: z.string().nullable().optional(),
+});
+
 /** 课程订单项 */
 export const orderItemInputSchema = z.object({
   skuId: z.string().min(1, "请选择课时规格"),
   quantity: z.number().int().min(1).default(1),
+  /** 期数组：下单时必须与 SKU.periodTemplates 数量一致（长度 = quantity × templates.length） */
+  periods: z.array(orderItemPeriodInputSchema).default([]),
 });
 
 /** 商品订单项 */
@@ -30,6 +43,8 @@ export const createOrderSchema = z.object({
   promotionCode: z.string().optional(),
   adjustPrice: z.number().int().default(0), // 调价（分，负数减价）
   depositIds: z.array(z.string()).default([]), // 要抵扣的定金 ID 列表
+  /** Phase 6：若此订单为"升档补差订单"，关联 pending PeriodTransfer ID */
+  transferIds: z.array(z.string()).default([]),
   remark: z.string().optional(),
 }).refine(
   (d) => d.items.length > 0 || d.goodsItems.length > 0,

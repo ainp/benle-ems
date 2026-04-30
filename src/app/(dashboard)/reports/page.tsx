@@ -13,12 +13,18 @@ interface DashboardStats {
   totalRevenue: number; classCount: number; scheduleCount: number; attendanceCount: number;
   totalPeriod: number; periodRemains: number; totalTuition: number; tuitionRemains: number;
   refundCount: number; refundAmount: number;
+  depositRevenueCount: number; depositRevenue: number;
+  deferredRevenue: number; earnedRevenue: number; goodsRevenue: number; confirmedRevenue: number;
+}
+interface RemedialStats {
+  total: number; pending: number; completed: number; cancelled: number; completionRate: number;
 }
 interface ReportData {
   dashboard: DashboardStats;
   leadFunnel: { stage: number; count: number }[];
   orderStatus: { status: number; count: number; totalAmount: number }[];
   attendance: { status: number; count: number }[];
+  remedialStats: RemedialStats;
 }
 
 const leadStageMap: Record<number, string> = {
@@ -48,7 +54,7 @@ export default function ReportsPage() {
 
   useEffect(() => { loadReports(); }, [loadReports]);
 
-  if (loading) return <p className="text-center text-muted-foreground py-16">加载中...</p>;
+  if (loading && !data) return <p className="text-center text-muted-foreground py-16">加载中...</p>;
   if (!data) return <p className="text-center text-destructive py-16">加载失败</p>;
 
   const d = data.dashboard;
@@ -70,8 +76,20 @@ export default function ReportsPage() {
         <StatCard title="转化率" value={`${conversionRate}%`} sub="已支付订单 / 线索" />
       </div>
 
+      {/* 收入构成（按会计口径） */}
+      <div>
+        <h2 className="mb-2 text-sm font-medium text-muted-foreground">收入构成（会计口径）</h2>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard title="预收入" value={formatMoney(d.deferredRevenue)} sub="未消耗课时费" />
+          <StatCard title="真实收入（课时）" value={formatMoney(d.earnedRevenue)} sub="已消耗课时对应学费" />
+          <StatCard title="教材收入" value={formatMoney(d.goodsRevenue)} sub="收款即确认" />
+          <StatCard title="已确认收入合计" value={formatMoney(d.confirmedRevenue)} sub="真实课时 + 教材" />
+        </div>
+      </div>
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard title="累计营收" value={`¥${formatMoney(d.totalRevenue)}`} />
+        <StatCard title="累计收款" value={`¥${formatMoney(d.totalRevenue)}`} sub="订单实付汇总" />
+        <StatCard title="定金收入" value={`¥${formatMoney(d.depositRevenue)}`} sub={`${d.depositRevenueCount} 笔`} />
         <StatCard title="退款金额" value={`¥${formatMoney(d.refundAmount)}`} sub={`${d.refundCount} 笔`} />
       </div>
 
@@ -164,6 +182,17 @@ export default function ReportsPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* 补课统计 */}
+      {data.remedialStats && (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <StatCard title="补课总安排" value={data.remedialStats.total} />
+          <StatCard title="待补课" value={data.remedialStats.pending} />
+          <StatCard title="已完成" value={data.remedialStats.completed} />
+          <StatCard title="已取消" value={data.remedialStats.cancelled} />
+          <StatCard title="补课完成率" value={`${data.remedialStats.completionRate}%`} />
+        </div>
+      )}
     </div>
   );
 }

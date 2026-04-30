@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { queryCampuses, createCampus, updateCampus, deleteCampus } from "@/services/settings.service";
-import { success, error } from "@/lib/api-response";
+import { success, successDict, error } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 
 /** GET /api/campuses — 校区列表 */
@@ -21,9 +21,11 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
         select: { id: true, name: true, shortName: true, priceTier: true, city: true },
         orderBy: { sort: "asc" },
       });
+      // ⚠️ 不能 successDict（max-age=300）— 响应按 ctx.campusIds 过滤，
+      // 不同用户登录同一浏览器会拿到错误缓存（看到别人的校区）
       return success(campuses);
     }
-    // 完整列表（设置页用）
+    // 完整列表（设置页用）— 不缓存，确保增删改后实时刷新
     const campuses = await queryCampuses();
     return success(campuses);
   } catch {

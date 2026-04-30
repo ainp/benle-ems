@@ -28,11 +28,12 @@ export function PaymentTab({
   onPageChange,
   onSimulatePay,
 }: PaymentTabProps) {
-  if (loading) {
+  // SWR 模式：有缓存数据时直接展示，仅首次加载显示骨架态
+  if (loading && payments.length === 0) {
     return <p className="text-center text-muted-foreground py-8">加载中...</p>;
   }
 
-  if (payments.length === 0) {
+  if (!loading && payments.length === 0) {
     return (
       <div className="text-center py-16">
         <CreditCard className="mx-auto h-12 w-12 text-muted-foreground/50" />

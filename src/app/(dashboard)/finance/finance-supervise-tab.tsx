@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -13,6 +13,9 @@ import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 import { type SupervisePayRow, CHECK_STATUS } from "./finance-types";
+import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
+
+const SUP_KEY = "/finance/supervise";
 
 interface Props {
   campusId: string;
@@ -21,8 +24,14 @@ interface Props {
 export function FinanceSuperviseTab({ campusId }: Props) {
   const { mutate } = useMutation();
   const { data: supervises, total: supTotal, loading: supLoading, fetchData: fetchSupervises } = usePaginatedFetch<SupervisePayRow>();
-  const [supPage, setSupPage] = useState(1);
-  const [supStatus, setSupStatus] = useState("all");
+  const [supPage, setSupPage] = useState(() => getPageState(SUP_KEY, "supPage", 1));
+  const [supStatus, setSupStatus] = useState(() => getPageState(SUP_KEY, "supStatus", "all"));
+
+  const supStateRef = useRef({ supPage, supStatus });
+  supStateRef.current = { supPage, supStatus };
+  useEffect(() => {
+    return () => { usePageStateStore.getState().save(SUP_KEY, supStateRef.current); };
+  }, []);
 
   const loadSupervises = useCallback(() => {
     if (!campusId) return;

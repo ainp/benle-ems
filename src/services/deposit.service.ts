@@ -1,11 +1,16 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateDepositInput } from "@/schemas/deposit";
 
-/** 查询学生的定金记录 */
+/** 查询学生的定金记录（含支付信息） */
 export async function getDepositsByStudent(studentId: string) {
   return prisma.deposit.findMany({
     where: { studentId },
     orderBy: { createdAt: "desc" },
+    include: {
+      payment: {
+        select: { id: true, no: true, reviewStatus: true, payMethod: true, status: true },
+      },
+    },
   });
 }
 
@@ -17,14 +22,26 @@ export async function getAvailableDeposits(studentId: string) {
   });
 }
 
-/** 收取定金 */
+/** 查询单个定金详情（含支付记录） */
+export async function getDepositById(id: string) {
+  return prisma.deposit.findUnique({
+    where: { id },
+    include: {
+      student: { select: { id: true, name: true } },
+      campus: { select: { id: true, name: true } },
+      payment: true,
+    },
+  });
+}
+
+/** 收取定金（创建后需要走支付流程） */
 export async function createDeposit(input: CreateDepositInput, createdById?: string) {
   return prisma.deposit.create({
     data: {
       studentId: input.studentId,
       campusId: input.campusId,
       amount: input.amount,
-      status: 1, // 直接可用
+      status: 0, // 待支付（需要通过支付流程完成）
       remark: input.remark,
       createdById,
     },

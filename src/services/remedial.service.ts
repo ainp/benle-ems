@@ -1,0 +1,472 @@
+import { prisma } from "@/lib/prisma";
+import type {
+  CreateRemedialInput,
+  UpdateRemedialInput,
+  RemedialQueryInput,
+  PendingRemedialQueryInput,
+  BatchCreateRemedialInput,
+} from "@/schemas/class";
+import type { Prisma } from "@prisma/client";
+import * as Balance from "./class-hour-balance.service";
+import { sendRemedialCompleteNotification } from "./wechat-notification.service";
+
+/** 向后兼容：旧补课记录 deduct=0 视为原始排课的 deduct */
+function effectiveDeduct(remedialDeduct: number, scheduleDeduct: number): number {
+  return remedialDeduct > 0 ? remedialDeduct : scheduleDeduct;
+}
+
+/** 创建补课安排 */
+export async function createRemedial(input: CreateRemedialInput) {
+  // 校验：考勤记录存在且为请假/缺课
+  const attendance = await prisma.attendance.findUnique({
+    where: { id: input.attendanceId },
+  });
+  if (!attendance) throw new Error("考勤记录不存在");
+  if (attendance.status !== 3 && attendance.status !== 4) {
+    throw new Error("仅请假或缺课的考勤可安排补课");
+  }
+
+  // 获取原始排课 deduct
+  const origSchedule = await prisma.schedule.findUnique({
+    where: { id: attendance.scheduleId },
+    select: { deduct: true, campusId: true },
+  });
+  const origDeduct = origSchedule?.deduct ?? 0;
+
+  // 校验：已补课时总量不超过原始 deduct（允许多条补课记录）
+  const existingRemedials = await prisma.remedial.findMany({
+    where: { attendanceId: input.attendanceId, status: { in: [0, 1] } },
+    select: { deduct: true },
+  });
+  const sumRemedied = existingRemedials.reduce(
+    (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
+  );
+  const remainingUnremedied = origDeduct - sumRemedied;
+  if (remainingUnremedied <= 0) {
+    throw new Error("该考勤已补完全部课时，不可再安排");
+  }
+
+  // 计算本次补课 deduct
+  let remedialDeduct: number;
+
+  // 插班补课需要目标排课
+  if (input.remedialType === 1) {
+    if (!input.scheduleId) throw new Error("插班补课需选择目标排课");
+    const targetSchedule = await prisma.schedule.findUnique({
+      where: { id: input.scheduleId },
+      select: { deduct: true, status: true },
+    });
+    if (!targetSchedule) throw new Error("目标排课不存在");
+    if (targetSchedule.status !== 0) throw new Error("目标排课不在未开始状态");
+    remedialDeduct = Math.min(remainingUnremedied, targetSchedule.deduct);
+  } else {
+    // 单独补课：一次补完剩余
+    if (!input.remedialDate || !input.startTime || !input.endTime) {
+      throw new Error("单独补课需填写日期和时间");
+    }
+    remedialDeduct = remainingUnremedied;
+  }
+
+  // 解析 campusId：优先用考勤排课的 campusId，其次学生的 campusId
+  let campusId: string | null = origSchedule?.campusId ?? null;
+  if (!campusId) {
+    const student = await prisma.student.findUnique({
+      where: { id: input.studentId },
+      select: { campusId: true },
+    });
+    campusId = student?.campusId ?? null;
+  }
+
+  return prisma.remedial.create({
+    data: {
+      attendanceId: input.attendanceId,
+      studentId: input.studentId,
+      campusId,
+      remedialType: input.remedialType,
+      scheduleId: input.remedialType === 1 ? input.scheduleId : null,
+      remedialDate: input.remedialDate ? new Date(input.remedialDate) : null,
+      startTime: input.startTime || null,
+      endTime: input.endTime || null,
+      classroomId: input.classroomId || null,
+      remark: input.remark || null,
+      deduct: remedialDeduct,
+      status: 0,
+    },
+    include: {
+      student: { select: { id: true, name: true } },
+    },
+  });
+}
+
+/** 补课列表查询 */
+export async function listRemedials(query: RemedialQueryInput) {
+  const { page = 1, pageSize = 20, campusId, classId, scheduleId, studentId, status, keyword, remedialType } = query;
+
+  const where: Prisma.RemedialWhereInput = {};
+  if (studentId) where.studentId = studentId;
+  if (status !== undefined) where.status = status;
+  if (remedialType !== undefined) where.remedialType = remedialType;
+  if (scheduleId) where.scheduleId = scheduleId;
+  if (keyword) where.student = { name: { contains: keyword } };
+  if (campusId) where.campusId = campusId;
+
+  // classId 仍通过 attendance → schedule 过滤（班级强绑考勤）
+  if (classId) {
+    where.attendance = { schedule: { classId } };
+  }
+
+  const [data, total] = await Promise.all([
+    prisma.remedial.findMany({
+      where,
+      include: {
+        student: { select: { id: true, name: true, mobile: true } },
+        attendance: {
+          select: {
+            id: true,
+            status: true,
+            schedule: {
+              select: {
+                id: true,
+                scheduleDate: true,
+                startTime: true,
+                endTime: true,
+                deduct: true,
+                class: { select: { id: true, name: true } },
+              },
+            },
+          },
+        },
+        schedule: {
+          select: {
+            id: true,
+            scheduleDate: true,
+            startTime: true,
+            endTime: true,
+            class: { select: { id: true, name: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    prisma.remedial.count({ where }),
+  ]);
+
+  return { data, total };
+}
+
+/** 编辑补课安排（仅待补课状态可编辑） */
+export async function updateRemedial(id: string, input: UpdateRemedialInput) {
+  const remedial = await prisma.remedial.findUnique({ where: { id } });
+  if (!remedial) throw new Error("补课记录不存在");
+  if (remedial.status !== 0) throw new Error("仅待补课状态可编辑");
+
+  const newType = input.remedialType ?? remedial.remedialType;
+
+  // 使用直接字段更新（避免关联操作的复杂性）
+  const data: Record<string, unknown> = {};
+
+  if (input.remark !== undefined) data.remark = input.remark || null;
+  if (input.remedialType !== undefined) data.remedialType = input.remedialType;
+  if (input.classroomId !== undefined) data.classroomId = input.classroomId || null;
+
+  if (newType === 1) {
+    // 插班补课：需要目标排课
+    const targetScheduleId = input.scheduleId ?? remedial.scheduleId;
+    if (!targetScheduleId) throw new Error("插班补课需选择目标排课");
+    const schedule = await prisma.schedule.findUnique({ where: { id: targetScheduleId } });
+    if (!schedule) throw new Error("目标排课不存在");
+    if (schedule.status !== 0) throw new Error("目标排课不在未开始状态");
+    if (input.scheduleId !== undefined) data.scheduleId = input.scheduleId;
+
+    // 重新计算 deduct：获取原始排课 + 已有补课
+    if (remedial.attendanceId) {
+      const attendance = await prisma.attendance.findUnique({
+        where: { id: remedial.attendanceId },
+        include: { schedule: { select: { deduct: true } } },
+      });
+      if (attendance) {
+        const origDeduct = attendance.schedule.deduct;
+        const otherRemedials = await prisma.remedial.findMany({
+          where: { attendanceId: remedial.attendanceId, status: { in: [0, 1] }, id: { not: id } },
+          select: { deduct: true },
+        });
+        const sumOther = otherRemedials.reduce((s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0);
+        data.deduct = Math.min(origDeduct - sumOther, schedule.deduct);
+      }
+    }
+
+    // 清空单独补课字段
+    data.remedialDate = null;
+    data.startTime = null;
+    data.endTime = null;
+  } else {
+    // 单独补课：需要日期时间
+    const date = input.remedialDate ?? (remedial.remedialDate ? remedial.remedialDate.toISOString().slice(0, 10) : null);
+    const start = input.startTime ?? remedial.startTime;
+    const end = input.endTime ?? remedial.endTime;
+    if (!date || !start || !end) throw new Error("单独补课需填写日期和时间");
+    if (input.remedialDate !== undefined) data.remedialDate = new Date(input.remedialDate);
+    if (input.startTime !== undefined) data.startTime = input.startTime;
+    if (input.endTime !== undefined) data.endTime = input.endTime;
+    // 清空插班排课关联
+    data.scheduleId = null;
+  }
+
+  return prisma.remedial.update({
+    where: { id },
+    data,
+    include: { student: { select: { id: true, name: true } } },
+  });
+}
+
+/** 标记补课完成 */
+export async function completeRemedial(id: string) {
+  const remedial = await prisma.remedial.findUnique({ where: { id } });
+  if (!remedial) throw new Error("补课记录不存在");
+  if (remedial.status !== 0) throw new Error("仅待补课状态可标记完成");
+
+  const result = await prisma.remedial.update({
+    where: { id },
+    data: { status: 1 },
+  });
+  // 异步发送补课完成通知
+  void sendRemedialCompleteNotification(id);
+  return result;
+}
+
+/** 取消补课 */
+export async function cancelRemedial(id: string) {
+  const remedial = await prisma.remedial.findUnique({ where: { id } });
+  if (!remedial) throw new Error("补课记录不存在");
+  if (remedial.status !== 0) throw new Error("仅待补课状态可取消");
+
+  return prisma.remedial.update({
+    where: { id },
+    data: { status: 2 },
+  });
+}
+
+/**
+ * 待安排补课列表：请假/缺课 且补课课时未补满的考勤
+ * - status IN (3,4)：3=请假 4=缺课
+ * - sum(active remedial deduct) < schedule.deduct
+ * - 按校区过滤（通过 attendance.schedule.campusId）
+ */
+export async function listPendingAttendances(query: PendingRemedialQueryInput) {
+  const { page = 1, pageSize = 20, campusId, classId, keyword, recentDays, countOnly } = query;
+
+  const attendanceWhere: Prisma.AttendanceWhereInput = {
+    status: { in: [3, 4] },
+  };
+
+  if (keyword) attendanceWhere.student = { name: { contains: keyword } };
+
+  if (campusId || classId || recentDays) {
+    const sinceDate = recentDays
+      ? new Date(Date.now() - recentDays * 24 * 60 * 60 * 1000)
+      : undefined;
+    attendanceWhere.schedule = {
+      ...(campusId ? { campusId } : {}),
+      ...(classId ? { classId } : {}),
+      ...(sinceDate ? { scheduleDate: { gte: sinceDate } } : {}),
+    };
+  }
+
+  // 查询所有请假/缺课考勤（含活跃补课记录和排课 deduct）
+  const allData = await prisma.attendance.findMany({
+    where: attendanceWhere,
+    include: {
+      student: { select: { id: true, name: true, mobile: true } },
+      schedule: {
+        select: {
+          id: true,
+          scheduleDate: true,
+          startTime: true,
+          endTime: true,
+          deduct: true,
+          class: {
+            select: { id: true, name: true, courseId: true },
+          },
+        },
+      },
+      remedials: {
+        where: { status: { in: [0, 1] } },
+        select: { deduct: true },
+      },
+    },
+    orderBy: [{ schedule: { scheduleDate: "desc" } }, { createdAt: "desc" }],
+  });
+
+  // 后置过滤：只保留补课课时未补满的记录
+  const filtered = allData.filter((a) => {
+    const origDeduct = a.schedule.deduct;
+    const sumRemedied = a.remedials.reduce(
+      (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
+    );
+    return sumRemedied < origDeduct;
+  });
+
+  // countOnly 模式：仅返回总数
+  if (countOnly) {
+    return { data: [], total: filtered.length };
+  }
+
+  // 手动分页
+  const total = filtered.length;
+  const paged = filtered.slice((page - 1) * pageSize, page * pageSize);
+
+  // 附带每个学生该课程当前总剩余课时（用于前端校验是否够扣）
+  const balanceKeys = new Map<string, { studentId: string; courseId: string }>();
+  for (const a of paged) {
+    const courseId = a.schedule.class.courseId;
+    if (!courseId) continue;
+    const key = `${a.studentId}|${courseId}`;
+    if (!balanceKeys.has(key)) {
+      balanceKeys.set(key, { studentId: a.studentId, courseId });
+    }
+  }
+  const balances = new Map<string, number>();
+  for (const [key, { studentId, courseId }] of balanceKeys) {
+    const b = await Balance.getBalance(prisma, studentId, courseId);
+    balances.set(key, b.totalRemains);
+  }
+
+  const enriched = paged.map((a) => {
+    const courseId = a.schedule.class.courseId;
+    const origDeduct = a.schedule.deduct;
+    const sumRemedied = a.remedials.reduce(
+      (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
+    );
+    return {
+      id: a.id,
+      studentId: a.studentId,
+      student: a.student,
+      status: a.status,
+      createdAt: a.createdAt,
+      schedule: a.schedule,
+      remainPeriods: courseId ? (balances.get(`${a.studentId}|${courseId}`) ?? 0) : 0,
+      origDeduct,
+      sumRemedied,
+    };
+  });
+
+  return { data: enriched, total };
+}
+
+/** 仅统计待安排数量（用于侧边栏徽标） */
+export async function countPendingAttendances(campusId?: string) {
+  // 查询所有请假/缺课考勤 + 活跃补课 deduct
+  const attendances = await prisma.attendance.findMany({
+    where: {
+      status: { in: [3, 4] },
+      ...(campusId ? { schedule: { campusId } } : {}),
+    },
+    select: {
+      schedule: { select: { deduct: true } },
+      remedials: {
+        where: { status: { in: [0, 1] } },
+        select: { deduct: true },
+      },
+    },
+  });
+
+  // 后置过滤计数
+  return attendances.filter((a) => {
+    const origDeduct = a.schedule.deduct;
+    const sumRemedied = a.remedials.reduce(
+      (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
+    );
+    return sumRemedied < origDeduct;
+  }).length;
+}
+
+/**
+ * 批量安排插班补课：将多条考勤关联到同一目标排课
+ * - 校验目标排课存在且未开始（status=0）
+ * - 校验每条考勤：status IN (3,4)、补课课时未补满
+ * - 每条记录独立计算 remedialDeduct = min(remainingUnremedied, targetSchedule.deduct)
+ * - 校验每个学生剩余课时 >= remedialDeduct
+ * - 事务内批量创建
+ */
+export async function batchCreateRemedial(input: BatchCreateRemedialInput) {
+  return prisma.$transaction(async (tx) => {
+    const targetSchedule = await tx.schedule.findUnique({
+      where: { id: input.scheduleId },
+      select: { id: true, status: true, campusId: true, deduct: true, classId: true, class: { select: { courseId: true } } },
+    });
+    if (!targetSchedule) throw new Error("目标排课不存在");
+    if (targetSchedule.status !== 0) throw new Error("目标排课不在未开始状态");
+    const targetCourseId = targetSchedule.class.courseId;
+    if (!targetCourseId) throw new Error("目标排课所属班级未绑定课程");
+
+    const attendances = await tx.attendance.findMany({
+      where: { id: { in: input.attendanceIds } },
+      include: {
+        schedule: { select: { campusId: true, deduct: true } },
+        remedials: { where: { status: { in: [0, 1] } }, select: { id: true, deduct: true } },
+      },
+    });
+    if (attendances.length !== input.attendanceIds.length) {
+      throw new Error("部分考勤记录不存在");
+    }
+
+    // 去重学生 + 校验状态 + 计算每条记录的 remedialDeduct
+    const seenStudents = new Set<string>();
+    const recordDeducts = new Map<string, number>(); // attendanceId -> remedialDeduct
+    for (const a of attendances) {
+      if (a.status !== 3 && a.status !== 4) {
+        throw new Error("仅请假或缺课的考勤可安排补课");
+      }
+      if (seenStudents.has(a.studentId)) {
+        throw new Error("同一学生不能在同一次批量中被多次安排");
+      }
+      seenStudents.add(a.studentId);
+
+      const origDeduct = a.schedule.deduct;
+      const sumRemedied = a.remedials.reduce(
+        (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
+      );
+      const remaining = origDeduct - sumRemedied;
+      if (remaining <= 0) {
+        throw new Error("部分考勤已补完全部课时，请刷新后重试");
+      }
+      recordDeducts.set(a.id, Math.min(remaining, targetSchedule.deduct));
+    }
+
+    // 校验剩余课时 >= 每条记录的 remedialDeduct
+    const insufficient: string[] = [];
+    for (const a of attendances) {
+      const remedialDeduct = recordDeducts.get(a.id)!;
+      const b = await Balance.getBalance(tx, a.studentId, targetCourseId);
+      if (b.totalRemains < remedialDeduct) {
+        const stu = await tx.student.findUnique({ where: { id: a.studentId }, select: { name: true } });
+        insufficient.push(`${stu?.name ?? a.studentId}（剩 ${b.totalRemains} / 需 ${remedialDeduct}）`);
+      }
+    }
+    if (insufficient.length > 0) {
+      throw new Error(`以下学生剩余课时不足：${insufficient.join("，")}`);
+    }
+
+    // 批量创建
+    const created = await Promise.all(
+      attendances.map((a) =>
+        tx.remedial.create({
+          data: {
+            attendanceId: a.id,
+            studentId: a.studentId,
+            campusId: a.schedule.campusId,
+            remedialType: 1,
+            scheduleId: targetSchedule.id,
+            deduct: recordDeducts.get(a.id)!,
+            remark: input.remark || null,
+            status: 0,
+          },
+        }),
+      ),
+    );
+
+    return { created: created.length, ids: created.map((c) => c.id) };
+  });
+}

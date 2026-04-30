@@ -7,8 +7,9 @@ const discountPolicyBaseSchema = z.object({
   type: z.number().int().min(1).max(2), // 1=固定减免 2=特殊定价
   value: z.number().int().min(0), // 金额（分）
   scope: z.number().int().default(1), // 1=仅年报
+  applyTo: z.enum(["tuition", "textbook"]).default("tuition"), // 作用对象：tuition=学费 textbook=教材
   needApproval: z.boolean().default(true), // 是否需要审批
-  approverType: z.number().int().min(1).max(2), // 1=campus_admin 2=designated
+  approverType: z.number().int().min(1).max(2).default(1), // 1=campus_admin 2=designated
   approverUserId: z.string().optional(), // approverType=2 时必填
   description: z.string().optional(),
   sort: z.number().int().default(0),

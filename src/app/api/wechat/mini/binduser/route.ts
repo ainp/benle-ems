@@ -45,17 +45,7 @@ export async function POST(request: NextRequest) {
       return error("WRONG_PASSWORD", "密码错误");
     }
 
-    // 检查该 openid 是否已被其他用户绑定
-    const existingBind = await prisma.user.findUnique({
-      where: { wechatMiniOpenId: openid },
-      select: { id: true },
-    });
-
-    if (existingBind && existingBind.id !== user.id) {
-      return error("ALREADY_BOUND", "该微信已绑定其他账号");
-    }
-
-    // 绑定微信
+    // 绑定微信（同一微信可绑定多个用户）
     await prisma.user.update({
       where: { id: user.id },
       data: {
@@ -67,11 +57,12 @@ export async function POST(request: NextRequest) {
     // 签发 JWT
     const token = await signMiniToken({
       userId: user.id,
+      userType: "staff",
       roles: user.userRoles.map((ur) => ur.role.code),
       campusIds: user.userCampuses.map((uc) => uc.campusId),
     });
 
-    return success({ token });
+    return success({ token, userType: "staff" });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[小程序绑定] 失败:", msg);

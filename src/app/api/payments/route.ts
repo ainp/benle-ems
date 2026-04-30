@@ -17,7 +17,11 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     const parsed = paymentQuerySchema.safeParse({
       orderId: sp.get("orderId") || undefined,
+      bizType: sp.get("bizType") || undefined,
       status: sp.get("status") || undefined,
+      payMethod: sp.get("payMethod") || undefined,
+      subChannel: sp.get("subChannel") || undefined,
+      reviewStatus: sp.get("reviewStatus") || undefined,
       startDate: sp.get("startDate") || undefined,
       endDate: sp.get("endDate") || undefined,
       campusId,

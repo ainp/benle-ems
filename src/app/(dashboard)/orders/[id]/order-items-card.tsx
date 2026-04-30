@@ -1,38 +1,147 @@
 "use client";
 
+import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { formatMoney } from "@/lib/money";
 import type { OrderDetail } from "./order-detail-types";
 import { DISCOUNT_TYPE_MAP } from "./order-detail-types";
+import { PeriodClassPickerDialog } from "./period-class-picker-dialog";
+import { PeriodRefundDialog } from "./period-refund-dialog";
+import { PeriodTransferDialog } from "./period-transfer-dialog";
+
+type Season = "spring" | "summer" | "autumn" | "winter";
+
+const SEASON_LABELS: Record<string, string> = {
+  spring: "春",
+  summer: "暑",
+  autumn: "秋",
+  winter: "寒",
+};
 
 interface Props {
   items: OrderDetail["items"];
   discountLogs: OrderDetail["discountLogs"];
+  onChanged?: () => void;
 }
 
-export function OrderItemsCard({ items, discountLogs }: Props) {
+interface PickerState {
+  periodId: string;
+  courseId: string | null;
+  season: string;
+  seasonYear: number;
+  currentClassId: string | null;
+}
+
+interface TransferTarget {
+  periodId: string;
+  currentSeason: Season;
+  currentSeasonYear: number;
+  courseId: string | null;
+}
+
+export function OrderItemsCard({ items, discountLogs, onChanged }: Props) {
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  const [refundTarget, setRefundTarget] = useState<{ orderItemId: string; seqNo: number } | null>(null);
+  const [transferTarget, setTransferTarget] = useState<TransferTarget | null>(null);
+
   return (
     <>
       <Card>
         <CardHeader><CardTitle className="text-base">订单项目</CardTitle></CardHeader>
         <CardContent>
-          <div className="space-y-2">
+          <div className="space-y-3">
             {items.map((item) => (
-              <div key={item.id} className="flex items-center justify-between rounded-md bg-muted/50 px-4 py-3">
-                <div>
-                  <p className="text-sm font-medium">{item.courseName}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {item.skuName || `${item.period}课时包`} · {item.period}课时
-                    {item.seasonTag && ` · ${item.seasonTag}`}
-                  </p>
+              <div key={item.id} className="rounded-md bg-muted/50 px-4 py-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium">{item.courseName}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {item.skuName || `${item.period}课时包`} · {item.period}课时
+                      {item.periods && item.periods.length > 0 && ` · ${item.periods.length}期`}
+                      {item.seasonTag && ` · ${item.seasonTag}`}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-sm font-medium">{formatMoney(item.payPrice)}</p>
+                    {item.originalPrice !== item.payPrice && (
+                      <p className="text-xs text-muted-foreground line-through">{formatMoney(item.originalPrice)}</p>
+                    )}
+                  </div>
                 </div>
-                <div className="text-right">
-                  <p className="text-sm font-medium">{formatMoney(item.payPrice)}</p>
-                  {item.originalPrice !== item.payPrice && (
-                    <p className="text-xs text-muted-foreground line-through">{formatMoney(item.originalPrice)}</p>
-                  )}
-                </div>
+                {item.periods && item.periods.length > 0 && (
+                  <div className="mt-2 space-y-1 border-t pt-2">
+                    {item.periods.map((p) => (
+                      <div key={p.id} className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Badge variant="outline" className="text-[10px] px-1.5">#{p.seqNo}</Badge>
+                          <span>{p.seasonYear}{SEASON_LABELS[p.season] ?? p.season}</span>
+                          <span className="text-muted-foreground">{p.periodHours}节</span>
+                          {p.class ? (
+                            <Badge variant="secondary" className="text-[10px]">{p.class.no}·{p.class.name}</Badge>
+                          ) : (
+                            <span className="text-muted-foreground">暂未排班</span>
+                          )}
+                          {p.textbookRevenueRecognized && (
+                            <Badge className="text-[10px] bg-green-600">教材已确认</Badge>
+                          )}
+                          {p.consumedHours > 0 && (
+                            <span className="text-muted-foreground">已消耗 {p.consumedHours} 节</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-right text-muted-foreground">
+                            学费 {formatMoney(p.tuition)}
+                            {p.tuitionDiscount > 0 && <span className="text-green-600 ml-1">(-{formatMoney(p.tuitionDiscount)})</span>}
+                            <span className="mx-1">·</span>
+                            {p.textbookPaid === 0
+                              ? (p.textbookOriginalPrice === 0 ? "教材免" : <span className="text-green-600">教材已免</span>)
+                              : `教材 ${formatMoney(p.textbookPaid)}`}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={p.consumedHours > 0}
+                            onClick={() => setPicker({
+                              periodId: p.id,
+                              courseId: item.courseId,
+                              season: p.season,
+                              seasonYear: p.seasonYear,
+                              currentClassId: p.class?.id ?? null,
+                            })}
+                          >
+                            {p.class ? "改班" : "选班"}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11px]"
+                            disabled={p.consumedHours > 0}
+                            onClick={() => setTransferTarget({
+                              periodId: p.id,
+                              currentSeason: p.season as Season,
+                              currentSeasonYear: p.seasonYear,
+                              courseId: item.courseId,
+                            })}
+                          >
+                            转期
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11px] text-destructive hover:text-destructive"
+                            disabled={p.consumedHours > 0}
+                            onClick={() => setRefundTarget({ orderItemId: item.id, seqNo: p.seqNo })}
+                          >
+                            退费
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -63,6 +172,39 @@ export function OrderItemsCard({ items, discountLogs }: Props) {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {picker && (
+        <PeriodClassPickerDialog
+          open={!!picker}
+          onOpenChange={(o) => { if (!o) setPicker(null); }}
+          periodId={picker.periodId}
+          courseId={picker.courseId}
+          season={picker.season}
+          seasonYear={picker.seasonYear}
+          currentClassId={picker.currentClassId}
+          onSaved={() => { setPicker(null); onChanged?.(); }}
+        />
+      )}
+      {refundTarget && (
+        <PeriodRefundDialog
+          open={!!refundTarget}
+          onOpenChange={(o) => { if (!o) setRefundTarget(null); }}
+          orderItemId={refundTarget.orderItemId}
+          seqNo={refundTarget.seqNo}
+          onDone={() => { setRefundTarget(null); onChanged?.(); }}
+        />
+      )}
+      {transferTarget && (
+        <PeriodTransferDialog
+          open={!!transferTarget}
+          onOpenChange={(o) => { if (!o) setTransferTarget(null); }}
+          periodId={transferTarget.periodId}
+          currentSeason={transferTarget.currentSeason}
+          currentSeasonYear={transferTarget.currentSeasonYear}
+          courseId={transferTarget.courseId}
+          onDone={() => { setTransferTarget(null); onChanged?.(); }}
+        />
       )}
     </>
   );

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { sendApprovalResultNotification } from "./wechat-notification.service";
+import { generateClassHoursForOrder } from "./class-hour-generator";
 
 // ========== 创建审批 ==========
 
@@ -83,6 +84,16 @@ export async function approveOrder(
       where: { id: orderId },
       data: { approvalStatus: 2 }, // 已通过
     });
+
+    // 双通过检查：财务已审核通过时，触发订单完成
+    const payment = await tx.payment.findUnique({ where: { orderId } });
+    if (payment && payment.status === 10 && payment.reviewStatus === 2) {
+      await tx.order.update({
+        where: { id: orderId },
+        data: { status: 10, payTime: new Date() },
+      });
+      await generateClassHoursForOrder(tx, orderId, "payment", payment.id);
+    }
   });
 
   // 异步推送审批结果通知到微信（不阻塞审批流程）
@@ -110,6 +121,12 @@ export async function rejectOrder(
       where: { id: orderId },
       data: { approvalStatus: 3 }, // 已拒绝
     });
+
+    // 审批拒绝 → 自动撤销关联的支付单（凭证作废，需重新提交）
+    const payment = await tx.payment.findUnique({ where: { orderId } });
+    if (payment && payment.status !== 10) {
+      await tx.payment.delete({ where: { id: payment.id } });
+    }
   });
 
   // 异步推送审批结果通知到微信
@@ -128,11 +145,24 @@ export async function queryPendingApprovals(approverUserId: string) {
         include: {
           student: { select: { id: true, name: true } },
           campus: { select: { id: true, name: true } },
-          seller: { select: { id: true, nickname: true } },
+          seller: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
           orderDiscounts: {
             include: {
               discountPolicy: {
                 select: { name: true, type: true, value: true, description: true },
+              },
+            },
+          },
+          items: {
+            select: {
+              id: true, courseName: true, skuName: true, period: true,
+              originalPrice: true, payPrice: true,
+              periods: {
+                orderBy: { seqNo: "asc" },
+                select: {
+                  id: true, seqNo: true, season: true, seasonYear: true,
+                  periodHours: true, tuition: true, textbookOriginalPrice: true, textbookPaid: true,
+                },
               },
             },
           },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
+import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
 
 interface OrderRow {
   id: string; no: string; status: number; approvalStatus: number; totalPrice: number; discountPrice: number;
@@ -23,6 +24,7 @@ interface OrderRow {
   student: { id: string; name: string }; campus: { id: string; name: string };
   seller: { id: string; nickname: string } | null;
   items: { id: string; courseName: string; skuName: string | null; period: number; originalPrice: number; payPrice: number }[];
+  payment: { id: string; status: number; reviewStatus: number; payMethod: string | null } | null;
   _count: { agreements: number };
 }
 
@@ -31,14 +33,22 @@ const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondar
   20: { label: "已完成", variant: "secondary" }, 30: { label: "已取消", variant: "destructive" },
 };
 
+const PAGE_KEY = "/orders";
+
 export default function OrdersPage() {
   const router = useRouter();
   const { data: orders, total, loading, fetchData } = usePaginatedFetch<OrderRow>();
   const { mutate } = useMutation();
   const { campusId } = useCampusStore();
-  const [page, setPage] = useState(1);
-  const [keyword, setKeyword] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [page, setPage] = useState(() => getPageState(PAGE_KEY, "page", 1));
+  const [keyword, setKeyword] = useState(() => getPageState(PAGE_KEY, "keyword", ""));
+  const [statusFilter, setStatusFilter] = useState(() => getPageState(PAGE_KEY, "statusFilter", "all"));
+
+  const stateRef = useRef({ page, keyword, statusFilter });
+  stateRef.current = { page, keyword, statusFilter };
+  useEffect(() => {
+    return () => { usePageStateStore.getState().save(PAGE_KEY, stateRef.current); };
+  }, []);
 
   const loadOrders = useCallback(() => {
     if (!campusId) return;
@@ -95,9 +105,9 @@ export default function OrdersPage() {
         </Select>
       </div>
 
-      {loading ? (
+      {loading && orders.length === 0 ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
-      ) : orders.length === 0 ? (
+      ) : !loading && orders.length === 0 ? (
         <div className="text-center py-16">
           <ShoppingCart className="mx-auto h-12 w-12 text-muted-foreground/50" />
           <p className="mt-4 text-muted-foreground">暂无订单</p>
@@ -142,7 +152,10 @@ export default function OrdersPage() {
                       <div className="flex gap-1 flex-wrap">
                         <Badge variant={st.variant}>{st.label}</Badge>
                         {order.approvalStatus === 1 && <Badge variant="outline" className="text-amber-600 border-amber-300 text-[10px]">待审批</Badge>}
+                        {order.approvalStatus === 2 && <Badge variant="default" className="text-[10px]">已通过</Badge>}
                         {order.approvalStatus === 3 && <Badge variant="destructive" className="text-[10px]">审批拒绝</Badge>}
+                        {order.payment?.reviewStatus === 1 && <Badge variant="outline" className="text-amber-600 border-amber-300 text-[10px]">凭证待审核</Badge>}
+                        {order.payment?.reviewStatus === 3 && <Badge variant="destructive" className="text-[10px]">凭证被拒</Badge>}
                       </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
@@ -151,6 +164,7 @@ export default function OrdersPage() {
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1">
                         <Button variant="ghost" size="icon" className="h-7 w-7"
+                          onMouseEnter={() => router.prefetch(`/orders/${order.id}`)}
                           onClick={() => router.push(`/orders/${order.id}`)}>
                           <Eye className="h-3.5 w-3.5" />
                         </Button>

@@ -1,0 +1,89 @@
+/**
+ * 课时生成共享模块
+ * 支付确认后为订单中的课程项创建 ClassHour + ClassHourLedger
+ * 被 confirmPayment / simulatePaymentSuccess / reviewOfflinePayment / handleWechatNotify 共用
+ */
+
+import type { PrismaClient } from "@prisma/client";
+
+type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
+
+/**
+ * 为已支付订单的课程项生成课时记录和 Ledger
+ * @param tx        Prisma 事务客户端
+ * @param orderId   订单 ID
+ * @param sourceType  来源类型（"order" | "payment"）
+ * @param sourceId    来源 ID（orderId 或 paymentId）
+ */
+export async function generateClassHoursForOrder(
+  tx: TxClient,
+  orderId: string,
+  sourceType: string,
+  sourceId: string
+) {
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    include: { items: true },
+  });
+
+  if (!order) return;
+
+  // 防重复：如果该订单已有课时记录则跳过
+  const existing = await tx.classHour.count({ where: { orderId } });
+  if (existing > 0) return;
+
+  for (const item of order.items) {
+    // 商品项无课时，跳过
+    if (!item.courseId || !item.skuId) continue;
+
+    // 查询课程获取分类
+    const course = await tx.course.findUnique({
+      where: { id: item.courseId },
+      select: { categoryId: true },
+    });
+
+    // 查询根分类（如果有父分类则向上追溯一层）
+    let rootCategoryId = course?.categoryId;
+    if (rootCategoryId) {
+      const cat = await tx.courseCategory.findUnique({
+        where: { id: rootCategoryId },
+        select: { parentId: true },
+      });
+      if (cat?.parentId) rootCategoryId = cat.parentId;
+    }
+
+    const unitPrice =
+      item.period > 0 ? Math.round(item.payPrice / item.period) : 0;
+
+    const classHour = await tx.classHour.create({
+      data: {
+        studentId: order.studentId,
+        campusId: order.campusId,
+        leadId: order.leadId,
+        orderId: order.id,
+        orderItemId: item.id,
+        courseId: item.courseId,
+        rootCategoryId,
+        seasonTag: item.seasonTag,
+        periodType: 1, // 正价
+        period: item.period,
+        periodRemains: item.period,
+        tuition: item.payPrice,
+        tuitionRemains: item.payPrice,
+        unitPrice,
+      },
+    });
+
+    await tx.classHourLedger.create({
+      data: {
+        classHourId: classHour.id,
+        entryType: "PURCHASE",
+        delta: item.period,
+        balanceAfter: item.period,
+        sourceType,
+        sourceId,
+        description: `购课：${item.courseName} ${item.period}课时`,
+      },
+    });
+  }
+}

@@ -5,6 +5,7 @@ import { useRouter, usePathname } from "next/navigation";
 import { X, Home, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
+import { cachedPageKeys, cachedPageStates } from "./tab-keep-alive";
 
 /** Tab 栏组件：显示已打开的标签页，支持右键菜单 */
 export function TabBar() {
@@ -41,7 +42,14 @@ export function TabBar() {
   function handleClick(key: string) {
     if (key !== activeKey) {
       setActive(key);
-      router.push(key);
+      // 已缓存页面：恢复 history state + 派发 popstate 让 Next.js 同步更新路由上下文
+      if (cachedPageKeys.has(key)) {
+        const savedState = cachedPageStates.get(key);
+        window.history.replaceState(savedState ?? null, "", key);
+        window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+      } else {
+        router.push(key);
+      }
     }
   }
 
@@ -54,7 +62,15 @@ export function TabBar() {
       const remaining = currentTabs.filter((t) => t.key !== key);
       const oldIdx = currentTabs.findIndex((t) => t.key === key);
       const next = remaining[Math.min(oldIdx, remaining.length - 1)];
-      if (next) router.push(next.key);
+      if (next) {
+        if (cachedPageKeys.has(next.key)) {
+          const savedState = cachedPageStates.get(next.key);
+          window.history.replaceState(savedState ?? null, "", next.key);
+          window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+        } else {
+          router.push(next.key);
+        }
+      }
     }
   }
 
@@ -153,7 +169,13 @@ function TabContextMenu({ x, y, tabKey, closable, onClose }: {
     onClose();
     // 导航到当前活跃 Tab
     const { activeKey } = useTabStore.getState();
-    router.push(activeKey);
+    if (cachedPageKeys.has(activeKey)) {
+      const savedState = cachedPageStates.get(activeKey);
+      window.history.replaceState(savedState ?? null, "", activeKey);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+    } else {
+      router.push(activeKey);
+    }
   }
 
   return (

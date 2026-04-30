@@ -18,6 +18,23 @@ import {
 
 // ========== 价格计算相关类型 ==========
 
+/** 订单项-期 计算结果（按期维度）*/
+export interface PriceCalcPeriod {
+  seqNo: number;
+  /** rolling SKU 时为 null */
+  season: string | null;
+  /** rolling SKU 时为 null */
+  seasonYear: number | null;
+  periodHours: number;
+  tuitionOriginal: number;  // 该期学费原价（来自 SKU 期模板）
+  tuitionDiscount: number;  // 该期学费减免（政策分摊）
+  tuition: number;          // 该期实付学费 = tuitionOriginal - tuitionDiscount
+  textbookGoodsId: string | null;
+  textbookOriginalPrice: number;  // 期模板中定义的教材金额（0=免）
+  textbookPaid: number;           // 实际支付教材金额（二胎年报 policy 会清零）
+  classId: string | null;
+}
+
 export interface PriceCalcItem {
   skuId: string | null;
   courseId: string | null;
@@ -34,6 +51,8 @@ export interface PriceCalcItem {
   discountPolicyPrice: number;
   adjustPrice: number;
   payPrice: number;
+  /** 期明细：课程项带期模板时生成；商品项为空数组 */
+  periods: PriceCalcPeriod[];
 }
 
 export interface DiscountLogEntry {

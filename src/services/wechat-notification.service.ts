@@ -752,3 +752,63 @@ async function sendLowBalanceNotification(
     console.error(`[余额通知] 学生 ${studentId} 推送失败:`, err);
   }
 }
+
+// ========== 转岗通知（给业务接收人） ==========
+
+/** 业务接收人收到转岗通知（异步执行，不阻塞 transfer 主流程） */
+export async function sendUserTransferNotification(
+  recipientUserId: string,
+  fromUserNickname: string,
+  itemsSummary: string,
+  totalCount: number,
+): Promise<void> {
+  try {
+    const recipient = await prisma.user.findUnique({
+      where: { id: recipientUserId },
+      select: { wechatMpOpenId: true, nickname: true },
+    });
+    if (!recipient?.wechatMpOpenId) {
+      console.log(`[转岗通知] 接收人 ${recipientUserId} 未绑定微信，跳过`);
+      return;
+    }
+
+    const templateId = process.env.WECHAT_USER_TRANSFER_TEMPLATE_ID;
+    if (!templateId) {
+      console.warn("[转岗通知] 缺少 WECHAT_USER_TRANSFER_TEMPLATE_ID 配置，跳过推送");
+      return;
+    }
+
+    const now = new Date();
+    const timeStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const data = {
+      thing1: { value: fromUserNickname },
+      thing2: { value: itemsSummary || "无" },
+      character_string3: { value: String(totalCount) },
+      time4: { value: timeStr },
+    };
+
+    const notification = await prisma.wechatNotification.create({
+      data: {
+        userId: recipientUserId,
+        type: "user_transfer",
+        templateId,
+        openId: recipient.wechatMpOpenId,
+        content: { touser: recipient.wechatMpOpenId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
+        status: 0,
+      },
+    });
+
+    const result = await sendTemplateMessage(recipient.wechatMpOpenId, templateId, data);
+    await prisma.wechatNotification.update({
+      where: { id: notification.id },
+      data: {
+        status: result.errcode === 0 ? 1 : 2,
+        wechatMsgId: result.msgid ? String(result.msgid) : null,
+        errorMsg: result.errcode !== 0 ? `${result.errcode}: ${result.errmsg}` : null,
+      },
+    });
+    console.log(`[转岗通知] 已推送给 ${recipient.nickname}: errcode=${result.errcode}`);
+  } catch (err) {
+    console.error(`[转岗通知] 接收人 ${recipientUserId} 推送失败:`, err);
+  }
+}

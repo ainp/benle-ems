@@ -1,15 +1,16 @@
 import { NextRequest } from "next/server";
 import { createCategorySchema } from "@/schemas/course";
 import { getCategoryTree, createCategory, updateCategory, deleteCategory } from "@/services/course.service";
-import { success, error } from "@/lib/api-response";
+import { success, successDict, error } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 
-/** GET /api/categories — 获取分类树 */
-async function handleGet(_request: NextRequest, _ctx: AuthContext) {
+/** GET /api/categories — 获取分类树（默认不缓存，?simple=true 走字典缓存） */
+async function handleGet(request: NextRequest, _ctx: AuthContext) {
   try {
     const tree = await getCategoryTree();
-    return success(tree);
-  } catch (e) {
+    const simple = request.nextUrl.searchParams.get("simple") === "true";
+    return simple ? successDict(tree) : success(tree);
+  } catch {
     return error("INTERNAL_ERROR", "获取分类失败", 500);
   }
 }

@@ -1,7 +1,7 @@
 {
   "miniprogramRoot": "dist/",
-  "projectname": "ems-mini",
-  "description": "EMS 教务管理系统 - 审批小程序",
+  "projectname": "本乐宇宙",
+  "description": "本乐宇宙 - 教务管理小程序",
   "appid": "wx4f855e307e8dc110",
   "setting": {
     "urlCheck": false,

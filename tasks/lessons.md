@@ -255,3 +255,42 @@
     - 兜底约束：`style={{ maxHeight: "calc(100vh - Xpx)" }}`（inline style，与 DataTable 组件一致）
     - 两者同时使用：flex 链正常时 flex 生效，flex 链断裂时 maxHeight 兜底
     - X 值根据嵌套深度调整：顶层 300px，嵌套一层 360px
+
+81. **cross-platform Docker build 加速（方案 A）**
+    - `docker build --platform linux/amd64` 在 ARM Mac 上用 QEMU 模拟，Next.js 编译极慢（~20min）
+    - 解决：本地 native build（~30s）+ Docker 只打包 runtime 依赖 + COPY 产物（~1min）
+    - Next.js standalone 产物是纯 JS，跨平台兼容，只有 Prisma native binding 需要 amd64 版本
+    - `.dockerignore` 必须允许 `.next/standalone` 和 `.next/static`（排除 `.next/cache`）
+
+82. **outputFileTracingRoot 必须显式设置**
+    - 本地 `npm run build` 时，Next.js 可能推断 workspace root 为上级目录（检测到多个 lockfile）
+    - 导致 standalone 产物路径嵌套：`.next/standalone/ljj/ems/claude/server.js` 而非 `.next/standalone/server.js`
+    - 修复：`next.config.ts` 加 `outputFileTracingRoot: __dirname`
+
+83. **微信服务号回调只支持 80/443 端口**
+    - 非标端口（如 21300）会被微信拒绝："请输入正确的 URL"
+    - 必须通过 Caddy/Nginx 反代 80 端口到应用
+
+84. **docker-compose 环境变量遗漏**
+    - 新增的环境变量（如 WECHAT_TOKEN）必须在 docker-compose.prod.yml 的 environment 中映射
+    - 即使 `.env.production.local` 有值，compose 文件没映射就不会传入容器
+    - 排查方法：`docker exec app-claude printenv | grep XXX`
+
+85. **反向代理只用 Caddy，不用 Nginx**
+    - 用户明确要求统一使用 Caddy
+    - Caddy 自动 HTTPS、配置简单，备案通过后改 Caddyfile 一行即可启用 HTTPS
+
+86. **七牛云存储前缀分类管理**
+    - 三类数据用前缀区分：`system/`（永久标准）、`vouchers/`（60天→归档直读）、`homework/`（30天→低频→90天归档直读）
+    - `vouchers/` 前缀受保护，`deleteFile()` 拒绝删除凭证类文件
+    - 前端上传时 folder 参数必须使用完整前缀路径（如 `vouchers/proofs`，不是 `proofs`）
+    - 默认 folder 从 `uploads` 改为 `system/uploads`，确保未明确指定的文件也归入正确分类
+    - 生命周期规则按前缀设置，不要用全 bucket 规则（否则 system/ 也会被降级）
+
+87. **successDict 5min 浏览器缓存 vs 管理列表实时刷新**
+    - `successDict()` 设 `Cache-Control: private, max-age=300, stale-while-revalidate=600`，仅适用于"极少变动的下拉字典"
+    - **绝对不能用在有 CRUD 按钮的完整管理列表上**——删除成功后 loadX() 重新 fetch 会命中浏览器缓存，用户看到"删除成功"但行不消失
+    - 正确切分：默认 `success()`（不缓存），`?simple=true` 走 `successDict()`
+    - 已按此修：`/api/campuses`、`/api/categories`
+    - `/api/roles` 是只读 tab 无 CRUD，保留全量 `successDict` 无害
+    - 新增 list API 一律先默认 `success()`，有字典复用需求再加 simple 分支

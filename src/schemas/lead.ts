@@ -17,8 +17,8 @@ export const createLeadSchema = z.object({
   channel: z.string().optional(),
   channelDetail: z.string().optional(),
 
-  // 负责人
-  salesUserId: z.string().optional(),
+  // 负责人（必填）
+  salesUserId: z.string().min(1, "请选择课程顾问"),
   telemarketingUserId: z.string().optional(),
   marketerUserId: z.string().optional(),
 

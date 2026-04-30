@@ -3,12 +3,29 @@ import { studentFormSchema, studentQuerySchema } from "@/schemas/student";
 import { createStudent, queryStudents } from "@/services/student.service";
 import { success, paginated, error } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { hasPermission } from "@/lib/permissions";
 import { getDataScope } from "@/lib/data-scope";
 
 /** GET /api/students — 查询学生列表 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
+    const simple = sp.get("simple") === "true";
+
+    // simple 模式：仅返回 id/name/mobile，用于搜索选择（如班级添加学生）
+    if (simple) {
+      const { queryStudentsSimple } = await import("@/services/student.service");
+      const campusId = sp.get("campusId") || undefined;
+      const keyword = sp.get("keyword") || undefined;
+      const courseId = sp.get("courseId") || undefined;
+      const data = await queryStudentsSimple(campusId, keyword, courseId);
+      return success(data);
+    }
+
+    // 非 simple 模式需要 students:read 权限
+    if (!hasPermission(ctx.roles, "students:read")) {
+      return error("FORBIDDEN", "无权限: students:read", 403);
+    }
 
     // 数据权限过滤：
     // - super_admin: 无过滤
@@ -50,9 +67,10 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
     }
 
-    // sales 角色创建学生时，自动创建对应线索（否则学生在线索管理中不可见）
+    // 始终创建线索；sales 自动关联自己，其他角色可指定课程顾问
     const isSales = ctx.roles.includes("sales");
-    const student = await createStudent(parsed.data, isSales ? ctx.userId : undefined);
+    const salesUserId = isSales ? ctx.userId : (body.salesUserId || undefined);
+    const student = await createStudent(parsed.data, { salesUserId, createdById: ctx.userId });
     return success(student);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建学生失败";
@@ -60,5 +78,6 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-export const GET = withAuth(handleGet, { permission: "students:read" });
+// simple 模式仅需登录，完整查询在 handler 内部检查 students:read 权限
+export const GET = withAuth(handleGet);
 export const POST = withAuth(handlePost, { permission: "students:write" });

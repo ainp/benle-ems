@@ -18,6 +18,7 @@ export interface OrderDetail {
   seller: { id: string; nickname: string } | null;
   items: {
     id: string;
+    courseId: string | null;
     courseName: string;
     skuName: string | null;
     period: number;
@@ -29,6 +30,23 @@ export interface OrderDetail {
     discountPolicyPrice: number;
     adjustPrice: number;
     payPrice: number;
+    periods?: {
+      id: string;
+      seqNo: number;
+      season: string;
+      seasonYear: number;
+      periodHours: number;
+      tuitionOriginal: number;
+      tuitionDiscount: number;
+      tuition: number;
+      textbookGoodsId: string | null;
+      textbookOriginalPrice: number;
+      textbookPaid: number;
+      textbookRevenueRecognized: boolean;
+      consumedHours: number;
+      textbookGoods?: { id: string; name: string } | null;
+      class?: { id: string; no: string; name: string } | null;
+    }[];
   }[];
   discountLogs: {
     id: string;
@@ -64,6 +82,45 @@ export interface OrderDetail {
     tuition: number;
     tuitionRemains: number;
   }[];
+  payment: {
+    id: string;
+    no: string;
+    status: number;
+    payMethod: string | null;
+    subChannel: string | null;
+    reviewStatus: number;
+    reviewComment: string | null;
+    reviewer: { id: string; nickname: string } | null;
+    reviewTime: string | null;
+    proofImages: string[] | null;
+    successTime: string | null;
+  } | null;
+  agreements: {
+    id: string;
+    agreementNo: string;
+    sequenceNo: number;
+    status: number;
+    courseName: string | null;
+    totalPeriod: number | null;
+    totalAmount: number | null;
+    signedAt: string | null;
+    pdfUrl: string | null;
+  }[];
+  refunds?: {
+    id: string;
+    no: string;
+    refundPeriods: number | null;
+    refundPrice: number;
+    approvalStatus: number;
+    createdAt: string;
+    approvedAt: string | null;
+    reason: string | null;
+    course: { id: string; name: string } | null;
+    operator: { id: string; nickname: string } | null;
+    approver: { id: string; nickname: string } | null;
+    periodsInOrder: number;
+    amountInOrder: number;
+  }[];
 }
 
 export const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
@@ -87,4 +144,24 @@ export const APPROVAL_STATUS_MAP: Record<number, { label: string; variant: "defa
   1: { label: "待审批", variant: "outline" },
   2: { label: "已通过", variant: "default" },
   3: { label: "已拒绝", variant: "destructive" },
+};
+
+export const REVIEW_STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+  0: { label: "不适用", variant: "secondary" },
+  1: { label: "待财务审核", variant: "outline" },
+  2: { label: "审核通过", variant: "default" },
+  3: { label: "审核被拒", variant: "destructive" },
+};
+
+export const PAY_METHOD_MAP: Record<string, string> = {
+  offline: "第三方",
+  wechat: "微信支付",
+  alipay: "支付宝",
+};
+
+export const SUB_CHANNEL_MAP: Record<string, string> = {
+  emergency_qr: "应急码",
+  pos: "POS机",
+  yue_prepay: "粤预付",
+  national_supervise: "全国监管平台",
 };

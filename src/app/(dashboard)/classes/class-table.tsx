@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/table";
 import { Pencil, Trash2, School, Eye } from "lucide-react";
 import type { ClassRow } from "./types";
+import { CLASS_STATUS } from "./types";
 
 // 班级列表表格组件的属性
 interface ClassTableProps {
@@ -20,11 +21,12 @@ interface ClassTableProps {
 export function ClassTable({ classes, loading, onEdit, onDelete }: ClassTableProps) {
   const router = useRouter();
 
-  if (loading) {
+  // SWR 模式：有缓存数据时直接展示，仅首次加载显示骨架态
+  if (loading && classes.length === 0) {
     return <p className="text-center text-muted-foreground py-8">加载中...</p>;
   }
 
-  if (classes.length === 0) {
+  if (!loading && classes.length === 0) {
     return (
       <div className="text-center py-16">
         <School className="mx-auto h-12 w-12 text-muted-foreground/50" />
@@ -72,13 +74,15 @@ export function ClassTable({ classes, loading, onEdit, onDelete }: ClassTablePro
               </TableCell>
               <TableCell className="text-center">{cls._count.schedules}</TableCell>
               <TableCell>
-                <Badge variant={cls.status === 1 ? "default" : "secondary"}>
-                  {cls.status === 1 ? "开课" : "结课"}
-                </Badge>
+                {(() => {
+                  const st = CLASS_STATUS[cls.status] || { label: "未知", variant: "outline" as const };
+                  return <Badge variant={st.variant}>{st.label}</Badge>;
+                })()}
               </TableCell>
               <TableCell className="text-right">
                 <div className="flex justify-end gap-1">
                   <Button variant="ghost" size="icon" className="h-7 w-7"
+                    onMouseEnter={() => router.prefetch(`/classes/${cls.id}`)}
                     onClick={() => router.push(`/classes/${cls.id}`)}>
                     <Eye className="h-3.5 w-3.5" />
                   </Button>

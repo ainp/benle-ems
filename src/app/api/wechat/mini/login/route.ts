@@ -1,6 +1,11 @@
 /**
  * 小程序登录 API
- * POST { code } → code2Session → 匹配系统用户 → 签发JWT
+ * POST { code } → code2Session → 匹配系统用户或家长 → 签发JWT
+ *
+ * 匹配顺序：
+ * 1. User（员工） — unionId → wechatMiniOpenId
+ * 2. MemberUser（家长） — unionId → wechatMiniOpenId
+ * 3. 均未匹配 → needBind: true
  */
 
 import { NextRequest } from "next/server";
@@ -27,51 +32,89 @@ export async function POST(request: NextRequest) {
     const sessionResult = await code2Session(code);
     const { openid, unionid } = sessionResult;
 
-    // 优先通过 unionId 匹配（开放平台绑定后可用）
+    // ========== 1. 尝试匹配 User（员工：老师/管理员） ==========
+
     let user = unionid
-      ? await prisma.user.findUnique({
-          where: { wechatUnionId: unionid },
+      ? await prisma.user.findFirst({
+          where: { wechatUnionId: unionid, deletedAt: null },
           include: USER_INCLUDE,
         })
       : null;
 
-    // 也尝试通过小程序 openid 匹配
     if (!user) {
-      user = await prisma.user.findUnique({
-        where: { wechatMiniOpenId: openid },
+      user = await prisma.user.findFirst({
+        where: { wechatMiniOpenId: openid, deletedAt: null },
         include: USER_INCLUDE,
       });
     }
 
-    if (!user) {
-      // 未匹配到系统用户 → 需要手动绑定
-      return success({ needBind: true });
+    if (user) {
+      if (user.status !== 1) {
+        return error("USER_DISABLED", "账号已停用");
+      }
+
+      // 自动写入小程序 openid（如果还没有）
+      if (!user.wechatMiniOpenId) {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            wechatMiniOpenId: openid,
+            ...(unionid ? { wechatUnionId: unionid } : {}),
+          },
+        });
+      }
+
+      const token = await signMiniToken({
+        userId: user.id,
+        userType: "staff",
+        roles: user.userRoles.map((ur) => ur.role.code),
+        campusIds: user.userCampuses.map((uc) => uc.campusId),
+      });
+
+      return success({ token, needBind: false, userType: "staff" });
     }
 
-    // 检查用户状态
-    if (user.status !== 1 || user.deletedAt) {
-      return error("USER_DISABLED", "账号已停用或删除");
-    }
+    // ========== 2. 尝试匹配 MemberUser（家长） ==========
 
-    // 自动写入小程序 openid（如果还没有）
-    if (!user.wechatMiniOpenId) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          wechatMiniOpenId: openid,
-          ...(unionid ? { wechatUnionId: unionid } : {}),
-        },
+    let member = unionid
+      ? await prisma.memberUser.findFirst({
+          where: { wechatUnionId: unionid, status: 1 },
+          include: { students: { where: { deletedAt: null }, select: { id: true } } },
+        })
+      : null;
+
+    if (!member) {
+      member = await prisma.memberUser.findFirst({
+        where: { wechatMiniOpenId: openid, status: 1 },
+        include: { students: { where: { deletedAt: null }, select: { id: true } } },
       });
     }
 
-    // 签发 JWT
-    const token = await signMiniToken({
-      userId: user.id,
-      roles: user.userRoles.map((ur) => ur.role.code),
-      campusIds: user.userCampuses.map((uc) => uc.campusId),
-    });
+    if (member) {
+      // 自动写入小程序 openid
+      if (!member.wechatMiniOpenId) {
+        await prisma.memberUser.update({
+          where: { id: member.id },
+          data: {
+            wechatMiniOpenId: openid,
+            ...(unionid ? { wechatUnionId: unionid } : {}),
+          },
+        });
+      }
 
-    return success({ token, needBind: false });
+      const token = await signMiniToken({
+        userId: member.id,
+        userType: "parent",
+        roles: ["parent"],
+        campusIds: [],
+        studentIds: member.students.map((s) => s.id),
+      });
+
+      return success({ token, needBind: false, userType: "parent" });
+    }
+
+    // ========== 3. 均未匹配 → 需要绑定 ==========
+    return success({ needBind: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[小程序登录] 失败:", msg);

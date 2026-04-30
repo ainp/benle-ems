@@ -13,6 +13,7 @@ import {
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
 import { useMutation, usePaginatedFetch } from "@/hooks/use-fetch";
+import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import { useEffect } from "react";
 import type { LeadRow } from "./lead-columns";
@@ -36,13 +37,18 @@ export function LeadFormDialog({
   const isEdit = !!editData;
   const { mutate, loading } = useMutation();
   const { data: users, fetchData: fetchUsers } = usePaginatedFetch<UserOption>();
+  const { roles, userId: currentUserId } = useAuth();
+  const isSales = roles.includes("sales");
 
-  // 加载当前校区的用户列表（用于课程顾问下拉）
+  // 仅加载 sales 角色的用户（用于课程顾问下拉）
   useEffect(() => {
     if (open && campusId) {
-      fetchUsers(`/api/users?campusId=${campusId}&simple=true&pageSize=100`);
+      fetchUsers(`/api/users?campusId=${campusId}&simple=true&roleCode=sales&pageSize=100`);
     }
   }, [open, campusId]);
+
+  // sales 角色默认填自己
+  const defaultSalesUserId = isSales ? currentUserId : "";
 
   const form = useForm<CreateLeadInput>({
     resolver: zodResolver(createLeadSchema),
@@ -53,24 +59,39 @@ export function LeadFormDialog({
       studentGender: editData?.student.gender ?? undefined,
       channel: editData?.channel ?? "",
       channelDetail: editData?.channelDetail ?? "",
-      salesUserId: editData?.salesUser?.id ?? "",
+      salesUserId: editData?.salesUser?.id ?? defaultSalesUserId,
       remark: "",
     },
   });
 
-  // 编辑模式时重设表单值
-  if (open && editData && form.getValues("studentName") !== editData.student.name) {
-    form.reset({
-      campusId,
-      studentName: editData.student.name,
-      studentMobile: editData.student.mobile ?? "",
-      studentGender: editData.student.gender ?? undefined,
-      channel: editData.channel ?? "",
-      channelDetail: editData.channelDetail ?? "",
-      salesUserId: editData.salesUser?.id ?? "",
-      remark: "",
-    });
-  }
+  // 打开时重设表单值
+  useEffect(() => {
+    if (!open) return;
+    if (editData) {
+      form.reset({
+        campusId,
+        studentName: editData.student.name,
+        studentMobile: editData.student.mobile ?? "",
+        studentGender: editData.student.gender ?? undefined,
+        channel: editData.channel ?? "",
+        channelDetail: editData.channelDetail ?? "",
+        salesUserId: editData.salesUser?.id ?? defaultSalesUserId,
+        remark: "",
+      });
+    } else {
+      form.reset({
+        campusId,
+        studentName: "",
+        studentMobile: "",
+        studentGender: undefined,
+        channel: "",
+        channelDetail: "",
+        salesUserId: defaultSalesUserId,
+        remark: "",
+      });
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editData?.id]);
 
   async function onSubmit(data: CreateLeadInput) {
     const url = isEdit ? `/api/leads/${editData.id}` : "/api/leads";
@@ -95,7 +116,7 @@ export function LeadFormDialog({
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <LeadFormFields form={form} users={users} />
+            <LeadFormFields form={form} users={users} isSales={isSales} />
 
             <DialogFooter>
               <Button

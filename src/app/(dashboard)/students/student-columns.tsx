@@ -3,10 +3,7 @@
 import { type ColumnDef } from "@tanstack/react-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { MoreHorizontal, Eye, Pencil, Trash2 } from "lucide-react";
+import { Eye, Pencil, Trash2 } from "lucide-react";
 import { format } from "date-fns";
 
 export interface StudentRow {
@@ -23,6 +20,7 @@ export interface StudentRow {
     followUpProgress: number;
     salesUser: { id: string; nickname: string } | null;
   } | null;
+  periodRemains: number;
   _count: { classHours: number; orders: number; attendances: number };
 }
 
@@ -30,6 +28,8 @@ export function getStudentColumns(actions: {
   onView: (s: StudentRow) => void;
   onEdit: (s: StudentRow) => void;
   onDelete: (s: StudentRow) => void;
+  /** 课程顾问列表头文案 */
+  salesRoleName?: string;
 }): ColumnDef<StudentRow>[] {
   return [
     {
@@ -49,15 +49,18 @@ export function getStudentColumns(actions: {
     },
     {
       id: "salesUser",
-      header: "课程顾问",
+      header: actions.salesRoleName ?? "课程顾问",
       cell: ({ row }) => row.original.lead?.salesUser?.nickname || "-",
     },
     {
       id: "classHours",
       header: "课时余额",
-      cell: ({ row }) => (
-        <Badge variant="secondary">{row.original._count.classHours} 条</Badge>
-      ),
+      cell: ({ row }) => {
+        const r = row.original.periodRemains;
+        return (
+          <Badge variant={r > 0 ? "default" : "secondary"}>{r} 节</Badge>
+        );
+      },
     },
     {
       id: "orders",
@@ -78,24 +81,17 @@ export function getStudentColumns(actions: {
       id: "actions",
       header: "操作",
       cell: ({ row }) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8">
-              <MoreHorizontal className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => actions.onView(row.original)}>
-              <Eye className="mr-2 h-4 w-4" />查看详情
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => actions.onEdit(row.original)}>
-              <Pencil className="mr-2 h-4 w-4" />编辑
-            </DropdownMenuItem>
-            <DropdownMenuItem className="text-destructive" onClick={() => actions.onDelete(row.original)}>
-              <Trash2 className="mr-2 h-4 w-4" />删除
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="icon" className="h-8 w-8" title="查看详情" onClick={() => actions.onView(row.original)}>
+            <Eye className="h-4 w-4" />
+          </Button>
+          <Button variant="ghost" size="icon" className="h-8 w-8" title="编辑" onClick={() => actions.onEdit(row.original)}>
+            <Pencil className="h-4 w-4" />
+          </Button>
+          <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" title="删除" onClick={() => actions.onDelete(row.original)}>
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        </div>
       ),
     },
   ];

@@ -1,40 +1,89 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { useCampusStore } from "@/hooks/use-campus";
+import { useOrderDraft } from "@/hooks/use-order-draft";
 import type { CourseOption, GoodsOption, DepositRow, DiscountPolicyOption, PriceResult } from "./types";
 import { useOrderItems } from "./use-order-items";
 
 export function useCreateOrder() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const transferId = searchParams.get("transferId") ?? null;
   const { mutate } = useMutation();
   const { campusId } = useCampusStore();
+  // 从草稿恢复表单状态（Tab 切换后保留填写内容）
+  const draft = useOrderDraft.getState();
   const [courses, setCourses] = useState<CourseOption[]>([]);
   const [goodsList, setGoodsList] = useState<GoodsOption[]>([]);
   const [priceTier, setPriceTier] = useState(1);
-  const [studentId, setStudentId] = useState("");
+  const [studentId, setStudentId] = useState(() => draft.hasDraft ? draft.studentId : "");
   const [availableDeposits, setAvailableDeposits] = useState<DepositRow[]>([]);
-  const [selectedDepositIds, setSelectedDepositIds] = useState<string[]>([]);
+  const [selectedDepositIds, setSelectedDepositIds] = useState<string[]>(() => draft.hasDraft ? draft.selectedDepositIds : []);
   const [discountPolicies, setDiscountPolicies] = useState<DiscountPolicyOption[]>([]);
-  const [selectedPolicyIds, setSelectedPolicyIds] = useState<string[]>([]);
-  const [customPolicyAmounts, setCustomPolicyAmounts] = useState<Record<string, number>>({});
-  const [remark, setRemark] = useState("");
+  const [selectedPolicyIds, setSelectedPolicyIds] = useState<string[]>(() => draft.hasDraft ? draft.selectedPolicyIds : []);
+  const [customPolicyAmounts, setCustomPolicyAmounts] = useState<Record<string, number>>(() => draft.hasDraft ? draft.customPolicyAmounts : {});
+  const [remark, setRemark] = useState(() => draft.hasDraft ? draft.remark : "");
   const [priceResult, setPriceResult] = useState<PriceResult | null>(null);
   const [calcLoading, setCalcLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const clearPrice = useCallback(() => setPriceResult(null), []);
-  const orderItems = useOrderItems(courses, goodsList, priceTier, clearPrice);
+  // 从草稿恢复课程项和商品项（通过 useState 初始值，无闪烁）
+  const orderItems = useOrderItems(
+    courses, goodsList, priceTier, clearPrice,
+    draft.hasDraft ? draft.items : undefined,
+    draft.hasDraft ? draft.goodsItems : undefined,
+  );
+  // 标记是否为草稿恢复中（避免 campusId effect 清空已恢复的数据）
+  const restoringRef = useRef(draft.hasDraft);
+  // 标记订单已提交成功（阻止 cleanup 重新保存草稿）
+  const submittedRef = useRef(false);
+
+  // 草稿自动保存：组件卸载时保存当前表单状态
+  const stateRef = useRef({ studentId, remark, selectedDepositIds, selectedPolicyIds, customPolicyAmounts });
+  stateRef.current = { studentId, remark, selectedDepositIds, selectedPolicyIds, customPolicyAmounts };
+  const itemsRef = useRef(orderItems.items);
+  itemsRef.current = orderItems.items;
+  const goodsItemsRef = useRef(orderItems.goodsItems);
+  goodsItemsRef.current = orderItems.goodsItems;
 
   useEffect(() => {
-    setStudentId("");
-    setPriceResult(null);
-    orderItems.resetItems();
-    setAvailableDeposits([]);
-    setSelectedDepositIds([]);
+    return () => {
+      // 订单已提交成功，不保存草稿
+      if (submittedRef.current) return;
+      // 组件卸载时保存草稿（仅在有实质内容时）
+      const s = stateRef.current;
+      const hasContent = s.studentId || s.remark || itemsRef.current.length > 0 || goodsItemsRef.current.length > 0;
+      if (hasContent) {
+        useOrderDraft.getState().saveDraft({
+          studentId: s.studentId,
+          remark: s.remark,
+          items: itemsRef.current,
+          goodsItems: goodsItemsRef.current,
+          selectedDepositIds: s.selectedDepositIds,
+          selectedPolicyIds: s.selectedPolicyIds,
+          customPolicyAmounts: s.customPolicyAmounts,
+        });
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    // 草稿恢复期间：跳过重置，但仍加载 priceTier
+    if (restoringRef.current) {
+      restoringRef.current = false;
+      useOrderDraft.getState().clearDraft();
+    } else {
+      setStudentId("");
+      setPriceResult(null);
+      orderItems.resetItems();
+      setAvailableDeposits([]);
+      setSelectedDepositIds([]);
+    }
     if (campusId) {
       fetch("/api/campuses?simple=true").then((r) => r.json()).then((j) => {
         if (j.success) {
@@ -108,11 +157,21 @@ export function useCreateOrder() {
     }
     return {
       studentId, campusId,
-      items: orderItems.items.map((i) => ({ skuId: i.skuId, quantity: i.quantity })),
+      items: orderItems.items.map((i) => ({
+        skuId: i.skuId,
+        quantity: i.quantity,
+        periods: i.periods.map((p) => ({
+          seqNo: p.seqNo,
+          season: p.season,
+          seasonYear: p.seasonYear,
+          classId: p.classId,
+        })),
+      })),
       goodsItems: orderItems.goodsItems.map((i) => ({ goodsId: i.goodsId, quantity: i.quantity })),
       depositIds: selectedDepositIds.length > 0 ? selectedDepositIds : undefined,
       discountPolicyIds: selectedPolicyIds.length > 0 ? selectedPolicyIds : [],
       discountPolicyAmounts: Object.keys(amountsInFen).length > 0 ? amountsInFen : undefined,
+      transferIds: transferId ? [transferId] : undefined,
     };
   }
 
@@ -140,7 +199,12 @@ export function useCreateOrder() {
     setSubmitting(true);
     const result = await mutate("/api/orders", "POST", { ...buildPayload(), remark: remark || undefined });
     setSubmitting(false);
-    if (result) { toast.success("订单创建成功"); router.push("/orders"); }
+    if (result) {
+      submittedRef.current = true;
+      useOrderDraft.getState().clearDraft();
+      toast.success("订单创建成功");
+      router.push(`/orders/${(result as { id: string }).id}?pay=1`);
+    }
     else toast.error("创建失败");
   }
 
@@ -163,7 +227,7 @@ export function useCreateOrder() {
   }, [orderItems.items.length]);
 
   return {
-    router, campusId, courses, goodsList, priceTier,
+    router, campusId, courses, goodsList, priceTier, transferId,
     studentId, setStudentId,
     items: orderItems.items, goodsItems: orderItems.goodsItems,
     availableDeposits, selectedDepositIds,
@@ -171,7 +235,8 @@ export function useCreateOrder() {
     remark, setRemark,
     priceResult, setPriceResult, calcLoading, submitting,
     selectedDepositTotal, hasItems: orderItems.hasItems, rawTotal: orderItems.rawTotal,
-    addItem: orderItems.addItem, removeItem: orderItems.removeItem,
+    addItem: orderItems.addItem, removeItem: orderItems.removeItem, updateItemQuantity: orderItems.updateItemQuantity,
+    updatePeriod: orderItems.updatePeriod,
     addGoodsItem: orderItems.addGoodsItem, removeGoodsItem: orderItems.removeGoodsItem,
     updateGoodsQuantity: orderItems.updateGoodsQuantity,
     toggleDeposit, togglePolicy, updateCustomAmount, calcPrice, handleSubmit,

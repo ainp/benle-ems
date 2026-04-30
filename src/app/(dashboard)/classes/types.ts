@@ -1,5 +1,12 @@
 // 班级排课模块 - 类型定义
 
+export const CLASS_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+  0: { label: "待开课", variant: "outline" },
+  1: { label: "开课有座", variant: "default" },
+  2: { label: "开课无座", variant: "secondary" },
+  3: { label: "已结课", variant: "destructive" },
+};
+
 export interface ClassRow {
   id: string;
   no: string;
@@ -7,8 +14,12 @@ export interface ClassRow {
   seasonTag: string | null;
   level: string | null;
   deduct: number;
+  teacherDeduct: number;
+  totalPeriod: number;
   maxStudent: number;
   status: number;
+  startTime: string | null;
+  endTime: string | null;
   campus: { id: string; name: string };
   course: { id: string; name: string } | null;
   category: { id: string; name: string } | null;

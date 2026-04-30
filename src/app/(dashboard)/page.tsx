@@ -1,37 +1,83 @@
 "use client";
 
-import { GraduationCap } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { CalendarClock, GraduationCap } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useCampusStore } from "@/hooks/use-campus";
+import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
+import { useRoleNamesStore } from "@/hooks/use-role-names";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 
-/** 首页：欢迎词 + 校区/角色信息（后续根据角色定制看板内容） */
+/** 首页：欢迎词 + 校区/角色信息 + 待办卡片 */
 export default function HomePage() {
-  const { session, roles } = useAuth();
+  const { session, roles, can } = useAuth();
+  const router = useRouter();
+  const { openTab, setActive } = useTabStore();
+  const campusId = useCampusStore((s) => s.campusId);
   const campusName = useCampusStore((s) => s.campusName);
   const userName = session?.user?.name || "用户";
 
-  // 角色中文映射
-  const roleNames: Record<string, string> = {
-    super_admin: "超级管理员",
-    campus_admin: "校区管理员",
-    finance: "财务",
-    sales: "销售",
-    teacher: "教师",
-    receptionist: "前台",
-  };
-  const displayRoles = roles.map((r) => roleNames[r] || r).join("、");
+  const [pendingRemedial, setPendingRemedial] = useState<number>(0);
+
+  useEffect(() => {
+    if (!can("classes:read")) return;
+    const params = new URLSearchParams({ countOnly: "1" });
+    if (campusId) params.set("campusId", campusId);
+    fetch(`/api/remedials/pending?${params}`)
+      .then((r) => r.json())
+      .then((j) => { if (j.success) setPendingRemedial(j.data.count || 0); })
+      .catch(() => { /* ignore */ });
+  }, [campusId, can]);
+
+  const roleNameMap = useRoleNamesStore((s) => s.map);
+  const displayRoles = roles.map((r) => roleNameMap[r] || r).join("、");
+
+  function goRemedials() {
+    openTab("/remedials", getTabTitle("/remedials"));
+    setActive("/remedials");
+    router.push("/remedials");
+  }
 
   return (
-    <div className="flex flex-col items-center justify-center h-full gap-6">
-      <GraduationCap className="h-16 w-16 text-muted-foreground/40" />
-      <div className="text-center space-y-2">
-        <h1 className="text-2xl font-semibold">你好，{userName}！</h1>
-        <p className="text-muted-foreground">
-          {campusName && <span>当前校区：{campusName}</span>}
-          {displayRoles && <span className="ml-3">角色：{displayRoles}</span>}
-        </p>
+    <div className="space-y-6">
+      <div className="flex items-center gap-4">
+        <GraduationCap className="h-10 w-10 text-muted-foreground/40" />
+        <div>
+          <h1 className="text-2xl font-semibold">你好，{userName}！</h1>
+          <p className="text-sm text-muted-foreground">
+            {campusName && <span>当前校区：{campusName}</span>}
+            {displayRoles && <span className="ml-3">角色：{displayRoles}</span>}
+          </p>
+        </div>
       </div>
-      <p className="text-sm text-muted-foreground/60">欢迎使用 EMS 教务管理系统</p>
+
+      {can("classes:read") && (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+                <CalendarClock className="h-4 w-4" />
+                待安排补课
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-end justify-between">
+                <div>
+                  <div className="text-3xl font-semibold">
+                    {pendingRemedial}
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {pendingRemedial > 0 ? "请尽快处理" : "暂无待办"}
+                  </p>
+                </div>
+                <Button variant="outline" size="sm" onClick={goRemedials}>去处理</Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

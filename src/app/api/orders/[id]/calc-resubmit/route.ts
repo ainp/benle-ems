@@ -12,20 +12,30 @@ async function handlePost(request: NextRequest, _ctx: AuthContext, { params }: R
     const { id } = await params;
     const body = await request.json();
 
-    // 查询现有订单
+    // 查询现有订单（带期明细）
     const order = await prisma.order.findUnique({
       where: { id },
-      include: { items: true },
+      include: { items: { include: { periods: { orderBy: { seqNo: "asc" } } } } },
     });
     if (!order) return notFound("订单不存在");
     if (order.status !== 0 || order.approvalStatus !== 3) {
       return error("VALIDATION_ERROR", "仅审批被拒绝的订单可重新计算");
     }
 
-    // 从现有订单项重建计算输入
+    // 从现有订单项重建计算输入（带期明细）
+    type SeasonCode = "spring" | "summer" | "autumn" | "winter";
     const courseItems = order.items
       .filter((i) => i.skuId)
-      .map((i) => ({ skuId: i.skuId!, quantity: i.quantity }));
+      .map((i) => ({
+        skuId: i.skuId!,
+        quantity: i.quantity,
+        periods: i.periods.map((p) => ({
+          seqNo: p.seqNo,
+          season: p.season as SeasonCode,
+          seasonYear: p.seasonYear,
+          classId: p.classId,
+        })),
+      }));
     const goodsItems = order.items
       .filter((i) => i.goodsId && !i.skuId)
       .map((i) => ({ goodsId: i.goodsId!, quantity: i.quantity }));

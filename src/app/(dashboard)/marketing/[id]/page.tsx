@@ -10,6 +10,9 @@ import { Separator } from "@/components/ui/separator";
 import { ArrowLeft, Phone, MessageSquare, MapPin } from "lucide-react";
 import { format } from "date-fns";
 import { FollowUpList } from "./follow-up-list";
+import { DepartedUserCell } from "@/components/departed-user-cell";
+import { getChannelLabel } from "../lead-form-fields";
+import { useRoleName } from "@/hooks/use-role-names";
 import { VisitList } from "./visit-list";
 
 interface LeadDetail {
@@ -28,7 +31,13 @@ interface LeadDetail {
     birthday: string | null;
   };
   campus: { id: string; name: string };
-  salesUser: { id: string; nickname: string } | null;
+  salesUser: {
+    id: string;
+    nickname: string;
+    status?: number;
+    deletedAt?: string | null;
+    successor?: { id: string; nickname: string } | null;
+  } | null;
   telemarketingUser: { id: string; nickname: string } | null;
   marketerUser: { id: string; nickname: string } | null;
 }
@@ -41,6 +50,7 @@ const PROGRESS_LABELS: Record<number, string> = {
 export default function LeadDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
+  const salesRoleName = useRoleName("sales");
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -100,9 +110,11 @@ export default function LeadDetailPage({ params }: { params: Promise<{ id: strin
               <Badge variant="secondary">{PROGRESS_LABELS[lead.followUpProgress] || "未跟进"}</Badge>
             </InfoRow>
             <InfoRow label="意向度" value={lead.intention ? "★".repeat(lead.intention) + "☆".repeat(5 - lead.intention) : "-"} />
-            <InfoRow label="来源渠道" value={lead.channel || "-"} />
+            <InfoRow label="来源渠道" value={getChannelLabel(lead.channel)} />
             <InfoRow label="细分渠道" value={lead.channelDetail || "-"} />
-            <InfoRow label="课程顾问" value={lead.salesUser?.nickname || "-"} />
+            <InfoRow label={salesRoleName}>
+              <DepartedUserCell user={lead.salesUser} />
+            </InfoRow>
             <InfoRow label="创建时间" value={format(new Date(lead.createdAt), "yyyy-MM-dd HH:mm")} />
             {lead.remark && <InfoRow label="备注" value={lead.remark} />}
           </CardContent>

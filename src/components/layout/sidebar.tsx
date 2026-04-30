@@ -1,15 +1,18 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Users, GraduationCap, ShoppingCart, Calendar, Clock,
-  BarChart3, Settings, Megaphone, CreditCard, Home,
+  BarChart3, Settings, Megaphone, CreditCard, Home, CalendarClock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CampusSwitcher } from "./campus-switcher";
 import { Separator } from "@/components/ui/separator";
+import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/hooks/use-auth";
 import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
+import { useCampusStore } from "@/hooks/use-campus";
 
 interface NavItem {
   title: string;
@@ -26,6 +29,7 @@ const navItems: NavItem[] = [
   { title: "订单管理", href: "/orders", icon: ShoppingCart, permission: "orders:read", hideForRoles: ["teacher"] },
   { title: "财务管理", href: "/finance", icon: CreditCard, permission: "finance:read" },
   { title: "班级排课", href: "/classes", icon: Calendar, permission: "classes:read" },
+  { title: "补课管理", href: "/remedials", icon: CalendarClock, permission: "classes:read" },
   { title: "课时管理", href: "/class-hours", icon: Clock, permission: "class-hours:read" },
   { title: "数据报表", href: "/reports", icon: BarChart3, permission: "reports:read" },
   { title: "系统设置", href: "/settings", icon: Settings },
@@ -36,6 +40,26 @@ export function Sidebar() {
   const router = useRouter();
   const { session, can, roles } = useAuth();
   const { openTab, setActive } = useTabStore();
+  const { campusId } = useCampusStore();
+  const [pendingRemedialCount, setPendingRemedialCount] = useState(0);
+
+  // 侧边栏徽标：60s 轮询待安排补课数量
+  useEffect(() => {
+    if (!can("classes:read")) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const params = new URLSearchParams({ countOnly: "1" });
+        if (campusId) params.set("campusId", campusId);
+        const res = await fetch(`/api/remedials/pending?${params}`);
+        const j = await res.json();
+        if (!cancelled && j.success) setPendingRemedialCount(j.data.count || 0);
+      } catch { /* ignore */ }
+    };
+    load();
+    const timer = setInterval(load, 60_000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [campusId, can]);
 
   const visibleItems = navItems.filter((item) => {
     if (item.permission && !can(item.permission)) return false;
@@ -51,6 +75,11 @@ export function Sidebar() {
     openTab(href, getTabTitle(href));
     setActive(href);
     router.push(href);
+  }
+
+  // 鼠标悬停时预取目标路由的 JS chunk 与 RSC 数据，点击时几乎瞬间切换
+  function handleHover(href: string) {
+    router.prefetch(href);
   }
 
   return (
@@ -78,6 +107,7 @@ export function Sidebar() {
               <li key={item.href}>
                 <a href={item.href}
                   onClick={(e) => handleNavClick(e, item.href)}
+                  onMouseEnter={() => handleHover(item.href)}
                   className={cn(
                     "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
                     isActive
@@ -85,7 +115,12 @@ export function Sidebar() {
                       : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                   )}>
                   <item.icon className="h-4 w-4" />
-                  {item.title}
+                  <span className="flex-1">{item.title}</span>
+                  {item.href === "/remedials" && pendingRemedialCount > 0 && (
+                    <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px]">
+                      {pendingRemedialCount > 99 ? "99+" : pendingRemedialCount}
+                    </Badge>
+                  )}
                 </a>
               </li>
             );

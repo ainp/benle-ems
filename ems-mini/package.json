@@ -2,7 +2,7 @@
   "name": "ems-mini",
   "version": "1.0.0",
   "private": true,
-  "description": "EMS 教务管理系统 - 审批小程序",
+  "description": "本乐宇宙 - 教务管理小程序",
   "templateInfo": {
     "name": "default",
     "typescript": true,

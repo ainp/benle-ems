@@ -10,10 +10,11 @@ import {
 } from "@/components/ui/select";
 import type { CampusOption } from "./types";
 
-// 教室创建弹窗的属性
+// 教室创建/编辑弹窗的属性
 interface ClassroomDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  isEdit: boolean;
   campuses: CampusOption[];
   roomName: string;
   onRoomNameChange: (v: string) => void;
@@ -25,7 +26,7 @@ interface ClassroomDialogProps {
 }
 
 export function ClassroomDialog({
-  open, onOpenChange, campuses,
+  open, onOpenChange, isEdit, campuses,
   roomName, onRoomNameChange,
   roomCampusId, onRoomCampusIdChange,
   roomMaxStudent, onRoomMaxStudentChange,
@@ -34,7 +35,7 @@ export function ClassroomDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogHeader><DialogTitle>新增教室</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{isEdit ? "编辑教室" : "新增教室"}</DialogTitle></DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
             <label htmlFor="roomName" className="text-sm font-medium">教室名称 *</label>
@@ -53,14 +54,14 @@ export function ClassroomDialog({
               </Select>
             </div>
             <div className="space-y-2">
-              <label htmlFor="roomMaxStudent" className="text-sm font-medium">最大容量</label>
+              <label htmlFor="roomMaxStudent" className="text-sm font-medium">最大人数 *</label>
               <Input id="roomMaxStudent" type="number" value={roomMaxStudent} onChange={(e) => onRoomMaxStudentChange(e.target.value)} />
             </div>
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button onClick={onSave}>创建</Button>
+          <Button onClick={onSave}>{isEdit ? "保存" : "创建"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

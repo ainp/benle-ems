@@ -47,7 +47,7 @@ export async function queryClasses(input: ClassQueryInput) {
         classroom: { select: { id: true, name: true } },
         teachers: {
           include: {
-            user: { select: { id: true, nickname: true } },
+            user: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
           },
         },
         _count: { select: { schedules: true } },
@@ -61,38 +61,47 @@ export async function queryClasses(input: ClassQueryInput) {
 
 /** 获取班级详情 */
 export async function getClassById(id: string) {
-  return prisma.class.findUnique({
-    where: { id, deletedAt: null },
-    include: {
-      campus: { select: { id: true, name: true } },
-      course: { select: { id: true, name: true } },
-      category: { select: { id: true, name: true } },
-      classroom: { select: { id: true, name: true } },
-      teachers: {
-        include: {
-          user: { select: { id: true, nickname: true } },
+  const [cls, activeStudentCount] = await Promise.all([
+    prisma.class.findUnique({
+      where: { id, deletedAt: null },
+      include: {
+        campus: { select: { id: true, name: true } },
+        course: { select: { id: true, name: true } },
+        category: { select: { id: true, name: true } },
+        classroom: { select: { id: true, name: true } },
+        teachers: {
+          include: {
+            user: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+          },
+        },
+        _count: {
+          select: {
+            schedules: true,
+            homeworks: { where: { deletedAt: null } },
+          },
         },
       },
-      templates: {
-        orderBy: { dayOfWeek: "asc" },
-        include: {
-          teacher: { select: { id: true, nickname: true } },
-          assistant: { select: { id: true, nickname: true } },
-        },
-      },
-      _count: { select: { schedules: true, homeworks: true } },
-    },
-  });
+    }),
+    // 仅统计在读学生（status=1），与 getClassStudents 保持一致
+    prisma.classStudent.count({ where: { classId: id, status: 1 } }),
+  ]);
+  if (!cls) return null;
+  return { ...cls, _count: { ...cls._count, classStudents: activeStudentCount } };
 }
 
 /** 创建班级（事务：班级 + 教师关联） */
 export async function createClass(input: CreateClassInput) {
-  const { teacherIds, ...data } = input;
+  const { teacherIds, startTime, endTime, ...rest } = input;
   const no = generateClassNo();
 
   return prisma.$transaction(async (tx) => {
     const cls = await tx.class.create({
-      data: { ...data, no },
+      data: {
+        ...rest,
+        no,
+        startTime: startTime ? new Date(startTime) : undefined,
+        endTime: endTime ? new Date(endTime) : undefined,
+      },
     });
 
     if (teacherIds && teacherIds.length > 0) {
@@ -111,12 +120,26 @@ export async function createClass(input: CreateClassInput) {
 
 /** 更新班级 */
 export async function updateClass(id: string, input: UpdateClassInput) {
-  const { teacherIds, ...data } = input;
+  const { teacherIds, startTime, endTime, ...rest } = input;
 
   return prisma.$transaction(async (tx) => {
+    // 如果修改了 maxStudent，校验当前学生数不超过新值
+    if (rest.maxStudent !== undefined && rest.maxStudent > 0) {
+      const currentCount = await tx.classStudent.count({
+        where: { classId: id, status: 1 },
+      });
+      if (currentCount > rest.maxStudent) {
+        throw new Error(`当前已有 ${currentCount} 名学生，不能将最大人数设为 ${rest.maxStudent}`);
+      }
+    }
+
     const cls = await tx.class.update({
       where: { id },
-      data,
+      data: {
+        ...rest,
+        ...(startTime !== undefined && { startTime: startTime ? new Date(startTime) : null }),
+        ...(endTime !== undefined && { endTime: endTime ? new Date(endTime) : null }),
+      },
     });
 
     // 重建教师关联
@@ -137,27 +160,211 @@ export async function updateClass(id: string, input: UpdateClassInput) {
   });
 }
 
-/** 删除班级（软删除） */
+/** 硬删除班级（含关联作业和 R2 文件清理） */
 export async function deleteClass(id: string) {
   const count = await prisma.schedule.count({
     where: { classId: id, status: 0 },
   });
   if (count > 0) throw new Error("该班级有未完成的排课，不能删除");
 
-  return prisma.class.update({
-    where: { id },
-    data: { deletedAt: new Date(), status: 0 },
+  const { deleteFile } = await import("./upload.service");
+
+  // 查出该班级所有作业的附件（含学生提交的附件）
+  const attachments = await prisma.homeworkAttachment.findMany({
+    where: {
+      OR: [
+        { homework: { classId: id } },
+        { hwStudent: { homework: { classId: id } } },
+      ],
+    },
+    select: { fileKey: true },
+  });
+
+  // 事务内硬删除所有关联数据
+  await prisma.$transaction(async (tx) => {
+    // 1. 删除作业相关附件
+    await tx.homeworkAttachment.deleteMany({
+      where: {
+        OR: [
+          { homework: { classId: id } },
+          { hwStudent: { homework: { classId: id } } },
+        ],
+      },
+    });
+    // 2. 删除作业学生记录
+    await tx.homeworkStudent.deleteMany({
+      where: { homework: { classId: id } },
+    });
+    // 3. 删除作业
+    await tx.homework.deleteMany({
+      where: { classId: id },
+    });
+    // 4. 删除考勤相关补课记录
+    await tx.remedial.deleteMany({
+      where: { attendance: { schedule: { classId: id } } },
+    });
+    // 5. 删除考勤记录
+    await tx.attendance.deleteMany({
+      where: { schedule: { classId: id } },
+    });
+    // 6. 删除排课
+    await tx.schedule.deleteMany({
+      where: { classId: id },
+    });
+    // 7. 删除班级教师关联
+    await tx.classTeacher.deleteMany({
+      where: { classId: id },
+    });
+    // 8. 删除班级学生关联
+    await tx.classStudent.deleteMany({
+      where: { classId: id },
+    });
+    // 9. 删除班级本身
+    await tx.class.delete({
+      where: { id },
+    });
+  });
+
+  // 异步删除 R2 文件
+  for (const att of attachments) {
+    if (att.fileKey) {
+      deleteFile(att.fileKey).catch((e) => {
+        console.error(`[class] 删除 R2 文件失败: ${att.fileKey}`, e);
+      });
+    }
+  }
+}
+
+/** 查询班级学生列表（通过 ClassStudent 报名表） */
+export async function getClassStudents(classId: string) {
+  const cls = await prisma.class.findUnique({
+    where: { id: classId },
+    select: { courseId: true },
+  });
+  if (!cls) return [];
+
+  // 查询已报名的学生（status=1 在读）
+  const enrollments = await prisma.classStudent.findMany({
+    where: { classId, status: 1 },
+    include: { student: { select: { id: true, name: true, mobile: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  if (enrollments.length === 0) return [];
+
+  const studentIds = enrollments.map((e) => e.studentId);
+
+  // 聚合课时数据
+  const classHours = cls.courseId
+    ? await prisma.classHour.groupBy({
+        by: ["studentId"],
+        where: {
+          studentId: { in: studentIds },
+          courseId: cls.courseId,
+          deprecated: false,
+        },
+        _sum: { period: true, periodRemains: true },
+      })
+    : [];
+
+  const hourMap = new Map(
+    classHours.map((ch) => [
+      ch.studentId,
+      { total: ch._sum.period ?? 0, remain: ch._sum.periodRemains ?? 0 },
+    ]),
+  );
+
+  return enrollments.map((e) => ({
+    id: e.student.id,
+    name: e.student.name,
+    mobile: e.student.mobile,
+    totalPeriod: hourMap.get(e.studentId)?.total ?? 0,
+    remainPeriod: hourMap.get(e.studentId)?.remain ?? 0,
+    enrolledAt: e.createdAt.toISOString(),
+  }));
+}
+
+/** 批量报名学生到班级（事务保护，防并发超限） */
+export async function enrollStudents(classId: string, studentIds: string[]) {
+  return prisma.$transaction(async (tx) => {
+    const cls = await tx.class.findUnique({
+      where: { id: classId },
+      select: { id: true, maxStudent: true, courseId: true },
+    });
+    if (!cls) throw new Error("班级不存在");
+
+    // 当前在读人数
+    const currentCount = await tx.classStudent.count({
+      where: { classId, status: 1 },
+    });
+
+    // 已在读的学生直接跳过
+    const activeExisting = await tx.classStudent.findMany({
+      where: { classId, studentId: { in: studentIds }, status: 1 },
+      select: { studentId: true },
+    });
+    const activeSet = new Set(activeExisting.map((e) => e.studentId));
+    const candidateIds = studentIds.filter((id) => !activeSet.has(id));
+    if (candidateIds.length === 0) return { enrolled: 0, skipped: studentIds.length };
+
+    // 检查容量
+    if (cls.maxStudent > 0 && currentCount + candidateIds.length > cls.maxStudent) {
+      throw new Error(`超出班级最大人数限制（${cls.maxStudent}），当前 ${currentCount} 人，待添加 ${candidateIds.length} 人`);
+    }
+
+    // 历史非在读记录（如被自动退课 status=2）→ 复活为 status=1
+    const inactive = await tx.classStudent.findMany({
+      where: { classId, studentId: { in: candidateIds } },
+      select: { studentId: true },
+    });
+    const inactiveSet = new Set(inactive.map((e) => e.studentId));
+    let revived = 0;
+    if (inactiveSet.size > 0) {
+      const r = await tx.classStudent.updateMany({
+        where: { classId, studentId: { in: Array.from(inactiveSet) } },
+        data: { status: 1 },
+      });
+      revived = r.count;
+    }
+
+    // 全新的插入
+    const trulyNewIds = candidateIds.filter((id) => !inactiveSet.has(id));
+    const created = trulyNewIds.length > 0
+      ? await tx.classStudent.createMany({
+          data: trulyNewIds.map((studentId) => ({ classId, studentId })),
+          skipDuplicates: true,
+        })
+      : { count: 0 };
+
+    return { enrolled: revived + created.count, skipped: studentIds.length - candidateIds.length };
+  });
+}
+
+/** 移除班级学生 */
+export async function unenrollStudent(classId: string, studentId: string) {
+  return prisma.classStudent.delete({
+    where: { classId_studentId: { classId, studentId } },
   });
 }
 
 /** 获取所有班级（下拉简要） */
-export async function getAllClassesSimple(campusId?: string) {
-  const where: Record<string, unknown> = { deletedAt: null, status: 1 };
-  if (campusId) where.campusId = campusId;
+export async function getAllClassesSimple(opts: {
+  campusId?: string;
+  courseId?: string;
+  season?: string;
+  seasonYear?: number;
+} = {}) {
+  const where: Record<string, unknown> = { deletedAt: null, status: { in: [0, 1, 2] } };
+  if (opts.campusId) where.campusId = opts.campusId;
+  if (opts.courseId) where.courseId = opts.courseId;
+  if (opts.season) where.season = opts.season;
+  if (typeof opts.seasonYear === "number") where.seasonYear = opts.seasonYear;
 
   return prisma.class.findMany({
     where,
-    select: { id: true, no: true, name: true, courseId: true, campusId: true },
+    select: {
+      id: true, no: true, name: true, courseId: true, campusId: true,
+      season: true, seasonYear: true,
+    },
     orderBy: { createdAt: "desc" },
   });
 }

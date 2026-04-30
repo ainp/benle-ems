@@ -2,7 +2,7 @@
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { format } from "date-fns";
+
 import { ATTENDANCE_STATUS } from "./types";
 import type { StudentDetail } from "./types";
 
@@ -20,7 +20,7 @@ export function TabAttendance({ attendances }: { attendances: StudentDetail["att
             <div>
               <span className="font-medium">{att.schedule.class.name}</span>
               <p className="text-xs text-muted-foreground">
-                {format(new Date(att.schedule.scheduleDate), "yyyy-MM-dd")}{" "}
+                {new Date(att.schedule.scheduleDate).toLocaleDateString("sv-SE", { timeZone: "UTC" })}{" "}
                 {att.schedule.startTime}-{att.schedule.endTime}
               </p>
             </div>

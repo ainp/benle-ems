@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
+import { useEffect, useState, useRef, useCallback, use } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -8,31 +8,175 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
-  ArrowLeft, User, BookOpen, ShoppingCart, Clock, CalendarCheck, Award, Banknote,
+  ArrowLeft, User, BookOpen, ShoppingCart, Clock, CalendarCheck, Award, Banknote, QrCode, CheckCircle, Loader2,
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/money";
 import { getGradeDisplay } from "@/lib/grade-data";
+import { getChannelLabel } from "@/app/(dashboard)/marketing/lead-form-fields";
+import { useRoleName } from "@/hooks/use-role-names";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
 import type { StudentDetail } from "./student-detail-types";
 import { StudentDepositsTab } from "./student-deposits-tab";
 import { StudentOrdersTab } from "./student-orders-tab";
 import { StudentAttendanceTab } from "./student-attendance-tab";
+import { TabClassHours } from "./tab-class-hours";
 
 export default function StudentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
+  const salesRoleName = useRoleName("sales");
   const [student, setStudent] = useState<StudentDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  // 家长微信绑定（服务号）
+  const [parentQrOpen, setParentQrOpen] = useState(false);
+  const [parentQrUrl, setParentQrUrl] = useState<string | null>(null);
+  const [parentBound, setParentBound] = useState(false);
+  const [parentQrLoading, setParentQrLoading] = useState(false);
+  const [parentUnbinding, setParentUnbinding] = useState(false);
+  const pollRef = useRef<ReturnType<typeof setInterval>>(null);
+  // 家长小程序绑定
+  const [miniBindStatus, setMiniBindStatus] = useState<"loading" | "no_member" | "unbound" | "bound">("loading");
+  const [miniBindMobile, setMiniBindMobile] = useState("");
+  const [miniBindLoading, setMiniBindLoading] = useState(false);
+
+  // 加载小程序绑定状态
+  const loadMiniBindStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/students/${id}/mini-bindstatus`);
+      const json = await res.json();
+      if (json.success) {
+        setMiniBindStatus(json.data.status);
+        setMiniBindMobile(json.data.mobile || "");
+      }
+    } catch { /* ignore */ }
+  }, [id]);
 
   useEffect(() => {
-    async function load() {
-      const res = await fetch(`/api/students/${id}`);
+    loadMiniBindStatus();
+  }, [loadMiniBindStatus]);
+
+  // 创建家长账号
+  async function handleCreateMember() {
+    setMiniBindLoading(true);
+    try {
+      const res = await fetch(`/api/students/${id}/create-member`, { method: "POST" });
       const json = await res.json();
-      if (json.success) setStudent(json.data);
-      setLoading(false);
+      if (json.success) {
+        await loadMiniBindStatus();
+      }
+    } finally {
+      setMiniBindLoading(false);
     }
-    load();
+  }
+
+  // 解绑小程序
+  async function handleMiniUnbind() {
+    if (!confirm("确定解绑家长小程序？解绑后家长需要重新在小程序中登录绑定。")) return;
+    setMiniBindLoading(true);
+    try {
+      const res = await fetch(`/api/students/${id}/mini-unbind`, { method: "POST" });
+      const json = await res.json();
+      if (json.success) {
+        await loadMiniBindStatus();
+      }
+    } finally {
+      setMiniBindLoading(false);
+    }
+  }
+
+  const loadStudent = useCallback(async () => {
+    const res = await fetch(`/api/students/${id}`);
+    const json = await res.json();
+    if (json.success) setStudent(json.data);
+    setLoading(false);
   }, [id]);
+
+  useEffect(() => {
+    loadStudent();
+  }, [loadStudent]);
+
+  // 页面加载后检查家长绑定状态
+  const checkParentBound = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/students/${id}/parent-bindqr`);
+      const json = await res.json();
+      if (json.success && json.data.bound) {
+        setParentBound(true);
+        return true;
+      }
+    } catch { /* ignore */ }
+    return false;
+  }, [id]);
+
+  useEffect(() => {
+    checkParentBound();
+  }, [checkParentBound]);
+
+  // 弹窗打开时轮询绑定状态
+  useEffect(() => {
+    if (parentQrOpen && parentQrUrl && !parentBound) {
+      pollRef.current = setInterval(async () => {
+        const bound = await checkParentBound();
+        if (bound) {
+          setParentQrUrl(null);
+          if (pollRef.current) clearInterval(pollRef.current);
+          // 绑定成功后延迟 2 秒自动关闭弹窗
+          setTimeout(() => setParentQrOpen(false), 2000);
+        }
+      }, 3000);
+    }
+    return () => { if (pollRef.current) clearInterval(pollRef.current); };
+  }, [parentQrOpen, parentQrUrl, parentBound, checkParentBound]);
+
+  // 生成绑定/换绑二维码（forceNew=true 时强制生成新码，用于换绑）
+  async function handleParentBind(forceNew = false) {
+    setParentQrLoading(true);
+    setParentQrOpen(true);
+    try {
+      const res = await fetch(`/api/students/${id}/parent-bindqr`);
+      const json = await res.json();
+      if (json.success) {
+        if (json.data.bound && !forceNew) {
+          setParentBound(true);
+          setParentQrUrl(null);
+        } else {
+          // 换绑模式或未绑定：显示二维码
+          if (forceNew && json.data.bound) {
+            // 已绑定但要换绑：先解绑再生成新码
+            await fetch(`/api/students/${id}/parent-unbind`, { method: "POST" });
+            const res2 = await fetch(`/api/students/${id}/parent-bindqr`);
+            const json2 = await res2.json();
+            if (json2.success) {
+              setParentBound(false);
+              setParentQrUrl(json2.data.qrcodeUrl);
+            }
+          } else {
+            setParentBound(false);
+            setParentQrUrl(json.data.qrcodeUrl);
+          }
+        }
+      }
+    } finally {
+      setParentQrLoading(false);
+    }
+  }
+
+  async function handleParentUnbind() {
+    if (!confirm("确定解绑家长微信？解绑后将无法接收考勤、补课等通知。")) return;
+    setParentUnbinding(true);
+    try {
+      const res = await fetch(`/api/students/${id}/parent-unbind`, { method: "POST" });
+      const json = await res.json();
+      if (json.success) {
+        setParentBound(false);
+      }
+    } finally {
+      setParentUnbinding(false);
+    }
+  }
 
   if (loading) return <div className="flex h-[50vh] items-center justify-center text-muted-foreground">加载中...</div>;
   if (!student) return <div className="flex h-[50vh] items-center justify-center text-muted-foreground">学生不存在</div>;
@@ -94,6 +238,56 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
                 <InfoRow label="班级" value={student.detail?.schoolClass || "-"} />
                 <InfoRow label="住宅小区" value={student.detail?.detailAddress || "-"} />
                 <InfoRow label="微信" value={student.detail?.wechatId || "-"} />
+                <Separator />
+                <InfoRow label="家长通知">
+                  {parentBound ? (
+                    <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-1 text-xs text-green-600">
+                        <CheckCircle className="h-3.5 w-3.5" />已绑定
+                      </span>
+                      <Button variant="outline" size="sm" className="h-6 text-xs px-2" onClick={() => handleParentBind(true)}>
+                        换绑
+                      </Button>
+                      <Button variant="ghost" size="sm" className="h-6 text-xs px-2 text-destructive" onClick={handleParentUnbind} disabled={parentUnbinding}>
+                        解绑
+                      </Button>
+                    </span>
+                  ) : (
+                    <Button variant="outline" size="sm" className="h-7 text-xs gap-1" onClick={() => handleParentBind()}>
+                      <QrCode className="h-3.5 w-3.5" />绑定微信接收通知
+                    </Button>
+                  )}
+                </InfoRow>
+                <InfoRow label="小程序">
+                  {miniBindStatus === "loading" ? (
+                    <span className="text-xs text-muted-foreground">加载中...</span>
+                  ) : miniBindStatus === "no_member" ? (
+                    <span className="flex items-center gap-2">
+                      <span className="text-xs text-amber-600">⚠️ 无家长账号</span>
+                      {student.mobile ? (
+                        <Button variant="outline" size="sm" className="h-6 text-xs px-2" onClick={handleCreateMember} disabled={miniBindLoading}>
+                          创建家长账号
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">请先填写学生手机号</span>
+                      )}
+                    </span>
+                  ) : miniBindStatus === "unbound" ? (
+                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                      ⚪ 未绑定
+                      {miniBindMobile && <span>· 请家长用手机号 {miniBindMobile} 在小程序登录</span>}
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-1 text-xs text-green-600">
+                        <CheckCircle className="h-3.5 w-3.5" />已绑定
+                      </span>
+                      <Button variant="ghost" size="sm" className="h-6 text-xs px-2 text-destructive" onClick={handleMiniUnbind} disabled={miniBindLoading}>
+                        解绑
+                      </Button>
+                    </span>
+                  )}
+                </InfoRow>
               </CardContent>
             </Card>
           </div>
@@ -104,8 +298,8 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
             <Card>
               <CardHeader><CardTitle className="text-base">线索信息</CardTitle></CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <InfoRow label="课程顾问" value={student.lead.salesUser?.nickname || "-"} />
-                <InfoRow label="来源渠道" value={student.lead.channel || "-"} />
+                <InfoRow label={salesRoleName} value={student.lead.salesUser?.nickname || "-"} />
+                <InfoRow label="来源渠道" value={getChannelLabel(student.lead.channel)} />
                 <InfoRow label="沟通次数" value={String(student.lead.followUps.length)} />
                 <InfoRow label="到访次数" value={String(student.lead.visits.length)} />
                 <Button variant="outline" size="sm" onClick={() => router.push(`/marketing/${student.lead!.id}`)}>
@@ -119,28 +313,7 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
         </TabsContent>
 
         <TabsContent value="class-hours">
-          {student.classHours.length > 0 ? (
-            <div className="grid gap-3 md:grid-cols-2">
-              {student.classHours.map((ch) => (
-                <Card key={ch.id}>
-                  <CardContent className="p-4 space-y-2 text-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium">{ch.course?.name || ch.rootCategory?.name || "未知课程"}</span>
-                      <Badge variant="secondary">{ch.seasonTag || "-"}</Badge>
-                    </div>
-                    <Separator />
-                    <InfoRow label="总课时" value={`${ch.period} 节`} />
-                    <InfoRow label="剩余课时" value={`${ch.periodRemains} 节`} />
-                    <InfoRow label="总学费" value={formatMoney(ch.tuition)} />
-                    <InfoRow label="剩余学费" value={formatMoney(ch.tuitionRemains)} />
-                    <InfoRow label="单价" value={formatMoney(ch.unitPrice)} />
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          ) : (
-            <p className="py-8 text-center text-muted-foreground">暂无课时记录</p>
-          )}
+          <TabClassHours studentId={id} classHours={student.classHours} onRefresh={loadStudent} />
         </TabsContent>
 
         <TabsContent value="orders">
@@ -183,6 +356,34 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
           )}
         </TabsContent>
       </Tabs>
+
+      {/* 家长微信绑定二维码弹窗 */}
+      <Dialog open={parentQrOpen} onOpenChange={setParentQrOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>家长微信绑定</DialogTitle>
+          </DialogHeader>
+          {parentQrLoading ? (
+            <div className="flex items-center justify-center py-12">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+          ) : parentBound ? (
+            <div className="flex flex-col items-center gap-3 py-8">
+              <CheckCircle className="h-12 w-12 text-green-500" />
+              <p className="text-sm font-medium">家长已绑定微信</p>
+              <p className="text-xs text-muted-foreground">考勤结果、补课安排等通知将自动推送</p>
+            </div>
+          ) : parentQrUrl ? (
+            <div className="flex flex-col items-center gap-3">
+              <p className="text-sm text-muted-foreground">请家长用微信扫描下方二维码关注服务号</p>
+              <img src={parentQrUrl} alt="家长绑定二维码" className="w-64 h-64" />
+              <p className="text-xs text-muted-foreground">扫码关注后即可接收考勤、补课等通知</p>
+            </div>
+          ) : (
+            <p className="py-8 text-center text-muted-foreground">生成二维码失败，请重试</p>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

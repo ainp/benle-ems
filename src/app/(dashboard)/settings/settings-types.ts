@@ -25,6 +25,12 @@ export interface CampusRow {
   sort: number;
   priceTier: number;
   city: string;
+  district: string;
+  contractCompanyName: string | null;
+  contractAddress: string | null;
+  contractPhone: string | null;
+  contractLegalRep: string | null;
+  contractSealUrl: string | null;
 }
 
 export interface SchoolDictRow {
@@ -43,6 +49,8 @@ export interface UserRow {
   mobile: string | null;
   email: string | null;
   status: number;
+  deletedAt?: string | null;
+  successor?: { id: string; nickname: string } | null;
   campus: { id: string; name: string } | null;
   userRoles: Array<{ role: { id: string; name: string; code: string } }>;
   userCampuses: Array<{ campus: { id: string; name: string } }>;
@@ -73,12 +81,34 @@ export interface CategoryOption {
   children?: CategoryOption[];
 }
 
+export type SeasonCode = "spring" | "summer" | "autumn" | "winter";
+
+export const seasonLabels: Record<SeasonCode, string> = {
+  spring: "春",
+  summer: "暑",
+  autumn: "秋",
+  winter: "寒",
+};
+
+export interface PeriodTemplateRow {
+  id?: string;
+  seqNo: number;
+  allowedSeasons: string; // 逗号分隔的 SeasonCode
+  periodHours: number;
+  tuition: number;
+  textbookGoodsId: string | null;
+  textbookPrice: number;
+}
+
 export interface CourseSkuRow {
   id: string;
   name: string | null;
   price: number;
   priceB: number | null;
   period: number;
+  /** seasonal=分季节  rolling=不分季节滚动 */
+  seasonality?: string;
+  periodTemplates: PeriodTemplateRow[];
 }
 
 export interface CourseRow {
@@ -132,3 +162,17 @@ export const approverTypeLabels: Record<number, string> = {
   1: "校区校长",
   2: "指定审批人",
 };
+
+export interface HolidayRow {
+  id: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+  level: number;
+  year: number;
+  campusId: string | null;
+  campus: { id: string; name: string } | null;
+  remark: string | null;
+  status: number;
+  sort: number;
+}

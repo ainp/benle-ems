@@ -4,6 +4,7 @@ import { success, paginated, error, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
 import { isSuperAdmin, hasPermission } from "@/lib/permissions";
+import { scanUserActiveDependencies, formatDependencySummary } from "@/services/user-dependencies.service";
 
 const CAMPUS_ADMIN_ALLOWED_ROLES = ["sales", "teacher", "receptionist"];
 
@@ -15,9 +16,11 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     if (simple) {
       const isSuper = isSuperAdmin(ctx.roles);
+      const roleCode = sp.get("roleCode") || undefined;
       const where: Record<string, unknown> = { status: 1, deletedAt: null };
       if (!isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
       if (campusId) where.userCampuses = { some: { campusId } };
+      if (roleCode) where.userRoles = { some: { role: { code: roleCode } } };
       const users = await prisma.user.findMany({
         where,
         select: { id: true, nickname: true },
@@ -33,9 +36,10 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     const page = parseInt(sp.get("page") || "1", 10);
     const pageSize = parseInt(sp.get("pageSize") || "20", 10);
+    const includeDeleted = sp.get("includeDeleted") === "true";
 
     const scopedCampusIds = isSuperAdmin(ctx.roles) ? undefined : ctx.campusIds;
-    const result = await queryUsers({ campusId, campusIds: scopedCampusIds, page, pageSize });
+    const result = await queryUsers({ campusId, campusIds: scopedCampusIds, page, pageSize, includeDeleted });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";
@@ -73,6 +77,9 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
     const user = await createUser(body);
     return success(user);
   } catch (e) {
+    if (e && typeof e === "object" && "code" in e && e.code === "P2002") {
+      return error("VALIDATION_ERROR", "登录名或手机号已被占用，请换一个");
+    }
     const message = e instanceof Error ? e.message : "创建失败";
     return error("INTERNAL_ERROR", message, 500);
   }
@@ -122,6 +129,9 @@ async function handlePut(request: NextRequest, ctx: AuthContext) {
     const user = await updateUser(id, data, ctx.userId);
     return success(user);
   } catch (e) {
+    if (e && typeof e === "object" && "code" in e && e.code === "P2002") {
+      return error("VALIDATION_ERROR", "登录名或手机号已被占用，请换一个");
+    }
     const message = e instanceof Error ? e.message : "更新失败";
     return error("INTERNAL_ERROR", message, 500);
   }
@@ -174,9 +184,23 @@ async function handleDelete(request: NextRequest, ctx: AuthContext) {
       }
     }
 
+    // 删除前依赖检查：有任何未完成业务关联，禁止删除，引导走转岗流程
+    const deps = await scanUserActiveDependencies(id);
+    if (deps.total > 0) {
+      return error(
+        "USER_HAS_DEPENDENCIES",
+        `该用户名下还有 ${formatDependencySummary(deps)}，请先通过"转岗"将业务转移给其他人后再停用`,
+        422,
+      );
+    }
+
     await deleteUser(id);
     return success({ id });
   } catch (e) {
+    // Prisma 外键约束错误 P2003：兜底（理论上依赖检查已覆盖，仅历史/未盘点字段触发）
+    if (e && typeof e === "object" && "code" in e && e.code === "P2003") {
+      return error("VALIDATION_ERROR", "该用户存在系统未识别的业务关联，请联系管理员排查");
+    }
     const message = e instanceof Error ? e.message : "删除失败";
     return error("INTERNAL_ERROR", message, 500);
   }

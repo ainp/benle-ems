@@ -1,37 +1,67 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import type { CourseOption, GoodsOption, OrderItemRow, GoodsItemRow } from "./types";
+import { deriveSeasonFromDate, pickDefaultSeason, parseAllowedSeasons } from "@/lib/season";
+import type { CourseOption, GoodsOption, OrderItemRow, OrderPeriodRow, GoodsItemRow, SeasonCode } from "./types";
 
 export function useOrderItems(
   courses: CourseOption[],
   goodsList: GoodsOption[],
   priceTier: number,
   onChanged: () => void,
+  initialItems?: OrderItemRow[],
+  initialGoodsItems?: GoodsItemRow[],
 ) {
-  const [items, setItems] = useState<OrderItemRow[]>([]);
-  const [goodsItems, setGoodsItems] = useState<GoodsItemRow[]>([]);
+  const [items, setItems] = useState<OrderItemRow[]>(initialItems ?? []);
+  const [goodsItems, setGoodsItems] = useState<GoodsItemRow[]>(initialGoodsItems ?? []);
 
   function getEffectivePrice(price: number, priceB: number | null) {
     return priceTier === 2 && priceB != null ? priceB : price;
   }
 
-  function autoUpdateTextbook(newItems: OrderItemRow[]) {
-    const totalPeriod = newItems.reduce((sum, i) => sum + i.period * i.quantity, 0);
-    const textbookQty = Math.floor(totalPeriod / 40);
-    const materialGoods = goodsList.find((g) => g.categoryType === "material");
-    if (!materialGoods) return;
-    const effectivePrice = getEffectivePrice(materialGoods.price, materialGoods.priceB);
-    setGoodsItems((prev) => {
-      if (textbookQty > 0) {
-        const existing = prev.find((i) => i.goodsId === materialGoods.id);
-        if (existing) return prev.map((i) => i.goodsId === materialGoods.id ? { ...i, quantity: textbookQty } : i);
-        return [...prev, {
-          goodsId: materialGoods.id, name: materialGoods.name,
-          categoryType: materialGoods.categoryType, price: effectivePrice, quantity: textbookQty,
-        }];
+  /** 按期模板初始化期数组：seasonal SKU 推导默认季节；rolling SKU 不带季节 */
+  function buildPeriodsFromTemplates(
+    templates: NonNullable<CourseOption["skus"][number]["periodTemplates"]>,
+    quantity: number,
+    seasonality: string = "seasonal",
+  ): OrderPeriodRow[] {
+    const isRolling = seasonality === "rolling";
+    const today = deriveSeasonFromDate(new Date());
+    const rows: OrderPeriodRow[] = [];
+    let cursor = today;
+    for (let q = 0; q < quantity; q++) {
+      for (let idx = 0; idx < templates.length; idx++) {
+        const tpl = templates[idx];
+        const allowed = parseAllowedSeasons(tpl.allowedSeasons);
+        if (isRolling) {
+          rows.push({
+            seqNo: q * templates.length + idx + 1,
+            season: null,
+            seasonYear: null,
+            classId: null,
+            allowedSeasons: allowed,
+            periodHours: tpl.periodHours,
+            tuition: tpl.tuition,
+            textbookGoodsId: tpl.textbookGoodsId,
+            textbookPrice: tpl.textbookPrice,
+          });
+          continue;
+        }
+        const picked = pickDefaultSeason(allowed, cursor);
+        rows.push({
+          seqNo: q * templates.length + idx + 1,
+          season: picked.season,
+          seasonYear: picked.seasonYear,
+          classId: null,
+          allowedSeasons: allowed,
+          periodHours: tpl.periodHours,
+          tuition: tpl.tuition,
+          textbookGoodsId: tpl.textbookGoodsId,
+          textbookPrice: tpl.textbookPrice,
+        });
+        cursor = advanceSeason(picked);
       }
-      return prev.filter((i) => i.goodsId !== materialGoods.id);
-    });
+    }
+    return rows;
   }
 
   function addItem(skuId: string) {
@@ -39,14 +69,20 @@ export function useOrderItems(
     for (const course of courses) {
       const sku = course.skus.find((s) => s.id === skuId);
       if (sku) {
+        const templates = sku.periodTemplates ?? [];
+        if (templates.length === 0) {
+          toast.error(`SKU「${sku.name ?? ""}」未配置期模板，无法下单`);
+          return;
+        }
+        const periods = buildPeriodsFromTemplates(templates, 1, sku.seasonality);
         const newItem: OrderItemRow = {
-          skuId: sku.id, courseName: course.name,
+          skuId: sku.id, courseId: course.id, courseName: course.name,
           skuName: sku.name || `${sku.period}课时包`,
           price: getEffectivePrice(sku.price, sku.priceB), period: sku.period, quantity: 1,
+          seasonality: sku.seasonality,
+          periods,
         };
-        const newItems = [...items, newItem];
-        setItems(newItems);
-        autoUpdateTextbook(newItems);
+        setItems([...items, newItem]);
         onChanged();
         return;
       }
@@ -54,9 +90,33 @@ export function useOrderItems(
   }
 
   function removeItem(skuId: string) {
-    const newItems = items.filter((i) => i.skuId !== skuId);
-    setItems(newItems);
-    autoUpdateTextbook(newItems);
+    setItems(items.filter((i) => i.skuId !== skuId));
+    onChanged();
+  }
+
+  function updateItemQuantity(skuId: string, quantity: number) {
+    if (quantity < 1) return;
+    // quantity 改变时需要重新生成 periods（期数 = quantity × templates.length）
+    setItems(items.map((i) => {
+      if (i.skuId !== skuId) return i;
+      const course = courses.find((c) => c.id === i.courseId);
+      const sku = course?.skus.find((s) => s.id === skuId);
+      const templates = sku?.periodTemplates ?? [];
+      if (templates.length === 0) return { ...i, quantity };
+      const periods = buildPeriodsFromTemplates(templates, quantity, sku?.seasonality);
+      return { ...i, quantity, periods };
+    }));
+    onChanged();
+  }
+
+  function updatePeriod(skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>) {
+    setItems(items.map((i) => {
+      if (i.skuId !== skuId) return i;
+      return {
+        ...i,
+        periods: i.periods.map((p) => p.seqNo === seqNo ? { ...p, ...patch } : p),
+      };
+    }));
     onChanged();
   }
 
@@ -91,6 +151,17 @@ export function useOrderItems(
 
   return {
     items, goodsItems, hasItems, rawTotal, resetItems,
-    addItem, removeItem, addGoodsItem, removeGoodsItem, updateGoodsQuantity,
+    setItems, setGoodsItems,
+    addItem, removeItem, updateItemQuantity, updatePeriod,
+    addGoodsItem, removeGoodsItem, updateGoodsQuantity,
   };
+}
+
+/** 将一个 (season, seasonYear) 推进到下一季（春→暑→秋→寒→（下一年）春） */
+function advanceSeason(cur: { season: SeasonCode; seasonYear: number }): { season: SeasonCode; seasonYear: number } {
+  const order: SeasonCode[] = ["spring", "summer", "autumn", "winter"];
+  const idx = order.indexOf(cur.season);
+  const nextIdx = (idx + 1) % order.length;
+  const year = nextIdx === 0 ? cur.seasonYear + 1 : cur.seasonYear;
+  return { season: order[nextIdx], seasonYear: year };
 }

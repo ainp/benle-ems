@@ -5,7 +5,11 @@ import { paginationSchema } from "./common";
 
 export const paymentQuerySchema = paginationSchema.extend({
   orderId: z.string().optional(),
+  bizType: z.enum(["order", "deposit"]).optional(),
   status: z.coerce.number().int().optional(),
+  payMethod: z.string().optional(),
+  subChannel: z.string().optional(),
+  reviewStatus: z.coerce.number().int().optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
   campusId: z.string().optional(),
@@ -23,6 +27,28 @@ export const refundQuerySchema = paginationSchema.extend({
   paymentId: z.string().optional(),
   status: z.coerce.number().int().optional(),
   campusId: z.string().optional(),
+});
+
+// 按课时退款：根据学生+课程+课时数 FIFO 计算退款金额
+export const classHourRefundCalcSchema = z.object({
+  studentId: z.string().min(1, "请选择学生"),
+  courseId: z.string().min(1, "请选择课程"),
+  refundPeriods: z.number().int().min(1, "退课课时至少1节"),
+});
+
+export const classHourRefundExecuteSchema = z.object({
+  studentId: z.string().min(1),
+  courseId: z.string().min(1),
+  refundPeriods: z.number().int().min(1),
+  paymentId: z.string().optional(),  // 可选：关联具体支付单
+  reason: z.string().max(500).optional(),
+});
+
+// 按期退费（Phase 4 批次 3）
+export const periodRefundRequestSchema = z.object({
+  orderItemId: z.string().min(1),
+  seqNos: z.array(z.number().int().min(1)).min(1, "至少选择 1 期"),
+  reason: z.string().max(500).optional(),
 });
 
 // ========== 支付应用 ==========
@@ -65,9 +91,48 @@ export const reconciliationQuerySchema = paginationSchema.extend({
   endDate: z.string().optional(),
 });
 
+// ========== 线下支付 ==========
+
+export const offlinePaymentSchema = z.object({
+  orderId: z.string().min(1, "请选择订单"),
+  subChannel: z.enum(["emergency_qr", "pos", "yue_prepay", "national_supervise"]),
+  proofImages: z.array(z.string().min(1)).min(1, "请上传至少1张凭证").max(10, "最多上传10张凭证"),
+  proofRemark: z.string().max(500).optional(),
+  channelOrderNo: z.string().max(100).optional(),
+});
+
+export const offlineDepositPaymentSchema = z.object({
+  depositId: z.string().min(1, "请选择定金"),
+  subChannel: z.enum(["emergency_qr", "pos", "yue_prepay", "national_supervise"]),
+  proofImages: z.array(z.string().min(1)).min(1, "请上传至少1张凭证").max(10, "最多上传10张凭证"),
+  proofRemark: z.string().max(500).optional(),
+  channelOrderNo: z.string().max(100).optional(),
+});
+
+export const reviewPaymentSchema = z.object({
+  reviewStatus: z.number().int().min(2).max(3), // 2=通过 3=拒绝
+  reviewComment: z.string().max(500).optional(),
+});
+
+// ========== 校区应急码 ==========
+
+export const campusQrCodeSchema = z.object({
+  campusId: z.string().min(1, "请选择校区"),
+  name: z.string().min(1, "请输入名称").max(100),
+  imageUrl: z.string().min(1, "请上传二维码图片"),
+  sortOrder: z.number().int().default(0),
+  isActive: z.boolean().default(true),
+});
+
 export type PaymentQueryInput = z.infer<typeof paymentQuerySchema>;
+export type OfflinePaymentInput = z.infer<typeof offlinePaymentSchema>;
+export type OfflineDepositPaymentInput = z.infer<typeof offlineDepositPaymentSchema>;
+export type ReviewPaymentInput = z.infer<typeof reviewPaymentSchema>;
+export type CampusQrCodeInput = z.infer<typeof campusQrCodeSchema>;
 export type CreateRefundInput = z.infer<typeof createRefundSchema>;
 export type RefundQueryInput = z.infer<typeof refundQuerySchema>;
+export type ClassHourRefundCalcInput = z.infer<typeof classHourRefundCalcSchema>;
+export type ClassHourRefundExecuteInput = z.infer<typeof classHourRefundExecuteSchema>;
 export type CreatePaymentAppInput = z.infer<typeof createPaymentAppSchema>;
 export type SupervisePayQueryInput = z.infer<typeof supervisePayQuerySchema>;
 export type ReviewSuperviseInput = z.infer<typeof reviewSuperviseSchema>;

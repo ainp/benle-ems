@@ -27,8 +27,33 @@ interface ApprovalDetail {
       discountAmount: number;
       discountPolicy: { name: string; description: string | null };
     }>;
+    items: Array<{
+      id: string;
+      courseName: string;
+      skuName: string | null;
+      period: number;
+      originalPrice: number;
+      payPrice: number;
+      periods: Array<{
+        id: string;
+        seqNo: number;
+        season: string;
+        seasonYear: number;
+        periodHours: number;
+        tuition: number;
+        textbookOriginalPrice: number;
+        textbookPaid: number;
+      }>;
+    }>;
   };
 }
+
+const SEASON_LABELS: Record<string, string> = {
+  spring: "春",
+  summer: "暑",
+  autumn: "秋",
+  winter: "寒",
+};
 
 export default function ApprovalDetailPage() {
   const router = useRouter();
@@ -143,6 +168,41 @@ export default function ApprovalDetailPage() {
           </View>
         )}
       </View>
+
+      {/* 课程项 & 期明细 */}
+      {order.items.length > 0 && (
+        <View className="section">
+          <Text className="section-title">课程项目</Text>
+          {order.items.map((it) => (
+            <View key={it.id} className="item-card">
+              <View className="item-head">
+                <Text className="item-name">{it.courseName}</Text>
+                <Text className="item-amount">¥{(it.payPrice / 100).toFixed(2)}</Text>
+              </View>
+              <View className="item-meta">
+                <Text>{it.skuName || `${it.period}课时包`} · {it.period}课时 · {it.periods.length}期</Text>
+              </View>
+              {it.periods.length > 0 && (
+                <View className="period-list">
+                  {it.periods.map((p) => (
+                    <View key={p.id} className="period-row">
+                      <Text className="period-seq">#{p.seqNo}</Text>
+                      <Text className="period-season">{p.seasonYear}{SEASON_LABELS[p.season] ?? p.season}</Text>
+                      <Text className="period-hours">{p.periodHours}节</Text>
+                      <Text className="period-tuition">学费¥{(p.tuition / 100).toFixed(2)}</Text>
+                      <Text className="period-textbook">
+                        {p.textbookPaid === 0 && p.textbookOriginalPrice === 0
+                          ? "教材免"
+                          : `教材¥${(p.textbookPaid / 100).toFixed(2)}`}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+          ))}
+        </View>
+      )}
 
       {/* 优惠政策详情 */}
       <View className="section">

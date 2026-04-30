@@ -403,3 +403,36 @@
 - [x] E2E: 新增重提交 UI + API 测试
 - [x] 全流程验证：创建→拒绝→calc-resubmit→resubmit→approvalStatus回到1
 - [x] TypeScript 零错误 + E2E 74 passed 0 failed
+
+### Phase D：课时退款审批流 ✅ 已完成
+- [x] Schema: `Refund` 扩展 `refundType/studentId/courseId/campusId/refundPeriods/plan/approvalStatus/approverId/approvedAt/approveComment/operatorId`（paymentId 改为可选）
+- [x] Service: `previewClassHourRefund` / `createClassHourRefundRequest`（冻结 FIFO plan 快照）/ `approveClassHourRefund`（按快照执行扣减 + REFUND Ledger）/ `rejectClassHourRefund` / `queryClassHourRefunds`
+- [x] API: `POST /api/refunds/class-hour` 预览 + `?submit=1` 创建（classes:write），`PATCH /api/refunds/[id]?action=approve|reject`（finance:write）
+- [x] UI ①: 学生课时 Tab 汇总卡「退课」按钮 + 预览/提交弹窗
+- [x] UI ②: 财务管理「退款审批」Tab + 审批弹窗（查看 FIFO 计划 + 通过/拒绝）
+- [x] UI ③: 订单详情页只读「退款记录」卡（按 classHourId 交集汇总本订单涉及课时/金额）
+- [x] Balance Service 集成：`calculateRefund`（FIFO createdAt asc）+ `executeRefund`（冻结计划扣减）
+- [x] tsc --noEmit 零错误 + 容器重启 Ready
+
+### Phase E：PC 端音视频压缩上传（方案 D 混合策略）✅ 已完成
+- [x] `src/lib/compress-audio.ts` — lamejs 音频压缩（Web Audio API 解码 + MP3 64kbps mono 22050Hz 编码）
+- [x] `src/lib/compress-video.ts` — FFmpeg.wasm 视频压缩（懒加载，720p MP4 CRF28 + AAC 64kbps）
+- [x] `src/types/lamejs.d.ts` — lamejs TypeScript 类型声明
+- [x] `src/lib/upload.ts` — smartUpload 集成压缩策略 D：音频>2MB 压缩，视频>10MB 压缩（需 SharedArrayBuffer），其余直传
+- [x] `src/components/homework/homework-editor.tsx` — 进度条两阶段显示（"压缩中" + "上传中"），UploadTask 增加 stage 字段
+- [x] 依赖安装：lamejs@1.2.1, @ffmpeg/ffmpeg@0.12.15, @ffmpeg/util@0.12.2
+- [x] tsc --noEmit 零错误 + 容器重启 Ready + Playwright 验证音频/视频上传通过
+
+### TODO：R2 孤立文件定时清理（后续迭代）
+- 现状：删除作业（软删除）或编辑作业移除媒体时，R2 上的文件不会被删除，会产生孤立文件
+- 待做：
+  - 定时任务（cron）扫描 R2 中 `homework/` 前缀下的所有文件
+  - 对比 `HomeworkAttachment` 表中的 `fileKey`，找出无引用的孤立文件
+  - 孤立文件保留 30 天宽限期后自动删除（防止误删）
+  - 可选：R2 Lifecycle Rules 自动清理未完成的 multipart upload（7 天）
+  - 考虑日志记录和告警
+
+### TODO：线上退款接入（后续迭代）
+- 现状：审批通过后仅记账（Refund.status=0，Ledger 已写入 REFUND 条目扣减课时），未发起真实资金退款
+- 待做：Refund.status 流转（0=仅记账 → 10=已打款）、对接微信/支付宝退款 API（使用原 payment.no）、退款成功回调更新 status/successTime、失败重试、与 Payment 已退金额联动
+- 入口：`confirmRefund` 已支持手动标记，需在 UI 加操作 + 接入 SDK

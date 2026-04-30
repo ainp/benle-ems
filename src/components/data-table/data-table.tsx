@@ -66,7 +66,7 @@ export function DataTable<TData, TValue>({
             ))}
           </TableHeader>
           <TableBody>
-            {loading ? (
+            {loading && !table.getRowModel().rows?.length ? (
               <TableRow>
                 <TableCell colSpan={columns.length} className="h-24 text-center">
                   加载中...

@@ -47,7 +47,7 @@ export async function queryOrders(input: OrderQueryInput) {
       include: {
         student: { select: { id: true, name: true } },
         campus: { select: { id: true, name: true } },
-        seller: { select: { id: true, nickname: true } },
+        seller: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
         items: {
           select: {
             id: true,
@@ -58,6 +58,7 @@ export async function queryOrders(input: OrderQueryInput) {
             payPrice: true,
           },
         },
+        payment: { select: { id: true, status: true, reviewStatus: true, payMethod: true } },
         _count: { select: { agreements: true } },
       },
     }),
@@ -71,13 +72,23 @@ export async function queryOrders(input: OrderQueryInput) {
 
 /** 获取订单详情 */
 export async function getOrderById(id: string) {
-  return prisma.order.findUnique({
+  const order = await prisma.order.findUnique({
     where: { id, deletedAt: null },
     include: {
       student: { select: { id: true, name: true, mobile: true } },
       campus: { select: { id: true, name: true } },
-      seller: { select: { id: true, nickname: true } },
-      items: true,
+      seller: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
+      items: {
+        include: {
+          periods: {
+            orderBy: { seqNo: "asc" },
+            include: {
+              textbookGoods: { select: { id: true, name: true } },
+              class: { select: { id: true, no: true, name: true } },
+            },
+          },
+        },
+      },
       agreements: true,
       discountLogs: { orderBy: { createdAt: "asc" } },
       orderDiscounts: {
@@ -104,8 +115,76 @@ export async function getOrderById(id: string) {
           tuitionRemains: true,
         },
       },
+      payment: {
+        select: {
+          id: true,
+          no: true,
+          status: true,
+          payMethod: true,
+          subChannel: true,
+          reviewStatus: true,
+          reviewComment: true,
+          reviewer: { select: { id: true, nickname: true } },
+          reviewTime: true,
+          proofImages: true,
+          successTime: true,
+        },
+      },
     },
   });
+  if (!order) return null;
+
+  // 附加：涉及本订单课时的退款记录（只读展示）
+  const chIds = new Set(order.classHours.map((ch) => ch.id));
+  const refundRows = chIds.size === 0 || !order.studentId
+    ? []
+    : await prisma.refund.findMany({
+        where: { refundType: 1, studentId: order.studentId },
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          no: true,
+          refundPeriods: true,
+          refundPrice: true,
+          approvalStatus: true,
+          createdAt: true,
+          approvedAt: true,
+          reason: true,
+          plan: true,
+          course: { select: { id: true, name: true } },
+          operator: { select: { id: true, nickname: true } },
+          approver: { select: { id: true, nickname: true } },
+        },
+      });
+
+  // 过滤出本订单 ClassHour 被涉及的退款，并汇总每笔退款在本订单中的课时/金额
+  type PlanItem = { classHourId: string; periods: number; unitPrice: number; amount: number };
+  const orderRefunds = refundRows
+    .map((r) => {
+      const plan = (r.plan as unknown as PlanItem[] | null) ?? [];
+      const hits = plan.filter((p) => chIds.has(p.classHourId));
+      if (hits.length === 0) return null;
+      const periodsInOrder = hits.reduce((s, p) => s + p.periods, 0);
+      const amountInOrder = hits.reduce((s, p) => s + p.amount, 0);
+      return {
+        id: r.id,
+        no: r.no,
+        refundPeriods: r.refundPeriods,
+        refundPrice: r.refundPrice,
+        approvalStatus: r.approvalStatus,
+        createdAt: r.createdAt,
+        approvedAt: r.approvedAt,
+        reason: r.reason,
+        course: r.course,
+        operator: r.operator,
+        approver: r.approver,
+        periodsInOrder,
+        amountInOrder,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  return { ...order, refunds: orderRefunds };
 }
 
 // ========== 订单更新 ==========
@@ -139,6 +218,16 @@ export async function cancelOrder(id: string) {
     await tx.promotionCode.updateMany({
       where: { orderId: id },
       data: { status: 1, orderId: null, studentId: null, dealTime: null },
+    });
+    // 恢复已抵扣的定金（status=2 → 1，清空关联）
+    await tx.deposit.updateMany({
+      where: { appliedOrderId: id, status: 2 },
+      data: { status: 1, appliedOrderId: null, appliedAt: null },
+    });
+    // 清理待支付/审核被拒的支付单（已支付的不动，走退款流程）
+    await tx.payment.updateMany({
+      where: { orderId: id, status: 0 },
+      data: { status: 20 }, // 标记为已关闭
     });
     // 更新订单状态
     return tx.order.update({

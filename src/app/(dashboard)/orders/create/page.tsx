@@ -18,13 +18,13 @@ export default function CreateOrderPage() {
     courses, goodsList, priceTier,
     studentId, setStudentId,
     items, goodsItems,
-    availableDeposits, selectedDepositIds,
+    availableDeposits, selectedDepositIds, transferId,
     discountPolicies, selectedPolicyIds, itemPeriods, customPolicyAmounts,
     remark, setRemark,
     priceResult,
     calcLoading, submitting,
     selectedDepositTotal, hasItems, rawTotal,
-    addItem, removeItem,
+    addItem, removeItem, updateItemQuantity, updatePeriod,
     addGoodsItem, removeGoodsItem, updateGoodsQuantity,
     toggleDeposit, togglePolicy, updateCustomAmount, calcPrice, handleSubmit,
   } = useCreateOrder();
@@ -50,6 +50,12 @@ export default function CreateOrderPage() {
         </div>
       </div>
 
+      {transferId && (
+        <div className="rounded-md border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-800">
+          🔁 此订单为「升档转期补差订单」（transferId: {transferId.slice(0, 12)}...），请选择「暑寒转春秋」类型的课程规格补差，提交后系统会自动激活转期。
+        </div>
+      )}
+
       <div className="grid gap-4 md:grid-cols-3">
         {/* 左侧：表单 */}
         <div className="md:col-span-2 space-y-4">
@@ -74,6 +80,8 @@ export default function CreateOrderPage() {
             priceTier={priceTier}
             onAddItem={addItem}
             onRemoveItem={removeItem}
+            onUpdateQuantity={updateItemQuantity}
+            onUpdatePeriod={updatePeriod}
           />
 
           <GoodsItemsCard

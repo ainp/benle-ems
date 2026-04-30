@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateAdjustInput, ReviewAdjustInput } from "@/schemas/class-hour";
+import { checkAndNotifySalesLowBalance } from "./wechat-notification.service";
 
 function generateAdjustNo(): string {
   const d = new Date();
@@ -168,6 +169,18 @@ export async function reviewAdjust(adjustId: string, input: ReviewAdjustInput, c
             },
           });
         }
+      }
+    }
+
+    // 异步检查 Sales 余额不足通知（DEDUCT/TRANSFER_OUT 减少了课时）
+    if (adjust.classHourId && adjust.operatePeriod < 0) {
+      void checkAndNotifySalesLowBalance(adjust.classHourId);
+    }
+    // 配对记录（TRANSFER_OUT 的对端 TRANSFER_IN 不检查，因为是增加课时；但 TRANSFER_OUT 本身减少了课时需检查）
+    if (adjust.pairedAdjustId) {
+      const pairedAdj = await tx.classHourAdjust.findUnique({ where: { id: adjust.pairedAdjustId } });
+      if (pairedAdj?.classHourId && pairedAdj.operatePeriod < 0) {
+        void checkAndNotifySalesLowBalance(pairedAdj.classHourId);
       }
     }
 

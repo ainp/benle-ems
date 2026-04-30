@@ -1,0 +1,27 @@
+# EMS Caddy 反向代理配置
+# 备案已通过：启用 ems.ben-le.cn HTTPS（Let's Encrypt 自动签发）
+
+ems.ben-le.cn {
+	reverse_proxy app-claude:3000
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 50MiB
+			roll_keep 5
+		}
+	}
+}
+
+# 兼容：直接访问 IP 时返回 421（拒绝主机不匹配）
+# 注意：Cloud-DNS 没解析到 IP 的请求会落到这里
+:80 {
+	respond "Bad Request: please use https://ems.ben-le.cn" 421
+}

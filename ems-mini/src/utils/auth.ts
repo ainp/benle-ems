@@ -1,5 +1,6 @@
 /**
  * 登录 + Token 管理
+ * 支持双身份：staff（老师/管理员）和 parent（家长）
  * 提供全局 authReady promise，确保页面在登录完成后再请求数据
  */
 
@@ -7,6 +8,9 @@ import Taro from "@tarojs/taro";
 import { request } from "./request";
 
 const TOKEN_KEY = "ems_token";
+const USER_TYPE_KEY = "ems_user_type";
+
+export type UserType = "staff" | "parent";
 
 // ========== 全局认证就绪状态 ==========
 
@@ -28,12 +32,29 @@ export function setToken(token: string) {
   Taro.setStorageSync(TOKEN_KEY, token);
 }
 
-/** 清除 token */
+/** 清除 token 和用户类型 */
 export function clearToken() {
   Taro.removeStorageSync(TOKEN_KEY);
+  Taro.removeStorageSync(USER_TYPE_KEY);
+}
+
+/** 获取用户类型 */
+export function getUserType(): UserType | null {
+  return (Taro.getStorageSync(USER_TYPE_KEY) as UserType) || null;
+}
+
+/** 存储用户类型 */
+export function setUserType(type: UserType) {
+  Taro.setStorageSync(USER_TYPE_KEY, type);
 }
 
 // ========== 登录方法 ==========
+
+interface LoginResponse {
+  token?: string;
+  needBind?: boolean;
+  userType?: UserType;
+}
 
 /** 自动登录：wx.login() → POST /api/wechat/mini/login */
 export async function autoLogin(): Promise<boolean> {
@@ -56,7 +77,7 @@ export async function autoLogin(): Promise<boolean> {
       return false;
     }
 
-    const res = await request<{ token?: string; needBind?: boolean }>({
+    const res = await request<LoginResponse>({
       url: "/api/wechat/mini/login",
       method: "POST",
       data: { code },
@@ -66,6 +87,7 @@ export async function autoLogin(): Promise<boolean> {
 
     if (res.success && res.data?.token) {
       setToken(res.data.token);
+      if (res.data.userType) setUserType(res.data.userType);
       _authResolve(true);
       return true;
     }
@@ -84,11 +106,10 @@ export async function autoLogin(): Promise<boolean> {
   }
 }
 
-/** 账号绑定登录 */
+/** 员工账号绑定登录 */
 export async function bindLogin(username: string, password: string): Promise<boolean> {
   try {
     const loginRes = await Taro.login();
-    console.log("[bindLogin] wx.login 结果:", JSON.stringify(loginRes));
     const { code } = loginRes;
 
     if (!code) {
@@ -96,25 +117,58 @@ export async function bindLogin(username: string, password: string): Promise<boo
       return false;
     }
 
-    const res = await request<{ token?: string }>({
+    const res = await request<LoginResponse>({
       url: "/api/wechat/mini/binduser",
       method: "POST",
       data: { code, username, password },
       skipAuth: true,
     });
-    console.log("[bindLogin] API 响应:", JSON.stringify(res));
 
     if (res.success && res.data?.token) {
       setToken(res.data.token);
+      setUserType("staff");
       return true;
     }
 
-    // 显示服务端返回的具体错误信息
     const errMsg = res.error?.message || "绑定失败";
     Taro.showToast({ title: errMsg, icon: "none", duration: 3000 });
     return false;
   } catch (err) {
     console.error("[bindLogin] 异常:", err);
+    Taro.showToast({ title: "绑定异常，请重试", icon: "none" });
+    return false;
+  }
+}
+
+/** 家长手机号绑定登录 */
+export async function parentBindLogin(mobile: string): Promise<boolean> {
+  try {
+    const loginRes = await Taro.login();
+    const { code } = loginRes;
+
+    if (!code) {
+      Taro.showToast({ title: "获取微信登录凭证失败", icon: "none" });
+      return false;
+    }
+
+    const res = await request<LoginResponse>({
+      url: "/api/wechat/mini/parent-binduser",
+      method: "POST",
+      data: { code, mobile },
+      skipAuth: true,
+    });
+
+    if (res.success && res.data?.token) {
+      setToken(res.data.token);
+      setUserType("parent");
+      return true;
+    }
+
+    const errMsg = res.error?.message || "绑定失败";
+    Taro.showToast({ title: errMsg, icon: "none", duration: 3000 });
+    return false;
+  } catch (err) {
+    console.error("[parentBindLogin] 异常:", err);
     Taro.showToast({ title: "绑定异常，请重试", icon: "none" });
     return false;
   }

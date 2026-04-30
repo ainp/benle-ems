@@ -1,0 +1,140 @@
+.teacher-detail {
+  padding: 20px;
+  min-height: 100vh;
+  background: #f5f5f5;
+
+  .empty-state {
+    text-align: center;
+    padding: 80px 0;
+    color: #999;
+    font-size: 28px;
+  }
+
+  .section {
+    background: #fff;
+    border-radius: 16px;
+    padding: 24px 28px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  }
+
+  .header-section {
+    .hw-title {
+      display: block;
+      font-size: 32px;
+      font-weight: bold;
+      color: #333;
+    }
+
+    .hw-class {
+      display: block;
+      font-size: 24px;
+      color: #999;
+      margin-top: 8px;
+    }
+  }
+
+  .stats-section {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+
+    .stat-chip {
+      padding: 10px 20px;
+      border-radius: 20px;
+      background: #f5f5f5;
+      border: 1px solid #e8e8e8;
+
+      &.active {
+        background: #e6f7ff;
+        border-color: #1890ff;
+      }
+
+      .chip-text {
+        font-size: 24px;
+        color: #666;
+
+        &.unsubmitted { color: #e74c3c; }
+        &.pending { color: #f39c12; }
+        &.graded { color: #27ae60; }
+      }
+    }
+  }
+
+  .student-row {
+    display: flex;
+    align-items: center;
+    background: #fff;
+    border-radius: 12px;
+    padding: 24px;
+    margin-bottom: 12px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+
+    .row-left {
+      flex: 1;
+      min-width: 0;
+
+      .student-name {
+        display: block;
+        font-size: 30px;
+        font-weight: bold;
+        color: #333;
+      }
+
+      .row-meta {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+
+        .status-badge {
+          font-size: 22px;
+          padding: 2px 12px;
+          border-radius: 8px;
+          font-weight: bold;
+        }
+
+        .score-text {
+          font-size: 24px;
+          color: #27ae60;
+          font-weight: bold;
+        }
+
+        .time-text {
+          font-size: 22px;
+          color: #bbb;
+        }
+      }
+
+      .content-preview {
+        display: block;
+        font-size: 24px;
+        color: #999;
+        margin-top: 8px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
+    .row-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+      margin-left: 16px;
+
+      .preview-thumb {
+        width: 80px;
+        height: 80px;
+        border-radius: 8px;
+      }
+
+      .row-arrow {
+        font-size: 28px;
+        color: #1890ff;
+      }
+    }
+  }
+}

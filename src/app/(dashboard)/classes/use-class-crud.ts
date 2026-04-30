@@ -1,20 +1,36 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
 import { toast } from "sonner";
 import type { ClassRow, ClassroomRow, CampusOption, CourseOption } from "./types";
+import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
+import { useAuth } from "@/hooks/use-auth";
+
+interface TeacherOption { id: string; nickname: string }
+interface ClassroomOption { id: string; name: string; maxStudent: number }
+interface TeacherEntry { userId: string; type: number }
 
 /** 班级与教室管理的全部状态与 CRUD 逻辑 */
+const PAGE_KEY = "/classes";
+
 export function useClassCrud() {
   const { data: classes, total, loading, fetchData } = usePaginatedFetch<ClassRow>();
   const { mutate } = useMutation();
   const { campusId } = useCampusStore();
+  const { userId: currentUserId, roles } = useAuth();
+  const isTeacher = roles.includes("teacher");
 
-  const [tab, setTab] = useState("classes");
-  const [page, setPage] = useState(1);
-  const [keyword, setKeyword] = useState("");
+  const [tab, setTab] = useState(() => getPageState(PAGE_KEY, "tab", "classes"));
+  const [page, setPage] = useState(() => getPageState(PAGE_KEY, "page", 1));
+  const [keyword, setKeyword] = useState(() => getPageState(PAGE_KEY, "keyword", ""));
+
+  const classStateRef = useRef({ tab, page, keyword });
+  classStateRef.current = { tab, page, keyword };
+  useEffect(() => {
+    return () => { usePageStateStore.getState().save(PAGE_KEY, classStateRef.current); };
+  }, []);
   const [campuses, setCampuses] = useState<CampusOption[]>([]);
   const [courses, setCourses] = useState<CourseOption[]>([]);
 
@@ -28,25 +44,71 @@ export function useClassCrud() {
   const [className, setClassName] = useState("");
   const [classCampusId, setClassCampusId] = useState("");
   const [classCourseId, setClassCourseId] = useState("");
-  const [classDeduct, setClassDeduct] = useState("1");
-  const [classMaxStudent, setClassMaxStudent] = useState("0");
-  const [classSeasonTag, setClassSeasonTag] = useState("");
+  const [classDeduct, setClassDeduct] = useState("2");
+  const [classTeacherDeduct, setClassTeacherDeduct] = useState("1");
+  // 新增字段
+  const [classLevel, setClassLevel] = useState("");
+  const [classClassroomId, setClassClassroomId] = useState("");
+  const [classTotalPeriod, setClassTotalPeriod] = useState("");
+  const [classStartTime, setClassStartTime] = useState("");
+  const [classEndTime, setClassEndTime] = useState("");
+  const [classTeachers, setClassTeachers] = useState<TeacherEntry[]>([]);
+
+  // 下拉选项
+  const [teacherOptions, setTeacherOptions] = useState<TeacherOption[]>([]);
+  const [classroomOptions, setClassroomOptions] = useState<ClassroomOption[]>([]);
+  const [levelOptions, setLevelOptions] = useState<{ value: string; status: number }[]>([]);
 
   // 教室弹窗
   const [roomDialogOpen, setRoomDialogOpen] = useState(false);
+  const [editRoom, setEditRoom] = useState<ClassroomRow | null>(null);
   const [roomName, setRoomName] = useState("");
   const [roomCampusId, setRoomCampusId] = useState("");
   const [roomMaxStudent, setRoomMaxStudent] = useState("0");
 
-  // 加载基础数据
-  useEffect(() => {
+  // 字典数据仅在"新增/编辑"弹窗或校区切换时才需要，列表首次加载不再预取
+  const dictLoadedRef = useRef(false);
+  // 级别每次打开弹窗都重新拉取，保证系统设置里的改动立即生效
+  const loadLevelOptions = useCallback(() => {
+    fetch("/api/class-levels").then((r) => r.json()).then((j) => {
+      if (j.success) setLevelOptions(j.data.map((d: { value: string; status: number }) => ({ value: d.value, status: d.status })));
+    });
+  }, []);
+  const ensureDictLoaded = useCallback(() => {
+    loadLevelOptions();
+    if (dictLoadedRef.current) return;
+    dictLoadedRef.current = true;
     fetch("/api/campuses").then((r) => r.json()).then((j) => {
       if (j.success) setCampuses(j.data);
     });
     fetch("/api/courses?simple=true").then((r) => r.json()).then((j) => {
       if (j.success) setCourses(j.data);
     });
+  }, [loadLevelOptions]);
+
+  // 加载教室选项
+  const loadClassroomOptions = useCallback((cId: string) => {
+    if (!cId) { setClassroomOptions([]); return; }
+    fetch(`/api/classrooms?campusId=${cId}`).then((r) => r.json()).then((j) => {
+      if (j.success) setClassroomOptions(j.data);
+      else setClassroomOptions([]);
+    });
   }, []);
+
+  // 加载教师选项（按校区 + 角色为教师）
+  const loadTeacherOptions = useCallback((cId: string) => {
+    if (!cId) { setTeacherOptions([]); return; }
+    fetch(`/api/users?simple=true&roleCode=teacher&campusId=${cId}`).then((r) => r.json()).then((j) => {
+      if (j.success) setTeacherOptions(j.data);
+      else setTeacherOptions([]);
+    });
+  }, []);
+
+  // 校区变化时加载教室和教师选项
+  useEffect(() => {
+    loadClassroomOptions(classCampusId);
+    loadTeacherOptions(classCampusId);
+  }, [classCampusId, loadClassroomOptions, loadTeacherOptions]);
 
   // 加载班级
   const loadClasses = useCallback(() => {
@@ -71,38 +133,71 @@ export function useClassCrud() {
 
   // ===== 班级 CRUD =====
   function openCreateClass() {
+    ensureDictLoaded();
     setEditClass(null);
     setClassName("");
-    setClassCampusId(campuses[0]?.id || "");
+    const initCampusId = campusId || campuses[0]?.id || "";
+    setClassCampusId(initCampusId);
     setClassCourseId("");
-    setClassDeduct("1");
-    setClassMaxStudent("0");
-    setClassSeasonTag("");
+    setClassDeduct("2");
+    setClassTeacherDeduct("1");
+    setClassLevel("");
+    setClassClassroomId("");
+    setClassTotalPeriod("");
+    setClassStartTime("");
+    setClassEndTime("");
+    // 老师新建班级时自动将自己填入为主讲
+    setClassTeachers(isTeacher && currentUserId ? [{ userId: currentUserId, type: 1 }] : []);
+    // 确保教室和教师选项加载（即使 campusId 没变化 useEffect 也不会重新触发）
+    loadClassroomOptions(initCampusId);
+    loadTeacherOptions(initCampusId);
     setClassDialogOpen(true);
   }
 
   function openEditClass(cls: ClassRow) {
+    ensureDictLoaded();
     setEditClass(cls);
     setClassName(cls.name);
     setClassCampusId(cls.campus.id);
     setClassCourseId(cls.course?.id || "");
     setClassDeduct(String(cls.deduct));
-    setClassMaxStudent(String(cls.maxStudent));
-    setClassSeasonTag(cls.seasonTag || "");
+    setClassTeacherDeduct(String(cls.teacherDeduct ?? 1));
+    setClassLevel(cls.level || "");
+    setClassClassroomId(cls.classroom?.id || "");
+    setClassTotalPeriod(String(cls.totalPeriod || ""));
+    setClassStartTime(cls.startTime ? cls.startTime.slice(0, 10) : "");
+    setClassEndTime(cls.endTime ? cls.endTime.slice(0, 10) : "");
+    setClassTeachers(cls.teachers.map((t) => ({ userId: t.user.id, type: t.type })));
+    loadClassroomOptions(cls.campus.id);
+    loadTeacherOptions(cls.campus.id);
     setClassDialogOpen(true);
   }
 
   async function handleSaveClass() {
     if (!className || !classCampusId) { toast.error("请填写班级名称和校区"); return; }
+    if (!classCourseId) { toast.error("请选择课程"); return; }
+    if (!classClassroomId) { toast.error("请选择教室"); return; }
+    if (!classLevel) { toast.error("请选择级别"); return; }
+    if (!classDeduct) { toast.error("请选择扣课时数"); return; }
+    if (!classTeacherDeduct) { toast.error("请选择教师课时数"); return; }
+    if (!classTotalPeriod || Number(classTotalPeriod) <= 0) { toast.error("请填写总课时数"); return; }
+    if (!classStartTime) { toast.error("请选择开课日期"); return; }
+    if (classTeachers.length === 0 || classTeachers.some((t) => !t.userId)) { toast.error("请至少添加一名教师"); return; }
     const url = editClass ? `/api/classes/${editClass.id}` : "/api/classes";
     const method = editClass ? "PUT" : "POST";
     const result = await mutate(url, method, {
       name: className,
       campusId: classCampusId,
-      courseId: classCourseId || undefined,
+      courseId: classCourseId,
       deduct: Number(classDeduct),
-      maxStudent: Number(classMaxStudent),
-      seasonTag: classSeasonTag || undefined,
+      teacherDeduct: Number(classTeacherDeduct),
+      totalPeriod: Number(classTotalPeriod),
+      maxStudent: classroomOptions.find((r) => r.id === classClassroomId)?.maxStudent ?? 0,
+      level: classLevel || undefined,
+      classroomId: classClassroomId || undefined,
+      startTime: classStartTime || undefined,
+      endTime: classEndTime || undefined,
+      teacherIds: classTeachers.length > 0 ? classTeachers : undefined,
     });
     if (result) {
       toast.success(editClass ? "更新成功" : "创建成功");
@@ -120,24 +215,37 @@ export function useClassCrud() {
 
   // ===== 教室 CRUD =====
   function openCreateRoom() {
+    ensureDictLoaded();
+    setEditRoom(null);
     setRoomName("");
-    setRoomCampusId(campuses[0]?.id || "");
+    setRoomCampusId(campusId || campuses[0]?.id || "");
     setRoomMaxStudent("0");
+    setRoomDialogOpen(true);
+  }
+
+  function openEditRoom(room: ClassroomRow) {
+    ensureDictLoaded();
+    setEditRoom(room);
+    setRoomName(room.name);
+    setRoomCampusId(room.campus.id);
+    setRoomMaxStudent(String(room.maxStudent));
     setRoomDialogOpen(true);
   }
 
   async function handleSaveRoom() {
     if (!roomName || !roomCampusId) { toast.error("请填写教室名称和校区"); return; }
-    const result = await mutate("/api/classrooms", "POST", {
-      name: roomName,
-      campusId: roomCampusId,
-      maxStudent: Number(roomMaxStudent),
-    });
+    if (!roomMaxStudent || Number(roomMaxStudent) <= 0) { toast.error("请填写最大人数"); return; }
+    const url = editRoom ? `/api/classrooms/${editRoom.id}` : "/api/classrooms";
+    const method = editRoom ? "PUT" : "POST";
+    const body = editRoom
+      ? { name: roomName, maxStudent: Number(roomMaxStudent) }
+      : { name: roomName, campusId: roomCampusId, maxStudent: Number(roomMaxStudent) };
+    const result = await mutate(url, method, body);
     if (result) {
-      toast.success("教室创建成功");
+      toast.success(editRoom ? "更新成功" : "创建成功");
       setRoomDialogOpen(false);
       loadClassrooms();
-    } else { toast.error("创建失败"); }
+    } else { toast.error("操作失败"); }
   }
 
   async function handleDeleteRoom(room: ClassroomRow) {
@@ -156,7 +264,7 @@ export function useClassCrud() {
     tab, setTab, page, setPage, totalPages,
     keyword, setKeyword, loadClasses,
     // 基础数据
-    campuses, courses,
+    campuses, courses, teacherOptions, classroomOptions, levelOptions,
     // 班级弹窗状态
     classDialogOpen, setClassDialogOpen,
     editClass,
@@ -164,16 +272,22 @@ export function useClassCrud() {
     classCampusId, setClassCampusId,
     classCourseId, setClassCourseId,
     classDeduct, setClassDeduct,
-    classMaxStudent, setClassMaxStudent,
-    classSeasonTag, setClassSeasonTag,
+    classTeacherDeduct, setClassTeacherDeduct,
+    classLevel, setClassLevel,
+    classClassroomId, setClassClassroomId,
+    classTotalPeriod, setClassTotalPeriod,
+    classStartTime, setClassStartTime,
+    classEndTime, setClassEndTime,
+    classTeachers, setClassTeachers,
     // 班级操作
     openCreateClass, openEditClass, handleSaveClass, handleDeleteClass,
     // 教室弹窗状态
     roomDialogOpen, setRoomDialogOpen,
+    editRoom,
     roomName, setRoomName,
     roomCampusId, setRoomCampusId,
     roomMaxStudent, setRoomMaxStudent,
     // 教室操作
-    openCreateRoom, handleSaveRoom, handleDeleteRoom,
+    openCreateRoom, openEditRoom, handleSaveRoom, handleDeleteRoom,
   };
 }

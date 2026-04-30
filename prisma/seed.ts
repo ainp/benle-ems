@@ -172,18 +172,19 @@ async function main() {
   const salesRole = await prisma.role.findUnique({ where: { code: "sales" } });
   const teacherRole = await prisma.role.findUnique({ where: { code: "teacher" } });
 
-  // 管理员
-  const admin = await prisma.user.upsert({
-    where: { username: "admin" },
-    update: {},
-    create: {
-      username: "admin",
-      passwordHash,
-      nickname: "系统管理员",
-      mobile: "13600000000",
-      campusId: campuses[0].id,
-    },
-  });
+  // 管理员（username 已改为 partial unique，upsert 不再适用）
+  const existingAdmin = await prisma.user.findFirst({ where: { username: "admin", deletedAt: null } });
+  const admin = existingAdmin
+    ? existingAdmin
+    : await prisma.user.create({
+        data: {
+          username: "admin",
+          passwordHash,
+          nickname: "系统管理员",
+          mobile: "13600000000",
+          campusId: campuses[0].id,
+        },
+      });
   if (superAdminRole) {
     await prisma.userRole.upsert({
       where: { userId_roleId: { userId: admin.id, roleId: superAdminRole.id } },
@@ -197,17 +198,18 @@ async function main() {
   const salesUsers: { id: string; campusId: string }[] = [];
   for (let i = 0; i < campuses.length; i++) {
     const username = `sales_${i + 1}`;
-    const user = await prisma.user.upsert({
-      where: { username },
-      update: {},
-      create: {
-        username,
-        passwordHash,
-        nickname: `${campusData[i].shortName}顾问`,
-        mobile: `1370000${String(i + 1).padStart(4, "0")}`,
-        campusId: campuses[i].id,
-      },
-    });
+    const existing = await prisma.user.findFirst({ where: { username, deletedAt: null } });
+    const user = existing
+      ? existing
+      : await prisma.user.create({
+          data: {
+            username,
+            passwordHash,
+            nickname: `${campusData[i].shortName}顾问`,
+            mobile: `1370000${String(i + 1).padStart(4, "0")}`,
+            campusId: campuses[i].id,
+          },
+        });
     if (salesRole) {
       await prisma.userRole.upsert({
         where: { userId_roleId: { userId: user.id, roleId: salesRole.id } },
@@ -229,10 +231,11 @@ async function main() {
   for (let i = 0; i < campuses.length; i++) {
     for (let j = 0; j < 2; j++) {
       const username = `teacher_${i + 1}_${j + 1}`;
-      const user = await prisma.user.upsert({
-        where: { username },
-        update: {},
-        create: {
+      const existingT = await prisma.user.findFirst({ where: { username, deletedAt: null } });
+      const user = existingT
+        ? existingT
+        : await prisma.user.create({
+        data: {
           username,
           passwordHash,
           nickname: `${campusData[i].shortName}教师${j + 1}`,
@@ -270,18 +273,19 @@ async function main() {
 
   for (const tu of testUsers) {
     const role = await prisma.role.findUnique({ where: { code: tu.roleCode } });
-    const user = await prisma.user.upsert({
-      where: { username: tu.username },
-      update: {},
-      create: {
-        username: tu.username,
-        passwordHash,
-        nickname: tu.nickname,
-        mobile: `199${tu.username.replace(/[^0-9]/g, "").padStart(8, "0")}`,
-        campusId: tu.campusId,
-        mustChangePassword: false,
-      },
-    });
+    const existing = await prisma.user.findFirst({ where: { username: tu.username, deletedAt: null } });
+    const user = existing
+      ? existing
+      : await prisma.user.create({
+          data: {
+            username: tu.username,
+            passwordHash,
+            nickname: tu.nickname,
+            mobile: `199${tu.username.replace(/[^0-9]/g, "").padStart(8, "0")}`,
+            campusId: tu.campusId,
+            mustChangePassword: false,
+          },
+        });
     if (role) {
       await prisma.userRole.upsert({
         where: { userId_roleId: { userId: user.id, roleId: role.id } },
@@ -420,6 +424,19 @@ async function main() {
     { dictType: "parent_relation", label: "爷爷", value: "grandfather", sort: 2 },
     { dictType: "parent_relation", label: "奶奶", value: "grandmother", sort: 3 },
     { dictType: "parent_relation", label: "其他", value: "other", sort: 4 },
+    // 课程级别（与 Class.level 字段对应，value 就是 Class.level 字符串）
+    { dictType: "class_level", label: "KP1", value: "KP1", sort: 1 },
+    { dictType: "class_level", label: "KP2", value: "KP2", sort: 2 },
+    { dictType: "class_level", label: "KP3", value: "KP3", sort: 3 },
+    { dictType: "class_level", label: "SD1", value: "SD1", sort: 4 },
+    { dictType: "class_level", label: "SD1E", value: "SD1E", sort: 5 },
+    { dictType: "class_level", label: "SD2", value: "SD2", sort: 6 },
+    { dictType: "class_level", label: "LD1", value: "LD1", sort: 7 },
+    { dictType: "class_level", label: "LD1E", value: "LD1E", sort: 8 },
+    { dictType: "class_level", label: "LD2", value: "LD2", sort: 9 },
+    { dictType: "class_level", label: "TL1", value: "TL1", sort: 10 },
+    { dictType: "class_level", label: "TL2", value: "TL2", sort: 11 },
+    { dictType: "class_level", label: "TL3", value: "TL3", sort: 12 },
   ];
 
   await prisma.dictionary.deleteMany({});
@@ -1070,10 +1087,13 @@ async function main() {
     const cls = pick(allClasses);
     const schedule = allSchedules.find((s) => s.classId === cls.id);
 
+    // 找到该班级所属校区的教师
+    const classTeacher = teacherUsers.find((t) => t.campusId === cls.campusId) || pick(teacherUsers);
     const homework = await prisma.homework.create({
       data: {
         classId: cls.id,
         scheduleId: schedule?.id,
+        creatorId: classTeacher.id,
         title: `${pick(homeworkTitles)} #${i + 1}`,
         content: pick([
           "请在家完成练习并录制视频提交",

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { parseDateUTC } from "@/lib/date-utils";
 
 // ========== 排课编号生成 ==========
 
@@ -34,15 +35,15 @@ export interface ConflictCheck {
 }
 
 export interface Conflict {
-  type: "teacher" | "classroom" | "class";
+  type: "teacher" | "classroom" | "class" | "student";
   message: string;
   scheduleId: string;
 }
 
-/** 3维冲突检测：教师/教室/班级同日同时段 */
+/** 4维冲突检测：教师/教室/班级/学生 同日同时段 */
 export async function detectConflicts(input: ConflictCheck): Promise<Conflict[]> {
   const conflicts: Conflict[] = [];
-  const date = new Date(input.scheduleDate);
+  const date = parseDateUTC(input.scheduleDate);
 
   // 查询同日同时段的排课（时间段有重叠）
   const overlapping = await prisma.schedule.findMany({
@@ -100,6 +101,36 @@ export async function detectConflicts(input: ConflictCheck): Promise<Conflict[]>
         message: `该班级在 ${s.startTime}-${s.endTime} 已有排课`,
         scheduleId: s.id,
       });
+    }
+  }
+
+  // 4. 学生冲突：检查本班已报名学生是否在其他重叠排课的班级中也有报名
+  if (overlapping.length > 0) {
+    const otherClassIds = [...new Set(overlapping.filter((s) => s.classId !== input.classId).map((s) => s.classId))];
+    if (otherClassIds.length > 0) {
+      // 查询本班在读学生
+      const myStudents = await prisma.classStudent.findMany({
+        where: { classId: input.classId, status: 1 },
+        select: { studentId: true, student: { select: { name: true } } },
+      });
+      if (myStudents.length > 0) {
+        // 查询这些学生在冲突班级中的报名记录
+        const myStudentIds = myStudents.map((s) => s.studentId);
+        const conflictEnrollments = await prisma.classStudent.findMany({
+          where: { classId: { in: otherClassIds }, studentId: { in: myStudentIds }, status: 1 },
+          select: { studentId: true, classId: true, class: { select: { name: true } } },
+        });
+        // 按学生聚合
+        const studentNameMap = new Map(myStudents.map((s) => [s.studentId, s.student.name]));
+        for (const ce of conflictEnrollments) {
+          const relatedSchedule = overlapping.find((s) => s.classId === ce.classId);
+          conflicts.push({
+            type: "student",
+            message: `学生「${studentNameMap.get(ce.studentId)}」同时报名了「${ce.class.name}」，时间冲突`,
+            scheduleId: relatedSchedule?.id || "",
+          });
+        }
+      }
     }
   }
 

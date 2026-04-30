@@ -14,8 +14,10 @@ const JWT_SECRET_KEY = new TextEncoder().encode(
 /** JWT payload 结构 */
 export interface MiniTokenPayload {
   userId: string;
+  userType: "staff" | "parent"; // staff=老师/管理员(User), parent=家长(MemberUser)
   roles: string[];
   campusIds: string[];
+  studentIds?: string[]; // 家长关联的学生 ID 列表
 }
 
 /** 签发小程序 JWT（有效期7天） */
@@ -32,16 +34,20 @@ export async function verifyMiniToken(token: string): Promise<MiniTokenPayload> 
   const { payload } = await jwtVerify(token, JWT_SECRET_KEY);
   return {
     userId: payload.userId as string,
-    roles: payload.roles as string[],
-    campusIds: payload.campusIds as string[],
+    userType: (payload.userType as "staff" | "parent") || "staff",
+    roles: payload.roles as string[] || [],
+    campusIds: payload.campusIds as string[] || [],
+    studentIds: payload.studentIds as string[] | undefined,
   };
 }
 
 /** 小程序认证上下文 */
 export interface MiniAuthContext {
   userId: string;
+  userType: "staff" | "parent";
   roles: string[];
   campusIds: string[];
+  studentIds?: string[];
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -79,8 +85,10 @@ export function withMiniAuth(
 
       const ctx: MiniAuthContext = {
         userId: payload.userId,
+        userType: payload.userType,
         roles: payload.roles,
         campusIds: payload.campusIds,
+        studentIds: payload.studentIds,
       };
 
       if (routeContext !== undefined) {

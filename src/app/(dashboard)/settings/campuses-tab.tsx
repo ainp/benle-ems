@@ -11,6 +11,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useMutation } from "@/hooks/use-fetch";
+import { useCampusStore } from "@/hooks/use-campus";
 import { toast } from "sonner";
 import type { CampusRow } from "./settings-types";
 import { CampusFormDialog } from "./campus-form-dialog";
@@ -23,6 +24,14 @@ export function CampusesTab() {
   const [deleteTarget, setDeleteTarget] = useState<CampusRow | null>(null);
   const [availableCities, setAvailableCities] = useState<string[]>([]);
   const { mutate } = useMutation();
+  const setCampusList = useCampusStore((s) => s.setCampusList);
+
+  // 刷新侧边栏校区选择器列表
+  const refreshSwitcher = useCallback(() => {
+    fetch("/api/campuses?simple=true").then((r) => r.json()).then((j) => {
+      if (j.success) setCampusList(j.data);
+    }).catch(() => {});
+  }, [setCampusList]);
 
   useEffect(() => {
     fetch("/api/school-dicts?cities=true").then((r) => r.json()).then((j) => {
@@ -47,7 +56,7 @@ export function CampusesTab() {
     if (!deleteTarget) return;
     const result = await mutate(`/api/campuses?id=${deleteTarget.id}`, "DELETE");
     if (result) {
-      toast.success("校区已删除"); setDeleteTarget(null); loadCampuses();
+      toast.success("校区已删除"); setDeleteTarget(null); loadCampuses(); refreshSwitcher();
     } else {
       toast.error("删除失败");
     }
@@ -66,7 +75,6 @@ export function CampusesTab() {
             <TableHeader>
               <TableRow>
                 <TableHead>校区名称</TableHead>
-                <TableHead>简称</TableHead>
                 <TableHead>地址</TableHead>
                 <TableHead>城市</TableHead>
                 <TableHead>联系人</TableHead>
@@ -78,11 +86,10 @@ export function CampusesTab() {
             </TableHeader>
             <TableBody>
               {campuses.length === 0 ? (
-                <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">暂无校区</TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">暂无校区</TableCell></TableRow>
               ) : campuses.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell className="font-medium">{c.name}</TableCell>
-                  <TableCell>{c.shortName ?? "-"}</TableCell>
                   <TableCell className="max-w-48 truncate">{c.address ?? "-"}</TableCell>
                   <TableCell>{c.city ?? "-"}</TableCell>
                   <TableCell>{c.contactName ?? "-"}</TableCell>
@@ -95,9 +102,26 @@ export function CampusesTab() {
                     <Button variant={c.status === 1 ? "outline" : "default"} size="sm" className="text-xs h-6 px-2"
                       onClick={async () => {
                         const newStatus = c.status === 1 ? 0 : 1;
-                        const result = await mutate("/api/campuses", "PUT", { id: c.id, status: newStatus });
-                        if (result) { toast.success(newStatus === 1 ? "已启用" : "已停用"); loadCampuses(); }
-                        else toast.error("操作失败");
+                        try {
+                          const res = await fetch("/api/campuses", {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ id: c.id, status: newStatus }),
+                          });
+                          const json = await res.json();
+                          if (json.success) {
+                            toast.success(newStatus === 1 ? "已启用" : "已停用");
+                            // 局部更新状态，避免整表 loading 闪烁
+                            setCampuses((prev) => prev.map((item) =>
+                              item.id === c.id ? { ...item, status: newStatus } : item
+                            ));
+                            refreshSwitcher();
+                          } else {
+                            toast.error(json.error?.message || "操作失败");
+                          }
+                        } catch {
+                          toast.error("网络请求失败");
+                        }
                       }}>
                       {c.status === 1 ? "停用" : "启用"}
                     </Button>
@@ -117,7 +141,7 @@ export function CampusesTab() {
       )}
 
       <CampusFormDialog open={dialogOpen} onOpenChange={setDialogOpen}
-        editingCampus={editingCampus} availableCities={availableCities} onSuccess={loadCampuses} />
+        editingCampus={editingCampus} availableCities={availableCities} onSuccess={() => { loadCampuses(); refreshSwitcher(); }} />
 
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
         <AlertDialogContent>

@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { createCourseSchema, courseQuerySchema } from "@/schemas/course";
 import { queryCourses, createCourse, getAllCoursesSimple } from "@/services/course.service";
-import { success, paginated, error } from "@/lib/api-response";
+import { success, successDict, paginated, error } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 
 /** GET /api/courses — 查询课程列表 */
@@ -12,7 +12,7 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
     // 简要模式（下拉框）
     if (sp.get("simple") === "true") {
       const data = await getAllCoursesSimple();
-      return success(data);
+      return successDict(data);
     }
 
     const parsed = courseQuerySchema.safeParse({

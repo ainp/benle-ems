@@ -12,7 +12,7 @@ interface CampusStore {
   campusId: string | null;
   campusName: string | null;
   campusList: CampusItem[];
-  setCampus: (id: string, name: string) => void;
+  setCampus: (id: string | null, name: string | null) => void;
   setCampusList: (list: CampusItem[]) => void;
 }
 
@@ -22,7 +22,7 @@ export const useCampusStore = create<CampusStore>()(
       campusId: null,
       campusName: null,
       campusList: [],
-      setCampus: (id, name) => set({ campusId: id, campusName: name }),
+      setCampus: (id, name) => set({ campusId: id ?? null, campusName: name ?? null }),
       setCampusList: (list) => set({ campusList: list }),
     }),
     {

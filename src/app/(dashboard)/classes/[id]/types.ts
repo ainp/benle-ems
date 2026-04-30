@@ -7,22 +7,15 @@ export interface ClassDetail {
   seasonTag: string | null;
   level: string | null;
   deduct: number;
+  teacherDeduct: number;
+  totalPeriod: number;
   maxStudent: number;
   status: number;
   campus: { id: string; name: string };
   course: { id: string; name: string } | null;
   category: { id: string; name: string } | null;
-  classroom: { id: string; name: true } | null;
+  classroom: { id: string; name: string } | null;
   teachers: { id: string; type: number; user: { id: string; nickname: string } }[];
-  templates: {
-    id: string;
-    dayOfWeek: number;
-    startTime: string;
-    endTime: string;
-    intervalTimes: number;
-    teacher: { id: string; nickname: string } | null;
-    assistant: { id: string; nickname: string } | null;
-  }[];
   _count: { schedules: number; homeworks: number };
 }
 
@@ -34,8 +27,20 @@ export interface ScheduleRow {
   endTime: string;
   status: number;
   deduct: number;
-  teacher: { id: string; nickname: string } | null;
-  assistant: { id: string; nickname: string } | null;
+  teacher: {
+    id: string;
+    nickname: string;
+    status?: number;
+    deletedAt?: string | null;
+    successor?: { id: string; nickname: string } | null;
+  } | null;
+  assistant: {
+    id: string;
+    nickname: string;
+    status?: number;
+    deletedAt?: string | null;
+    successor?: { id: string; nickname: string } | null;
+  } | null;
   classroom: { id: string; name: string } | null;
   _count: { attendances: number };
 }

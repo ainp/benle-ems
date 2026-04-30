@@ -28,7 +28,7 @@ test.describe("班级排课", () => {
 
     // 验证表单字段（通过 id 关联的 label）
     await expect(page.getByLabel(/教室名称/)).toBeVisible();
-    await expect(page.getByLabel(/最大容量/)).toBeVisible();
+    await expect(page.getByLabel(/最大人数/)).toBeVisible();
 
     // 取消
     await page.getByRole("button", { name: "取消" }).click();

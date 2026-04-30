@@ -32,8 +32,10 @@ export function usePaginatedFetch<T>() {
   });
 
   const abortRef = useRef<AbortController | null>(null);
+  // 请求计数器：区分"被新请求替代的 abort"和"被 cleanup/freeze 触发的 abort"
+  const requestIdRef = useRef(0);
 
-  // 组件卸载时取消请求
+  // 组件卸载 / Suspense freeze 时取消请求
   useEffect(() => {
     return () => { abortRef.current?.abort(); };
   }, []);
@@ -43,6 +45,7 @@ export function usePaginatedFetch<T>() {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const thisRequestId = ++requestIdRef.current;
     const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
 
     setState((prev) => ({ ...prev, loading: true, error: null }));
@@ -67,7 +70,10 @@ export function usePaginatedFetch<T>() {
     } catch (err) {
       clearTimeout(timeoutId);
       if (err instanceof DOMException && err.name === "AbortError") {
-        // 被取消的请求不更新状态（可能是新请求替代了旧请求）
+        // 被新请求替代时不更新状态；被 cleanup/freeze 取消时重置 loading
+        if (requestIdRef.current === thisRequestId) {
+          setState((prev) => ({ ...prev, loading: false }));
+        }
         return;
       }
       setState((prev) => ({
@@ -91,6 +97,8 @@ export function useMutation<TInput, TOutput = unknown>() {
 
   const loadingRef = useRef(false);
   const mountedRef = useRef(true);
+  // 同步 ref 暴露最近一次的错误信息：setState 是异步的，调用方在 await mutate() 之后立即读 state.error 拿不到实时值
+  const lastErrorRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -102,6 +110,7 @@ export function useMutation<TInput, TOutput = unknown>() {
       // 防止重复提交
       if (loadingRef.current) return null;
       loadingRef.current = true;
+      lastErrorRef.current = null;
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
@@ -122,11 +131,9 @@ export function useMutation<TInput, TOutput = unknown>() {
           setState({ data: json.data, loading: false, error: null });
           return json.data;
         } else {
-          setState({
-            data: null,
-            loading: false,
-            error: json.error?.message ?? "操作失败",
-          });
+          const msg = json.error?.message ?? "操作失败";
+          lastErrorRef.current = msg;
+          setState({ data: null, loading: false, error: msg });
           return null;
         }
       } catch (err) {
@@ -136,6 +143,7 @@ export function useMutation<TInput, TOutput = unknown>() {
         const message = err instanceof DOMException && err.name === "AbortError"
           ? "请求超时，请重试"
           : "网络请求失败";
+        lastErrorRef.current = message;
         setState({ data: null, loading: false, error: message });
         return null;
       }
@@ -143,5 +151,5 @@ export function useMutation<TInput, TOutput = unknown>() {
     []
   );
 
-  return { ...state, mutate };
+  return { ...state, mutate, lastErrorRef };
 }

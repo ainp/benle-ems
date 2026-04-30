@@ -3,15 +3,23 @@
 export interface DepositRecord {
   id: string;
   amount: number;
-  status: number; // 1=可用 2=已抵扣 3=已退还
+  status: number; // 0=待支付 1=可用 2=已抵扣 3=已退还
   remark: string | null;
   createdAt: string;
   appliedOrderId: string | null;
   appliedAt: string | null;
   refundedAt: string | null;
+  payment?: {
+    id: string;
+    no: string;
+    reviewStatus: number; // 0=不适用 1=待审核 2=已通过 3=已拒绝
+    payMethod: string | null;
+    status: number;
+  } | null;
 }
 
-export const DEPOSIT_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "outline" }> = {
+export const DEPOSIT_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
+  0: { label: "待支付", variant: "destructive" },
   1: { label: "可用", variant: "default" },
   2: { label: "已抵扣", variant: "secondary" },
   3: { label: "已退还", variant: "outline" },

@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import { formatMoney } from "@/lib/money";
 import type { CourseRow, CategoryOption } from "./settings-types";
 import { CoursesSkuDialog } from "./courses-sku-dialog";
+
 export function CoursesListSection() {
   const [courses, setCourses] = useState<CourseRow[]>([]);
   const [categories, setCategories] = useState<CategoryOption[]>([]);
@@ -50,24 +51,35 @@ export function CoursesListSection() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { loadCourses(); }, [loadCourses]);
-  useEffect(() => {
+  const loadCategories = useCallback(() => {
     fetch("/api/categories").then((r) => r.json()).then((j) => {
       if (j.success) setCategories(j.data);
     });
   }, []);
 
-  function resetForm() { setFormName(""); setFormCategoryId(""); setFormSeasonTag(""); setFormDescription(""); setEditingCourse(null); }
-  function openCreate() { resetForm(); setDialogOpen(true); }
+  useEffect(() => { loadCourses(); }, [loadCourses]);
+  useEffect(() => { loadCategories(); }, [loadCategories]);
+
+  function resetForm() {
+    setFormName(""); setFormCategoryId(""); setFormSeasonTag(""); setFormDescription("");
+    setEditingCourse(null);
+  }
+  function openCreate() { resetForm(); loadCategories(); setDialogOpen(true); }
   function openEdit(course: CourseRow) {
     setEditingCourse(course); setFormName(course.name);
     setFormCategoryId(course.category.id); setFormSeasonTag(course.seasonTag || "");
-    setFormDescription(course.description || ""); setDialogOpen(true);
+    setFormDescription(course.description || "");
+    loadCategories(); setDialogOpen(true);
   }
 
   async function handleSubmit() {
     if (!formName.trim() || !formCategoryId) { toast.error("请填写课程名称和分类"); return; }
-    const body = { name: formName.trim(), categoryId: formCategoryId, seasonTag: formSeasonTag.trim() || undefined, description: formDescription.trim() || undefined };
+    const body = {
+      name: formName.trim(),
+      categoryId: formCategoryId,
+      seasonTag: formSeasonTag.trim() || undefined,
+      description: formDescription.trim() || undefined,
+    };
     const url = editingCourse ? `/api/courses/${editingCourse.id}` : "/api/courses";
     const result = await mutate(url, editingCourse ? "PUT" : "POST", body);
     if (result) { toast.success(editingCourse ? "课程更新成功" : "课程创建成功"); setDialogOpen(false); resetForm(); loadCourses(); }

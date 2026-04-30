@@ -3,9 +3,10 @@ import { hash } from "bcryptjs";
 
 // ========== 用户管理 ==========
 
-export async function queryUsers(params: { campusId?: string; campusIds?: string[]; page: number; pageSize: number }) {
-  const { campusId, campusIds, page, pageSize } = params;
-  const where: Record<string, unknown> = { deletedAt: null };
+export async function queryUsers(params: { campusId?: string; campusIds?: string[]; page: number; pageSize: number; includeDeleted?: boolean }) {
+  const { campusId, campusIds, page, pageSize, includeDeleted } = params;
+  const where: Record<string, unknown> = {};
+  if (!includeDeleted) where.deletedAt = null;
   if (campusId) where.campusId = campusId;
   // 校区范围过滤（campus_admin 只看管辖校区的用户）
   if (campusIds) {
@@ -20,6 +21,7 @@ export async function queryUsers(params: { campusId?: string; campusIds?: string
         campus: { select: { id: true, name: true } },
         userRoles: { include: { role: { select: { id: true, name: true, code: true } } } },
         userCampuses: { include: { campus: { select: { id: true, name: true } } } },
+        successor: { select: { id: true, nickname: true } },
       },
       orderBy: { createdAt: "desc" },
       skip,
@@ -44,8 +46,23 @@ export async function createUser(data: {
   const { roleIds, campusId, campusIds, password, ...userData } = data;
   // 自动生成用户名（如果未提供）
   const username = userData.username || `user_${Date.now()}`;
-  // 密码：使用提供的密码或默认密码
-  const passwordHash = await hash(password || "abc123", 12);
+  // 密码：必须提供，不允许默认弱密码
+  if (!password || password.trim().length < 6) {
+    throw new Error("初始密码不能为空，且长度至少 6 位");
+  }
+  // 角色和校区：必填（super_admin 自动跨所有校区，可不传 campusIds）
+  if (!roleIds || roleIds.length === 0) {
+    throw new Error("请至少选择一个角色");
+  }
+  const roleRows = await prisma.role.findMany({
+    where: { id: { in: roleIds } },
+    select: { code: true },
+  });
+  const isSuperAdminRole = roleRows.some((r) => r.code === "super_admin");
+  if (!isSuperAdminRole && (!campusIds || campusIds.length === 0)) {
+    throw new Error("请至少选择一个管理校区");
+  }
+  const passwordHash = await hash(password, 12);
 
   return prisma.$transaction(async (tx) => {
     const user = await tx.user.create({
@@ -106,6 +123,11 @@ export async function updateUser(id: string, data: {
       credentialChanged = true;
     }
 
+    // 角色 / 校区变更也需要刷新 JWT（否则前端 session 中的 campusIds/roles 是旧的，校区切换器/权限校验都会出错）
+    if (roleIds !== undefined || campusIds !== undefined) {
+      credentialChanged = true;
+    }
+
     // 凭证变更时自增版本号，强制重新登录
     if (credentialChanged) {
       updateData.credentialVersion = { increment: 1 };
@@ -151,18 +173,14 @@ export async function updateUser(id: string, data: {
   });
 }
 
-/** 软删除用户（设置 deletedAt + 清除关联） */
+/** 硬删除用户（有业务数据关联时拒绝删除） */
 export async function deleteUser(id: string) {
   return prisma.$transaction(async (tx) => {
-    // 清除角色关联
+    // 先删除角色和校区关联（Cascade 关系）
     await tx.userRole.deleteMany({ where: { userId: id } });
-    // 清除校区关联
     await tx.userCampus.deleteMany({ where: { userId: id } });
-    // 软删除用户
-    return tx.user.update({
-      where: { id },
-      data: { deletedAt: new Date(), status: 0 },
-    });
+    // 硬删除用户——如果有订单/作业等外键引用，Prisma 会抛出外键约束错误
+    return tx.user.delete({ where: { id } });
   });
 }
 
@@ -171,5 +189,16 @@ export async function deleteUser(id: string) {
 export async function queryRoles() {
   return prisma.role.findMany({
     orderBy: { sort: "asc" },
+  });
+}
+
+/** 仅允许更新 name（display name）；code/sort/status 等不可改 */
+export async function updateRoleName(id: string, name: string) {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error("角色名称不能为空");
+  if (trimmed.length > 50) throw new Error("角色名称不能超过 50 字符");
+  return prisma.role.update({
+    where: { id },
+    data: { name: trimmed },
   });
 }

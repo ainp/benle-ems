@@ -1,0 +1,125 @@
+.teacher-list {
+  padding: 20px;
+  min-height: 100vh;
+  background: #f5f5f5;
+
+  .class-picker-wrap {
+    margin-bottom: 20px;
+
+    .class-picker {
+      display: flex;
+      align-items: center;
+      background: #fff;
+      border-radius: 12px;
+      padding: 20px 24px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+
+      .picker-label {
+        font-size: 28px;
+        color: #666;
+      }
+
+      .picker-value {
+        flex: 1;
+        font-size: 28px;
+        font-weight: bold;
+        color: #333;
+      }
+
+      .picker-arrow {
+        font-size: 22px;
+        color: #999;
+      }
+    }
+  }
+
+  .empty-state {
+    text-align: center;
+    padding: 120px 0;
+    color: #999;
+    font-size: 28px;
+
+    .empty-icon {
+      display: block;
+      font-size: 80px;
+      margin-bottom: 20px;
+    }
+  }
+
+  .homework-card {
+    background: #fff;
+    border-radius: 16px;
+    padding: 28px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 20px;
+
+      .card-title {
+        font-size: 30px;
+        font-weight: bold;
+        color: #333;
+        flex: 1;
+        margin-right: 16px;
+      }
+
+      .card-status {
+        font-size: 24px;
+        font-weight: bold;
+        flex-shrink: 0;
+      }
+    }
+
+    .card-stats {
+      display: flex;
+      gap: 24px;
+      margin-bottom: 20px;
+      padding: 16px 0;
+      border-top: 1px solid #f5f5f5;
+      border-bottom: 1px solid #f5f5f5;
+
+      .stat-item {
+        flex: 1;
+        text-align: center;
+
+        .stat-value {
+          display: block;
+          font-size: 36px;
+          font-weight: bold;
+          color: #333;
+
+          &.submitted { color: #f39c12; }
+          &.graded { color: #1890ff; }
+          &.graded-all { color: #27ae60; }
+        }
+
+        .stat-label {
+          display: block;
+          font-size: 22px;
+          color: #999;
+          margin-top: 4px;
+        }
+      }
+    }
+
+    .card-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+
+      .card-date {
+        font-size: 22px;
+        color: #bbb;
+      }
+
+      .card-arrow {
+        font-size: 28px;
+        color: #1890ff;
+      }
+    }
+  }
+}

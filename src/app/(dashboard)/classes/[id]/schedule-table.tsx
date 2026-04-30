@@ -8,6 +8,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { Calendar, XCircle } from "lucide-react";
+import { DepartedUserCell } from "@/components/departed-user-cell";
 import { ScheduleRow, SCHEDULE_STATUS } from "./types";
 
 interface ScheduleTableProps {
@@ -54,9 +55,9 @@ export function ScheduleTable({
               const st = SCHEDULE_STATUS[s.status] || { label: "未知", variant: "outline" as const };
               return (
                 <TableRow key={s.id}>
-                  <TableCell>{new Date(s.scheduleDate).toLocaleDateString("zh-CN")}</TableCell>
+                  <TableCell>{new Date(s.scheduleDate).toLocaleDateString("zh-CN", { timeZone: "UTC" })}</TableCell>
                   <TableCell>{s.startTime} - {s.endTime}</TableCell>
-                  <TableCell>{s.teacher?.nickname || "-"}</TableCell>
+                  <TableCell><DepartedUserCell user={s.teacher} /></TableCell>
                   <TableCell>{s.classroom?.name || "-"}</TableCell>
                   <TableCell className="text-center">{s._count.attendances}人</TableCell>
                   <TableCell><Badge variant={st.variant}>{st.label}</Badge></TableCell>

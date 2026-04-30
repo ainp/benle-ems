@@ -80,7 +80,8 @@ export function SchoolDictSection() {
 
   function handleImportSuccess() {
     loadSchools();
-    fetch("/api/school-dicts?cities=true").then((r) => r.json()).then((j) => {
+    // 导入新城市/学校后强制绕过浏览器缓存
+    fetch("/api/school-dicts?cities=true", { cache: "reload" }).then((r) => r.json()).then((j) => {
       if (j.success) setCities(j.data);
     }).catch(() => {});
   }
@@ -120,7 +121,9 @@ export function SchoolDictSection() {
           onKeyDown={(e) => { if (e.key === "Enter") { setPage(1); loadSchools(); } }} className="max-w-48" />
         <p className="text-sm text-muted-foreground">共 {total} 条</p>
         <div className="ml-auto flex gap-2">
-          <Button size="sm" variant="outline" onClick={() => window.open("/api/school-dicts/template", "_blank")}>下载模板</Button>
+          <Button size="sm" variant="outline" asChild>
+            <a href="/api/school-dicts/template" download="学校字典模板.xlsx">下载模板</a>
+          </Button>
           <Button size="sm" variant="outline" onClick={() => setImportOpen(true)}>导入</Button>
           <Button size="sm" onClick={openCreate}>新增学校</Button>
         </div>

@@ -1,0 +1,256 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+} from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { Separator } from "@/components/ui/separator";
+import { RotateCcw } from "lucide-react";
+import { usePaginatedFetch } from "@/hooks/use-fetch";
+import { formatMoney } from "@/lib/money";
+import { toast } from "sonner";
+
+type PlanItem = {
+  classHourId: string;
+  periods: number;
+  unitPrice: number;
+  amount: number;
+};
+
+type ClassHourRefundRow = {
+  id: string;
+  no: string;
+  refundType: number;
+  refundPeriods: number | null;
+  refundPrice: number;
+  reason: string | null;
+  approvalStatus: number;
+  approveComment: string | null;
+  createdAt: string;
+  approvedAt: string | null;
+  plan: PlanItem[] | null;
+  student: { id: string; name: string } | null;
+  course: { id: string; name: string } | null;
+  campus: { id: string; name: string } | null;
+  operator: { id: string; nickname: string } | null;
+  approver: { id: string; nickname: string } | null;
+};
+
+const APPROVAL_STATUS: Record<number, { label: string; variant: "outline" | "default" | "secondary" | "destructive" }> = {
+  0: { label: "待审批", variant: "secondary" },
+  1: { label: "已通过", variant: "default" },
+  2: { label: "已拒绝", variant: "destructive" },
+};
+
+export function FinanceRefundTab({ campusId }: { campusId: string }) {
+  const { data, total, loading, fetchData } =
+    usePaginatedFetch<ClassHourRefundRow>();
+  const [page, setPage] = useState(1);
+  const [filterStatus, setFilterStatus] = useState<string>("all");
+
+  const [target, setTarget] = useState<ClassHourRefundRow | null>(null);
+  const [comment, setComment] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const load = useCallback(() => {
+    let url = `/api/refunds/class-hour?campusId=${campusId}&page=${page}&pageSize=20`;
+    if (filterStatus !== "all") url += `&approvalStatus=${filterStatus}`;
+    fetchData(url);
+  }, [campusId, page, filterStatus, fetchData]);
+
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setPage(1); }, [filterStatus]);
+
+  async function handleAction(action: "approve" | "reject") {
+    if (!target) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`/api/refunds/${target.id}?action=${action}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ comment: comment || undefined }),
+      });
+      const j = await res.json();
+      if (!j.success) {
+        toast.error(j.error?.message || "操作失败");
+        return;
+      }
+      toast.success(action === "approve" ? "已通过并执行退款" : "已拒绝");
+      setTarget(null);
+      setComment("");
+      load();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-3 items-center">
+        <Select value={filterStatus} onValueChange={setFilterStatus}>
+          <SelectTrigger className="w-[140px]">
+            <SelectValue placeholder="审批状态" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部状态</SelectItem>
+            <SelectItem value="0">待审批</SelectItem>
+            <SelectItem value="1">已通过</SelectItem>
+            <SelectItem value="2">已拒绝</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {loading ? (
+        <p className="text-center text-muted-foreground py-8">加载中...</p>
+      ) : data.length === 0 ? (
+        <div className="text-center py-16">
+          <RotateCcw className="mx-auto h-12 w-12 text-muted-foreground/50" />
+          <p className="mt-4 text-muted-foreground">暂无退款申请</p>
+        </div>
+      ) : (
+        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>退款单号</TableHead>
+                <TableHead>学生</TableHead>
+                <TableHead>课程</TableHead>
+                <TableHead className="text-right">课时</TableHead>
+                <TableHead className="text-right">金额</TableHead>
+                <TableHead>申请人</TableHead>
+                <TableHead>申请时间</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.map((r) => {
+                const st = APPROVAL_STATUS[r.approvalStatus] || { label: "-", variant: "outline" as const };
+                return (
+                  <TableRow key={r.id}>
+                    <TableCell className="font-mono text-xs">{r.no}</TableCell>
+                    <TableCell>{r.student?.name || "-"}</TableCell>
+                    <TableCell>{r.course?.name || "-"}</TableCell>
+                    <TableCell className="text-right">{r.refundPeriods ?? "-"} 节</TableCell>
+                    <TableCell className="text-right font-medium">{formatMoney(r.refundPrice)}</TableCell>
+                    <TableCell>{r.operator?.nickname || "-"}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {new Date(r.createdAt).toLocaleString("zh-CN")}
+                    </TableCell>
+                    <TableCell><Badge variant={st.variant}>{st.label}</Badge></TableCell>
+                    <TableCell className="text-right">
+                      <Button variant="ghost" size="sm" className="h-7 text-xs"
+                        onClick={() => { setTarget(r); setComment(""); }}>
+                        {r.approvalStatus === 0 ? "审批" : "查看"}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      {total > 20 && (
+        <div className="flex justify-center gap-2">
+          <Button variant="outline" size="sm" disabled={page <= 1}
+            onClick={() => setPage((p) => p - 1)}>上一页</Button>
+          <span className="text-sm text-muted-foreground leading-8">{page} / {Math.ceil(total / 20)}</span>
+          <Button variant="outline" size="sm" disabled={page >= Math.ceil(total / 20)}
+            onClick={() => setPage((p) => p + 1)}>下一页</Button>
+        </div>
+      )}
+
+      <Dialog open={!!target} onOpenChange={(o) => { if (!o) setTarget(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>退款申请 {target?.no}</DialogTitle>
+          </DialogHeader>
+          {target && (
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-2">
+                <div>学生：<span className="font-medium">{target.student?.name || "-"}</span></div>
+                <div>课程：<span className="font-medium">{target.course?.name || "-"}</span></div>
+                <div>退课时：<span className="font-medium">{target.refundPeriods} 节</span></div>
+                <div>退款金额：<span className="font-medium">{formatMoney(target.refundPrice)}</span></div>
+                <div>申请人：<span className="font-medium">{target.operator?.nickname || "-"}</span></div>
+                <div>状态：
+                  <Badge variant={APPROVAL_STATUS[target.approvalStatus]?.variant || "outline"}>
+                    {APPROVAL_STATUS[target.approvalStatus]?.label || "-"}
+                  </Badge>
+                </div>
+              </div>
+
+              {target.reason && (
+                <div className="rounded-md bg-muted/40 p-2 text-xs">
+                  <div className="text-muted-foreground">退款原因</div>
+                  <div className="mt-1">{target.reason}</div>
+                </div>
+              )}
+
+              {target.plan && target.plan.length > 0 && (
+                <div className="rounded-md border bg-muted/20 p-3 space-y-1">
+                  <div className="text-xs text-muted-foreground">FIFO 扣减计划（先买先退）</div>
+                  <Separator />
+                  {target.plan.map((p, i) => (
+                    <div key={p.classHourId} className="flex items-center justify-between text-xs">
+                      <span>{i + 1}. 单价 {formatMoney(p.unitPrice)}</span>
+                      <span className="font-medium">退 {p.periods} 节 = {formatMoney(p.amount)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {target.approvalStatus === 0 ? (
+                <div>
+                  <div className="text-xs text-muted-foreground mb-1">审批备注</div>
+                  <Textarea
+                    value={comment}
+                    onChange={(e) => setComment(e.target.value)}
+                    placeholder="可选"
+                    rows={2}
+                  />
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    通过后将按 FIFO 冻结计划执行课时扣减并记账（仅记账，暂不联动线上退款）。
+                  </p>
+                </div>
+              ) : target.approveComment ? (
+                <div className="rounded-md bg-muted/40 p-2 text-xs">
+                  <div className="text-muted-foreground">
+                    {target.approver?.nickname || "-"} · {target.approvedAt ? new Date(target.approvedAt).toLocaleString("zh-CN") : ""}
+                  </div>
+                  <div className="mt-1">{target.approveComment}</div>
+                </div>
+              ) : null}
+            </div>
+          )}
+          <DialogFooter>
+            {target?.approvalStatus === 0 ? (
+              <>
+                <Button variant="outline" onClick={() => setTarget(null)} disabled={submitting}>取消</Button>
+                <Button variant="destructive" onClick={() => handleAction("reject")} disabled={submitting}>
+                  拒绝
+                </Button>
+                <Button onClick={() => handleAction("approve")} disabled={submitting}>
+                  通过
+                </Button>
+              </>
+            ) : (
+              <Button variant="outline" onClick={() => setTarget(null)}>关闭</Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

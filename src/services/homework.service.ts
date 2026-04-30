@@ -1,0 +1,453 @@
+import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
+import {
+  notifyHomeworkAssigned,
+  notifyHomeworkSubmitted,
+  notifyHomeworkGraded,
+} from "./homework-notification.service";
+
+// ======================== 类型定义 ========================
+
+export interface CreateHomeworkInput {
+  classId: string;
+  creatorId: string;
+  scheduleId?: string;
+  title: string;
+  content?: string;
+  contentFormat?: number; // 1=纯文本 2=JSON blocks
+  expiryDate?: string;    // ISO date string
+  requireImage?: boolean;
+  requireAudio?: boolean;
+  requireVideo?: boolean;
+  status?: number;        // 0=草稿 1=已发布，默认 1
+  studentIds?: string[];  // 指定学生，不传则全班
+  attachments?: AttachmentInput[];
+}
+
+export interface UpdateHomeworkInput {
+  title?: string;
+  content?: string;
+  contentFormat?: number;
+  expiryDate?: string | null;
+  requireImage?: boolean;
+  requireAudio?: boolean;
+  requireVideo?: boolean;
+  status?: number;
+  scheduleId?: string;
+  studentIds?: string[];
+  attachments?: AttachmentInput[];
+}
+
+export interface AttachmentInput {
+  type: string;       // image / audio / video / file
+  fileName: string;
+  fileKey: string;
+  fileUrl: string;
+  fileSize: number;
+  mimeType: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  thumbnailUrl?: string;
+  sort?: number;
+}
+
+export interface SubmitHomeworkInput {
+  attachments: AttachmentInput[];
+}
+
+export interface GradeSubmissionInput {
+  score?: number;
+  feedback?: string;
+}
+
+// ======================== 作业 CRUD ========================
+
+/** 创建作业（事务：作业 + 指定学生 + 附件） */
+export async function createHomework(input: CreateHomeworkInput) {
+  const { studentIds, attachments, expiryDate, ...data } = input;
+
+  const result = await prisma.$transaction(async (tx) => {
+    const homework = await tx.homework.create({
+      data: {
+        ...data,
+        status: data.status ?? 1,
+        contentFormat: data.contentFormat ?? 1,
+        expiryDate: expiryDate ? new Date(expiryDate) : undefined,
+      },
+    });
+
+    // 指定学生：如果传了 studentIds 则只给指定学生；否则给全班在读学生
+    const targetStudentIds = studentIds?.length
+      ? studentIds
+      : await getClassActiveStudentIds(tx, input.classId);
+
+    if (targetStudentIds.length > 0) {
+      await tx.homeworkStudent.createMany({
+        data: targetStudentIds.map((studentId) => ({
+          homeworkId: homework.id,
+          studentId,
+        })),
+      });
+    }
+
+    // 附件
+    if (attachments?.length) {
+      await tx.homeworkAttachment.createMany({
+        data: attachments.map((a, i) => ({
+          homeworkId: homework.id,
+          ...a,
+          sort: a.sort ?? i,
+        })),
+      });
+    }
+
+    return homework;
+  });
+
+  // 已发布的作业异步通知家长
+  if ((input.status ?? 1) === 1) {
+    void notifyHomeworkAssigned(result.id);
+  }
+
+  return result;
+}
+
+/** 更新作业 */
+export async function updateHomework(id: string, input: UpdateHomeworkInput) {
+  const { attachments, expiryDate, studentIds, ...data } = input;
+
+  return prisma.$transaction(async (tx) => {
+    const homework = await tx.homework.update({
+      where: { id },
+      data: {
+        ...data,
+        ...(expiryDate !== undefined && {
+          expiryDate: expiryDate ? new Date(expiryDate) : null,
+        }),
+      },
+    });
+
+    // 更新学生列表：删除被移除的、新增被添加的（保留已提交的记录）
+    if (studentIds !== undefined) {
+      const existing = await tx.homeworkStudent.findMany({
+        where: { homeworkId: id },
+        select: { studentId: true, status: true },
+      });
+      const existingIds = new Set(existing.map((e) => e.studentId));
+      const targetIds = new Set(studentIds);
+
+      // 删除不再需要的（仅删除未提交的，已提交/已批改的保留）
+      const toRemove = existing
+        .filter((e) => !targetIds.has(e.studentId) && e.status === 0)
+        .map((e) => e.studentId);
+      if (toRemove.length > 0) {
+        await tx.homeworkStudent.deleteMany({
+          where: { homeworkId: id, studentId: { in: toRemove } },
+        });
+      }
+
+      // 新增
+      const toAdd = studentIds.filter((sid) => !existingIds.has(sid));
+      if (toAdd.length > 0) {
+        await tx.homeworkStudent.createMany({
+          data: toAdd.map((studentId) => ({ homeworkId: id, studentId })),
+        });
+      }
+    }
+
+    // 替换附件：全删后重建
+    if (attachments !== undefined) {
+      await tx.homeworkAttachment.deleteMany({
+        where: { homeworkId: id },
+      });
+      if (attachments.length > 0) {
+        await tx.homeworkAttachment.createMany({
+          data: attachments.map((a, i) => ({
+            homeworkId: id,
+            ...a,
+            sort: a.sort ?? i,
+          })),
+        });
+      }
+    }
+
+    return homework;
+  });
+}
+
+/** 硬删除作业（含 R2 文件清理） */
+export async function deleteHomework(id: string) {
+  const { deleteFile } = await import("./upload.service");
+
+  // 先查出所有需要删除的 R2 文件 key
+  const attachments = await prisma.homeworkAttachment.findMany({
+    where: {
+      OR: [
+        { homeworkId: id },
+        { hwStudent: { homeworkId: id } },
+      ],
+    },
+    select: { id: true, fileKey: true },
+  });
+
+  // 事务内删除数据库记录
+  await prisma.$transaction(async (tx) => {
+    // 删除学生提交的附件
+    await tx.homeworkAttachment.deleteMany({
+      where: { hwStudent: { homeworkId: id } },
+    });
+    // 删除作业内容附件
+    await tx.homeworkAttachment.deleteMany({
+      where: { homeworkId: id },
+    });
+    // 删除学生分配记录
+    await tx.homeworkStudent.deleteMany({
+      where: { homeworkId: id },
+    });
+    // 删除作业本身
+    await tx.homework.delete({
+      where: { id },
+    });
+  });
+
+  // 异步删除 R2 文件（不阻塞响应）
+  for (const att of attachments) {
+    if (att.fileKey) {
+      deleteFile(att.fileKey).catch((e) => {
+        console.error(`[homework] 删除 R2 文件失败: ${att.fileKey}`, e);
+      });
+    }
+  }
+}
+
+/** 查询班级作业列表 */
+export async function queryHomeworks(
+  classId: string,
+  page = 1,
+  pageSize = 20,
+  status?: number,
+) {
+  const skip = (page - 1) * pageSize;
+  const where: Prisma.HomeworkWhereInput = { classId };
+  if (status !== undefined) where.status = status;
+
+  const [data, total] = await Promise.all([
+    prisma.homework.findMany({
+      where,
+      skip,
+      take: pageSize,
+      orderBy: { createdAt: "desc" },
+      include: {
+        creator: { select: { id: true, nickname: true } },
+        schedule: { select: { id: true, scheduleDate: true, startTime: true } },
+        attachments: { where: { homeworkId: { not: undefined } }, orderBy: { sort: "asc" } },
+        _count: { select: { students: true } },
+      },
+    }),
+    prisma.homework.count({ where }),
+  ]);
+
+  // 统计已提交 / 已批改数
+  const homeworkIds = data.map((h) => h.id);
+  const statusCounts = homeworkIds.length > 0
+    ? await prisma.homeworkStudent.groupBy({
+        by: ["homeworkId", "status"],
+        where: { homeworkId: { in: homeworkIds } },
+        _count: true,
+      })
+    : [];
+
+  const countMap = new Map<string, { submitted: number; graded: number }>();
+  for (const row of statusCounts) {
+    const entry = countMap.get(row.homeworkId) ?? { submitted: 0, graded: 0 };
+    if (row.status === 1) entry.submitted = row._count;
+    if (row.status === 2) entry.graded = row._count;
+    countMap.set(row.homeworkId, entry);
+  }
+
+  // 获取每个作业的学生 ID 列表（编辑模式回显用）
+  const studentIdMap = new Map<string, string[]>();
+  if (homeworkIds.length > 0) {
+    const hwStudents = await prisma.homeworkStudent.findMany({
+      where: { homeworkId: { in: homeworkIds } },
+      select: { homeworkId: true, studentId: true },
+    });
+    for (const hs of hwStudents) {
+      const list = studentIdMap.get(hs.homeworkId) ?? [];
+      list.push(hs.studentId);
+      studentIdMap.set(hs.homeworkId, list);
+    }
+  }
+
+  const enriched = data.map((h) => ({
+    ...h,
+    submittedCount: countMap.get(h.id)?.submitted ?? 0,
+    gradedCount: countMap.get(h.id)?.graded ?? 0,
+    studentIds: studentIdMap.get(h.id) ?? [],
+  }));
+
+  return { data: enriched, total, page, pageSize };
+}
+
+/** 获取作业详情 */
+export async function getHomeworkDetail(id: string) {
+  return prisma.homework.findUnique({
+    where: { id },
+    include: {
+      creator: { select: { id: true, nickname: true } },
+      class: { select: { id: true, name: true, no: true } },
+      schedule: { select: { id: true, scheduleDate: true, startTime: true } },
+      attachments: { where: { homeworkId: { not: undefined } }, orderBy: { sort: "asc" } },
+      students: {
+        include: {
+          student: { select: { id: true, name: true, mobile: true } },
+          attachments: { orderBy: { sort: "asc" } },
+        },
+        orderBy: { createdAt: "asc" },
+      },
+    },
+  });
+}
+
+// ======================== 学生提交 ========================
+
+/** 学生提交作业 */
+export async function submitHomework(
+  homeworkId: string,
+  studentId: string,
+  input: SubmitHomeworkInput,
+) {
+  const { attachments } = input;
+
+  const result = await prisma.$transaction(async (tx) => {
+    // upsert：如果老师预先分配了学生，这里更新；否则创建
+    const hwStudent = await tx.homeworkStudent.upsert({
+      where: { homeworkId_studentId: { homeworkId, studentId } },
+      create: {
+        homeworkId,
+        studentId,
+        submitted: true,
+        submittedAt: new Date(),
+        status: 1,
+      },
+      update: {
+        submitted: true,
+        submittedAt: new Date(),
+        status: 1,
+      },
+    });
+
+    // 替换学生附件
+    if (attachments !== undefined) {
+      await tx.homeworkAttachment.deleteMany({
+        where: { hwStudentId: hwStudent.id },
+      });
+      if (attachments.length > 0) {
+        await tx.homeworkAttachment.createMany({
+          data: attachments.map((a, i) => ({
+            hwStudentId: hwStudent.id,
+            ...a,
+            sort: a.sort ?? i,
+          })),
+        });
+      }
+    }
+
+    return hwStudent;
+  });
+
+  // 异步通知老师：学生已提交
+  void notifyHomeworkSubmitted(homeworkId, studentId);
+
+  return result;
+}
+
+// ======================== 批改 ========================
+
+/** 批改学生作业 */
+export async function gradeSubmission(
+  homeworkId: string,
+  studentId: string,
+  input: GradeSubmissionInput,
+  gradedBy: string,
+) {
+  const result = await prisma.homeworkStudent.update({
+    where: { homeworkId_studentId: { homeworkId, studentId } },
+    data: {
+      score: input.score,
+      feedback: input.feedback,
+      gradedAt: new Date(),
+      gradedBy,
+      status: 2,
+    },
+  });
+
+  // 异步通知家长：批改完成
+  void notifyHomeworkGraded(homeworkId, studentId);
+
+  return result;
+}
+
+/** 保存图片批改标注 */
+export async function saveAnnotation(attachmentId: string, annotations: string) {
+  return prisma.homeworkAttachment.update({
+    where: { id: attachmentId },
+    data: { annotations },
+  });
+}
+
+// ======================== 学生视角查询 ========================
+
+/** 查询某学生的作业列表（家长/小程序用） */
+export async function getStudentHomeworks(
+  studentId: string,
+  page = 1,
+  pageSize = 20,
+) {
+  const skip = (page - 1) * pageSize;
+  const where: Prisma.HomeworkStudentWhereInput = { studentId };
+
+  const [data, total] = await Promise.all([
+    prisma.homeworkStudent.findMany({
+      where,
+      skip,
+      take: pageSize,
+      orderBy: { createdAt: "desc" },
+      include: {
+        homework: {
+          select: {
+            id: true,
+            title: true,
+            content: true,
+            contentFormat: true,
+            expiryDate: true,
+            status: true,
+            createdAt: true,
+            class: { select: { id: true, name: true } },
+            creator: { select: { id: true, nickname: true } },
+            attachments: { orderBy: { sort: "asc" } },
+          },
+        },
+        attachments: { orderBy: { sort: "asc" } },
+      },
+    }),
+    prisma.homeworkStudent.count({ where }),
+  ]);
+
+  return { data, total, page, pageSize };
+}
+
+// ======================== 内部辅助 ========================
+
+/** 获取班级在读学生 ID 列表 */
+async function getClassActiveStudentIds(
+  tx: Prisma.TransactionClient,
+  classId: string,
+): Promise<string[]> {
+  const enrollments = await tx.classStudent.findMany({
+    where: { classId, status: 1 },
+    select: { studentId: true },
+  });
+  return enrollments.map((e) => e.studentId);
+}

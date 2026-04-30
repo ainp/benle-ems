@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import type { UseFormReturn } from "react-hook-form";
 import type { CreateLeadInput } from "@/schemas/lead";
+import { useRoleName } from "@/hooks/use-role-names";
 
 // 来源渠道选项
 export const CHANNELS = [
@@ -30,6 +31,12 @@ export const CHANNELS = [
   { label: "其他", value: "other" },
 ];
 
+/** 把 channel code 翻译成中文 label；空值或未知 code 返回 fallback */
+export function getChannelLabel(code: string | null | undefined, fallback = "-"): string {
+  if (!code) return fallback;
+  return CHANNELS.find((c) => c.value === code)?.label ?? code;
+}
+
 // 用户下拉选项类型
 export interface UserOption {
   id: string;
@@ -39,10 +46,12 @@ export interface UserOption {
 interface LeadFormFieldsProps {
   form: UseFormReturn<CreateLeadInput>;
   users: UserOption[];
+  isSales?: boolean;
 }
 
 /** 线索表单字段组件 */
-export function LeadFormFields({ form, users }: LeadFormFieldsProps) {
+export function LeadFormFields({ form, users, isSales }: LeadFormFieldsProps) {
+  const salesRoleName = useRoleName("sales");
   return (
     <>
       {/* 学生姓名 */}
@@ -101,17 +110,17 @@ export function LeadFormFields({ form, users }: LeadFormFieldsProps) {
         )}
       />
 
-      {/* 课程顾问 */}
+      {/* 课程顾问（必填；sales 角色自动锁定为自己） */}
       <FormField
         control={form.control}
         name="salesUserId"
         render={({ field }) => (
           <FormItem>
-            <FormLabel>课程顾问</FormLabel>
-            <Select value={field.value} onValueChange={field.onChange}>
+            <FormLabel>{salesRoleName} *</FormLabel>
+            <Select value={field.value} onValueChange={field.onChange} disabled={isSales}>
               <FormControl>
                 <SelectTrigger>
-                  <SelectValue placeholder="请选择课程顾问" />
+                  <SelectValue placeholder={`请选择${salesRoleName}`} />
                 </SelectTrigger>
               </FormControl>
               <SelectContent>

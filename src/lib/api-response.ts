@@ -15,9 +15,15 @@ export interface ApiResponse<T = unknown> {
   };
 }
 
-// 默认缓存控制：私有 + 短期缓存（适合后台管理系统）
+// 默认缓存控制：私有 + 不缓存（适合有状态的后台管理 API）
 const DEFAULT_CACHE_HEADERS = {
   "Cache-Control": "private, no-store",
+};
+
+// 字典类数据的缓存头：浏览器侧私有缓存 5 分钟，5 分钟内命中则直接走本地缓存
+// 适用于极少变动的下拉数据：campuses / courses?simple / categories / roles 等
+const DICT_CACHE_HEADERS = {
+  "Cache-Control": "private, max-age=300, stale-while-revalidate=600",
 };
 
 /** 成功响应 */
@@ -25,6 +31,13 @@ export function success<T>(data: T, meta?: ApiResponse["meta"]) {
   const body: ApiResponse<T> = { success: true, data };
   if (meta) body.meta = meta;
   return NextResponse.json(body, { headers: DEFAULT_CACHE_HEADERS });
+}
+
+/** 字典数据成功响应：带 5 分钟浏览器私有缓存 */
+export function successDict<T>(data: T) {
+  return NextResponse.json({ success: true, data } satisfies ApiResponse<T>, {
+    headers: DICT_CACHE_HEADERS,
+  });
 }
 
 /** 分页成功响应 */

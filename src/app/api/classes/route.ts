@@ -11,8 +11,13 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     // 简要模式（下拉框）
     if (sp.get("simple") === "true") {
-      const campusId = sp.get("campusId") || undefined;
-      const data = await getAllClassesSimple(campusId);
+      const rawYear = sp.get("seasonYear");
+      const data = await getAllClassesSimple({
+        campusId: sp.get("campusId") || undefined,
+        courseId: sp.get("courseId") || undefined,
+        season: sp.get("season") || undefined,
+        seasonYear: rawYear ? parseInt(rawYear, 10) : undefined,
+      });
       return success(data);
     }
 

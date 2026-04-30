@@ -9,6 +9,7 @@ export { querySchedules, getScheduleById, queryHomeworks } from "./schedule.quer
 export {
   createSchedule,
   batchCreateSchedules,
+  updateSchedule,
   cancelSchedule,
   batchAttendance,
   createHomework,

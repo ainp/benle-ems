@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { updateStudentSchema, updateStudentDetailSchema } from "@/schemas/student";
 import { getStudentById, updateStudent, updateStudentDetail, deleteStudent } from "@/services/student.service";
+import { prisma } from "@/lib/prisma";
 import { success, error, notFound } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 
@@ -33,6 +34,26 @@ async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: Ro
       }
       const result = await updateStudentDetail(id, parsed.data);
       return success(result);
+    }
+
+    // 更新课程顾问（salesUserId）
+    if (body._type === "salesUser") {
+      const lead = await prisma.lead.findUnique({ where: { studentId: id } });
+      if (lead) {
+        await prisma.lead.update({
+          where: { id: lead.id },
+          data: { salesUserId: body.salesUserId || null },
+        });
+      } else if (body.salesUserId) {
+        // 补建 Lead（历史遗留学生可能没有 Lead）
+        const student = await prisma.student.findUnique({ where: { id }, select: { campusId: true } });
+        if (student?.campusId) {
+          await prisma.lead.create({
+            data: { studentId: id, campusId: student.campusId, salesUserId: body.salesUserId },
+          });
+        }
+      }
+      return success({ updated: true });
     }
 
     const parsed = updateStudentSchema.safeParse(body);

@@ -6,23 +6,22 @@ import { Badge } from "@/components/ui/badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
-  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import type { UserRow } from "./settings-types";
 import { UserFormDialog } from "./user-form-dialog";
+import { UserTransferWizard } from "./user-transfer-wizard";
 
 export function UsersTab() {
   const { data: users, total, loading, fetchData } = usePaginatedFetch<UserRow>();
   const [page, setPage] = useState(1);
+  const [includeDeleted, setIncludeDeleted] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserRow | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
-  const { mutate } = useMutation();
+  // 转岗 / 离职 向导目标（reassign = 仅业务转移，offboard = 离职 + 停用 + 解绑微信）
+  const [transferTarget, setTransferTarget] = useState<{ user: UserRow; action: "reassign" | "offboard" } | null>(null);
+  const { mutate, lastErrorRef } = useMutation();
   const { roles, campusIds, isSuperAdmin: isSuper, session } = useAuth();
   const isCampusAdmin = roles.includes("campus_admin");
   const ALLOWED_ROLE_CODES = ["sales", "teacher", "receptionist"];
@@ -43,25 +42,37 @@ export function UsersTab() {
   }
 
   const loadUsers = useCallback(() => {
-    fetchData(`/api/users?page=${page}&pageSize=20`);
-  }, [page, fetchData]);
+    const params = new URLSearchParams({ page: String(page), pageSize: "20" });
+    if (includeDeleted) params.set("includeDeleted", "true");
+    fetchData(`/api/users?${params.toString()}`);
+  }, [page, includeDeleted, fetchData]);
 
   useEffect(() => { loadUsers(); }, [loadUsers]);
 
   function openCreate() { setEditingUser(null); setDialogOpen(true); }
   function openEdit(u: UserRow) { setEditingUser(u); setDialogOpen(true); }
 
-  async function handleDelete() {
-    if (!deleteTarget) return;
-    const result = await mutate(`/api/users?id=${deleteTarget.id}`, "DELETE");
-    if (result) { toast.success("用户已删除"); setDeleteTarget(null); loadUsers(); }
-    else toast.error("删除失败");
+  async function handleEnable(u: UserRow) {
+    const result = await mutate("/api/users", "PUT", { id: u.id, status: 1 });
+    if (result) { toast.success("已启用"); loadUsers(); }
+    else toast.error(lastErrorRef.current ?? "启用失败");
   }
 
   return (
     <div className="h-full flex flex-col gap-4">
       <div className="shrink-0 flex justify-between items-center">
-        <p className="text-sm text-muted-foreground">共 {total} 位用户</p>
+        <div className="flex items-center gap-3">
+          <p className="text-sm text-muted-foreground">共 {total} 位用户</p>
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeDeleted}
+              onChange={(e) => { setIncludeDeleted(e.target.checked); setPage(1); }}
+              className="cursor-pointer"
+            />
+            包含已停用 / 已离职
+          </label>
+        </div>
         <Button size="sm" onClick={openCreate}>新增用户</Button>
       </div>
       {loading ? (
@@ -85,8 +96,15 @@ export function UsersTab() {
               {users.length === 0 ? (
                 <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">暂无用户</TableCell></TableRow>
               ) : users.map((u) => (
-                <TableRow key={u.id}>
-                  <TableCell className="font-medium">{u.nickname}</TableCell>
+                <TableRow key={u.id} className={u.deletedAt ? "bg-muted/40" : ""}>
+                  <TableCell className="font-medium">
+                    {u.deletedAt ? <span className="line-through text-muted-foreground">{u.nickname}</span> : u.nickname}
+                    {u.deletedAt && (
+                      <div className="text-xs text-amber-600 mt-0.5">
+                        已离职{u.successor ? `，由 ${u.successor.nickname} 接手` : ""}
+                      </div>
+                    )}
+                  </TableCell>
                   <TableCell className="font-mono text-xs">{u.username}</TableCell>
                   <TableCell>{u.mobile ?? "-"}</TableCell>
                   <TableCell>
@@ -107,16 +125,11 @@ export function UsersTab() {
                     </Badge>
                   </TableCell>
                   <TableCell>
-                    {canEditUser(u) ? (
-                      <Button variant={u.status === 1 ? "outline" : "default"} size="sm" className="text-xs h-6 px-2"
+                    {canEditUser(u) && u.status === 0 ? (
+                      <Button variant="default" size="sm" className="text-xs h-6 px-2"
                         disabled={u.id === session?.user?.id}
-                        onClick={async () => {
-                          const newStatus = u.status === 1 ? 0 : 1;
-                          const result = await mutate("/api/users", "PUT", { id: u.id, status: newStatus });
-                          if (result) { toast.success(newStatus === 1 ? "已启用" : "已停用"); loadUsers(); }
-                          else toast.error("操作失败");
-                        }}>
-                        {u.status === 1 ? "停用" : "启用"}
+                        onClick={() => handleEnable(u)}>
+                        启用
                       </Button>
                     ) : (
                       <Badge variant={u.status === 1 ? "default" : "secondary"}>{u.status === 1 ? "启用" : "停用"}</Badge>
@@ -125,7 +138,18 @@ export function UsersTab() {
                   <TableCell>
                     <div className="flex gap-1">
                       {canEditUser(u) && <Button variant="ghost" size="sm" onClick={() => openEdit(u)}>编辑</Button>}
-                      {canDeleteUser(u) && <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => setDeleteTarget(u)}>删除</Button>}
+                      {canDeleteUser(u) && u.status === 1 && (
+                        <>
+                          <Button variant="ghost" size="sm"
+                            onClick={() => setTransferTarget({ user: u, action: "reassign" })}>
+                            转岗
+                          </Button>
+                          <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive"
+                            onClick={() => setTransferTarget({ user: u, action: "offboard" })}>
+                            离职
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -144,18 +168,13 @@ export function UsersTab() {
 
       <UserFormDialog open={dialogOpen} onOpenChange={setDialogOpen} editingUser={editingUser} onSuccess={loadUsers} />
 
-      <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>确认删除用户</AlertDialogTitle>
-            <AlertDialogDescription>确定要删除用户「{deleteTarget?.nickname}」（{deleteTarget?.username}）吗？此操作不可撤销。</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">删除</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <UserTransferWizard
+        open={!!transferTarget}
+        onOpenChange={(open) => { if (!open) setTransferTarget(null); }}
+        user={transferTarget?.user ?? null}
+        action={transferTarget?.action ?? "offboard"}
+        onSuccess={loadUsers}
+      />
     </div>
   );
 }

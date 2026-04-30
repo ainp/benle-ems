@@ -23,6 +23,21 @@ export async function createClassroom(input: CreateClassroomInput) {
 
 /** 更新教室 */
 export async function updateClassroom(id: string, input: UpdateClassroomInput) {
+  // 如果修改了 maxStudent，校验关联班级的学生数不超过新值
+  if (input.maxStudent !== undefined && input.maxStudent > 0) {
+    const classesUsingRoom = await prisma.class.findMany({
+      where: { classroomId: id, deletedAt: null },
+      select: { id: true, name: true, maxStudent: true },
+    });
+    for (const cls of classesUsingRoom) {
+      const studentCount = await prisma.classStudent.count({
+        where: { classId: cls.id, status: 1 },
+      });
+      if (studentCount > input.maxStudent) {
+        throw new Error(`班级「${cls.name}」已有 ${studentCount} 名学生，不能将教室最大人数设为 ${input.maxStudent}`);
+      }
+    }
+  }
   return prisma.classroom.update({ where: { id }, data: input });
 }
 

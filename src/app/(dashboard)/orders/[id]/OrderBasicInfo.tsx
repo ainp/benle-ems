@@ -1,6 +1,7 @@
 "use client";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DepartedUserCell } from "@/components/departed-user-cell";
 import type { OrderDetail } from "./types";
 
 // 订单基础信息卡片
@@ -23,7 +24,7 @@ export function OrderBasicInfo({ order }: { order: OrderDetail }) {
         </div>
         <div className="flex justify-between">
           <span className="text-muted-foreground">销售</span>
-          <span>{order.seller?.nickname || "-"}</span>
+          <span><DepartedUserCell user={order.seller} /></span>
         </div>
         <div className="flex justify-between">
           <span className="text-muted-foreground">创建时间</span>

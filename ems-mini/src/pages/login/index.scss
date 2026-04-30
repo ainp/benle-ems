@@ -3,7 +3,7 @@
 
   .login-header {
     text-align: center;
-    margin-bottom: 60px;
+    margin-bottom: 48px;
 
     .login-title {
       display: block;
@@ -17,6 +17,37 @@
       font-size: 28px;
       color: #999;
       margin-top: 16px;
+    }
+  }
+
+  .mode-tabs {
+    display: flex;
+    background: #f0f0f0;
+    border-radius: 12px;
+    padding: 4px;
+    margin-bottom: 40px;
+
+    .mode-tab {
+      flex: 1;
+      text-align: center;
+      padding: 16px 0;
+      border-radius: 10px;
+      transition: all 0.2s;
+
+      &.active {
+        background: #fff;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+      }
+
+      .tab-text {
+        font-size: 28px;
+        color: #666;
+      }
+
+      &.active .tab-text {
+        color: #333;
+        font-weight: bold;
+      }
     }
   }
 
@@ -40,10 +71,25 @@
       }
     }
 
+    .form-hint {
+      margin-bottom: 20px;
+
+      .hint-text {
+        font-size: 24px;
+        color: #999;
+        line-height: 1.6;
+      }
+    }
+
     .login-btn {
       margin-top: 40px;
       border-radius: 12px;
       font-size: 32px;
+    }
+
+    .parent-btn {
+      background: #27ae60;
+      color: #fff;
     }
   }
 }

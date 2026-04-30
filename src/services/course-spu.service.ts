@@ -1,9 +1,21 @@
 import { prisma } from "@/lib/prisma";
 import type {
-  CreateCourseInput, UpdateCourseInput, CreateSkuInput, CourseQueryInput,
+  CreateCourseInput, UpdateCourseInput, CreateSkuInput, UpdateSkuInput,
+  PeriodTemplateInput, CourseQueryInput,
 } from "@/schemas/course";
 
 // ========== 课程 SPU ==========
+
+const SKU_WITH_TEMPLATES_SELECT = {
+  id: true, name: true, price: true, priceB: true, period: true, kind: true, seasonality: true,
+  periodTemplates: {
+    orderBy: { seqNo: "asc" as const },
+    select: {
+      id: true, seqNo: true, allowedSeasons: true, periodHours: true,
+      tuition: true, textbookGoodsId: true, textbookPrice: true,
+    },
+  },
+} as const;
 
 /** 查询课程列表 */
 export async function queryCourses(input: CourseQueryInput) {
@@ -19,7 +31,7 @@ export async function queryCourses(input: CourseQueryInput) {
       where, skip, take: pageSize, orderBy: { sort: "asc" },
       include: {
         category: { select: { id: true, name: true } },
-        skus: { orderBy: { period: "asc" } },
+        skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: { period: "asc" } },
         _count: { select: { orderItems: true, classes: true } },
       },
     }),
@@ -34,7 +46,7 @@ export async function getCourseById(id: string) {
     where: { id, deletedAt: null },
     include: {
       category: { select: { id: true, name: true } },
-      skus: { orderBy: { period: "asc" } },
+      skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: { period: "asc" } },
     },
   });
 }
@@ -47,7 +59,10 @@ export async function createCourse(input: CreateCourseInput) {
       seasonTag: input.seasonTag, description: input.description,
       picUrl: input.picUrl, status: input.status,
     },
-    include: { category: { select: { id: true, name: true } }, skus: true },
+    include: {
+      category: { select: { id: true, name: true } },
+      skus: { select: SKU_WITH_TEMPLATES_SELECT },
+    },
   });
 }
 
@@ -73,22 +88,63 @@ export async function deleteCourse(id: string) {
 
 // ========== 课程 SKU ==========
 
-/** 添加 SKU */
+function buildTemplateCreateData(templates: PeriodTemplateInput[]) {
+  return templates.map((t) => ({
+    seqNo: t.seqNo,
+    allowedSeasons: t.allowedSeasons.join(","),
+    periodHours: t.periodHours,
+    tuition: t.tuition,
+    textbookGoodsId: t.textbookGoodsId ?? null,
+    textbookPrice: t.textbookPrice ?? 0,
+  }));
+}
+
+function sumPeriod(templates: PeriodTemplateInput[]) {
+  return templates.reduce((s, t) => s + t.periodHours, 0);
+}
+
+/** 添加 SKU（含期模板，事务内） */
 export async function createSku(input: CreateSkuInput) {
-  return prisma.courseSku.create({
-    data: { courseId: input.courseId, name: input.name, price: input.price, period: input.period },
+  const period = sumPeriod(input.periodTemplates);
+  return prisma.$transaction(async (tx) => {
+    return tx.courseSku.create({
+      data: {
+        courseId: input.courseId,
+        name: input.name,
+        price: input.price,
+        priceB: input.priceB,
+        kind: input.kind ?? "normal",
+        seasonality: input.seasonality ?? "seasonal",
+        period,
+        periodTemplates: {
+          create: buildTemplateCreateData(input.periodTemplates),
+        },
+      },
+      select: SKU_WITH_TEMPLATES_SELECT,
+    });
   });
 }
 
-/** 更新 SKU */
-export async function updateSku(id: string, input: Partial<CreateSkuInput>) {
-  return prisma.courseSku.update({
-    where: { id },
-    data: {
-      ...(input.name !== undefined && { name: input.name }),
-      ...(input.price !== undefined && { price: input.price }),
-      ...(input.period !== undefined && { period: input.period }),
-    },
+/** 更新 SKU（含期模板，整批替换，事务内） */
+export async function updateSku(id: string, input: UpdateSkuInput) {
+  const period = sumPeriod(input.periodTemplates);
+  return prisma.$transaction(async (tx) => {
+    await tx.courseSkuPeriodTemplate.deleteMany({ where: { skuId: id } });
+    return tx.courseSku.update({
+      where: { id },
+      data: {
+        ...(input.name !== undefined && { name: input.name }),
+        price: input.price,
+        priceB: input.priceB ?? null,
+        kind: input.kind ?? "normal",
+        seasonality: input.seasonality ?? "seasonal",
+        period,
+        periodTemplates: {
+          create: buildTemplateCreateData(input.periodTemplates),
+        },
+      },
+      select: SKU_WITH_TEMPLATES_SELECT,
+    });
   });
 }
 
@@ -106,10 +162,7 @@ export async function getAllCoursesSimple() {
     select: {
       id: true, name: true, categoryId: true,
       category: { select: { id: true, name: true } },
-      skus: {
-        select: { id: true, name: true, price: true, priceB: true, period: true },
-        orderBy: { period: "asc" },
-      },
+      skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: { period: "asc" } },
     },
     orderBy: { sort: "asc" },
   });

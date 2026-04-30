@@ -12,7 +12,7 @@ export function OrderClassHours({ order }: { order: OrderDetail }) {
       <CardContent>
         {order.classHours.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {order.status === 0 ? "待支付后生成" : "无课时记录"}
+            无课时记录
           </p>
         ) : (
           <div className="space-y-2">

@@ -1,4 +1,4 @@
 export default definePageConfig({
-  navigationBarTitleText: "审批工作台",
+  navigationBarTitleText: "本乐戏剧教务系统",
   enablePullDownRefresh: true,
 });

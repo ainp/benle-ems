@@ -39,6 +39,7 @@ export async function getActiveDiscountPolicies() {
       type: true,
       value: true,
       scope: true,
+      applyTo: true,
       needApproval: true,
       approverType: true,
       description: true,

@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef, useId } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
+import { Upload } from "lucide-react";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 
@@ -24,12 +24,22 @@ export function SchoolDictImportDialog({ open, onOpenChange, onSuccess }: Props)
   const [importData, setImportData] = useState<ImportRow[]>([]);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [importing, setImporting] = useState(false);
+  const [pickedName, setPickedName] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputId = useId();
 
-  function handleClose() { setImportData([]); setImportResult(null); onOpenChange(false); }
+  function handleClose() {
+    setImportData([]);
+    setImportResult(null);
+    setPickedName("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    onOpenChange(false);
+  }
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    setPickedName(file.name);
     setImportResult(null);
     try {
       const buf = await file.arrayBuffer();
@@ -89,10 +99,28 @@ export function SchoolDictImportDialog({ open, onOpenChange, onSuccess }: Props)
         <div className="space-y-4">
           <p className="text-sm text-muted-foreground">
             请上传 .xlsx 文件，包含 3 个 Sheet（幼儿园 / 小学 / 初中），每个 Sheet 列顺序为：城市、学校名称、所属区划、学校地址。可先
-            <button type="button" className="text-primary underline mx-1" onClick={() => window.open("/api/school-dicts/template", "_blank")}>下载模板</button>
+            <a href="/api/school-dicts/template" download="学校字典模板.xlsx" className="text-primary underline mx-1">下载模板</a>
             查看格式。
           </p>
-          <Input type="file" accept=".xlsx" onChange={handleFileUpload} />
+          {/* hidden input + label 关联：用户点 label，浏览器原生 fire file picker，无 JS 中转 */}
+          <input
+            ref={fileInputRef}
+            id={fileInputId}
+            type="file"
+            accept=".xlsx"
+            className="hidden"
+            onChange={handleFileUpload}
+          />
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="outline" asChild>
+              <label htmlFor={fileInputId} className="cursor-pointer">
+                <Upload className="w-4 h-4 mr-1.5" />选择 .xlsx 文件
+              </label>
+            </Button>
+            <span className="text-sm text-muted-foreground truncate">
+              {pickedName || "未选择任何文件"}
+            </span>
+          </div>
           {importData.length > 0 && !importResult && (
             <div className="space-y-2">
               <p className="text-sm">预览前 5 条（共 {importData.length} 条）：</p>

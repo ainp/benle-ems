@@ -3,6 +3,8 @@ import type { CreateOrderInput, ResubmitOrderInput } from "@/schemas/order";
 import { calculatePrice } from "./order-price.service";
 import { createOrderApproval } from "./order-approval.service";
 import { sendApprovalNotification } from "./wechat-notification.service";
+import { generateClassHoursForOrder } from "./class-hour-generator";
+import { activatePendingTransfers } from "./period-transfer.service";
 
 // ========== 订单号生成 ==========
 
@@ -48,6 +50,17 @@ export async function createOrder(input: CreateOrderInput) {
     return count > 0;
   })();
 
+  // 自动继承销售：如果没有指定 sellerId，从学生关联的线索中获取
+  let sellerId = input.sellerId ?? null;
+  if (!sellerId) {
+    const lead = await prisma.lead.findFirst({
+      where: { studentId: input.studentId, salesUserId: { not: null } },
+      select: { salesUserId: true },
+      orderBy: { createdAt: "desc" },
+    });
+    if (lead?.salesUserId) sellerId = lead.salesUserId;
+  }
+
   const order = await prisma.$transaction(async (tx) => {
     // 1. 创建订单
     const order = await tx.order.create({
@@ -56,7 +69,7 @@ export async function createOrder(input: CreateOrderInput) {
         studentId: input.studentId,
         campusId: input.campusId,
         leadId: input.leadId,
-        sellerId: input.sellerId,
+        sellerId,
         totalPrice: priceResult.totalPrice,
         discountPrice: priceResult.discountPrice,
         adjustPrice: priceResult.adjustPrice,
@@ -68,9 +81,9 @@ export async function createOrder(input: CreateOrderInput) {
       },
     });
 
-    // 2. 创建订单项
+    // 2. 创建订单项（+ 期明细）
     for (const item of priceResult.items) {
-      await tx.orderItem.create({
+      const oi = await tx.orderItem.create({
         data: {
           orderId: order.id,
           courseId: item.courseId,
@@ -90,6 +103,24 @@ export async function createOrder(input: CreateOrderInput) {
           payPrice: item.payPrice,
         },
       });
+      if (item.periods.length > 0) {
+        await tx.orderItemPeriod.createMany({
+          data: item.periods.map((p) => ({
+            orderItemId: oi.id,
+            seqNo: p.seqNo,
+            season: p.season,
+            seasonYear: p.seasonYear,
+            periodHours: p.periodHours,
+            tuitionOriginal: p.tuitionOriginal,
+            tuitionDiscount: p.tuitionDiscount,
+            tuition: p.tuition,
+            textbookGoodsId: p.textbookGoodsId,
+            textbookOriginalPrice: p.textbookOriginalPrice,
+            textbookPaid: p.textbookPaid,
+            classId: p.classId,
+          })),
+        });
+      }
     }
 
     // 3. 记录优惠日志
@@ -154,6 +185,14 @@ export async function createOrder(input: CreateOrderInput) {
       });
     }
 
+    // 8. 立即生成课时（无需等待支付确认）
+    await generateClassHoursForOrder(tx, order.id, "order", order.id);
+
+    // 9. Phase 6：若携带 transferIds，激活对应 pending transfer（升档补差订单生效）
+    if (input.transferIds && input.transferIds.length > 0) {
+      await activatePendingTransfers(tx, input.transferIds, order.id);
+    }
+
     return order;
   });
 
@@ -177,19 +216,30 @@ export async function createOrder(input: CreateOrderInput) {
 
 /** 审批拒绝后修改优惠政策并重新提交审批 */
 export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) {
-  // 1. 查询现有订单（含 items 用于重算价格）
+  // 1. 查询现有订单（含 items + periods 用于重算价格）
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    include: { items: true },
+    include: { items: { include: { periods: { orderBy: { seqNo: "asc" } } } } },
   });
   if (!order) throw new Error("订单不存在");
   if (order.status !== 0) throw new Error("仅待支付订单可重新提交");
   if (order.approvalStatus !== 3) throw new Error("仅审批被拒绝的订单可重新提交");
 
-  // 2. 从现有订单项重建价格计算输入
+  // 2. 从现有订单项重建价格计算输入（含期明细）
+  type SeasonCode = "spring" | "summer" | "autumn" | "winter";
   const courseItems = order.items
     .filter((i) => i.skuId)
-    .map((i) => ({ skuId: i.skuId!, quantity: i.quantity }));
+    .map((i) => ({
+      skuId: i.skuId!,
+      quantity: i.quantity,
+      periods: i.periods.map((p) => ({
+        seqNo: p.seqNo,
+        // rolling SKU 时 p.season=null，直接透传；seasonal SKU 保留 SeasonCode
+        season: (p.season ?? null) as SeasonCode | null,
+        seasonYear: p.seasonYear ?? null,
+        classId: p.classId,
+      })),
+    }));
   const goodsItems = order.items
     .filter((i) => i.goodsId && !i.skuId)
     .map((i) => ({ goodsId: i.goodsId!, quantity: i.quantity }));
@@ -232,7 +282,7 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) 
       },
     });
 
-    // 更新订单项价格（按 skuId/goodsId 匹配）
+    // 更新订单项价格（按 skuId/goodsId 匹配），并重建期明细（保留 classId）
     for (const calcItem of priceResult.items) {
       const existingItem = order.items.find(
         (i) => (calcItem.skuId && i.skuId === calcItem.skuId) ||
@@ -251,6 +301,26 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) 
             payPrice: calcItem.payPrice,
           },
         });
+        // 重算后替换期明细（原 classId 已通过 calcItem.periods 中的 classId 透传）
+        if (calcItem.periods.length > 0) {
+          await tx.orderItemPeriod.deleteMany({ where: { orderItemId: existingItem.id } });
+          await tx.orderItemPeriod.createMany({
+            data: calcItem.periods.map((p) => ({
+              orderItemId: existingItem.id,
+              seqNo: p.seqNo,
+              season: p.season,
+              seasonYear: p.seasonYear,
+              periodHours: p.periodHours,
+              tuitionOriginal: p.tuitionOriginal,
+              tuitionDiscount: p.tuitionDiscount,
+              tuition: p.tuition,
+              textbookGoodsId: p.textbookGoodsId,
+              textbookOriginalPrice: p.textbookOriginalPrice,
+              textbookPaid: p.textbookPaid,
+              classId: p.classId,
+            })),
+          });
+        }
       }
     }
 

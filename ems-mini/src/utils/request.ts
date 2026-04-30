@@ -5,8 +5,9 @@
 import Taro from "@tarojs/taro";
 import { getToken, clearToken } from "./auth";
 
-// API 基础地址（使用 Cloudflare Tunnel 域名）
-const BASE_URL = "https://ems-dev-claude.ben-le.net";
+// API 基础地址（生产环境）
+// 开发本地切回 Cloudflare Tunnel 域名 https://ems-dev-claude.ben-le.net 时手动改
+const BASE_URL = "https://ems.ben-le.cn";
 
 interface ApiResponse<T = unknown> {
   success: boolean;

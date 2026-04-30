@@ -41,17 +41,25 @@ export function StudentCombobox({
     if (!campusId) return;
     setLoading(true);
     try {
-      const params = new URLSearchParams({ campusId, pageSize: "50", page: "1" });
+      const PAGE_SIZE = 100; // API 允许的最大值
+      const params = new URLSearchParams({ campusId, pageSize: String(PAGE_SIZE), page: "1" });
       if (search.trim()) params.set("keyword", search.trim());
       const res = await fetch(`/api/students?${params}`);
       const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        setStudents(json.data.map((s: StudentOption) => ({
-          id: s.id, name: s.name, mobile: s.mobile,
-        })));
-      } else {
-        setStudents([]);
+      if (!json.success) { setStudents([]); return; }
+      const total = json.meta?.total ?? json.data?.length ?? 0;
+      let allData: StudentOption[] = json.data ?? [];
+      // 如果有更多页，逐页加载合并
+      const totalPages = Math.ceil(total / PAGE_SIZE);
+      for (let p = 2; p <= totalPages; p++) {
+        params.set("page", String(p));
+        const r = await fetch(`/api/students?${params}`);
+        const j = await r.json();
+        if (j.success && Array.isArray(j.data)) allData = allData.concat(j.data);
       }
+      setStudents(allData.map((s: StudentOption) => ({
+        id: s.id, name: s.name, mobile: s.mobile,
+      })));
     } catch {
       setStudents([]);
     } finally {
@@ -110,7 +118,7 @@ export function StudentCombobox({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-[--radix-popover-trigger-width] p-0"
+        className="w-[--radix-popover-trigger-width] min-w-[400px] p-0"
         align="start"
         onWheel={(e) => e.stopPropagation()}
       >
@@ -121,7 +129,7 @@ export function StudentCombobox({
             onValueChange={handleInputChange}
           />
           <CommandList
-            style={{ maxHeight: 250, overflowY: "scroll", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch" }}
+            style={{ maxHeight: "min(60vh, 480px)", overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch" }}
           >
             {loading ? (
               <div className="flex items-center justify-center py-6">

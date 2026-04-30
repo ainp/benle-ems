@@ -18,6 +18,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-ems}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ems_dev_2026}
       POSTGRES_DB: ${POSTGRES_DB:-ems}
+      TZ: Asia/Shanghai
+    command: postgres -c timezone=Asia/Shanghai
     volumes:
       - postgres_data_dev:/var/lib/postgresql/data
     healthcheck:
@@ -54,12 +56,14 @@ services:
       - .:/app
       - app_node_modules:/app/node_modules
       - app_next_cache:/app/.next/cache
+      - ./certs:/app/certs:ro
     environment:
       - DATABASE_URL=postgresql://ems:ems_dev_2026@postgres-claude:5432/ems?schema=public
       - MEILI_URL=http://meilisearch-claude:7700
       - MEILI_MASTER_KEY=${MEILI_MASTER_KEY:-ems_meili_dev_key}
       - AUTH_SECRET=${AUTH_SECRET:-0IKa9KSTPjORSEQ4RT0lmsRCW3aOOLZtzzgDJTF1mY}
       - AUTH_URL=https://ems-dev-claude.ben-le.net
+      - TZ=Asia/Shanghai
       - NODE_ENV=production
       - NEXT_TELEMETRY_DISABLED=1
       - HOSTNAME=0.0.0.0
@@ -74,6 +78,27 @@ services:
       # 微信模板消息
       - WECHAT_APPROVAL_TEMPLATE_ID=${WECHAT_APPROVAL_TEMPLATE_ID:-}
       - WECHAT_APPROVAL_RESULT_TEMPLATE_ID=${WECHAT_APPROVAL_RESULT_TEMPLATE_ID:-}
+      - WECHAT_ATTENDANCE_TEMPLATE_ID=${WECHAT_ATTENDANCE_TEMPLATE_ID:-}
+      - WECHAT_REMEDIAL_ARRANGE_TEMPLATE_ID=${WECHAT_REMEDIAL_ARRANGE_TEMPLATE_ID:-}
+      - WECHAT_REMEDIAL_COMPLETE_TEMPLATE_ID=${WECHAT_REMEDIAL_COMPLETE_TEMPLATE_ID:-}
+      - WECHAT_LOW_BALANCE_TEMPLATE_ID=${WECHAT_LOW_BALANCE_TEMPLATE_ID:-}
+      - CLASS_HOUR_LOW_THRESHOLD=${CLASS_HOUR_LOW_THRESHOLD:-5}
+      - SALES_LOW_BALANCE_THRESHOLD=${SALES_LOW_BALANCE_THRESHOLD:-24}
+      # 微信支付
+      - WECHAT_PAY_MCH_ID=${WECHAT_PAY_MCH_ID}
+      - WECHAT_PAY_API_KEY_V3=${WECHAT_PAY_API_KEY_V3}
+      - WECHAT_PAY_SERIAL_NO=${WECHAT_PAY_SERIAL_NO}
+      - WECHAT_PAY_PRIVATE_KEY_PATH=/app/certs/apiclient_key.pem
+      - WECHAT_PAY_NOTIFY_URL=${WECHAT_PAY_NOTIFY_URL:-https://ems-dev-claude.ben-le.net/api/payments/wechat/notify}
+      # 支付宝当面付
+      - ALIPAY_APP_ID=${ALIPAY_APP_ID}
+      - ALIPAY_PRIVATE_KEY=${ALIPAY_PRIVATE_KEY}
+      - ALIPAY_PUBLIC_KEY=${ALIPAY_PUBLIC_KEY}
+      # 七牛云（文件上传）
+      - QINIU_ACCESS_KEY=${QINIU_ACCESS_KEY}
+      - QINIU_SECRET_KEY=${QINIU_SECRET_KEY}
+      - QINIU_BUCKET=${QINIU_BUCKET}
+      - QINIU_CDN_URL=${QINIU_CDN_URL}
     command: sh -c "npm install --include=dev && npx prisma generate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js"
     depends_on:
       postgres-claude:
@@ -82,10 +107,10 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 60s
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
 
   tunnel-claude:
     image: cloudflare/cloudflared:latest

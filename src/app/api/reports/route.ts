@@ -4,6 +4,7 @@ import {
   getLeadFunnelStats,
   getOrderStatusStats,
   getAttendanceStats,
+  getRemedialStats,
 } from "@/services/report.service";
 import { success, error } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
@@ -14,11 +15,12 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
     const sp = request.nextUrl.searchParams;
     const campusId = sp.get("campusId") || undefined;
 
-    const [dashboard, leadFunnel, orderStatus, attendance] = await Promise.all([
+    const [dashboard, leadFunnel, orderStatus, attendance, remedialStats] = await Promise.all([
       getDashboardStats(campusId),
       getLeadFunnelStats(campusId),
       getOrderStatusStats(campusId),
       getAttendanceStats(campusId),
+      getRemedialStats(campusId),
     ]);
 
     return success({
@@ -26,6 +28,7 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
       leadFunnel,
       orderStatus,
       attendance,
+      remedialStats,
     });
   } catch (e) {
     const message = e instanceof Error ? e.message : "获取报表失败";

@@ -21,11 +21,14 @@ import { GradeCascader } from "@/components/grade-cascader";
 import { ResidentialCombobox } from "@/components/residential-combobox";
 import { GRADE_TREE } from "@/lib/grade-data";
 import { useMutation } from "@/hooks/use-fetch";
+import { useAuth } from "@/hooks/use-auth";
+import { useRoleName } from "@/hooks/use-role-names";
 import { toast } from "sonner";
 import type { StudentRow } from "./student-columns";
 
 interface Props { open: boolean; onOpenChange: (open: boolean) => void; campusId: string; editData?: StudentRow | null; onSuccess: () => void }
 interface DetailData { campusSchoolId: string | null; schoolClass: string | null; grade: string | null; detailAddress: string | null }
+interface SalesUser { id: string; nickname: string }
 
 /** 根据年级值反推所属学段 */
 function getGradeCategory(grade: string): string | undefined {
@@ -38,21 +41,47 @@ function getGradeCategory(grade: string): string | undefined {
 export function StudentFormDialog({ open, onOpenChange, campusId, editData, onSuccess }: Props) {
   const isEdit = !!editData;
   const { mutate, loading } = useMutation();
+  const { roles, userId: currentUserId, session } = useAuth();
+  const isSales = roles.includes("sales");
+  const salesRoleName = useRoleName("sales");
   const [detail, setDetail] = useState<DetailData | null>(null);
   // 记录当前选中学校的学段（用于联动年级选择器）
   const [schoolLevel, setSchoolLevel] = useState<string | undefined>();
+  // 课程顾问选择（非 sales 角色可编辑）
+  const [salesUserId, setSalesUserId] = useState<string>("");
+  const [salesUsers, setSalesUsers] = useState<SalesUser[]>([]);
 
   const defaultVals = { campusId, name: "", nickname: "", mobile: "", gender: undefined as number | undefined, birthday: "", campusSchoolId: null as string | null, schoolClass: "", grade: "", detailAddress: "" };
   const form = useForm<StudentFormInput>({ resolver: zodResolver(studentFormSchema), defaultValues: defaultVals });
 
+  // 加载课程顾问列表（仅 sales 角色用户）
   useEffect(() => {
-    if (!open) { setDetail(null); setSchoolLevel(undefined); return; }
-    if (!editData) { form.reset({ ...defaultVals, campusId }); setSchoolLevel(undefined); return; }
+    if (!open || !campusId) return;
+    // sales 角色自动锁定为自己，无需加载列表
+    if (isSales) {
+      if (currentUserId) setSalesUserId(currentUserId);
+      return;
+    }
+    fetch(`/api/users?campusId=${campusId}&simple=true&roleCode=sales&pageSize=100`)
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.success && Array.isArray(j.data)) {
+          setSalesUsers(j.data.map((u: { id: string; nickname: string }) => ({ id: u.id, nickname: u.nickname })));
+        }
+      })
+      .catch(() => {});
+  }, [open, isSales, campusId, currentUserId]);
+
+  useEffect(() => {
+    if (!open) { setDetail(null); setSchoolLevel(undefined); setSalesUserId(isSales ? currentUserId : ""); return; }
+    if (!editData) { form.reset({ ...defaultVals, campusId }); setSchoolLevel(undefined); setSalesUserId(isSales ? currentUserId : ""); return; }
     form.reset({
       campusId, name: editData.name, nickname: editData.nickname ?? "", mobile: editData.mobile ?? "",
       gender: editData.gender ?? undefined, birthday: editData.birthday ? editData.birthday.slice(0, 10) : "",
       campusSchoolId: null, schoolClass: "", grade: "", detailAddress: "",
     });
+    // 回填课程顾问
+    setSalesUserId(editData.lead?.salesUser?.id || "");
     fetch(`/api/students/${editData.id}`).then((r) => r.json()).then((json) => {
       if (json.success && json.data.detail) {
         const d = json.data.detail; setDetail(d);
@@ -68,6 +97,9 @@ export function StudentFormDialog({ open, onOpenChange, campusId, editData, onSu
   }, [open, editData?.id]);
 
   async function onSubmit(data: StudentFormInput) {
+    if (!salesUserId) { toast.error(`请选择${salesRoleName}`); return; }
+    const effectiveSalesUserId = salesUserId;
+
     if (isEdit) {
       const { campusSchoolId, schoolClass, grade, detailAddress, ...baseData } = data;
       const r1 = await mutate(`/api/students/${editData.id}`, "PUT", baseData);
@@ -77,9 +109,17 @@ export function StudentFormDialog({ open, onOpenChange, campusId, editData, onSu
         schoolClass: schoolClass || undefined, grade: grade || undefined, detailAddress: detailAddress || undefined,
       });
       if (!r2) { toast.error("更新详情失败"); return; }
+      // 如果课程顾问变更，更新 Lead
+      const oldSalesUserId = editData.lead?.salesUser?.id || "";
+      if (oldSalesUserId !== effectiveSalesUserId) {
+        const r3 = await mutate(`/api/students/${editData.id}`, "PUT", {
+          _type: "salesUser", salesUserId: effectiveSalesUserId,
+        });
+        if (!r3) { toast.error(`更新${salesRoleName}失败`); return; }
+      }
       toast.success("学生更新成功");
     } else {
-      const result = await mutate("/api/students", "POST", data);
+      const result = await mutate("/api/students", "POST", { ...data, salesUserId: effectiveSalesUserId });
       if (!result) { toast.error("创建失败"); return; }
       toast.success("学生创建成功");
     }
@@ -208,6 +248,26 @@ export function StudentFormDialog({ open, onOpenChange, campusId, editData, onSu
                 <FormMessage />
               </FormItem>
             )} />
+
+            {/* 课程顾问（必选；sales 角色自动锁定为自己） */}
+            <Separator />
+            <FormItem>
+              <FormLabel>{salesRoleName} *</FormLabel>
+              <Select value={salesUserId} onValueChange={setSalesUserId} disabled={isSales}>
+                <SelectTrigger>
+                  <SelectValue placeholder={`请选择${salesRoleName}`} />
+                </SelectTrigger>
+                <SelectContent>
+                  {isSales && currentUserId ? (
+                    <SelectItem value={currentUserId}>{session?.user?.name || "我"}</SelectItem>
+                  ) : (
+                    salesUsers.map((u) => (
+                      <SelectItem key={u.id} value={u.id}>{u.nickname}</SelectItem>
+                    ))
+                  )}
+                </SelectContent>
+              </Select>
+            </FormItem>
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>

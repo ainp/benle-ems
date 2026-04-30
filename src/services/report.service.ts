@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import * as Balance from "./class-hour-balance.service";
 
 /** 获取数据概览统计 */
 export async function getDashboardStats(campusId?: string) {
@@ -14,6 +15,7 @@ export async function getDashboardStats(campusId?: string) {
     attendanceCount,
     classHourStats,
     refundStats,
+    depositRevenueStats,
   ] = await Promise.all([
     // 线索总数
     prisma.lead.count({ where: { ...campusFilter, deletedAt: null } }),
@@ -44,6 +46,23 @@ export async function getDashboardStats(campusId?: string) {
       _sum: { refundPrice: true },
       _count: true,
     }),
+    // 定金收入统计（已支付的定金支付单）
+    prisma.payment.aggregate({
+      where: {
+        bizType: "deposit",
+        status: 10,
+        ...(campusId ? { deposit: { campusId } } : {}),
+      },
+      _sum: { price: true },
+      _count: true,
+    }),
+  ]);
+
+  // 收入构成（预收入 / 真实收入 / 教材收入）
+  const [deferredRevenue, earnedRevenue, goodsRevenue] = await Promise.all([
+    Balance.getDeferredRevenue(prisma, { campusId }),
+    Balance.getEarnedRevenue(prisma, { campusId }),
+    Balance.getGoodsRevenue(prisma, { campusId }),
   ]);
 
   return {
@@ -64,6 +83,14 @@ export async function getDashboardStats(campusId?: string) {
     // 财务
     refundCount: refundStats._count,
     refundAmount: refundStats._sum.refundPrice ?? 0,
+    // 定金收入
+    depositRevenueCount: depositRevenueStats._count,
+    depositRevenue: depositRevenueStats._sum.price ?? 0,
+    // 收入构成
+    deferredRevenue,      // 预收入：未消耗的课时费
+    earnedRevenue,        // 真实收入：已通过考勤消耗的课时费
+    goodsRevenue,         // 教材收入：订单中非课程项（收款即确认）
+    confirmedRevenue: earnedRevenue + goodsRevenue, // 合计已确认收入
   };
 }
 
@@ -108,4 +135,29 @@ export async function getAttendanceStats(_campusId?: string) {
     status: r.status,
     count: r._count,
   }));
+}
+
+/** 获取补课统计 */
+export async function getRemedialStats(campusId?: string) {
+  const where = campusId
+    ? { attendance: { schedule: { campusId } } }
+    : {};
+
+  const results = await prisma.remedial.groupBy({
+    by: ["status"],
+    where,
+    _count: true,
+  });
+
+  let total = 0, pending = 0, completed = 0, cancelled = 0;
+  for (const r of results) {
+    total += r._count;
+    if (r.status === 0) pending = r._count;
+    else if (r.status === 1) completed = r._count;
+    else if (r.status === 2) cancelled = r._count;
+  }
+
+  const completionRate = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+  return { total, pending, completed, cancelled, completionRate };
 }

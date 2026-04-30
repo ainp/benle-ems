@@ -65,7 +65,7 @@
 6. **部署架构**: 使用 `Docker Compose` 单机部署至 VPS。禁止过度设计（不要 Kubernetes）。
 7. **监控与数据**: 规划自建或 Tunneling 的 `Sentry`（错误追踪）和 `Umami`（访问统计）。
 8. **UI/UX**: 强制使用 `shadcn/ui` + `Tailwind CSS`。
-9. **文件存储**: 采用兼容 S3 的 `Cloudflare R2`，避免处理复杂的本地 Multipart 上传。
+9. **文件存储**: 采用 `七牛云 Kodo`（客户端直传，私有 Bucket `ems-prod`），服务端生成 Token + `/api/file/[...key]` 内容代理签名访问。三前缀分类：`system/`（永久标准存储）、`vouchers/`（凭证，60天→归档直读，禁止删除）、`homework/`（作业，30天→低频→90天归档直读）。
 
 ### 5.2 规划产出规范 (Output Requirement)
 针对系统重构，你必须生成一份详尽的 `architecture_plan.md`，内容必须包含：
@@ -80,9 +80,10 @@
 1. **环境分离与交付流 (Dev/Prod Separation)**: 必须一次性制定出包含“本地开发环境”和“远程 VPS 生产环境”的完整部署方案。**铁律：所有项目必须在本地测试完成并经过我验证通过后，才允许向生产环境部署。**
 2. **容器命名统一规范 (Container Naming Convention)**: 所有的服务容器名称 (`container_name`) 必须严格且统一地使用 `XXXX-claude` 的后缀格式。例如：前端容器必须命名为 `web-claude`，后端 API 命名为 `api-claude`，数据库命名为 `postgres-claude`，反向代理命名为 `nginx-claude` 等。这能确保在主机上运行多套环境或与其它服务共存时的绝对隔离，并提供极高的日志辨识度。
 3. **端口分配规范 (Strict Port Constraints)**: 无论是开发环境还是生产环境，所有 Docker 容器暴露或映射的端口，**必须被严格限定在 `20000` ～ `29999` 的范围内**。
-4. **零公网暴露与隧道网关 (Zero-Trust & Cloudflare Tunnel)**: 无论是开发还是生产环境，所有对外提供的服务**必须且只能通过 Cloudflare Tunnel (`cloudflared` 容器，如 `tunnel-claude`) 进行反向代理暴露**。绝对不允许使用 `http://localhost:端口` 或直接通过 VPS 的 `公网IP:端口` 访问。
-   - **开发环境访问域名**: `https://ems-dev-claude.ben-le.net`
-   - **生产环境访问域名**: `https://ems-claude.ben-le.net`
+4. **零公网暴露 (Zero-Trust Networking)**: 所有对外提供的服务**必须通过反向代理网关（开发：Cloudflare Tunnel；生产：Caddy + Let's Encrypt）暴露**。绝对不允许使用 `http://localhost:端口` 或直接通过 VPS 的 `公网IP:端口` 访问。
+   - **开发环境访问域名**: `https://ems-dev-claude.ben-le.net`（Cloudflare Tunnel）
+   - **生产环境访问域名**: `https://ems.ben-le.cn`（Caddy 反代，HTTP 308→HTTPS）
+   - **CDN 子域**: `https://cdn.ems.ben-le.cn`（七牛云 CDN，TrustAsia DV 证书）
 5. **内部通信闭环 (Internal Communication)**: 系统的对内服务（如前后端 API 交互、数据库连接）禁止走外网。必须直接使用规范化后的 Docker **容器名 (Container Name)** 进行内部局域网调用（例如根据命名规范使用 `http://api-claude:20080`），或通过容器化的 Nginx 进行内部反向代理，以最大化提升网络效率与安全性。
 6. **数据持久化 (Volume Management)**: 为所有有状态服务（PostgreSQL 数据目录、Meilisearch 索引等）设计明确的 Docker Named Volumes，确保容器销毁/更新不会导致核心数据丢失。
 7. **弹性与自愈 (Resilience & Health Checks)**: 必须规划合理的启动顺序与健康检查。例如，API 容器必须使用 `depends_on` 配合 `condition: service_healthy`，等待 DB 容器的 PostgreSQL 真正 Ready 后再启动；配置 `restart: unless-stopped` 策略以应对意外宕机。
@@ -202,18 +203,22 @@ docker exec app-claude npx prisma db seed
 
 ### 8.4 端口分配
 
-| 服务 | 开发端口 | 生产端口 | 说明 |
+| 服务 | 开发主机端口 | 生产主机端口（仅 127.0.0.1） | 说明 |
 |------|----------|----------|------|
-| PostgreSQL | 20432 | 21432 | 数据库 |
-| Meilisearch | 20700 | 21700 | 全文搜索 |
-| Next.js App | 20300 | 21300 | Web 应用（容器 app-claude） |
+| PostgreSQL | 20432 | 21432 | 数据库（生产环回，仅运维 SSH 隧道访问） |
+| Meilisearch | 20700 | 21700 | 全文搜索（生产环回） |
+| Next.js App | 20300 | 21300 | Web 应用（生产环回，公网经 Caddy `443` 反代到容器内 `:3000`） |
+| Caddy | — | 80 / 443 | 公网入口；自动 LE 证书；HTTP→HTTPS 308 |
+
+**生产端口铁律**：除 Caddy 的 80/443 外，所有应用服务**仅绑 `127.0.0.1`**，不再对公网暴露。
 
 ---
 ## 9. 生产环境部署指南 (Production Deployment)
 
 ### 9.1 VPS 前置要求
 - Docker Engine + Docker Compose v2
-- Cloudflare 账号 + 已配置域名的 Tunnel
+- 域名已 ICP 备案 + DNS 已解析到 VPS（A / AAAA）
+- 安全组开放 22 / 80 / 443（Caddy 自动 LE 证书需要 80）
 
 ### 9.2 首次部署步骤
 
@@ -228,7 +233,8 @@ cp .env.production .env.production.local
 #    - POSTGRES_PASSWORD: openssl rand -base64 32
 #    - AUTH_SECRET: openssl rand -base64 32
 #    - MEILI_MASTER_KEY: openssl rand -base64 32
-#    - CF_TUNNEL_TOKEN: 从 Cloudflare Dashboard 获取
+#    - QINIU_ACCESS_KEY / QINIU_SECRET_KEY / QINIU_BUCKET / QINIU_CDN_URL
+#    - 微信公众号 / 小程序 / 微信支付 / 支付宝 凭证
 
 # 4. 完整部署（构建 + 启动 + 迁移）
 ./deploy.sh prod deploy
@@ -237,7 +243,7 @@ cp .env.production .env.production.local
 ./deploy.sh prod seed
 
 # 6. 验证
-#    访问: https://ems-claude.ben-le.net
+#    访问: https://ems.ben-le.cn
 ```
 
 ### 9.3 更新部署
@@ -257,31 +263,30 @@ cp .env.production .env.production.local
 | `./deploy.sh prod down` | 停止所有服务 |
 
 ---
-## 10. Cloudflare Tunnel 配置指南
+## 10. 公网入口配置指南
 
-### 10.1 创建 Tunnel
-
+### 10.1 开发环境（Cloudflare Tunnel）
 1. 登录 [Cloudflare Zero Trust Dashboard](https://one.dash.cloudflare.com)
-2. Networks → Tunnels → Create a tunnel
-3. 选择 Cloudflared 连接器
-4. 复制 Tunnel Token
+2. Networks → Tunnels → Create a tunnel → Cloudflared 连接器
+3. 域名 `ems-dev-claude.ben-le.net` → 服务 `http://app-claude:3000`
+4. Token 写入 `.env.development.local` 的 `CF_TUNNEL_TOKEN`
+5. dev 不需要 VPS 开放任何入站端口（Tunnel 是出站连接）
 
-### 10.2 配置路由
+### 10.2 生产环境（Caddy + Let's Encrypt）
+- 域名 `ems.ben-le.cn` 解析到 VPS 公网 IP（A / AAAA）
+- 安全组放行 80（LE HTTP-01 验证 + 308 跳转）和 443
+- `Caddyfile` 已配置自动 LE 证书 + HSTS preload + HTTP/2
+- 反代 `app-claude:3000`（容器内端口）
 
-**开发环境 Tunnel:**
-- 域名: `ems-dev-claude.ben-le.net`
-- 服务: `http://app-claude:3000`
-- Token 写入 `.env.development.local` 的 `CF_TUNNEL_TOKEN`
+### 10.3 七牛 CDN 子域（生产静态资源）
+- 子域 `cdn.ems.ben-le.cn` 在七牛绑定 + DV 证书
+- 后端 `/api/file/[...key]` 用私有签名 URL 服务端代理（避免浏览器 mixed-content）
+- 客户端只见 `https://ems.ben-le.cn/api/file/...`，CDN 只在后端→七牛 server-to-server 路径上
 
-**生产环境 Tunnel:**
-- 域名: `ems-claude.ben-le.net`
-- 服务: `http://app-claude:3000`
-- Token 写入 `.env.production.local` 的 `CF_TUNNEL_TOKEN`
-
-### 10.3 安全须知
-- 开发和生产必须使用**不同的** Tunnel 实例和 Token
-- Token 只存放在 `.local` 文件中，绝不提交到 Git
-- VPS 上不需要开放任何入站端口（Cloudflare Tunnel 是出站连接）
+### 10.4 安全须知
+- Token / 证书私钥只存放 `.local` / VPS `/opt/ems/certs/`，绝不提交到 Git
+- 生产/开发必须使用不同的密钥
+- 应用容器仅绑 `127.0.0.1`，公网通过 Caddy 反代
 
 ---
 ## 11. 敏感数据管理清单 (Secrets Checklist)
@@ -292,9 +297,10 @@ cp .env.production .env.production.local
 | `AUTH_SECRET` | `openssl rand -base64 32` | prod |
 | `MEILI_MASTER_KEY` | `openssl rand -base64 32` | prod |
 | `CF_TUNNEL_TOKEN` | Cloudflare Dashboard | dev + prod（各一个） |
-| `R2_ACCOUNT_ID` | Cloudflare Dashboard → R2 | prod |
-| `R2_ACCESS_KEY_ID` | Cloudflare Dashboard → R2 → API Tokens | prod |
-| `R2_SECRET_ACCESS_KEY` | 同上 | prod |
+| `QINIU_ACCESS_KEY` | 七牛云控制台 → 个人中心 → 密钥管理 | dev + prod |
+| `QINIU_SECRET_KEY` | 同上 | dev + prod |
+| `QINIU_BUCKET` | 七牛云控制台 → ���象存储 → 新建空间 | dev + prod |
+| `QINIU_CDN_URL` | 七牛云控制台 → CDN → 绑定域名（如 https://cdn.ems.ben-le.cn） | dev + prod |
 | `SENTRY_DSN` | Sentry 项目设置 | prod（可选） |
 | `UMAMI_WEBSITE_ID` | Umami 管理面板 | prod（可选） |
 

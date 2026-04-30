@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -15,13 +15,22 @@ import { toast } from "sonner";
 import type { ClassHourRow, LedgerEntry } from "./types";
 import { LedgerDialog } from "./ledger-dialog";
 import { AdjustDialog } from "./adjust-dialog";
+import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
+
+const PAGE_KEY = "/class-hours";
 
 export default function ClassHoursPage() {
   const { data: classHours, total, loading, fetchData } = usePaginatedFetch<ClassHourRow>();
   const { mutate } = useMutation();
-  const [page, setPage] = useState(1);
-  const [keyword, setKeyword] = useState("");
+  const [page, setPage] = useState(() => getPageState(PAGE_KEY, "page", 1));
+  const [keyword, setKeyword] = useState(() => getPageState(PAGE_KEY, "keyword", ""));
   const { campusId } = useCampusStore();
+
+  const chStateRef = useRef({ page, keyword });
+  chStateRef.current = { page, keyword };
+  useEffect(() => {
+    return () => { usePageStateStore.getState().save(PAGE_KEY, chStateRef.current); };
+  }, []);
 
   const [adjustDialogOpen, setAdjustDialogOpen] = useState(false);
   const [adjustTarget, setAdjustTarget] = useState<ClassHourRow | null>(null);
@@ -84,9 +93,9 @@ export default function ClassHoursPage() {
         </div>
       </div>
 
-      {loading ? (
+      {loading && classHours.length === 0 ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
-      ) : classHours.length === 0 ? (
+      ) : !loading && classHours.length === 0 ? (
         <div className="text-center py-16">
           <Clock className="mx-auto h-12 w-12 text-muted-foreground/50" />
           <p className="mt-4 text-muted-foreground">暂无课时记录</p>

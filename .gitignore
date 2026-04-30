@@ -15,6 +15,9 @@ out/
 .DS_Store
 *.pem
 
+# 支付证书（私钥文件，绝不提交）
+certs/
+
 # IDE
 .vscode/
 .idea/
@@ -34,6 +37,10 @@ blob-report/
 tests/e2e/.auth/
 tests/e2e/ab/screenshots/
 tests/e2e/ab/reports/
+tests/e2e/screenshots/
+
+# 本地测试临时文件（音视频上传测试用）
+tiny_test.*
 
 # Docker volumes
 postgres_data/

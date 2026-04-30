@@ -24,6 +24,13 @@ interface ApprovalItem {
       discountAmount: number;
       discountPolicy: { name: string };
     }>;
+    items: Array<{
+      id: string;
+      courseName: string;
+      skuName: string | null;
+      period: number;
+      periods: Array<{ id: string; seqNo: number; periodHours: number }>;
+    }>;
   };
 }
 
@@ -100,6 +107,18 @@ export default function ApprovalListPage() {
               ¥{(item.order.payPrice / 100).toFixed(2)}
             </Text>
           </View>
+          {item.order.items.length > 0 && (
+            <View className="card-row">
+              <Text className="card-label">课程</Text>
+              <Text className="card-value">
+                {item.order.items.map((it) => {
+                  const nPeriods = it.periods.length;
+                  const tag = nPeriods > 0 ? `（${nPeriods}期×${it.periods[0].periodHours}节）` : `（${it.period}节）`;
+                  return `${it.courseName}${tag}`;
+                }).join("、")}
+              </Text>
+            </View>
+          )}
           <View className="card-row">
             <Text className="card-label">优惠政策</Text>
             <Text className="card-value">

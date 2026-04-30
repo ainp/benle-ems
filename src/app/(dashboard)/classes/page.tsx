@@ -17,21 +17,27 @@ export default function ClassesPage() {
     classes, total, loading, classrooms, classroomLoading,
     tab, setTab, page, setPage, totalPages,
     keyword, setKeyword, loadClasses,
-    campuses, courses,
+    campuses, courses, teacherOptions, classroomOptions, levelOptions,
     classDialogOpen, setClassDialogOpen,
     editClass,
     className, setClassName,
     classCampusId, setClassCampusId,
     classCourseId, setClassCourseId,
     classDeduct, setClassDeduct,
-    classMaxStudent, setClassMaxStudent,
-    classSeasonTag, setClassSeasonTag,
+    classTeacherDeduct, setClassTeacherDeduct,
+    classLevel, setClassLevel,
+    classClassroomId, setClassClassroomId,
+    classTotalPeriod, setClassTotalPeriod,
+    classStartTime, setClassStartTime,
+    classEndTime, setClassEndTime,
+    classTeachers, setClassTeachers,
     openCreateClass, openEditClass, handleSaveClass, handleDeleteClass,
     roomDialogOpen, setRoomDialogOpen,
+    editRoom,
     roomName, setRoomName,
     roomCampusId, setRoomCampusId,
     roomMaxStudent, setRoomMaxStudent,
-    openCreateRoom, handleSaveRoom, handleDeleteRoom,
+    openCreateRoom, openEditRoom, handleSaveRoom, handleDeleteRoom,
   } = useClassCrud();
 
   return (
@@ -90,7 +96,7 @@ export default function ClassesPage() {
             </Button>
           </div>
 
-          <ClassroomTable classrooms={classrooms} loading={classroomLoading} onDelete={handleDeleteRoom} />
+          <ClassroomTable classrooms={classrooms} loading={classroomLoading} onEdit={openEditRoom} onDelete={handleDeleteRoom} />
         </TabsContent>
       </Tabs>
 
@@ -98,19 +104,26 @@ export default function ClassesPage() {
       <ClassDialog
         open={classDialogOpen} onOpenChange={setClassDialogOpen}
         editClass={editClass} campuses={campuses} courses={courses}
+        teacherOptions={teacherOptions} classroomOptions={classroomOptions}
+        levelOptions={levelOptions}
         className={className} onClassNameChange={setClassName}
         classCampusId={classCampusId} onClassCampusIdChange={setClassCampusId}
         classCourseId={classCourseId} onClassCourseIdChange={setClassCourseId}
         classDeduct={classDeduct} onClassDeductChange={setClassDeduct}
-        classMaxStudent={classMaxStudent} onClassMaxStudentChange={setClassMaxStudent}
-        classSeasonTag={classSeasonTag} onClassSeasonTagChange={setClassSeasonTag}
+        classTeacherDeduct={classTeacherDeduct} onClassTeacherDeductChange={setClassTeacherDeduct}
+        classLevel={classLevel} onClassLevelChange={setClassLevel}
+        classClassroomId={classClassroomId} onClassClassroomIdChange={setClassClassroomId}
+        classTotalPeriod={classTotalPeriod} onClassTotalPeriodChange={setClassTotalPeriod}
+        classStartTime={classStartTime} onClassStartTimeChange={setClassStartTime}
+        classEndTime={classEndTime} onClassEndTimeChange={setClassEndTime}
+        classTeachers={classTeachers} onClassTeachersChange={setClassTeachers}
         onSave={handleSaveClass}
       />
 
       {/* 教室创建弹窗 */}
       <ClassroomDialog
         open={roomDialogOpen} onOpenChange={setRoomDialogOpen}
-        campuses={campuses}
+        isEdit={!!editRoom} campuses={campuses}
         roomName={roomName} onRoomNameChange={setRoomName}
         roomCampusId={roomCampusId} onRoomCampusIdChange={setRoomCampusId}
         roomMaxStudent={roomMaxStudent} onRoomMaxStudentChange={setRoomMaxStudent}

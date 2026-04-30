@@ -101,5 +101,22 @@ export type IssueCouponInput = z.infer<typeof issueCouponSchema>;
 export type CouponQueryInput = z.infer<typeof couponQuerySchema>;
 export type BatchCreateCodeInput = z.infer<typeof batchCreateCodeSchema>;
 export type CodeQueryInput = z.infer<typeof codeQuerySchema>;
+// ========== 合同公开签署 ==========
+
+export const signAgreementPublicSchema = z.object({
+  parentName: z.string().min(1, "请填写监护人姓名").max(100),
+  parentIdNo: z.string().min(15, "请填写有效身份证号").max(50),
+  parentMobile: z.string().min(11, "请填写手机号").max(20),
+  parentAddress: z.string().max(500).optional(),
+  parentRelation: z.string().min(1, "请选择与学员关系").max(50),
+  studentGender: z.number().int().min(0).max(1).optional(),
+  studentBirthday: z.string().optional(),
+  studentGrade: z.string().max(50).optional(),
+  studentSchool: z.string().max(200).optional(),
+  signatureData: z.string().min(1, "请签名"), // base64 PNG
+});
+
+export type SignAgreementPublicInput = z.infer<typeof signAgreementPublicSchema>;
+
 export type CreateAgreementInput = z.infer<typeof createAgreementSchema>;
 export type AgreementQueryInput = z.infer<typeof agreementQuerySchema>;

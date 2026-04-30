@@ -19,7 +19,7 @@ datasource db {
 
 /// 校区（数据隔离核心维度）
 model Campus {
-  id        String   @id @default(cuid())
+  id            String   @id @default(cuid())
   name          String   @db.VarChar(100)
   shortName     String?  @db.VarChar(50)
   address       String?  @db.VarChar(200)
@@ -31,54 +31,71 @@ model Campus {
   sort          Int      @default(0)
   status        Int      @default(1) // 1=启用 0=禁用
   priceTier     Int      @default(1) // 定价档位：1=标准档 2=优惠档
-  city          String   @db.VarChar(50) @default("") // 所在城市（用于关联学校字典）
+  city          String   @default("") @db.VarChar(50) // 所在城市
+  district      String   @default("") @db.VarChar(50) // 区划（如"香洲区"）
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // 合同配置
+  contractCompanyName String? @db.VarChar(200) // 公司全称(甲方)
+  contractAddress     String? @db.VarChar(500) // （已弃用，改用 address）
+  contractPhone       String? @db.VarChar(50) // （已弃用，改用 contactMobile）
+  contractLegalRep    String? @db.VarChar(100) // 法人代表/授权代表
+  contractSealUrl     String? @db.VarChar(500) // 公章图片URL
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   // 反向关联
-  users             User[]             @relation("UserPrimaryCampus")
-  userCampuses      UserCampus[]
-  leads             Lead[]
-  followUps         FollowUp[]
-  visits            Visit[]
-  students          Student[]
-  orders            Order[]
-  classHours        ClassHour[]
-  classHourAdjusts  ClassHourAdjust[]
-  classes           Class[]
-  classrooms        Classroom[]
-  schedules         Schedule[]
-  paymentApps       CampusPaymentApp[]
-  supervisePays     SupervisePay[]
-  promotionCodes    PromotionCode[]
-  coupons           Coupon[]
-  couponTemplates   CouponTemplate[]
-  combinations      Combination[]
-  campusSchools     CampusSchool[]
-  deposits          Deposit[]
+  users            User[]             @relation("UserPrimaryCampus")
+  userCampuses     UserCampus[]
+  leads            Lead[]
+  followUps        FollowUp[]
+  visits           Visit[]
+  students         Student[]
+  orders           Order[]
+  classHours       ClassHour[]
+  classHourAdjusts ClassHourAdjust[]
+  classes          Class[]
+  classrooms       Classroom[]
+  schedules        Schedule[]
+  paymentApps      CampusPaymentApp[]
+  supervisePays    SupervisePay[]
+  qrCodes          CampusQrCode[]
+  promotionCodes   PromotionCode[]
+  coupons          Coupon[]
+  couponTemplates  CouponTemplate[]
+  combinations     Combination[]
+  campusSchools    CampusSchool[]
+  deposits         Deposit[]
+  holidays         Holiday[]
+  refunds          Refund[]
+  remedials        Remedial[]
 
   @@map("campuses")
 }
 
 /// 系统用户（管理端：销售/教师/管理员等）
 model User {
-  id           String  @id @default(cuid())
-  username     String  @unique @db.VarChar(100)
-  passwordHash String  @db.VarChar(255)
-  nickname     String  @db.VarChar(100)
-  avatar       String? @db.VarChar(500)
-  email        String? @db.VarChar(200)
-  mobile       String? @db.VarChar(20)
-  campusId     String?
-  campus       Campus? @relation("UserPrimaryCampus", fields: [campusId], references: [id])
-  status       Int     @default(1) // 1=启用 0=禁用
-  credentialVersion   Int     @default(0)  // 凭证版本号，修改登录名/密码时自增，用于强制重新登录
-  mustChangePassword  Boolean @default(false) // 被重置密码后首次登录强制改密
+  id                 String  @id @default(cuid())
+  username           String  @db.VarChar(100) // partial unique: WHERE deletedAt IS NULL（详见 migration 20260426_username_partial_unique）
+  passwordHash       String  @db.VarChar(255)
+  nickname           String  @db.VarChar(100)
+  avatar             String? @db.VarChar(500)
+  email              String? @db.VarChar(200)
+  mobile             String? @db.VarChar(20)
+  campusId           String?
+  campus             Campus? @relation("UserPrimaryCampus", fields: [campusId], references: [id])
+  status             Int     @default(1) // 1=启用 0=禁用
+  credentialVersion  Int     @default(0) // 凭证版本号，修改登录名/密码时自增，用于强制重新登录
+  mustChangePassword Boolean @default(false) // 被重置密码后首次登录强制改密
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // 接班人（用户停用且业务已转移时设置；用于历史列表展示"已离职，由 XXX 接手"）
+  successorUserId String?
+  successor       User?   @relation("UserSuccessor", fields: [successorUserId], references: [id])
+  predecessors    User[]  @relation("UserSuccessor")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   // 角色关联
@@ -87,41 +104,104 @@ model User {
   userCampuses UserCampus[]
 
   // 反向关联（作为销售/教师/审核人等角色）
-  leadsAsSales          Lead[]             @relation("LeadSales")
-  leadsAsTelemarketing  Lead[]             @relation("LeadTelemarketing")
-  leadsAsMarketer       Lead[]             @relation("LeadMarketer")
+  leadsAsSales          Lead[]                 @relation("LeadSales")
+  leadsAsTelemarketing  Lead[]                 @relation("LeadTelemarketing")
+  leadsAsMarketer       Lead[]                 @relation("LeadMarketer")
   followUps             FollowUp[]
   visitsAsCreator       Visit[]
   ordersAsSeller        Order[]
-  classHourAdjustChecks ClassHourAdjust[]  @relation("AdjustChecker")
+  classHourAdjustChecks ClassHourAdjust[]      @relation("AdjustChecker")
   classTeachers         ClassTeacher[]
-  schedulesAsTeacher    Schedule[]         @relation("ScheduleTeacher")
-  schedulesAsAssistant  Schedule[]         @relation("ScheduleAssistant")
-  scheduleTemplates     ScheduleTemplate[] @relation("TemplateTeacher")
-  templateAssistants    ScheduleTemplate[] @relation("TemplateAssistant")
+  schedulesAsTeacher    Schedule[]             @relation("ScheduleTeacher")
+  schedulesAsAssistant  Schedule[]             @relation("ScheduleAssistant")
   studentModifyChecks   StudentModifyRequest[] @relation("ModifyChecker")
-  badgeRecords          BadgeRecord[]      @relation("BadgeTeacher")
-  promotionCodes        PromotionCode[]    @relation("CodeManager")
-  discountPolicies      DiscountPolicy[]   @relation("PolicyApprover")
-  orderApprovals        OrderApproval[]    @relation("OrderApprover")
+  badgeRecords          BadgeRecord[]          @relation("BadgeTeacher")
+  promotionCodes        PromotionCode[]        @relation("CodeManager")
+  discountPolicies      DiscountPolicy[]       @relation("PolicyApprover")
+  orderApprovals        OrderApproval[]        @relation("OrderApprover")
+  reviewedPayments      Payment[]              @relation("PaymentReviewer")
+  refundsApproved       Refund[]               @relation("RefundApprover")
+  refundsCreated        Refund[]               @relation("RefundOperator")
+  homeworksCreated      Homework[]             @relation("HomeworkCreator")
+  homeworksGraded       HomeworkStudent[]      @relation("HomeworkGrader")
   wechatNotifications   WechatNotification[]
+  periodTransfers       PeriodTransfer[]       @relation("PeriodTransferOperator")
+  // 转岗记录（作为离职者 / 操作人）
+  transfersFrom         UserTransfer[]         @relation("UserTransferFrom")
+  transfersOperated     UserTransfer[]         @relation("UserTransferOperator")
 
-  // 微信绑定字段
-  wechatUnionId    String? @unique @db.VarChar(100) // 开放平台 UnionID（跨应用唯一）
-  wechatMpOpenId   String? @unique @db.VarChar(100) // 服务号 OpenID（发模板消息用）
-  wechatMiniOpenId String? @unique @db.VarChar(100) // 小程序 OpenID（小程序登录用）
+  // 微信绑定字段（同一微信可绑定多个用户，如一人兼任管理员+课程顾问）
+  wechatUnionId    String? @db.VarChar(100)
+  wechatMpOpenId   String? @db.VarChar(100)
+  wechatMiniOpenId String? @db.VarChar(100)
 
+  @@index([wechatMpOpenId])
+  @@index([wechatMiniOpenId])
+  @@index([wechatUnionId])
+  @@index([successorUserId])
   @@map("users")
+}
+
+/// 用户转岗/离职记录
+/// 一次"停用"操作可能涉及多种业务转移（线索/订单/排课等），全部记录在 details JSON 中
+model UserTransfer {
+  id            String   @id @default(cuid())
+  fromUserId    String // 离职/转岗者
+  fromUser      User     @relation("UserTransferFrom", fields: [fromUserId], references: [id])
+  operatorId    String // 操作人（admin / campus_admin）
+  operator      User     @relation("UserTransferOperator", fields: [operatorId], references: [id])
+  // single = 全部转给一人；per_type = 按业务类型分别指定；disable_only = 无依赖直接停用
+  mode          String   @db.VarChar(20)
+  // reassign = 转岗（仅业务转移，用户继续启用）；offboard = 离职（停用 + 解绑微信 + 软删）
+  action        String   @default("offboard") @db.VarChar(20)
+  // 转移明细 JSON：{ leads: { toUserId, count }, orders: { toUserId, count }, ... }
+  details       Json
+  totalAffected Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  @@index([fromUserId])
+  @@index([createdAt])
+  @@map("user_transfers")
+}
+
+/// 通用系统配置（key-value 形式，用于代理设置等）
+model SystemSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique @db.VarChar(100)
+  value       String   @db.Text
+  category    String   @db.VarChar(50) // proxy / system / wechat 等
+  label       String   @db.VarChar(100)
+  description String?  @db.VarChar(500)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([category])
+  @@map("system_settings")
+}
+
+/// 节假日预设源（按年份缓存 holiday-cn 等数据，供快速导入使用）
+model HolidayPresetSource {
+  id        String   @id @default(cuid())
+  year      Int      @unique
+  source    String   @db.VarChar(50) // "manual" | "holiday-cn"
+  /// 数据格式 [{name,startDate,endDate,level,remark}]
+  data      Json
+  fetchedAt DateTime @default(now())
+  fetchedBy String? // 操作人 userId
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("holiday_preset_sources")
 }
 
 /// 角色定义
 model Role {
-  id          String @id @default(cuid())
-  name        String @unique @db.VarChar(50)
-  code        String @unique @db.VarChar(50) // super_admin, campus_admin, sales, teacher, finance, receptionist
+  id          String  @id @default(cuid())
+  name        String  @unique @db.VarChar(50)
+  code        String  @unique @db.VarChar(50) // super_admin, campus_admin, sales, teacher, finance, receptionist
   description String? @db.VarChar(200)
-  sort        Int    @default(0)
-  status      Int    @default(1)
+  sort        Int     @default(0)
+  status      Int     @default(1)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -162,13 +242,13 @@ model UserCampus {
 /// 学校字典（全局参考数据，按城市管理，唯一数据源）
 model SchoolDict {
   id       String  @id @default(cuid())
-  name     String  @db.VarChar(200)  // 学校全称
-  level    String  @db.VarChar(50)   // 幼儿园 / 小学 / 初中
-  city     String  @db.VarChar(50)   // 所在城市：珠海 / 东莞 / 深圳
-  district String  @db.VarChar(50)   // 所在区划：香洲区 / 斗门区
+  name     String  @db.VarChar(200) // 学校全称
+  level    String  @db.VarChar(50) // 幼儿园 / 小学 / 初中
+  city     String  @db.VarChar(50) // 所在城市：珠海 / 东莞 / 深圳
+  district String  @db.VarChar(50) // 所在区划：香洲区 / 斗门区
   address  String? @db.VarChar(500)
   sort     Int     @default(0)
-  status   Int     @default(1)       // 1=启用 0=停用
+  status   Int     @default(1) // 1=启用 0=停用
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -191,7 +271,7 @@ model Dictionary {
   sort      Int     @default(0)
   status    Int     @default(1)
   remark    String? @db.VarChar(500)
-  colorType String? @db.VarChar(50)  // 前端标签颜色
+  colorType String? @db.VarChar(50) // 前端标签颜色
   cssClass  String? @db.VarChar(100)
 
   createdAt DateTime @default(now())
@@ -207,36 +287,36 @@ model Dictionary {
 
 /// 销售线索
 model Lead {
-  id        String @id @default(cuid())
-  studentId String @unique
+  id        String  @id @default(cuid())
+  studentId String  @unique
   student   Student @relation(fields: [studentId], references: [id])
   campusId  String
-  campus    Campus @relation(fields: [campusId], references: [id])
+  campus    Campus  @relation(fields: [campusId], references: [id])
 
   // 渠道信息
-  channel         String? @db.VarChar(50)  // 主渠道
-  channelDetail   String? @db.VarChar(200) // 细分渠道
+  channel       String? @db.VarChar(50) // 主渠道
+  channelDetail String? @db.VarChar(200) // 细分渠道
 
   // 跟进状态
-  followUpProgress Int     @default(0) // 跟进阶段枚举
-  intention        Int     @default(0) // 意向度 1-5
+  followUpProgress Int @default(0) // 跟进阶段枚举
+  intention        Int @default(0) // 意向度 1-5
 
   // 成交状态
   achievementStatus String? @db.VarChar(50) // 成交标记
 
   // 负责人
-  salesUserId        String?
-  salesUser          User?   @relation("LeadSales", fields: [salesUserId], references: [id])
+  salesUserId         String?
+  salesUser           User?   @relation("LeadSales", fields: [salesUserId], references: [id])
   telemarketingUserId String?
-  telemarketingUser  User?   @relation("LeadTelemarketing", fields: [telemarketingUserId], references: [id])
-  marketerUserId     String?
-  marketerUser       User?   @relation("LeadMarketer", fields: [marketerUserId], references: [id])
+  telemarketingUser   User?   @relation("LeadTelemarketing", fields: [telemarketingUserId], references: [id])
+  marketerUserId      String?
+  marketerUser        User?   @relation("LeadMarketer", fields: [marketerUserId], references: [id])
 
   remark String? @db.Text
 
-  createdById String? @db.VarChar(100)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdById String?   @db.VarChar(100)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
   // 反向关联
@@ -263,20 +343,20 @@ model FollowUp {
   campus    Campus  @relation(fields: [campusId], references: [id])
 
   contactType      Int       @default(1) // 1=电话 2=微信 3=到访 4=面谈
-  intention        Int?      // 意向度 1-5
-  followUpProgress Int?      // 跟进阶段
+  intention        Int? // 意向度 1-5
+  followUpProgress Int? // 跟进阶段
   detail           String?   @db.Text // 沟通详情
   result           String?   @db.VarChar(500) // 跟进结果
   followTime       DateTime? // 跟进时间
   booked           Boolean   @default(false) // 是否约访
-  imageList        Json?     // 图片 URL 列表
+  imageList        Json? // 图片 URL 列表
   noticeTime       DateTime? // 提醒时间
   remark           String?   @db.Text
 
   createdById   String?
-  createdByUser User?    @relation(fields: [createdById], references: [id])
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdByUser User?     @relation(fields: [createdById], references: [id])
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
   deletedAt     DateTime?
 
   @@index([studentId])
@@ -295,7 +375,7 @@ model Visit {
   campusId  String
   campus    Campus  @relation(fields: [campusId], references: [id])
 
-  visitedTime DateTime  // 到访时间
+  visitedTime DateTime // 到访时间
   startTime   DateTime? // 体验课开始
   endTime     DateTime? // 体验课结束
   validTurn   Boolean   @default(false) // 是否有效到访
@@ -311,9 +391,9 @@ model Visit {
   remark String? @db.Text
 
   createdById   String?
-  createdByUser User?    @relation(fields: [createdById], references: [id])
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdByUser User?     @relation(fields: [createdById], references: [id])
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
   deletedAt     DateTime?
 
   @@index([studentId])
@@ -331,7 +411,7 @@ model Referral {
   referrerStudent   Student? @relation("ReferrerStudent", fields: [referrerStudentId], references: [id])
   referrerName      String?  @db.VarChar(100)
   referrerMobile    String?  @db.VarChar(20)
-  referralType      Int?     // 转介绍类型
+  referralType      Int? // 转介绍类型
 
   remark String? @db.Text
 
@@ -348,22 +428,22 @@ model Referral {
 
 /// 学生基础信息
 model Student {
-  id       String  @id @default(cuid())
-  name     String  @db.VarChar(100)
-  nickname String? @db.VarChar(100)
-  mobile   String? @db.VarChar(20)
-  gender   Int?    // 1=男 2=女
+  id       String    @id @default(cuid())
+  name     String    @db.VarChar(100)
+  nickname String?   @db.VarChar(100)
+  mobile   String?   @db.VarChar(20)
+  gender   Int? // 1=男 2=女
   birthday DateTime?
-  avatar   String? @db.VarChar(500)
+  avatar   String?   @db.VarChar(500)
   campusId String?
-  campus   Campus? @relation(fields: [campusId], references: [id])
+  campus   Campus?   @relation(fields: [campusId], references: [id])
 
   // 关联家长用户（小程序端）
   memberUserId String?
   memberUser   MemberUser? @relation(fields: [memberUserId], references: [id])
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   // 扩展信息
@@ -373,19 +453,21 @@ model Student {
   face           StudentFace?
 
   // 反向关联
-  lead         Lead?
-  followUps    FollowUp[]
-  visits       Visit[]
-  referralsFrom Referral[] @relation("ReferrerStudent")
-  orders       Order[]
-  classHours   ClassHour[]
+  lead             Lead?
+  followUps        FollowUp[]
+  visits           Visit[]
+  referralsFrom    Referral[]        @relation("ReferrerStudent")
+  orders           Order[]
+  classHours       ClassHour[]
   classHourAdjusts ClassHourAdjust[]
-  attendances  Attendance[]
-  remedials    Remedial[]
+  attendances      Attendance[]
+  remedials        Remedial[]
   homeworkStudents HomeworkStudent[]
-  badgeRecords BadgeRecord[]
-  coupons      Coupon[]
-  deposits     Deposit[]
+  classStudents    ClassStudent[]
+  badgeRecords     BadgeRecord[]
+  coupons          Coupon[]
+  deposits         Deposit[]
+  refunds          Refund[]
 
   @@index([mobile])
   @@index([campusId])
@@ -446,7 +528,7 @@ model StudentTag {
   studentId String
   student   Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
   tag       String  @db.VarChar(100)
-  tagType   Int?    // 标签类型
+  tagType   Int? // 标签类型
 
   createdAt DateTime @default(now())
 
@@ -461,16 +543,16 @@ model StudentModifyRequest {
   student   Student @relation(fields: [studentId], references: [id])
 
   // 修改内容
-  name        String? @db.VarChar(100) // 新姓名
-  originName  String? @db.VarChar(100) // 原姓名
-  mobile      String? @db.VarChar(20)  // 新手机号
-  originMobile String? @db.VarChar(20)  // 原手机号
+  name         String? @db.VarChar(100) // 新姓名
+  originName   String? @db.VarChar(100) // 原姓名
+  mobile       String? @db.VarChar(20) // 新手机号
+  originMobile String? @db.VarChar(20) // 原手机号
 
   type   Int @default(1) // 1=信息修改
   status Int @default(1) // 1=待审核 2=已通过 3=已拒绝
 
   checkerId String?
-  checker   User?   @relation("ModifyChecker", fields: [checkerId], references: [id])
+  checker   User?     @relation("ModifyChecker", fields: [checkerId], references: [id])
   checkTime DateTime?
 
   createdAt DateTime @default(now())
@@ -486,9 +568,9 @@ model StudentFace {
   studentId String  @unique
   student   Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
-  faceData  String? @db.Text // Base64 或 URL
-  faceId    String? @db.VarChar(200) // 人脸识别服务返回的 ID
-  status    Int     @default(0) // 0=未录入 1=已录入
+  faceData String? @db.Text // Base64 或 URL
+  faceId   String? @db.VarChar(200) // 人脸识别服务返回的 ID
+  status   Int     @default(0) // 0=未录入 1=已录入
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -502,16 +584,16 @@ model StudentFace {
 
 /// 课程分类（两级树形）
 model CourseCategory {
-  id       String  @id @default(cuid())
-  name     String  @db.VarChar(200)
+  id       String           @id @default(cuid())
+  name     String           @db.VarChar(200)
   parentId String?
   parent   CourseCategory?  @relation("CategoryTree", fields: [parentId], references: [id])
   children CourseCategory[] @relation("CategoryTree")
-  sort     Int     @default(0)
-  status   Int     @default(1)
+  sort     Int              @default(0)
+  status   Int              @default(1)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   courses    Course[]
@@ -534,14 +616,15 @@ model Course {
   status      Int     @default(1) // 1=上架 0=下架
   sort        Int     @default(0)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   skus       CourseSku[]
   orderItems OrderItem[]
   classes    Class[]
   classHours ClassHour[]
+  refunds    Refund[]
 
   @@index([categoryId])
   @@map("courses")
@@ -554,19 +637,51 @@ model CourseSku {
   course   Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
 
   name   String? @db.VarChar(200) // 规格名称
-  price  Int     // 标准档价格（分）
-  priceB Int?    // 优惠档价格（分），为空则同标准档
-  period Int     // 课时数
+  price  Int // 标准档价格（分）
+  priceB Int? // 优惠档价格（分），为空则同标准档
+  period Int // 课时数
   status Int     @default(1)
+  /**
+   * SKU 类型：normal=常规课程 transfer_upgrade=暑寒→春秋升档专用（Phase 6）
+   */
+  kind   String  @default("normal") @db.VarChar(20)
+  /**
+   * 季节性：seasonal=分季节（春/夏/秋/冬期，每期绑定季节）
+   *        rolling=不分季节（如四期 160 课时，可滚动开课，期次仅作计费/消课单位）
+   */
+  seasonality String @default("seasonal") @db.VarChar(20)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   orderItems      OrderItem[]
   combinationSkus CombinationSku[]
+  periodTemplates CourseSkuPeriodTemplate[]
 
   @@index([courseId])
   @@map("course_skus")
+}
+
+/// 课程 SKU 的期模板（一个 SKU 包含 1~n 期，每期有可选季节/学费/教材金额）
+model CourseSkuPeriodTemplate {
+  id    String    @id @default(cuid())
+  skuId String
+  sku   CourseSku @relation(fields: [skuId], references: [id], onDelete: Cascade)
+
+  seqNo           Int // 第几期（1..n）
+  allowedSeasons  String  @db.VarChar(50) // 逗号分隔的季节候选：spring/summer/autumn/winter
+  periodHours     Int // 该期课时数
+  tuition         Int // 该期学费（分）
+  textbookGoodsId String?
+  textbookGoods   Goods?  @relation("SkuPeriodTextbook", fields: [textbookGoodsId], references: [id])
+  textbookPrice   Int     @default(0) // 该期教材金额（分，0 = 免）
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([skuId, seqNo])
+  @@index([textbookGoodsId])
+  @@map("course_sku_period_templates")
 }
 
 /// 其他商品（教材/教辅等非课程商品）
@@ -575,7 +690,7 @@ model Goods {
   name         String  @db.VarChar(200)
   categoryType String  @default("material") @db.VarChar(50) // material=教材教辅 other=其他
   price        Int     @default(0) // 标准档价格（分）
-  priceB       Int?    // 优惠档价格（分）
+  priceB       Int? // 优惠档价格（分）
   description  String? @db.Text
   status       Int     @default(1) // 1=上架 0=下架
   sort         Int     @default(0)
@@ -584,32 +699,36 @@ model Goods {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
-  orderItems OrderItem[]
+  orderItems         OrderItem[]
+  skuPeriodTemplates CourseSkuPeriodTemplate[] @relation("SkuPeriodTextbook")
+  orderItemPeriods   OrderItemPeriod[]         @relation("OrderItemPeriodTextbook")
 
   @@map("goods")
 }
 
 /// 定金记录（学生预付款，可在正式订单中抵扣）
 model Deposit {
-  id        String @id @default(cuid())
+  id        String  @id @default(cuid())
   studentId String
   student   Student @relation(fields: [studentId], references: [id])
   campusId  String
   campus    Campus  @relation(fields: [campusId], references: [id])
 
-  amount Int    // 金额（分）
-  status Int @default(1) // 0=待支付 1=可用 2=已抵扣 3=已退还
+  amount Int // 金额（分）
+  status Int     @default(1) // 0=待支付 1=可用 2=已抵扣 3=已退还
   remark String? @db.VarChar(500)
 
   // 抵扣关联
   appliedOrderId String?
-  appliedOrder   Order?   @relation("DepositAppliedOrder", fields: [appliedOrderId], references: [id])
+  appliedOrder   Order?    @relation("DepositAppliedOrder", fields: [appliedOrderId], references: [id])
   appliedAt      DateTime?
   refundedAt     DateTime?
 
-  createdById String? @db.VarChar(100)
+  createdById String?  @db.VarChar(100)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  payment Payment? // 反向关联：定金支付记录
 
   @@index([studentId])
   @@index([campusId])
@@ -637,12 +756,12 @@ model Order {
   seller    User?   @relation(fields: [sellerId], references: [id])
 
   // 价格（全部单位：分）
-  totalPrice   Int @default(0) // 商品总价
+  totalPrice    Int @default(0) // 商品总价
   discountPrice Int @default(0) // 优惠总额
-  adjustPrice  Int @default(0) // 调价金额（负数减价）
-  walletPrice  Int @default(0) // 钱包抵扣
-  depositPrice Int @default(0) // 定金抵扣
-  payPrice     Int @default(0) // 实际支付金额
+  adjustPrice   Int @default(0) // 调价金额（负数减价）
+  walletPrice   Int @default(0) // 钱包抵扣
+  depositPrice  Int @default(0) // 定金抵扣
+  payPrice      Int @default(0) // 实际支付金额
 
   // 审批状态：0=不需审批 1=待审批 2=已通过 3=已拒绝
   approvalStatus Int @default(0)
@@ -654,23 +773,24 @@ model Order {
   deliverTime DateTime? // 交付时间
   remark      String?   @db.Text
 
-  createdById String? @db.VarChar(100)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdById String?   @db.VarChar(100)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
-  items          OrderItem[]
-  agreements     Agreement[]
-  discountLogs   DiscountLog[]
-  payment        Payment?
-  supervisePays  SupervisePay[]
-  classHours     ClassHour[]
-  classHourAdjusts ClassHourAdjust[]
-  promotionCodes  PromotionCode[] @relation("CodeOrder")
-  coupons         Coupon[]        @relation("CouponOrder")
-  deposits        Deposit[]       @relation("DepositAppliedOrder")
-  orderDiscounts  OrderDiscount[]
-  approval        OrderApproval?
+  items                  OrderItem[]
+  agreements             Agreement[]
+  discountLogs           DiscountLog[]
+  payment                Payment?
+  supervisePays          SupervisePay[]
+  classHours             ClassHour[]
+  classHourAdjusts       ClassHourAdjust[]
+  promotionCodes         PromotionCode[]   @relation("CodeOrder")
+  coupons                Coupon[]          @relation("CouponOrder")
+  deposits               Deposit[]         @relation("DepositAppliedOrder")
+  orderDiscounts         OrderDiscount[]
+  approval               OrderApproval?
+  periodTransfersUpgrade PeriodTransfer[]  @relation("PeriodTransferUpgradeOrder")
 
   @@index([campusId])
   @@index([studentId])
@@ -696,28 +816,129 @@ model OrderItem {
   goodsId String?
   goods   Goods?  @relation(fields: [goodsId], references: [id])
 
-  courseName String @db.VarChar(200) // 快照：课程名或商品名
+  courseName String  @db.VarChar(200) // 快照：课程名或商品名
   skuName    String? @db.VarChar(200)
-  period     Int    @default(0) // 课时数（商品项为 0）
-  quantity   Int    @default(1) // 数量
+  period     Int     @default(0) // 课时数（商品项为 0）
+  quantity   Int     @default(1) // 数量
   seasonTag  String? @db.VarChar(50) // 学期标签
 
   // 价格（分）
-  originalPrice     Int @default(0) // 原价
-  combinationPrice  Int @default(0) // 组合优惠减免
-  couponPrice       Int @default(0) // 优惠券减免
-  promotionCodePrice Int @default(0) // 优惠码减免
+  originalPrice       Int @default(0) // 原价
+  combinationPrice    Int @default(0) // 组合优惠减免
+  couponPrice         Int @default(0) // 优惠券减免
+  promotionCodePrice  Int @default(0) // 优惠码减免
   discountPolicyPrice Int @default(0) // 优惠政策减免
-  adjustPrice       Int @default(0) // 调价
-  payPrice          Int @default(0) // 实付
+  adjustPrice         Int @default(0) // 调价
+  payPrice            Int @default(0) // 实付
 
   remark String? @db.Text
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  agreements Agreement[]
+  periods    OrderItemPeriod[]
+  classHours ClassHour[]
+
   @@index([orderId])
   @@map("order_items")
+}
+
+/// 订单课程项的期（OrderItem 按期拆分：1 个 OrderItem 包含 1~n 期）
+/// - 支持"按期确认教材收入"——首次消耗该期课时时，一次性确认该期教材收入
+/// - 支持"按期退费"——未开课的期可整期退教材+学费
+/// - 支持"按期排班"——每一期关联一个班级（classId 可选）
+model OrderItemPeriod {
+  id          String    @id @default(cuid())
+  orderItemId String
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  seqNo       Int // 第几期（1..n，对应 CourseSkuPeriodTemplate.seqNo）
+  /// 季节（仅 seasonal SKU 有值；rolling SKU 为 null）
+  season      String? @db.VarChar(20)
+  /// 学年（仅 seasonal SKU 有值；rolling SKU 为 null）
+  seasonYear  Int?
+  periodHours Int // 该期课时数
+
+  // 学费（分）
+  tuitionOriginal Int @default(0) // 该期学费原价（来自 SKU 模板 tuition）
+  tuitionDiscount Int @default(0) // 该期学费减免（政策按期分摊：2:1 或均分）
+  tuition         Int @default(0) // 该期实付学费 = tuitionOriginal - tuitionDiscount
+
+  // 教材（分）
+  textbookGoodsId           String?
+  textbookGoods             Goods?    @relation("OrderItemPeriodTextbook", fields: [textbookGoodsId], references: [id])
+  textbookOriginalPrice     Int       @default(0) // 教材原价（SKU 模板 textbookPrice，0 = 免）
+  textbookPaid              Int       @default(0) // 实际支付教材金额
+  textbookRevenueRecognized Boolean   @default(false) // 是否已确认教材收入
+  textbookRecognizedAt      DateTime? // 教材收入确认时间（首次消耗课时时记）
+
+  // 消耗 & 排班
+  consumedHours Int     @default(0) // 已消耗课时数（用于判断是否首次消耗）
+  classId       String?
+  class         Class?  @relation("ClassOrderItemPeriods", fields: [classId], references: [id])
+
+  // 按期退费（Phase 4 批次 3）
+  refundedAt   DateTime? // 已整期退费的时间戳（null = 未退）
+  refundAmount Int? // 退款金额（分，冗余字段便于财务审计）
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  agreements    Agreement[]
+  transfersFrom PeriodTransfer[] @relation("TransferFromPeriod")
+
+  @@unique([orderItemId, seqNo])
+  @@index([classId])
+  @@index([textbookGoodsId])
+  @@index([season, seasonYear])
+  @@map("order_item_periods")
+}
+
+/// 学员转期记录（Phase 6）
+/// - transferKind: same (春↔秋 / 暑↔寒) / downgrade (春秋→暑寒) / upgrade (暑寒→春秋，需付费)
+/// - status: pending (仅限 upgrade，等待补差订单生效) / active (已生效) / cancelled
+model PeriodTransfer {
+  id String @id @default(cuid())
+
+  fromPeriodId String
+  fromPeriod   OrderItemPeriod @relation("TransferFromPeriod", fields: [fromPeriodId], references: [id])
+
+  /**
+   * 记录转期前的季节/学年/班级（原地修改前的快照，用于审计 & 回滚参考）
+   */
+  fromSeason     String  @db.VarChar(20)
+  fromSeasonYear Int
+  fromClassId    String?
+
+  /**
+   * 转入目标季节/学年/班级
+   */
+  toSeason     String  @db.VarChar(20)
+  toSeasonYear Int
+  toClassId    String?
+
+  transferKind String @db.VarChar(20)
+  status       String @default("active") @db.VarChar(20)
+
+  /**
+   * 升档时关联的补差订单
+   */
+  upgradeOrderId String?
+  upgradeOrder   Order?  @relation("PeriodTransferUpgradeOrder", fields: [upgradeOrderId], references: [id])
+
+  operatorId String?
+  operator   User?   @relation("PeriodTransferOperator", fields: [operatorId], references: [id])
+
+  note String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([fromPeriodId])
+  @@index([upgradeOrderId])
+  @@index([status])
+  @@map("period_transfers")
 }
 
 /// 合同
@@ -726,18 +947,47 @@ model Agreement {
   orderId String
   order   Order  @relation(fields: [orderId], references: [id])
 
+  orderItemId       String?
+  orderItem         OrderItem?       @relation(fields: [orderItemId], references: [id])
+  /**
+   * 指向合同对应的订单期（Phase 4 批次 4：一期一合同）
+   */
+  orderItemPeriodId String?
+  orderItemPeriod   OrderItemPeriod? @relation(fields: [orderItemPeriodId], references: [id])
+
   agreementNo String @unique @db.VarChar(50) // 合同编号
+  sequenceNo  Int    @default(1) // 该订单项的第几份合同
   status      Int    @default(0) // 0=待签署 1=已签署
 
-  // 结构化合同字段
-  studentName    String? @db.VarChar(100)
+  // 学员信息（合同快照）
+  studentName     String?   @db.VarChar(100)
+  studentGender   Int? // 1=男 2=女
+  studentBirthday DateTime?
+  studentGrade    String?   @db.VarChar(50)
+  studentSchool   String?   @db.VarChar(200)
+
+  // 监护人/购买方信息
   parentName     String? @db.VarChar(100)
   parentIdNo     String? @db.VarChar(50)
   parentMobile   String? @db.VarChar(20)
-  courseName     String? @db.VarChar(200)
-  totalPeriod    Int?
-  totalAmount    Int?    // 合同金额（分）
-  signatureUrl   String? @db.VarChar(500) // 电子签名图片
+  parentAddress  String? @db.VarChar(500)
+  parentRelation String? @db.VarChar(50) // 与学员关系
+
+  // 课程信息
+  courseName  String? @db.VarChar(200)
+  seasonTag   String? @db.VarChar(50) // 学期标签
+  totalPeriod Int? // 课时数
+  totalAmount Int? // 合同金额（分）
+  materialFee Int?    @default(0) // 材料费（分）
+
+  // 支付信息
+  payMethod String?   @db.VarChar(50) // 付款方式
+  payTime   DateTime? // 付款日期
+
+  // 签署信息
+  signatureUrl String?   @db.VarChar(500) // 电子签名图片
+  signedAt     DateTime? // 签署时间
+  pdfUrl       String?   @db.VarChar(500) // 生成的PDF文件URL
 
   // 兼容旧系统的 formData（JSON 字段）
   formDataJson Json?
@@ -746,6 +996,8 @@ model Agreement {
   updatedAt DateTime @updatedAt
 
   @@index([orderId])
+  @@index([orderItemId])
+  @@index([orderItemPeriodId])
   @@map("agreements")
 }
 
@@ -755,12 +1007,12 @@ model DiscountLog {
   orderId String
   order   Order  @relation(fields: [orderId], references: [id])
 
-  discountType   Int     // 1=组合优惠 2=优惠券 3=优惠码 4=调价
-  discountName   String? @db.VarChar(200)
-  discountId     String? // 优惠来源 ID
-  beforePrice    Int     // 优惠前金额（分）
-  discountPrice  Int     // 优惠金额（分）
-  afterPrice     Int     // 优惠后金额（分）
+  discountType  Int // 1=组合优惠 2=优惠券 3=优惠码 4=调价
+  discountName  String? @db.VarChar(200)
+  discountId    String? // 优惠来源 ID
+  beforePrice   Int // 优惠前金额（分）
+  discountPrice Int // 优惠金额（分）
+  afterPrice    Int // 优惠后金额（分）
 
   createdAt DateTime @default(now())
 
@@ -776,13 +1028,33 @@ model DiscountLog {
 model Payment {
   id      String @id @default(cuid())
   no      String @unique @db.VarChar(50) // 支付单号
-  orderId String @unique
-  order   Order  @relation(fields: [orderId], references: [id])
+  bizType String @default("order") @db.VarChar(20) // "order"|"deposit"
 
-  price       Int    // 支付金额（分）
-  status      Int    @default(0) // 0=待支付 10=已支付 20=已退款
-  channelCode String? @db.VarChar(50) // 支付渠道编码
+  orderId String? @unique
+  order   Order?  @relation(fields: [orderId], references: [id])
+
+  depositId String?  @unique
+  deposit   Deposit? @relation(fields: [depositId], references: [id])
+
+  price          Int // 支付金额（分）
+  status         Int     @default(0) // 0=待支付 10=已支付 20=已退款
+  channelCode    String? @db.VarChar(50) // 支付渠道编码
   channelOrderNo String? @db.VarChar(100) // 渠道流水号
+
+  // 支付方式
+  payMethod  String? @db.VarChar(20) // "offline"|"wechat"|"alipay"
+  subChannel String? @db.VarChar(30) // "emergency_qr"|"pos"|"yue_prepay"|"national_supervise"
+
+  // 线下支付凭证
+  proofImages Json? // string[] R2 URL 列表，最多10张
+  proofRemark String? @db.Text // 凭证备注
+
+  // 财务审核（仅线下支付）
+  reviewStatus  Int       @default(0) // 0=不适用 1=待审核 2=已通过 3=已拒绝
+  reviewerId    String?
+  reviewer      User?     @relation("PaymentReviewer", fields: [reviewerId], references: [id])
+  reviewComment String?   @db.Text
+  reviewTime    DateTime?
 
   successTime DateTime? // 支付成功时间
   expireTime  DateTime? // 过期时间
@@ -796,26 +1068,56 @@ model Payment {
   refunds       Refund[]
   notifications PayNotification[]
 
+  @@index([bizType])
   @@map("payments")
 }
 
 /// 退款记录
 model Refund {
-  id        String @id @default(cuid())
-  no        String @unique @db.VarChar(50) // 退款单号
-  paymentId String
-  payment   Payment @relation(fields: [paymentId], references: [id])
+  id        String   @id @default(cuid())
+  no        String   @unique @db.VarChar(50) // 退款单号
+  paymentId String?
+  payment   Payment? @relation(fields: [paymentId], references: [id])
 
-  refundPrice Int    // 退款金额（分）
+  // 退款类型：0=金额直退（旧，按 paymentId） 1=课时退款（FIFO 跨多 ClassHour）
+  refundType Int @default(0)
+
+  // 课时退款字段（refundType=1 时使用）
+  studentId     String?
+  student       Student? @relation(fields: [studentId], references: [id])
+  courseId      String?
+  course        Course?  @relation(fields: [courseId], references: [id])
+  campusId      String?
+  campus        Campus?  @relation(fields: [campusId], references: [id])
+  refundPeriods Int? // 退课时数
+  plan          Json? // FIFO 扣减计划快照（创建时冻结）
+
+  refundPrice Int // 退款金额（分）
   reason      String? @db.VarChar(500)
-  status      Int    @default(0) // 0=待退款 10=已退款 20=退款失败
 
+  // 审批流（0=待审批 1=已通过 2=已拒绝）
+  approvalStatus Int       @default(0)
+  approverId     String?
+  approver       User?     @relation("RefundApprover", fields: [approverId], references: [id])
+  approvedAt     DateTime?
+  approveComment String?   @db.Text
+
+  // 发起人
+  operatorId String?
+  operator   User?   @relation("RefundOperator", fields: [operatorId], references: [id])
+
+  // 打款状态（0=未打款/仅记账 10=已打款 20=退款失败；线上退款接入后使用）
+  status      Int       @default(0)
   successTime DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([paymentId])
+  @@index([studentId])
+  @@index([courseId])
+  @@index([campusId])
+  @@index([approvalStatus])
   @@map("refunds")
 }
 
@@ -827,7 +1129,7 @@ model PaymentApp {
 
   orderNotifyUrl  String? @db.VarChar(500)
   refundNotifyUrl String? @db.VarChar(500)
-  channelCodes    Json?   // 支持的渠道代码列表
+  channelCodes    Json? // 支持的渠道代码列表
   remark          String? @db.Text
 
   createdAt DateTime @default(now())
@@ -842,9 +1144,9 @@ model PaymentApp {
 
 /// 校区-支付应用关联
 model CampusPaymentApp {
-  id       String @id @default(cuid())
+  id       String     @id @default(cuid())
   campusId String
-  campus   Campus @relation(fields: [campusId], references: [id])
+  campus   Campus     @relation(fields: [campusId], references: [id])
   appId    String
   app      PaymentApp @relation(fields: [appId], references: [id])
 
@@ -860,21 +1162,21 @@ model CampusPaymentApp {
 
 /// 支付回调通知
 model PayNotification {
-  id    String @id @default(cuid())
+  id    String     @id @default(cuid())
   appId String
   app   PaymentApp @relation(fields: [appId], references: [id])
 
   type   Int // 1=支付成功 2=退款成功
   dataId String // 关联的 paymentId
-  status Int @default(0) // 0=待处理 10=成功
+  status Int    @default(0) // 0=待处理 10=成功
 
   paymentId String?
   payment   Payment? @relation(fields: [paymentId], references: [id])
 
   merchantOrderId String? // 商户订单号
-  notifyUrl       String? @db.VarChar(500)
-  notifyTimes     Int     @default(0)
-  maxNotifyTimes  Int     @default(9)
+  notifyUrl       String?   @db.VarChar(500)
+  notifyTimes     Int       @default(0)
+  maxNotifyTimes  Int       @default(9)
   nextNotifyTime  DateTime?
   lastExecuteTime DateTime?
 
@@ -892,28 +1194,28 @@ model PayNotification {
 
 /// 第三方支付核对记录（监管平台）
 model SupervisePay {
-  id      String @id @default(cuid())
-  orderId String
-  order   Order  @relation(fields: [orderId], references: [id])
+  id       String  @id @default(cuid())
+  orderId  String
+  order    Order   @relation(fields: [orderId], references: [id])
   campusId String?
   campus   Campus? @relation(fields: [campusId], references: [id])
 
-  orderNo    String @db.VarChar(50)
-  paymentNo  String? @db.VarChar(100) // 监管平台流水号
-  payTime    DateTime?
-  payPrice   Int // 支付金额（分）
+  orderNo   String    @db.VarChar(50)
+  paymentNo String?   @db.VarChar(100) // 监管平台流水号
+  payTime   DateTime?
+  payPrice  Int // 支付金额（分）
 
-  platform     String? @db.VarChar(50)  // 监管平台代码
+  platform     String? @db.VarChar(50) // 监管平台代码
   platformName String? @db.VarChar(200)
-  imageList    Json?   // 支付截图 URL 列表
+  imageList    Json? // 支付截图 URL 列表
 
-  sellerId     String?
-  sellerName   String? @db.VarChar(100)
+  sellerId   String?
+  sellerName String? @db.VarChar(100)
 
-  checkStatus  Int     @default(1) // 1=待核对 2=已通过 3=异常
-  checker      String? @db.VarChar(100)
-  checkComments String? @db.Text
-  checkTime    DateTime?
+  checkStatus   Int       @default(1) // 1=待核对 2=已通过 3=异常
+  checker       String?   @db.VarChar(100)
+  checkComments String?   @db.Text
+  checkTime     DateTime?
 
   content String? @db.Text
 
@@ -924,13 +1226,31 @@ model SupervisePay {
   @@map("supervise_pays")
 }
 
+/// 校区应急码（银行静态二维码，用于线下收款）
+model CampusQrCode {
+  id       String @id @default(cuid())
+  campusId String
+  campus   Campus @relation(fields: [campusId], references: [id])
+
+  name      String  @db.VarChar(100) // 描述名称，如 "建行主收银台"
+  imageUrl  String  @db.VarChar(500) // R2 URL
+  sortOrder Int     @default(0)
+  isActive  Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([campusId])
+  @@map("campus_qr_codes")
+}
+
 /// 对账记录（微信/支付宝流水对比）
 model ReconciliationRecord {
-  id       String @id @default(cuid())
-  tradeNo  String @db.VarChar(100) // 第三方交易号
-  orderNo  String @db.VarChar(100) // 内部订单号
+  id      String @id @default(cuid())
+  tradeNo String @db.VarChar(100) // 第三方交易号
+  orderNo String @db.VarChar(100) // 内部订单号
 
-  bizType     String @db.VarChar(20) // 收入/支出
+  bizType     String  @db.VarChar(20) // 收入/支出
   productName String? @db.VarChar(200)
 
   // 金额（分）
@@ -942,15 +1262,15 @@ model ReconciliationRecord {
   merchantDiscount Int @default(0) // 商户优惠
 
   channel        String  @db.VarChar(20) // wechat / alipay
-  payChannel     Int?    // 支付渠道 ID
+  payChannel     Int? // 支付渠道 ID
   payChannelName String? @db.VarChar(100)
 
   orderCreateTime DateTime?
   finishTime      DateTime?
-  payAccount      String? @db.VarChar(200)
-  note            String? @db.Text
+  payAccount      String?   @db.VarChar(200)
+  note            String?   @db.Text
 
-  rawData Json?  // 原始对账数据
+  rawData Json? // 原始对账数据
   hidden  Boolean @default(false)
   remark  String? @db.Text
 
@@ -973,17 +1293,17 @@ model Classroom {
   campusId String
   campus   Campus @relation(fields: [campusId], references: [id])
 
-  maxStudent      Int @default(0)
-  maxStudentChild Int @default(0) // 最大幼儿数
-  maxOccupancy    Int @default(0)
-  status          Int @default(1) // 1=空闲 2=使用中
+  maxStudent      Int     @default(0)
+  maxStudentChild Int     @default(0) // 最大幼儿数
+  maxOccupancy    Int     @default(0)
+  status          Int     @default(1) // 1=空闲 2=使用中
   type            Int? // 教室类型
   alias           String? @db.VarChar(100)
   sort            Int     @default(0)
-  proportion      Float?  // 占比
+  proportion      Float? // 占比
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   classes   Class[]
@@ -1000,48 +1320,74 @@ model Class {
   name String @db.VarChar(200) // 短名（新系统使用结构化字段替代全名嵌入）
 
   campusId    String
-  campus      Campus         @relation(fields: [campusId], references: [id])
-  courseId     String?
-  course      Course?        @relation(fields: [courseId], references: [id])
+  campus      Campus          @relation(fields: [campusId], references: [id])
+  courseId    String?
+  course      Course?         @relation(fields: [courseId], references: [id])
   categoryId  String?
   category    CourseCategory? @relation(fields: [categoryId], references: [id])
   classroomId String?
-  classroom   Classroom?     @relation(fields: [classroomId], references: [id])
+  classroom   Classroom?      @relation(fields: [classroomId], references: [id])
 
-  seasonTag   String? @db.VarChar(50)  // 学期标签
-  level       String? @db.VarChar(50)  // 级别
-  subCategory String? @db.VarChar(50)  // 细分类型
+  seasonTag   String? @db.VarChar(50) // 学期标签（旧字段，保留兼容）
+  season      String? @db.VarChar(20) // 新：季节 spring/summer/autumn/winter（按学年归属）
+  seasonYear  Int? // 新：学年（如 2026 学年的寒假即使跨到 2027 上课也记 2026）
+  level       String? @db.VarChar(50) // 级别
+  subCategory String? @db.VarChar(50) // 细分类型
 
-  deduct  Int     @default(1) // 每次考勤扣课时数
-  benefit Float?  // 收益率/课酬
-  status  Int     @default(1) // 1=开课 0=结课
-  maxStudent Int   @default(0)
+  deduct        Int    @default(2) // 每次考勤扣课时数
+  teacherDeduct Int    @default(1) // 教师课时数
+  totalPeriod   Int    @default(0) // 总课时数
+  benefit       Float? // 收益率/课酬
+  status        Int    @default(0) // 0=待开课 1=开课有座 2=开课无座 3=已结课
+  maxStudent    Int    @default(0)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  startTime DateTime? // 开课日期
+  endTime   DateTime? // 结课日期
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
-  teachers  ClassTeacher[]
-  tags      ClassTag[]
-  schedules Schedule[]
-  templates ScheduleTemplate[]
-  homeworks Homework[]
-  badgeRecords BadgeRecord[]
+  teachers         ClassTeacher[]
+  tags             ClassTag[]
+  schedules        Schedule[]
+  homeworks        Homework[]
+  classStudents    ClassStudent[]
+  badgeRecords     BadgeRecord[]
+  orderItemPeriods OrderItemPeriod[] @relation("ClassOrderItemPeriods")
 
   @@index([campusId])
   @@index([courseId])
+  @@index([season, seasonYear])
   @@map("classes")
+}
+
+/// 班级-学生报名
+model ClassStudent {
+  id        String   @id @default(cuid())
+  classId   String
+  class     Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  status    Int      @default(1) // 1=在读 2=已退课
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([classId, studentId])
+  @@index([classId])
+  @@index([studentId])
+  @@map("class_students")
 }
 
 /// 班级-教师关联
 model ClassTeacher {
-  id       String @id @default(cuid())
-  classId  String
-  class    Class  @relation(fields: [classId], references: [id], onDelete: Cascade)
-  userId   String
-  user     User   @relation(fields: [userId], references: [id])
+  id      String @id @default(cuid())
+  classId String
+  class   Class  @relation(fields: [classId], references: [id], onDelete: Cascade)
+  userId  String
+  user    User   @relation(fields: [userId], references: [id])
 
-  type   Int @default(1) // 1=主讲 2=助教
+  type   Int     @default(1) // 1=主讲 2=助教
   remark String? @db.Text
 
   createdAt DateTime @default(now())
@@ -1057,7 +1403,7 @@ model ClassTag {
   class   Class  @relation(fields: [classId], references: [id], onDelete: Cascade)
 
   tag     String @db.VarChar(100)
-  tagType Int?   // 1=课程细分类型
+  tagType Int? // 1=课程细分类型
 
   createdAt DateTime @default(now())
 
@@ -1065,47 +1411,18 @@ model ClassTag {
   @@map("class_tags")
 }
 
-/// 排课模板（周期性排课规则）
-model ScheduleTemplate {
-  id      String @id @default(cuid())
-  classId String
-  class   Class  @relation(fields: [classId], references: [id], onDelete: Cascade)
-
-  type          Int?   // 模板类型
-  courseId       String? // 课程 ID
-  dayOfWeek     Int    // 星期几 1-7
-  startTime     String @db.VarChar(5) // "HH:mm"
-  endTime       String @db.VarChar(5) // "HH:mm"
-  intervalTimes Int    @default(1)    // 间隔周数
-
-  teacherId    String?
-  teacher      User?   @relation("TemplateTeacher", fields: [teacherId], references: [id])
-  assistantId  String?
-  assistant    User?   @relation("TemplateAssistant", fields: [assistantId], references: [id])
-  classroomId  String?
-  subjectId    String? // 科目 ID
-
-  remark String? @db.Text
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([classId])
-  @@map("schedule_templates")
-}
-
 /// 排课（单次课程安排）
 model Schedule {
-  id      String @id @default(cuid())
-  no      String @unique @db.VarChar(50) // 排课编号
-  classId String
-  class   Class  @relation(fields: [classId], references: [id])
+  id       String @id @default(cuid())
+  no       String @unique @db.VarChar(50) // 排课编号
+  classId  String
+  class    Class  @relation(fields: [classId], references: [id])
   campusId String
   campus   Campus @relation(fields: [campusId], references: [id])
 
-  scheduleDate DateTime  @db.Date       // 上课日期
-  startTime    String    @db.VarChar(5)  // "HH:mm"
-  endTime      String    @db.VarChar(5)  // "HH:mm"
+  scheduleDate DateTime @db.Date // 上课日期
+  startTime    String   @db.VarChar(5) // "HH:mm"
+  endTime      String   @db.VarChar(5) // "HH:mm"
 
   teacherId   String?
   teacher     User?      @relation("ScheduleTeacher", fields: [teacherId], references: [id])
@@ -1114,19 +1431,22 @@ model Schedule {
   classroomId String?
   classroom   Classroom? @relation(fields: [classroomId], references: [id])
 
-  deduct      Int     @default(1) // 扣课时数
-  totalPeriod Int     @default(0) // 应到人数/总课时
-  status      Int     @default(0) // 0=未开始 1=已完成 2=已取消
+  deduct      Int @default(1) // 扣课时数
+  totalPeriod Int @default(0) // 应到人数/总课时
+  status      Int @default(0) // 0=未开始 1=已完成 2=已取消
 
   remark String? @db.Text
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // 假期冲突 admin 已忽略（排课命中后续才发布的强制停课假期，admin 决定不处理）
+  holidayConflictDismissed Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
-  attendances Attendance[]
-  remedials   Remedial[]
-  homeworks   Homework[]
+  attendances  Attendance[]
+  remedials    Remedial[]
+  homeworks    Homework[]
   badgeRecords BadgeRecord[]
 
   @@index([classId])
@@ -1138,8 +1458,8 @@ model Schedule {
 
 /// 考勤记录
 model Attendance {
-  id         String @id @default(cuid())
-  no         String @unique @db.VarChar(50) // 考勤编号
+  id         String   @id @default(cuid())
+  no         String   @unique @db.VarChar(50) // 考勤编号
   scheduleId String
   schedule   Schedule @relation(fields: [scheduleId], references: [id])
   studentId  String
@@ -1168,16 +1488,19 @@ model Attendance {
 
 /// 补课安排
 model Remedial {
-  id           String @id @default(cuid())
+  id           String      @id @default(cuid())
   attendanceId String?
   attendance   Attendance? @relation(fields: [attendanceId], references: [id])
   scheduleId   String?
   schedule     Schedule?   @relation(fields: [scheduleId], references: [id])
   studentId    String
   student      Student     @relation(fields: [studentId], references: [id])
+  campusId     String?
+  campus       Campus?     @relation(fields: [campusId], references: [id])
 
-  remedialType Int    // 补课类型
-  status       Int    @default(0)
+  remedialType Int // 补课类型
+  status       Int       @default(0)
+  deduct       Int       @default(0) // 本次补课扣课时数；0=legacy 兼容旧数据
   remedialDate DateTime? @db.Date
   startTime    String?   @db.VarChar(5)
   endTime      String?   @db.VarChar(5)
@@ -1190,34 +1513,48 @@ model Remedial {
 
   @@index([studentId])
   @@index([scheduleId])
+  @@index([campusId])
   @@map("remedials")
 }
 
 /// 作业
 model Homework {
-  id         String @id @default(cuid())
+  id         String    @id @default(cuid())
   scheduleId String?
   schedule   Schedule? @relation(fields: [scheduleId], references: [id])
   classId    String
-  class      Class    @relation(fields: [classId], references: [id])
+  class      Class     @relation(fields: [classId], references: [id])
+  creatorId  String
+  creator    User      @relation("HomeworkCreator", fields: [creatorId], references: [id])
 
-  title      String   @db.VarChar(200)
-  content    String?  @db.Text
-  expiryDate DateTime? @db.Date
-  status     Int      @default(0)
+  title         String    @db.VarChar(200)
+  content       String?   @db.Text // JSON blocks 或纯文本
+  contentFormat Int       @default(1) // 1=纯文本(兼容旧数据) 2=JSON blocks
+  expiryDate    DateTime? @db.Date
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // 提交要求（布尔开关）
+  requireText  Boolean @default(false)
+  requireImage Boolean @default(false)
+  requireAudio Boolean @default(false)
+  requireVideo Boolean @default(false)
 
-  // 关联学生（取代旧系统的逗号分隔 studentIds）
-  students HomeworkStudent[]
+  status Int @default(1) // 0=草稿 1=已发布 2=已关闭
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  // 关联
+  students    HomeworkStudent[]
+  attachments HomeworkAttachment[] @relation("HomeworkAttachments")
 
   @@index([classId])
   @@index([scheduleId])
+  @@index([creatorId])
   @@map("homeworks")
 }
 
-/// 作业-学生关联（取代逗号分隔）
+/// 作业-学生关联
 model HomeworkStudent {
   id         String   @id @default(cuid())
   homeworkId String
@@ -1225,16 +1562,55 @@ model HomeworkStudent {
   studentId  String
   student    Student  @relation(fields: [studentId], references: [id])
 
-  submitted Boolean   @default(false)
-  content   String?   @db.Text // 学生提交内容
-  score     Int?      // 评分
-  feedback  String?   @db.Text
+  submitted   Boolean   @default(false)
+  submittedAt DateTime?
+  content     String?   @db.Text // 学生提交的文字内容
+  score       Int? // 评分
+  feedback    String?   @db.Text // 老师评语
+  gradedAt    DateTime?
+  gradedBy    String?
+  grader      User?     @relation("HomeworkGrader", fields: [gradedBy], references: [id])
+  status      Int       @default(0) // 0=未提交 1=已提交 2=已批改
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // 关联
+  attachments HomeworkAttachment[] @relation("HwStudentAttachments")
+
   @@unique([homeworkId, studentId])
   @@map("homework_students")
+}
+
+/// 作业附件（老师布置的附件 + 学生提交的附件）
+model HomeworkAttachment {
+  id          String           @id @default(cuid())
+  homeworkId  String?
+  homework    Homework?        @relation("HomeworkAttachments", fields: [homeworkId], references: [id], onDelete: Cascade)
+  hwStudentId String?
+  hwStudent   HomeworkStudent? @relation("HwStudentAttachments", fields: [hwStudentId], references: [id], onDelete: Cascade)
+
+  type         String  @db.VarChar(20) // image / audio / video / file
+  fileName     String  @db.VarChar(500) // 原始文件名
+  fileKey      String  @db.VarChar(500) // R2 存储 key
+  fileUrl      String  @db.VarChar(1000) // 完整访问 URL
+  fileSize     Int // 字节数
+  mimeType     String  @db.VarChar(100)
+  duration     Int? // 音视频时长(秒)
+  width        Int? // 图片/视频宽度
+  height       Int? // 图片/视频高度
+  thumbnailUrl String? @db.VarChar(1000) // 视频缩略图
+
+  annotations String? @db.Text // JSON：图片批改标注数据（Phase 2）
+  sort        Int     @default(0) // 排序
+  status      Int     @default(1) // 0=上传中 1=正常
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([homeworkId])
+  @@index([hwStudentId])
+  @@map("homework_attachments")
 }
 
 // ============================================================================
@@ -1243,24 +1619,29 @@ model HomeworkStudent {
 
 /// 课时余额（每个学生×学期×课程 一条记录）
 model ClassHour {
-  id        String @id @default(cuid())
-  studentId String
-  student   Student @relation(fields: [studentId], references: [id])
-  campusId  String
-  campus    Campus  @relation(fields: [campusId], references: [id])
-  leadId    String?
-  lead      Lead?   @relation(fields: [leadId], references: [id])
-  orderId   String?
-  order     Order?  @relation(fields: [orderId], references: [id])
+  id          String     @id @default(cuid())
+  studentId   String
+  student     Student    @relation(fields: [studentId], references: [id])
+  campusId    String
+  campus      Campus     @relation(fields: [campusId], references: [id])
+  leadId      String?
+  lead        Lead?      @relation(fields: [leadId], references: [id])
+  orderId     String?
+  order       Order?     @relation(fields: [orderId], references: [id])
+  /**
+   * 指向该 ClassHour 来源的订单项（Phase 4：按期消耗教材收入确认依赖此字段）
+   */
+  orderItemId String?
+  orderItem   OrderItem? @relation(fields: [orderItemId], references: [id])
 
   courseId       String?
-  course         Course?        @relation(fields: [courseId], references: [id])
+  course         Course?         @relation(fields: [courseId], references: [id])
   rootCategoryId String?
   rootCategory   CourseCategory? @relation(fields: [rootCategoryId], references: [id])
 
-  seasonTag  String? @db.VarChar(50)  // 学期标签
+  seasonTag  String? @db.VarChar(50) // 学期标签
   courseTag  String? @db.VarChar(50)
-  periodType Int     @default(1)      // 1=正价 2=赠送
+  periodType Int     @default(1) // 1=正价 2=赠送
 
   // 课时
   period        Int @default(0) // 总课时
@@ -1283,15 +1664,16 @@ model ClassHour {
   @@index([studentId])
   @@index([campusId])
   @@index([orderId])
+  @@index([orderItemId])
   @@map("class_hours")
 }
 
 /// 课时调整记录
 model ClassHourAdjust {
-  id        String @id @default(cuid())
-  no        String @unique @db.VarChar(50) // 调整编号
-  studentId String
-  student   Student @relation(fields: [studentId], references: [id])
+  id          String     @id @default(cuid())
+  no          String     @unique @db.VarChar(50) // 调整编号
+  studentId   String
+  student     Student    @relation(fields: [studentId], references: [id])
   classHourId String?
   classHour   ClassHour? @relation(fields: [classHourId], references: [id])
   orderId     String?
@@ -1302,15 +1684,15 @@ model ClassHourAdjust {
   // 简化后的调整类型（4种 vs 旧系统7种）
   adjustType AdjustType
 
-  operatePeriod   Int @default(0) // 操作课时数（正=增加，负=减少）
-  operateTuition  Int @default(0) // 操作金额（分）
+  operatePeriod  Int @default(0) // 操作课时数（正=增加，负=减少）
+  operateTuition Int @default(0) // 操作金额（分）
 
   // 审批
-  status    Int @default(1) // 1=待审核 2=已通过 3=已拒绝
-  checkerId String?
-  checker   User?   @relation("AdjustChecker", fields: [checkerId], references: [id])
-  checkTime DateTime?
-  checkComment String? @db.Text
+  status       Int       @default(1) // 1=待审核 2=已通过 3=已拒绝
+  checkerId    String?
+  checker      User?     @relation("AdjustChecker", fields: [checkerId], references: [id])
+  checkTime    DateTime?
+  checkComment String?   @db.Text
 
   // 转课关联（成对出现：TRANSFER_OUT + TRANSFER_IN）
   pairedAdjustId String? // 配对的调整记录 ID
@@ -1328,15 +1710,15 @@ model ClassHourAdjust {
 
 /// 课时调整类型枚举（旧系统7种简化为4种）
 enum AdjustType {
-  ADD          // 增加课时
-  DEDUCT       // 减少课时
+  ADD // 增加课时
+  DEDUCT // 减少课时
   TRANSFER_OUT // 转课转出
-  TRANSFER_IN  // 转课转入
+  TRANSFER_IN // 转课转入
 }
 
 /// 课时变更日志（不可变追加日志 — 新增核心表）
 model ClassHourLedger {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   classHourId String
   classHour   ClassHour @relation(fields: [classHourId], references: [id])
 
@@ -1346,8 +1728,8 @@ model ClassHourLedger {
   balanceAfter Int // 变更后余额
 
   // 来源追踪
-  sourceType String  @db.VarChar(50)  // order / attendance / adjust / refund / correction
-  sourceId   String  @db.VarChar(100) // 来源记录 ID
+  sourceType String @db.VarChar(50) // order / attendance / adjust / refund / correction
+  sourceId   String @db.VarChar(100) // 来源记录 ID
 
   description String? @db.VarChar(500) // 人类可读描述
   operatorId  String? // 操作人
@@ -1362,14 +1744,14 @@ model ClassHourLedger {
 
 /// 课时变更日志类型枚举
 enum LedgerEntryType {
-  PURCHASE     // 购课
-  ATTENDANCE   // 考勤扣课时
-  ADJUST_ADD   // 调整增加
+  PURCHASE // 购课
+  ATTENDANCE // 考勤扣课时
+  ADJUST_ADD // 调整增加
   ADJUST_DEDUCT // 调整减少
   TRANSFER_OUT // 转课转出
-  TRANSFER_IN  // 转课转入
-  REFUND       // 退课/退款
-  CORRECTION   // 系统矫正
+  TRANSFER_IN // 转课转入
+  REFUND // 退课/退款
+  CORRECTION // 系统矫正
 }
 
 // ============================================================================
@@ -1378,19 +1760,19 @@ enum LedgerEntryType {
 
 /// 组合优惠
 model Combination {
-  id       String @id @default(cuid())
-  name     String @db.VarChar(200)
+  id       String  @id @default(cuid())
+  name     String  @db.VarChar(200)
   campusId String?
   campus   Campus? @relation(fields: [campusId], references: [id])
 
-  status        Int     @default(1) // 1=启用
-  allowParallel Boolean @default(false) // 是否允许与其他优惠叠加
+  status        Int       @default(1) // 1=启用
+  allowParallel Boolean   @default(false) // 是否允许与其他优惠叠加
   startTime     DateTime?
   endTime       DateTime?
-  remark        String? @db.Text
+  remark        String?   @db.Text
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   skus CombinationSku[]
@@ -1414,22 +1796,22 @@ model CombinationSku {
 
 /// 优惠券模板
 model CouponTemplate {
-  id       String @id @default(cuid())
-  name     String @db.VarChar(200)
+  id          String  @id @default(cuid())
+  name        String  @db.VarChar(200)
   description String? @db.Text
-  campusId String?
-  campus   Campus? @relation(fields: [campusId], references: [id])
+  campusId    String?
+  campus      Campus? @relation(fields: [campusId], references: [id])
 
-  lifespanType   Int // 1=固定日期 2=领取后N天
-  startDate      DateTime?
-  endDate        DateTime?
-  lifespanDays   Int? // lifespanType=2 时使用
+  lifespanType Int // 1=固定日期 2=领取后N天
+  startDate    DateTime?
+  endDate      DateTime?
+  lifespanDays Int? // lifespanType=2 时使用
 
   concessionType Int // 1=满减 2=折扣
   allowParallel  Boolean @default(false)
-  fullAmount     Int @default(0) // 满减门槛（分）
-  fullPeriod     Int @default(0) // 满课时门槛
-  deductAmount   Int @default(0) // 减免金额（分）
+  fullAmount     Int     @default(0) // 满减门槛（分）
+  fullPeriod     Int     @default(0) // 满课时门槛
+  deductAmount   Int     @default(0) // 减免金额（分）
   discount       Float? // 折扣率（如 0.9 = 九折）
 
   commonUse Boolean @default(false) // 是否通用
@@ -1445,21 +1827,21 @@ model CouponTemplate {
 
 /// 优惠券申请（批量发放）
 model CouponPlan {
-  id         String @id @default(cuid())
+  id         String          @id @default(cuid())
   templateId String?
   template   CouponTemplate? @relation(fields: [templateId], references: [id])
 
-  name         String @db.VarChar(200)
+  name         String  @db.VarChar(200)
   campusId     String?
-  studentList  Json?  // [{ name, mobile }]
-  studentCount Int    @default(0)
-  count        Int    @default(1) // 每人份数
+  studentList  Json? // [{ name, mobile }]
+  studentCount Int     @default(0)
+  count        Int     @default(1) // 每人份数
   content      String? @db.Text
 
   // 审批
-  status        Int     @default(1) // 1=待审核 2=已通过 3=已拒绝
-  checkerId     String?
-  checker       String? @db.VarChar(100)
+  status         Int     @default(1) // 1=待审核 2=已通过 3=已拒绝
+  checkerId      String?
+  checker        String? @db.VarChar(100)
   checkerComment String? @db.Text
 
   // 优惠参数（复制自模板）
@@ -1477,17 +1859,17 @@ model CouponPlan {
 
 /// 用户优惠券
 model Coupon {
-  id         String @id @default(cuid())
+  id         String          @id @default(cuid())
   templateId String?
   template   CouponTemplate? @relation(fields: [templateId], references: [id])
 
-  name      String @db.VarChar(200)
+  name      String  @db.VarChar(200)
   studentId String
   student   Student @relation(fields: [studentId], references: [id])
   campusId  String?
   campus    Campus? @relation(fields: [campusId], references: [id])
 
-  status    Int @default(1) // 1=待使用 2=已使用 3=已过期
+  status    Int       @default(1) // 1=待使用 2=已使用 3=已过期
   startDate DateTime?
   endDate   DateTime?
 
@@ -1500,10 +1882,10 @@ model Coupon {
 
   // 使用记录
   orderId       String?
-  order         Order?   @relation("CouponOrder", fields: [orderId], references: [id])
-  beforePrice   Int?     // 使用前价格（分）
-  discountPrice Int?     // 优惠金额（分）
-  sellerName    String?  @db.VarChar(100)
+  order         Order?    @relation("CouponOrder", fields: [orderId], references: [id])
+  beforePrice   Int? // 使用前价格（分）
+  discountPrice Int? // 优惠金额（分）
+  sellerName    String?   @db.VarChar(100)
   dealTime      DateTime?
 
   createdAt DateTime @default(now())
@@ -1527,9 +1909,9 @@ model PromotionCode {
   campus   Campus? @relation(fields: [campusId], references: [id])
 
   // 优惠参数
-  concessionType Int @default(1) // 1=满减
-  fullAmount     Int @default(0) // 满减门槛（分）
-  deductAmount   Int @default(0) // 减免金额（分）
+  concessionType Int       @default(1) // 1=满减
+  fullAmount     Int       @default(0) // 满减门槛（分）
+  deductAmount   Int       @default(0) // 减免金额（分）
   discount       Float?
   endDate        DateTime?
 
@@ -1537,12 +1919,12 @@ model PromotionCode {
 
   // 使用记录
   orderId       String?
-  order         Order?   @relation("CodeOrder", fields: [orderId], references: [id])
+  order         Order?    @relation("CodeOrder", fields: [orderId], references: [id])
   studentId     String?
   sellerId      String?
-  sellerName    String?  @db.VarChar(100)
-  beforePrice   Int?     // 使用前价格（分）
-  discountPrice Int?     // 优惠金额（分）
+  sellerName    String?   @db.VarChar(100)
+  beforePrice   Int? // 使用前价格（分）
+  discountPrice Int? // 优惠金额（分）
   dealTime      DateTime?
 
   content String? @db.Text
@@ -1563,16 +1945,16 @@ model PromotionCode {
 
 /// 小程序家庭用户
 model MemberUser {
-  id       String  @id @default(cuid())
-  mobile   String? @db.VarChar(20)
-  nickname String? @db.VarChar(100)
-  name     String? @db.VarChar(100)
-  avatar   String? @db.VarChar(500)
+  id       String    @id @default(cuid())
+  mobile   String?   @db.VarChar(20)
+  nickname String?   @db.VarChar(100)
+  name     String?   @db.VarChar(100)
+  avatar   String?   @db.VarChar(500)
   sex      Int?
-  email    String? @db.VarChar(200)
-  idNo     String? @db.VarChar(50) // 身份证号
+  email    String?   @db.VarChar(200)
+  idNo     String?   @db.VarChar(50) // 身份证号
   birthday DateTime?
-  status   Int     @default(1)
+  status   Int       @default(1)
 
   areaId   String? @db.VarChar(50)
   areaName String? @db.VarChar(200)
@@ -1580,21 +1962,29 @@ model MemberUser {
   tagIds   Json?
   tagNames Json?
 
+  // 微信绑定
+  wechatMpOpenId   String? @unique @db.VarChar(100) // 服务号 openid
+  wechatMiniOpenId String? @unique @db.VarChar(100) // 小程序 openid
+  wechatUnionId    String? @db.VarChar(100) // 开放平台 unionid
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  students Student[]
+  students            Student[]
+  wechatNotifications WechatNotification[]
 
+  @@index([wechatMiniOpenId])
+  @@index([wechatUnionId])
   @@map("member_users")
 }
 
 /// 勋章记录
 model BadgeRecord {
-  id         String @id @default(cuid())
+  id         String    @id @default(cuid())
   studentId  String
-  student    Student @relation(fields: [studentId], references: [id])
+  student    Student   @relation(fields: [studentId], references: [id])
   classId    String?
-  class      Class?  @relation(fields: [classId], references: [id])
+  class      Class?    @relation(fields: [classId], references: [id])
   scheduleId String?
   schedule   Schedule? @relation(fields: [scheduleId], references: [id])
 
@@ -1613,7 +2003,7 @@ model BadgeRecord {
   teacher     User?   @relation("BadgeTeacher", fields: [teacherId], references: [id])
   teacherName String? @db.VarChar(100)
 
-  status Int @default(1)
+  status Int     @default(1)
   remark String? @db.Text
 
   createdAt DateTime @default(now())
@@ -1624,8 +2014,8 @@ model BadgeRecord {
 
 /// 审计规则（审批链配置）
 model AuditRule {
-  id     String @id @default(cuid())
-  name   String @db.VarChar(200)
+  id   String @id @default(cuid())
+  name String @db.VarChar(200)
 
   campusId         String?
   general          Boolean @default(false) // 是否通用规则
@@ -1652,6 +2042,7 @@ model DiscountPolicy {
   type           Int     @default(1) // 1=固定减免 2=特殊定价
   value          Int     @default(0) // type=1:减免金额(分) type=2:特殊单季价格(分)
   scope          Int     @default(1) // 1=仅年报(160课时)
+  applyTo        String  @default("tuition") @db.VarChar(20) // tuition=作用于学费 textbook=作用于教材（如二胎年报）
   needApproval   Boolean @default(true) // 是否需要审批
   approverType   Int     @default(1) // 1=campus_admin 2=designated(指定用户)
   approverUserId String? // approverType=2 时的指定审批人
@@ -1705,20 +2096,46 @@ model OrderApproval {
 /// 微信通知日志（记录模板消息推送历史）
 model WechatNotification {
   id          String   @id @default(cuid())
-  userId      String
-  type        String   @db.VarChar(50)  // approval_pending / approval_result
+  userId      String?
+  type        String   @db.VarChar(50) // approval_pending / approval_result / attendance_result / remedial_arranged / class_hour_low
   templateId  String   @db.VarChar(100)
   openId      String   @db.VarChar(100)
-  content     Json     // 模板消息完整请求体快照
-  status      Int      @default(0)      // 0=待发送 1=已发送 2=失败
+  content     Json // 模板消息完整请求体快照
+  status      Int      @default(0) // 0=待发送 1=已发送 2=失败
   wechatMsgId String?  @db.VarChar(100) // 微信返回的 msgid
   errorMsg    String?  @db.Text
-  relatedId   String?  @db.VarChar(100) // 关联业务ID(如 orderId)
+  relatedId   String?  @db.VarChar(100) // 关联业务ID(如 orderId, scheduleId)
   createdAt   DateTime @default(now())
 
-  user User @relation(fields: [userId], references: [id])
+  user         User?       @relation(fields: [userId], references: [id])
+  memberUserId String?
+  memberUser   MemberUser? @relation(fields: [memberUserId], references: [id])
 
   @@index([userId])
+  @@index([memberUserId])
   @@index([relatedId])
   @@map("wechat_notifications")
+}
+
+/// 假期（用于排课时自动跳过或警告）
+model Holiday {
+  id        String    @id @default(cuid())
+  name      String    @db.VarChar(100)
+  startDate DateTime  @db.Date
+  endDate   DateTime  @db.Date
+  level     Int // 1=强制停课 2=建议停课 3=特殊日期
+  year      Int // 所属年份
+  campusId  String? // null=全局
+  campus    Campus?   @relation(fields: [campusId], references: [id])
+  remark    String?   @db.Text
+  sort      Int       @default(0)
+  status    Int       @default(1) // 1=启用 0=禁用
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([year])
+  @@index([campusId])
+  @@index([startDate, endDate])
+  @@map("holidays")
 }

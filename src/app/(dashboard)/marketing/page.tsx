@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,10 +15,12 @@ import { DataTable } from "@/components/data-table";
 import { Plus, Search } from "lucide-react";
 import { useCampusStore } from "@/hooks/use-campus";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
+import { useRoleName } from "@/hooks/use-role-names";
 import { getLeadColumns, type LeadRow } from "./lead-columns";
 import dynamic from "next/dynamic";
 const LeadFormDialog = dynamic(() => import("./lead-form-dialog").then(m => m.LeadFormDialog), { ssr: false });
 import { toast } from "sonner";
+import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
 
 const PROGRESS_OPTIONS = [
   { label: "全部阶段", value: "all" },
@@ -31,20 +33,28 @@ const PROGRESS_OPTIONS = [
   { label: "流失", value: "7" },
 ];
 
+const PAGE_KEY = "/marketing";
+
 export default function MarketingPage() {
   const router = useRouter();
   const { campusId } = useCampusStore();
   const { data, total, loading, fetchData } = usePaginatedFetch<LeadRow>();
   const { mutate: deleteMutate } = useMutation();
 
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [keyword, setKeyword] = useState("");
-  const [progress, setProgress] = useState("all");
+  const [page, setPage] = useState(() => getPageState(PAGE_KEY, "page", 1));
+  const [pageSize, setPageSize] = useState(() => getPageState(PAGE_KEY, "pageSize", 20));
+  const [keyword, setKeyword] = useState(() => getPageState(PAGE_KEY, "keyword", ""));
+  const [progress, setProgress] = useState(() => getPageState(PAGE_KEY, "progress", "all"));
 
   // 弹窗状态
   const [formOpen, setFormOpen] = useState(false);
   const [editLead, setEditLead] = useState<LeadRow | null>(null);
+
+  const stateRef = useRef({ page, pageSize, keyword, progress });
+  stateRef.current = { page, pageSize, keyword, progress };
+  useEffect(() => {
+    return () => { usePageStateStore.getState().save(PAGE_KEY, stateRef.current); };
+  }, []);
 
   const loadData = useCallback(() => {
     if (!campusId) return;
@@ -87,10 +97,12 @@ export default function MarketingPage() {
     }
   }
 
+  const salesRoleName = useRoleName("sales");
   const columns = getLeadColumns({
     onView: handleView,
     onEdit: handleEdit,
     onDelete: handleDelete,
+    salesRoleName,
   });
 
   if (!campusId) {

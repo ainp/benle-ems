@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, use } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -10,17 +10,22 @@ import { ArrowLeft, CheckCircle, XCircle, RefreshCw } from "lucide-react";
 import { formatMoney } from "@/lib/money";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
-import { type OrderDetail, STATUS_MAP, APPROVAL_STATUS_MAP } from "./order-detail-types";
+import { type OrderDetail, STATUS_MAP, APPROVAL_STATUS_MAP, REVIEW_STATUS_MAP, PAY_METHOD_MAP, SUB_CHANNEL_MAP } from "./order-detail-types";
 import { OrderItemsCard } from "./order-items-card";
+import { AgreementListCard } from "./agreement-list-card";
 import { ResubmitDialog } from "./resubmit-dialog";
+import { PaymentDialog } from "@/components/payment-dialog";
+import { DepartedUserCell } from "@/components/departed-user-cell";
 
 export default function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { mutate } = useMutation();
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [resubmitOpen, setResubmitOpen] = useState(false);
+  const [paymentOpen, setPaymentOpen] = useState(false);
 
   function refreshOrder() {
     fetch(`/api/orders/${id}`)
@@ -32,24 +37,19 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
     fetch(`/api/orders/${id}`)
       .then((r) => r.json())
       .then((j) => {
-        if (j.success) setOrder(j.data);
+        if (j.success) {
+          setOrder(j.data);
+          // 新建订单后自动弹出支付弹窗
+          if (searchParams.get("pay") === "1" && j.data.status === 0 && !j.data.payment) {
+            setPaymentOpen(true);
+            // 清除 URL 参数，避免刷新后重复弹出
+            router.replace(`/orders/${id}`, { scroll: false });
+          }
+        }
       })
       .finally(() => setLoading(false));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
-
-  async function handleConfirmPayment() {
-    if (!confirm("确认已支付？将自动生成课时记录。")) return;
-    const result = await mutate(`/api/orders/${id}/confirm-payment`, "POST");
-    if (result) {
-      toast.success("支付确认成功");
-      // 刷新数据
-      const res = await fetch(`/api/orders/${id}`);
-      const json = await res.json();
-      if (json.success) setOrder(json.data);
-    } else {
-      toast.error("操作失败");
-    }
-  }
 
   async function handleCancel() {
     if (!confirm("确定取消此订单吗？")) return;
@@ -85,29 +85,30 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             const as = APPROVAL_STATUS_MAP[order.approvalStatus] || { label: "未知", variant: "outline" as const };
             return <Badge variant={as.variant} className="ml-1">{as.label}</Badge>;
           })()}
+          {order.payment && order.payment.reviewStatus === 1 && (
+            <Badge variant="outline" className="ml-1 text-amber-600 border-amber-300">凭证待审核</Badge>
+          )}
+          {order.payment && order.payment.reviewStatus === 3 && (
+            <Badge variant="destructive" className="ml-1">凭证被拒</Badge>
+          )}
         </div>
         {order.status === 0 && (
           <div className="flex gap-2 items-center">
-            {order.approvalStatus === 1 && (
-              <Badge variant="outline" className="text-amber-600 border-amber-300">等待审批通过后可操作</Badge>
+            <Button variant="outline" onClick={handleCancel}>
+              <XCircle className="mr-2 h-4 w-4" />取消订单
+            </Button>
+            {order.payment?.reviewStatus === 1 ? (
+              <Badge variant="outline" className="text-amber-600 border-amber-300 px-3 py-1.5">凭证待财务审核</Badge>
+            ) : (
+              <Button onClick={() => setPaymentOpen(true)}>
+                <CheckCircle className="mr-2 h-4 w-4" />
+                {order.payment?.reviewStatus === 3 ? "重新提交凭证" : "去支付"}
+              </Button>
             )}
             {order.approvalStatus === 3 && (
-              <>
-                <Badge variant="destructive">审批已拒绝</Badge>
-                <Button variant="outline" size="sm" onClick={() => setResubmitOpen(true)}>
-                  <RefreshCw className="mr-2 h-4 w-4" />编辑重提交
-                </Button>
-              </>
-            )}
-            {(order.approvalStatus === 0 || order.approvalStatus === 2) && (
-              <>
-                <Button variant="outline" onClick={handleCancel}>
-                  <XCircle className="mr-2 h-4 w-4" />取消订单
-                </Button>
-                <Button onClick={handleConfirmPayment}>
-                  <CheckCircle className="mr-2 h-4 w-4" />确认支付
-                </Button>
-              </>
+              <Button variant="outline" size="sm" onClick={() => setResubmitOpen(true)}>
+                <RefreshCw className="mr-2 h-4 w-4" />编辑重提交
+              </Button>
             )}
           </div>
         )}
@@ -132,7 +133,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">销售</span>
-              <span>{order.seller?.nickname || "-"}</span>
+              <span><DepartedUserCell user={order.seller} /></span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">创建时间</span>
@@ -220,35 +221,151 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
           </CardContent>
         </Card>
 
-        {/* 课时账户 */}
-        <Card>
-          <CardHeader><CardTitle className="text-base">课时账户</CardTitle></CardHeader>
-          <CardContent>
-            {order.classHours.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                {order.status === 0 ? "待支付后生成" : "无课时记录"}
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {order.classHours.map((ch) => (
-                  <div key={ch.id} className="rounded-md bg-muted/50 px-3 py-2 text-sm">
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">课时</span>
-                      <span>{ch.periodRemains} / {ch.period}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">学费</span>
-                      <span>{formatMoney(ch.tuitionRemains)} / {formatMoney(ch.tuition)}</span>
-                    </div>
-                  </div>
-                ))}
+        {/* 支付信息 / 课时账户 */}
+        {order.payment ? (
+          <Card>
+            <CardHeader><CardTitle className="text-base">支付信息</CardTitle></CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">支付方式</span>
+                <span>{PAY_METHOD_MAP[order.payment.payMethod || ""] || "未知"}</span>
               </div>
-            )}
-          </CardContent>
-        </Card>
+              {order.payment.subChannel && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">子渠道</span>
+                  <span>{SUB_CHANNEL_MAP[order.payment.subChannel] || order.payment.subChannel}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">审核状态</span>
+                <span>
+                  {(() => {
+                    const rs = REVIEW_STATUS_MAP[order.payment!.reviewStatus];
+                    return rs ? (
+                      <Badge variant={rs.variant} className="text-xs">{rs.label}</Badge>
+                    ) : "-";
+                  })()}
+                </span>
+              </div>
+              {order.payment.reviewComment && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">审核意见</span>
+                  <span>{order.payment.reviewComment}</span>
+                </div>
+              )}
+              {order.payment.reviewer && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">审核人</span>
+                  <span>{order.payment.reviewer.nickname}</span>
+                </div>
+              )}
+              {order.payment.proofImages && (order.payment.proofImages as string[]).length > 0 && (
+                <>
+                  <Separator className="my-1" />
+                  <p className="text-xs font-medium text-muted-foreground">支付凭证</p>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(order.payment.proofImages as string[]).map((url, i) => (
+                      <img key={i} src={url} alt={`凭证${i + 1}`} className="rounded border object-cover aspect-square" />
+                    ))}
+                  </div>
+                </>
+              )}
+              {order.classHours.length > 0 && (
+                <>
+                  <Separator className="my-1" />
+                  <p className="text-xs font-medium text-muted-foreground">课时账户</p>
+                  {order.classHours.map((ch) => (
+                    <div key={ch.id} className="rounded-md bg-muted/50 px-3 py-2">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">课时</span>
+                        <span>{ch.periodRemains} / {ch.period}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">学费</span>
+                        <span>{formatMoney(ch.tuitionRemains)} / {formatMoney(ch.tuition)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+            </CardContent>
+          </Card>
+        ) : (
+          <Card>
+            <CardHeader><CardTitle className="text-base">课时账户</CardTitle></CardHeader>
+            <CardContent>
+              {order.classHours.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  无课时记录
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {order.classHours.map((ch) => (
+                    <div key={ch.id} className="rounded-md bg-muted/50 px-3 py-2 text-sm">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">课时</span>
+                        <span>{ch.periodRemains} / {ch.period}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">学费</span>
+                        <span>{formatMoney(ch.tuitionRemains)} / {formatMoney(ch.tuition)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
       </div>
 
-      <OrderItemsCard items={order.items} discountLogs={order.discountLogs} />
+      <OrderItemsCard items={order.items} discountLogs={order.discountLogs} onChanged={refreshOrder} />
+
+      {order.refunds && order.refunds.length > 0 && (
+        <Card>
+          <CardHeader><CardTitle className="text-base">退款记录</CardTitle></CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            {order.refunds.map((r) => {
+              const st = r.approvalStatus === 0
+                ? { label: "待审批", variant: "secondary" as const }
+                : r.approvalStatus === 1
+                  ? { label: "已通过", variant: "default" as const }
+                  : { label: "已拒绝", variant: "destructive" as const };
+              return (
+                <div key={r.id} className="rounded-md border p-3 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs">{r.no}</span>
+                    <Badge variant={st.variant}>{st.label}</Badge>
+                  </div>
+                  <div className="flex justify-between text-xs text-muted-foreground">
+                    <span>课程：{r.course?.name || "-"}</span>
+                    <span>申请人：{r.operator?.nickname || "-"}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground text-xs">本订单涉及</span>
+                    <span>
+                      {r.periodsInOrder} 节 / {formatMoney(r.amountInOrder)}
+                      <span className="text-muted-foreground text-xs ml-2">
+                        （整笔退 {r.refundPeriods} 节 / {formatMoney(r.refundPrice)}）
+                      </span>
+                    </span>
+                  </div>
+                  {r.reason && <div className="text-xs text-muted-foreground">原因：{r.reason}</div>}
+                  <div className="text-xs text-muted-foreground">
+                    申请：{new Date(r.createdAt).toLocaleString("zh-CN")}
+                    {r.approvedAt && `　审批：${new Date(r.approvedAt).toLocaleString("zh-CN")}（${r.approver?.nickname || "-"}）`}
+                  </div>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 合同区域 — 任何已提交订单都可签署/查看合同（排除已取消） */}
+      {order.status !== 30 && (
+        <AgreementListCard orderId={order.id} agreements={order.agreements ?? []} onRefresh={refreshOrder} />
+      )}
 
       {/* 审批拒绝后编辑重提交对话框 */}
       {order.approvalStatus === 3 && (
@@ -259,6 +376,19 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
           onSuccess={refreshOrder}
         />
       )}
+
+      {/* 支付方式选择弹窗 — 始终渲染，通过 open 控制显隐，
+          让 Radix Dialog 正常管理关闭生命周期（focus trap 清理等）。
+          PaymentDialog 内部已用 container={portalContainer} 避免 KeepAlive portal 问题 */}
+      <PaymentDialog
+        open={paymentOpen}
+        onOpenChange={setPaymentOpen}
+        bizType="order"
+        bizId={order.id}
+        amount={order.payPrice}
+        campusId={order.campus.id}
+        onSuccess={refreshOrder}
+      />
     </div>
   );
 }

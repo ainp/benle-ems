@@ -1,6 +1,6 @@
 "use client";
 
-// 学生详情 - 定金管理 Tab（自包含组件，管理自身状态）
+// 学生详情 - 定金管理 Tab（两步流程：收取定金→支付弹窗）
 
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,17 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Plus } from "lucide-react";
+import { Plus, CreditCard } from "lucide-react";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/money";
+import { toast } from "sonner";
+import { PaymentDialog } from "@/components/payment-dialog";
 import { type DepositRecord, DEPOSIT_STATUS } from "./student-detail-types";
+
+const REVIEW_LABEL: Record<number, string> = {
+  1: "凭证待审核",
+  3: "审核被拒",
+};
 
 interface StudentDepositsTabProps {
   studentId: string;
@@ -29,6 +36,9 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
   const [depositRemark, setDepositRemark] = useState("");
   const [depositSubmitting, setDepositSubmitting] = useState(false);
   const [refundingId, setRefundingId] = useState<string | null>(null);
+
+  // 支付弹窗状态
+  const [payingDeposit, setPayingDeposit] = useState<DepositRecord | null>(null);
 
   const loadDeposits = useCallback(async () => {
     setDepositsLoading(true);
@@ -45,6 +55,7 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
     loadDeposits();
   }, [loadDeposits]);
 
+  // 收取定金 → 创建后自动弹出支付弹窗
   async function handleCreateDeposit() {
     const amountYuan = parseFloat(depositAmount);
     if (!amountYuan || amountYuan <= 0) return;
@@ -56,7 +67,7 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
         body: JSON.stringify({
           studentId,
           campusId,
-          amount: Math.round(amountYuan * 100), // 元→分
+          amount: Math.round(amountYuan * 100),
           remark: depositRemark || undefined,
         }),
       });
@@ -65,8 +76,19 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
         setShowDepositDialog(false);
         setDepositAmount("");
         setDepositRemark("");
-        loadDeposits();
+        // 刷新列表后自动弹出支付弹窗
+        await loadDeposits();
+        const newDeposit: DepositRecord = json.data;
+        setPayingDeposit({
+          ...newDeposit,
+          amount: newDeposit.amount,
+        });
+        toast.success("定金创建成功，请选择支付方式");
+      } else {
+        toast.error(json.error?.message || "收取定金失败");
       }
+    } catch {
+      toast.error("收取定金失败");
     } finally {
       setDepositSubmitting(false);
     }
@@ -87,6 +109,41 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
     } catch {
       setRefundingId(null);
     }
+  }
+
+  // 获取定金操作按钮
+  function getDepositActions(dep: DepositRecord) {
+    // 待支付：显示"去支付"按钮
+    if (dep.status === 0) {
+      // 审核被拒或尚未提交凭证 → 可以去支付
+      const canPay = !dep.payment || dep.payment.reviewStatus === 0 || dep.payment.reviewStatus === 3;
+      if (canPay) {
+        return (
+          <Button
+            variant="default"
+            size="sm"
+            onClick={() => setPayingDeposit(dep)}
+          >
+            <CreditCard className="mr-1 h-3.5 w-3.5" />
+            去支付
+          </Button>
+        );
+      }
+      return null;
+    }
+    // 可用：显示退还按钮
+    if (dep.status === 1) {
+      return (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setRefundingId(dep.id)}
+        >
+          退还
+        </Button>
+      );
+    }
+    return null;
   }
 
   return (
@@ -111,6 +168,17 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
                       <div className="flex items-center gap-2">
                         <span className="font-medium">{formatMoney(dep.amount)}</span>
                         <Badge variant={st.variant}>{st.label}</Badge>
+                        {/* 凭证审核状态 */}
+                        {dep.payment && dep.payment.reviewStatus === 1 && (
+                          <Badge variant="outline" className="text-amber-600 border-amber-300">
+                            {REVIEW_LABEL[1]}
+                          </Badge>
+                        )}
+                        {dep.payment && dep.payment.reviewStatus === 3 && (
+                          <Badge variant="outline" className="text-red-600 border-red-300">
+                            {REVIEW_LABEL[3]}
+                          </Badge>
+                        )}
                       </div>
                       {dep.remark && <p className="text-xs text-muted-foreground">{dep.remark}</p>}
                       <p className="text-xs text-muted-foreground">
@@ -119,15 +187,7 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
                         {dep.refundedAt && ` · 退还时间: ${format(new Date(dep.refundedAt), "yyyy-MM-dd HH:mm")}`}
                       </p>
                     </div>
-                    {dep.status === 1 && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setRefundingId(dep.id)}
-                      >
-                        退还
-                      </Button>
-                    )}
+                    {getDepositActions(dep)}
                   </div>
                 );
               })}
@@ -176,6 +236,22 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 支付弹窗（通用组件） */}
+      {payingDeposit && (
+        <PaymentDialog
+          open={!!payingDeposit}
+          onOpenChange={(open) => { if (!open) setPayingDeposit(null); }}
+          bizType="deposit"
+          bizId={payingDeposit.id}
+          amount={payingDeposit.amount}
+          campusId={campusId}
+          onSuccess={() => {
+            setPayingDeposit(null);
+            loadDeposits();
+          }}
+        />
+      )}
 
       {/* 退还确认 AlertDialog */}
       <AlertDialog open={!!refundingId} onOpenChange={(open) => !open && setRefundingId(null)}>

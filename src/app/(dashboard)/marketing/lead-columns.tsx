@@ -3,14 +3,10 @@
 import { type ColumnDef } from "@tanstack/react-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { MoreHorizontal, Eye, Pencil, Trash2 } from "lucide-react";
+import { Eye, Pencil, Trash2 } from "lucide-react";
 import { format } from "date-fns";
+import { DepartedUserCell } from "@/components/departed-user-cell";
+import { getChannelLabel } from "./lead-form-fields";
 
 export interface LeadRow {
   id: string;
@@ -27,7 +23,13 @@ export interface LeadRow {
     gender: number | null;
   };
   campus: { id: string; name: string };
-  salesUser: { id: string; nickname: string } | null;
+  salesUser: {
+    id: string;
+    nickname: string;
+    status?: number;
+    deletedAt?: string | null;
+    successor?: { id: string; nickname: string } | null;
+  } | null;
 }
 
 const PROGRESS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
@@ -45,6 +47,8 @@ export function getLeadColumns(actions: {
   onView: (lead: LeadRow) => void;
   onEdit: (lead: LeadRow) => void;
   onDelete: (lead: LeadRow) => void;
+  /** 课程顾问列表头文案（默认 "课程顾问"，由调用方注入 useRoleName("sales") 后传入） */
+  salesRoleName?: string;
 }): ColumnDef<LeadRow>[] {
   return [
     {
@@ -77,12 +81,13 @@ export function getLeadColumns(actions: {
     {
       accessorKey: "channel",
       header: "来源渠道",
-      cell: ({ row }) => row.original.channel || "-",
+      cell: ({ row }) => getChannelLabel(row.original.channel),
     },
     {
-      accessorKey: "salesUser",
-      header: "课程顾问",
-      cell: ({ row }) => row.original.salesUser?.nickname || "-",
+      id: "salesUser",
+      accessorFn: (row) => row.salesUser?.nickname ?? "",
+      header: actions.salesRoleName ?? "课程顾问",
+      cell: ({ row }) => <DepartedUserCell user={row.original.salesUser} />,
     },
     {
       accessorKey: "createdAt",
@@ -93,30 +98,17 @@ export function getLeadColumns(actions: {
       id: "actions",
       header: "操作",
       cell: ({ row }) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8">
-              <MoreHorizontal className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => actions.onView(row.original)}>
-              <Eye className="mr-2 h-4 w-4" />
-              查看详情
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => actions.onEdit(row.original)}>
-              <Pencil className="mr-2 h-4 w-4" />
-              编辑
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              className="text-destructive"
-              onClick={() => actions.onDelete(row.original)}
-            >
-              <Trash2 className="mr-2 h-4 w-4" />
-              删除
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="icon" className="h-8 w-8" title="查看详情" onClick={() => actions.onView(row.original)}>
+            <Eye className="h-4 w-4" />
+          </Button>
+          <Button variant="ghost" size="icon" className="h-8 w-8" title="编辑" onClick={() => actions.onEdit(row.original)}>
+            <Pencil className="h-4 w-4" />
+          </Button>
+          <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" title="删除" onClick={() => actions.onDelete(row.original)}>
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        </div>
       ),
     },
   ];

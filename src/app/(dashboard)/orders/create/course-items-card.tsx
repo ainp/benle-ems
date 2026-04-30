@@ -6,9 +6,10 @@ import { Separator } from "@/components/ui/separator";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { Trash2 } from "lucide-react";
+import { Trash2, Minus, Plus } from "lucide-react";
 import { formatMoney } from "@/lib/money";
-import { CourseOption, OrderItemRow } from "./types";
+import { CourseOption, OrderItemRow, OrderPeriodRow } from "./types";
+import { OrderItemPeriodsEditor } from "./order-item-periods-editor";
 
 interface CourseItemsCardProps {
   courses: CourseOption[];
@@ -16,6 +17,8 @@ interface CourseItemsCardProps {
   priceTier: number;
   onAddItem: (skuId: string) => void;
   onRemoveItem: (skuId: string) => void;
+  onUpdateQuantity: (skuId: string, quantity: number) => void;
+  onUpdatePeriod: (skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>) => void;
 }
 
 // 课程项目选择卡片
@@ -25,6 +28,8 @@ export function CourseItemsCard({
   priceTier,
   onAddItem,
   onRemoveItem,
+  onUpdateQuantity,
+  onUpdatePeriod,
 }: CourseItemsCardProps) {
   return (
     <Card>
@@ -59,18 +64,33 @@ export function CourseItemsCard({
         ) : (
           <div className="space-y-2">
             {items.map((item) => (
-              <div key={item.skuId} className="flex items-center justify-between rounded-md bg-muted/50 px-3 py-2">
-                <div>
-                  <p className="text-sm font-medium">{item.courseName}</p>
-                  <p className="text-xs text-muted-foreground">{item.skuName} · {item.period}课时</p>
+              <div key={item.skuId} className="rounded-md bg-muted/50 px-3 py-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium">{item.courseName}</p>
+                    <p className="text-xs text-muted-foreground">{item.skuName} · {item.period}课时 · {item.periods.length}期</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-1">
+                      <Button variant="outline" size="icon" className="h-6 w-6"
+                        onClick={() => onUpdateQuantity(item.skuId, item.quantity - 1)}
+                        disabled={item.quantity <= 1}>
+                        <Minus className="h-3 w-3" />
+                      </Button>
+                      <span className="w-6 text-center text-sm">{item.quantity}</span>
+                      <Button variant="outline" size="icon" className="h-6 w-6"
+                        onClick={() => onUpdateQuantity(item.skuId, item.quantity + 1)}>
+                        <Plus className="h-3 w-3" />
+                      </Button>
+                    </div>
+                    <span className="font-medium text-sm">{formatMoney(item.price * item.quantity)}</span>
+                    <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive"
+                      onClick={() => onRemoveItem(item.skuId)}>
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="font-medium text-sm">{formatMoney(item.price * item.quantity)}</span>
-                  <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive"
-                    onClick={() => onRemoveItem(item.skuId)}>
-                    <Trash2 className="h-3 w-3" />
-                  </Button>
-                </div>
+                <OrderItemPeriodsEditor item={item} onUpdatePeriod={onUpdatePeriod} />
               </div>
             ))}
           </div>

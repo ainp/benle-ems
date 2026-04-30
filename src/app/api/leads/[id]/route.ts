@@ -20,7 +20,7 @@ async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: R
 }
 
 /** PUT /api/leads/[id] — 更新线索 */
-async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handlePut(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
     const body = await request.json();
@@ -28,6 +28,14 @@ async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: Ro
 
     if (!parsed.success) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+    }
+
+    // sales 角色只能编辑自己名下的线索
+    if (ctx.roles.includes("sales") && !ctx.isSuperAdmin) {
+      const existing = await getLeadById(id);
+      if (existing && existing.salesUserId !== ctx.userId) {
+        return error("FORBIDDEN", "无权编辑他人线索", 403);
+      }
     }
 
     const lead = await updateLead(id, parsed.data);

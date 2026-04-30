@@ -17,10 +17,14 @@ async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: R
     if (scope === "campus") {
       const payment = await prisma.payment.findUnique({
         where: { id },
-        include: { order: { select: { campusId: true } } },
+        include: {
+          order: { select: { campusId: true } },
+          deposit: { select: { campusId: true } },
+        },
       });
       if (!payment) return error("NOT_FOUND", "支付单不存在", 404);
-      if (payment.order.campusId !== ctx.campusIds[0]) {
+      const paymentCampusId = payment.order?.campusId || payment.deposit?.campusId;
+      if (paymentCampusId && paymentCampusId !== ctx.campusIds[0]) {
         return error("FORBIDDEN", "无权操作其他校区的支付单", 403);
       }
     }

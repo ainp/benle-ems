@@ -1,13 +1,13 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { confirmRefund } from "@/services/finance.service";
+import { confirmRefund, approveClassHourRefund, rejectClassHourRefund } from "@/services/finance.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
 import { prisma } from "@/lib/prisma";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-/** POST /api/refunds/[id] — 确认退款成功 */
+/** POST /api/refunds/[id] — 确认退款成功（旧：金额直退流程） */
 async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
@@ -17,10 +17,11 @@ async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: R
     if (scope === "campus") {
       const refund = await prisma.refund.findUnique({
         where: { id },
-        include: { payment: { include: { order: { select: { campusId: true } } } } },
+        include: { payment: { include: { order: { select: { campusId: true } }, deposit: { select: { campusId: true } } } } },
       });
       if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
-      if (refund.payment.order.campusId !== ctx.campusIds[0]) {
+      const refundCampusId = refund.payment?.order?.campusId || refund.payment?.deposit?.campusId || refund.campusId;
+      if (refundCampusId && refundCampusId !== ctx.campusIds[0]) {
         return error("FORBIDDEN", "无权操作其他校区的退款", 403);
       }
     }
@@ -33,4 +34,44 @@ async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: R
   }
 }
 
+/**
+ * PATCH /api/refunds/[id]?action=approve|reject
+ * 课时退款审批流：approve 执行 FIFO 扣减 + Ledger；reject 仅标记
+ */
+async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
+  try {
+    const { id } = await params;
+    const action = request.nextUrl.searchParams.get("action");
+    const body = await request.json().catch(() => ({}));
+    const comment = typeof body?.comment === "string" ? body.comment : undefined;
+
+    // 行级权限：校区级角色只能审批本校区
+    const scope = getDataScope(ctx);
+    if (scope === "campus") {
+      const refund = await prisma.refund.findUnique({
+        where: { id },
+        select: { campusId: true },
+      });
+      if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
+      if (refund.campusId && refund.campusId !== ctx.campusIds[0]) {
+        return error("FORBIDDEN", "无权审批其他校区的退款", 403);
+      }
+    }
+
+    if (action === "approve") {
+      const result = await approveClassHourRefund(id, ctx.userId, comment);
+      return success(result);
+    }
+    if (action === "reject") {
+      const result = await rejectClassHourRefund(id, ctx.userId, comment);
+      return success(result);
+    }
+    return error("VALIDATION_ERROR", "缺少 action 参数（approve/reject）");
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "操作失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
 export const POST = withAuth(handlePost, { permission: "finance:write" });
+export const PATCH = withAuth(handlePatch, { permission: "finance:write" });

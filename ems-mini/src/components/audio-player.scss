@@ -1,0 +1,61 @@
+.audio-player {
+  display: flex;
+  align-items: center;
+  background: #f8f9fa;
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin: 8px 0;
+
+  .ap-play-btn {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: #1890ff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+
+    .ap-play-icon {
+      font-size: 28px;
+      color: #fff;
+      line-height: 1;
+    }
+  }
+
+  .ap-content {
+    flex: 1;
+    margin-left: 16px;
+    min-width: 0;
+
+    .ap-title {
+      font-size: 24px;
+      color: #666;
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-bottom: 4px;
+    }
+
+    .ap-progress-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+
+      .ap-time {
+        font-size: 22px;
+        color: #999;
+        flex-shrink: 0;
+        width: 80px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .ap-slider {
+        flex: 1;
+        margin: 0;
+      }
+    }
+  }
+}

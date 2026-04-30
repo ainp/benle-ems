@@ -21,14 +21,17 @@ export function CampusSwitcher() {
   useEffect(() => {
     async function fetchCampuses() {
       try {
-        const res = await fetch("/api/campuses?simple=true");
+        // no-store 确保不会命中浏览器缓存（同浏览器切换用户时返回上一用户的列表）
+        const res = await fetch("/api/campuses?simple=true", { cache: "no-store" });
         const json = await res.json();
-        if (json.success && json.data.length > 0) {
-          setCampusList(json.data);
-          // 默认选中第一个校区，或当前选中的不在权限范围内时重置
-          if (!campusId || !json.data.some((c: { id: string }) => c.id === campusId)) {
-            setCampus(json.data[0].id, json.data[0].name);
-          }
+        if (!json.success) return;
+        const list: { id: string; name: string }[] = json.data || [];
+        // 总是同步列表（即使为空），避免 localStorage 残留已删除校区
+        setCampusList(list);
+        // 当前选中校区不在返回列表中 → 重选第一个，若列表为空则清空
+        if (!campusId || !list.some((c) => c.id === campusId)) {
+          if (list.length > 0) setCampus(list[0].id, list[0].name);
+          else setCampus(null, null);
         }
       } catch {
         // 静默失败，校区列表可能还未初始化

@@ -1,0 +1,36 @@
+import { NextRequest, NextResponse } from "next/server";
+import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
+import { queryHomeworks, getStudentHomeworks } from "@/services/homework.service";
+import { paginated, error } from "@/lib/api-response";
+
+/**
+ * GET /api/wechat/mini/homeworks
+ * 老师：?classId=xxx → 班级作业列表
+ * 家长：?studentId=xxx → 学生作业列表
+ */
+async function handleGet(request: NextRequest, _ctx: MiniAuthContext) {
+  try {
+    const sp = request.nextUrl.searchParams;
+    const classId = sp.get("classId");
+    const studentId = sp.get("studentId");
+    const page = Number(sp.get("page") || 1);
+    const pageSize = Number(sp.get("pageSize") || 20);
+
+    if (classId) {
+      const result = await queryHomeworks(classId, page, pageSize, 1); // 只返回已发布
+      return paginated(result.data, result.total, result.page, result.pageSize);
+    }
+
+    if (studentId) {
+      const result = await getStudentHomeworks(studentId, page, pageSize);
+      return paginated(result.data, result.total, result.page, result.pageSize);
+    }
+
+    return error("VALIDATION_ERROR", "请指定 classId 或 studentId");
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "查询失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
+}
+
+export const GET = withMiniAuth(handleGet);

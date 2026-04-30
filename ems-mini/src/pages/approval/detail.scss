@@ -53,6 +53,69 @@
       }
     }
 
+    .item-card {
+      background: #f9f9f9;
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 16px;
+
+      .item-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+
+        .item-name {
+          font-size: 28px;
+          font-weight: 600;
+          color: #333;
+        }
+        .item-amount {
+          font-size: 28px;
+          font-weight: 600;
+          color: #e74c3c;
+        }
+      }
+
+      .item-meta {
+        font-size: 24px;
+        color: #999;
+        margin-bottom: 12px;
+      }
+
+      .period-list {
+        border-top: 1px solid #eee;
+        padding-top: 12px;
+
+        .period-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 12px 16px;
+          padding: 8px 0;
+          font-size: 22px;
+          color: #666;
+          border-bottom: 1px dashed #eee;
+
+          &:last-child { border-bottom: 0; }
+
+          .period-seq {
+            background: #e5e7eb;
+            color: #374151;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 20px;
+          }
+          .period-season {
+            color: #0284c7;
+            font-weight: 500;
+          }
+          .period-tuition, .period-textbook {
+            color: #666;
+          }
+        }
+      }
+    }
+
     .policy-card {
       background: #f9f9f9;
       border-radius: 12px;

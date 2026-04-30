@@ -60,20 +60,25 @@ export function GoodsItemsCard({
             {goodsItems.map((item) => (
               <div key={item.goodsId} className="flex items-center justify-between rounded-md bg-muted/50 px-3 py-2">
                 <div>
-                  <p className="text-sm font-medium">{item.name}</p>
+                  <p className="text-sm font-medium">
+                    {item.name}
+                    {item.auto && <Badge variant="secondary" className="ml-2 text-[10px]">自动</Badge>}
+                  </p>
                   <Badge variant="outline" className="text-xs">{goodsCategoryTypeLabels[item.categoryType]}</Badge>
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="flex items-center gap-1">
                     <Button variant="outline" size="icon" className="h-6 w-6"
                       onClick={() => onUpdateGoodsQuantity(item.goodsId, item.quantity - 1)}
-                      disabled={item.quantity <= 1}>-</Button>
+                      disabled={item.auto || item.quantity <= 1}>-</Button>
                     <span className="w-6 text-center text-sm">{item.quantity}</span>
                     <Button variant="outline" size="icon" className="h-6 w-6"
+                      disabled={item.auto}
                       onClick={() => onUpdateGoodsQuantity(item.goodsId, item.quantity + 1)}>+</Button>
                   </div>
                   <span className="font-medium text-sm w-20 text-right">{formatMoney(item.price * item.quantity)}</span>
                   <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive"
+                    disabled={item.auto}
                     onClick={() => onRemoveGoodsItem(item.goodsId)}>
                     <Trash2 className="h-3 w-3" />
                   </Button>

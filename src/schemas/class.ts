@@ -31,9 +31,13 @@ export const createClassSchema = z.object({
   seasonTag: z.string().max(50).optional(),
   level: z.string().max(50).optional(),
   subCategory: z.string().max(50).optional(),
-  deduct: z.number().int().min(0).default(1),
+  deduct: z.number().int().min(0).default(2),
+  teacherDeduct: z.number().int().min(1).max(2).default(1),
+  totalPeriod: z.number().int().min(0).default(0),
   benefit: z.number().optional(),
   maxStudent: z.number().int().min(0).default(0),
+  startTime: z.string().optional(), // ISO 日期字符串
+  endTime: z.string().optional(),
   // 教师
   teacherIds: z.array(z.object({
     userId: z.string().min(1),
@@ -43,27 +47,16 @@ export const createClassSchema = z.object({
 
 export const updateClassSchema = createClassSchema.partial().omit({ campusId: true });
 
+export const enrollStudentsSchema = z.object({
+  studentIds: z.array(z.string().min(1)).min(1, "请至少选择一名学生"),
+});
+
 export const classQuerySchema = paginationSchema.extend({
   campusId: z.string().optional(),
   courseId: z.string().optional(),
   status: z.coerce.number().int().optional(),
   keyword: z.string().optional(),
   teacherUserId: z.string().optional(), // teacher 角色行级过滤
-});
-
-// ========== 排课模板 ==========
-
-export const createTemplateSchema = z.object({
-  classId: z.string().min(1, "请选择班级"),
-  dayOfWeek: z.number().int().min(1).max(7),
-  startTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm"),
-  endTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm"),
-  intervalTimes: z.number().int().min(1).default(1),
-  teacherId: z.string().optional(),
-  assistantId: z.string().optional(),
-  classroomId: z.string().optional(),
-  courseId: z.string().optional(),
-  remark: z.string().optional(),
 });
 
 // ========== 排课 ==========
@@ -84,9 +77,11 @@ export const createScheduleSchema = z.object({
 export const batchScheduleSchema = z.object({
   classId: z.string().min(1),
   campusId: z.string().min(1),
-  templateId: z.string().min(1),
-  startDate: z.string().min(1), // YYYY-MM-DD
-  endDate: z.string().min(1),
+  schedule: z.array(z.object({
+    weekday: z.number().int().min(1).max(7),
+    startTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm"),
+    endTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm"),
+  })).min(1, "请至少选择一个上课日"),
 });
 
 export const scheduleQuerySchema = paginationSchema.extend({
@@ -118,6 +113,59 @@ export const batchAttendanceSchema = z.object({
   })).min(1),
 });
 
+// ========== 补课 ==========
+
+export const createRemedialSchema = z.object({
+  attendanceId: z.string().min(1, "请关联考勤记录"),
+  studentId: z.string().min(1),
+  remedialType: z.number().int().min(1).max(2), // 1=插班补课 2=单独补课
+  scheduleId: z.string().optional(), // 插班时必填
+  remedialDate: z.string().optional(), // 单独时必填 YYYY-MM-DD
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm").optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm").optional(),
+  classroomId: z.string().optional(),
+  remark: z.string().optional(),
+});
+
+export const updateRemedialSchema = z.object({
+  remedialType: z.number().int().min(1).max(2).optional(),
+  scheduleId: z.string().optional(),
+  remedialDate: z.string().optional(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm").optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/, "格式 HH:mm").optional(),
+  classroomId: z.string().optional(),
+  remark: z.string().optional(),
+});
+
+export const remedialQuerySchema = paginationSchema.extend({
+  campusId: z.string().optional(),
+  classId: z.string().optional(),
+  scheduleId: z.string().optional(),
+  studentId: z.string().optional(),
+  status: z.coerce.number().int().optional(),
+  keyword: z.string().optional(),
+  remedialType: z.coerce.number().int().optional(),
+});
+
+/** 待安排补课查询（请假/缺课 且未安排活跃补课） */
+export const pendingRemedialQuerySchema = paginationSchema.extend({
+  campusId: z.string().optional(),
+  classId: z.string().optional(),
+  keyword: z.string().optional(),
+  /** 最近 N 天，不传=全部 */
+  recentDays: z.coerce.number().int().positive().optional(),
+  /** countOnly=1 → 只返回总数（用于侧边栏徽标） */
+  countOnly: z.coerce.boolean().optional(),
+});
+
+export const batchCreateRemedialSchema = z.object({
+  /** 被安排补课的考勤 ID 列表 */
+  attendanceIds: z.array(z.string().min(1)).min(1, "请至少选择一条考勤"),
+  /** 目标插班排课 ID */
+  scheduleId: z.string().min(1, "请选择目标插班排课"),
+  remark: z.string().optional(),
+});
+
 // ========== 作业 ==========
 
 export const createHomeworkSchema = z.object({
@@ -139,3 +187,9 @@ export type ScheduleQueryInput = z.infer<typeof scheduleQuerySchema>;
 export type CreateAttendanceInput = z.infer<typeof createAttendanceSchema>;
 export type BatchAttendanceInput = z.infer<typeof batchAttendanceSchema>;
 export type CreateHomeworkInput = z.infer<typeof createHomeworkSchema>;
+export type BatchScheduleInput = z.infer<typeof batchScheduleSchema>;
+export type CreateRemedialInput = z.infer<typeof createRemedialSchema>;
+export type UpdateRemedialInput = z.infer<typeof updateRemedialSchema>;
+export type RemedialQueryInput = z.infer<typeof remedialQuerySchema>;
+export type PendingRemedialQueryInput = z.infer<typeof pendingRemedialQuerySchema>;
+export type BatchCreateRemedialInput = z.infer<typeof batchCreateRemedialSchema>;

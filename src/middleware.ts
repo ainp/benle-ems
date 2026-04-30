@@ -2,10 +2,13 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 /** 公共路由（无需认证） */
-const PUBLIC_PATHS = ["/login", "/api/auth", "/api/health", "/api/wechat/mp/callback", "/api/wechat/mini"];
+const PUBLIC_PATHS = ["/login", "/api/auth", "/api/health", "/api/file", "/api/wechat/mp/callback", "/api/wechat/mini", "/api/payments/wechat/notify", "/api/payments/alipay/notify", "/sign", "/api/sign"];
 
 function isPublicPath(pathname: string): boolean {
-  return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"));
+  if (PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"))) return true;
+  // 微信公众号域名校验文件 MP_verify_xxx.txt 必须公开可访问
+  if (/^\/MP_verify_[A-Za-z0-9]+\.txt$/.test(pathname)) return true;
+  return false;
 }
 
 export function middleware(request: NextRequest) {
@@ -30,9 +33,9 @@ export function middleware(request: NextRequest) {
         { status: 401 }
       );
     }
-    // 页面路由 → 重定向到登录页
+    // 页面路由 → 重定向到登录页（仅当目标非首页时附带 callbackUrl，避免 ?callbackUrl=%2F 冗余）
     const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("callbackUrl", pathname);
+    if (pathname !== "/") loginUrl.searchParams.set("callbackUrl", pathname);
     return NextResponse.redirect(loginUrl);
   }
 

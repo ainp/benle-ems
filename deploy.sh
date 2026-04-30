@@ -6,15 +6,16 @@ set -euo pipefail
 # 用法: ./deploy.sh [dev|prod] {命令}
 #
 # 命令:
-#   up       - 启动所有容器服务
-#   down     - 停止所有容器服务
-#   restart  - 重启服务
-#   build    - 构建 Docker 镜像（仅 prod）
-#   migrate  - 运行 Prisma 数据库迁移
-#   seed     - 执行数据库种子数据
-#   logs     - 查看服务日志
-#   status   - 查看服务状态
-#   deploy   - 完整部署（构建+启动+迁移）
+#   up         - 启动所有容器服务
+#   down       - 停止所有容器服务
+#   restart    - 重启服务
+#   build      - 构建 Docker 镜像（仅 prod）
+#   migrate    - 运行 Prisma 数据库迁移
+#   seed       - 执行数据库种子数据
+#   logs       - 查看服务日志
+#   status     - 查看服务状态
+#   deploy     - 完整部署（构建+启动+迁移）
+#   ssh-deploy - 本地构建 → 传输镜像到 VPS → 远程重启（仅 prod）
 # ========================================
 
 # 颜色输出
@@ -34,22 +35,24 @@ ENV="${1:-}"
 CMD="${2:-}"
 
 if [[ -z "$ENV" || -z "$CMD" ]]; then
-  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|logs|status|deploy}"
+  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|logs|status|deploy|ssh-deploy|db-reset}"
   echo ""
   echo "  环境:"
   echo "    dev   - 本地开发环境（app + postgres + meilisearch + tunnel）"
   echo "    prod  - 生产环境（全套服务）"
   echo ""
   echo "  命令:"
-  echo "    up       - 启动所有容器服务"
-  echo "    down     - 停止所有容器服务"
-  echo "    restart  - 重启服务"
-  echo "    build    - 构建 Docker 镜像（仅 prod）"
-  echo "    migrate  - 运行 Prisma 数据库迁移"
-  echo "    seed     - 执行数据库种子数据"
-  echo "    logs     - 查看服务日志"
-  echo "    status   - 查看服务状态"
-  echo "    deploy   - 完整部署（构建+启动+迁移）"
+  echo "    up         - 启动所有容器服务"
+  echo "    down       - 停止所有容器服务"
+  echo "    restart    - 重启服务"
+  echo "    build      - 构建 Docker 镜像（仅 prod）"
+  echo "    migrate    - 运行 Prisma 数据库迁移"
+  echo "    seed       - 执行数据库种子数据"
+  echo "    logs       - 查看服务日志"
+  echo "    status     - 查看服务状态"
+  echo "    deploy     - 完整部署（构建+启动+迁移）"
+  echo "    ssh-deploy - 本地构建 → 传输镜像到 VPS → 远程重启（仅 prod）"
+  echo "    db-reset   - 重置数据库到初始状态（清空数据+重新迁移+种子）"
   exit 0
 fi
 
@@ -70,6 +73,14 @@ case "$ENV" in
     ;;
 esac
 
+# VPS 远程部署配置
+# 默认走域名（ems.ben-le.cn → 42.193.173.31）；如需指定 IP 设 VPS_HOST=42.193.173.31
+VPS_HOST="${VPS_HOST:-ems.ben-le.cn}"
+VPS_USER="${VPS_USER:-deploy}"
+VPS_PORT="${VPS_PORT:-22}"
+VPS_EMS_DIR="/opt/ems"
+IMAGE_NAME="ems-app:latest"
+
 # 检查环境变量文件
 check_env() {
   if [ ! -f "$ENV_FILE" ]; then
@@ -81,14 +92,14 @@ check_env() {
   fi
 }
 
-# 构建 docker compose 命令
+# 构建 docker compose 命令（使用数组避免 eval 注入风险）
 compose() {
-  local cmd="docker compose -f $COMPOSE_FILE --env-file $ENV_FILE"
+  local -a cmd=(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE")
   # 如果存在 .local 文件，追加加载（后加载的覆盖前面的）
   if [ -f "$ENV_LOCAL" ]; then
-    cmd="$cmd --env-file $ENV_LOCAL"
+    cmd+=(--env-file "$ENV_LOCAL")
   fi
-  eval "$cmd $*"
+  "${cmd[@]}" "$@"
 }
 
 cmd_up() {
@@ -116,15 +127,20 @@ cmd_build() {
     warn "开发环境无需构建（使用 node:20-alpine 直接运行）"
     return
   fi
-  log "[prod] 构建 Docker 镜像..."
-  compose build --no-cache app-claude
-  log "构建完成"
+  log "[prod] 本地 native build..."
+  npx prisma generate
+  npm run build
+  log "[prod] 打包 Docker 镜像 (linux/amd64)..."
+  docker build --platform linux/amd64 -t "$IMAGE_NAME" .
+  local size
+  size=$(docker image inspect "$IMAGE_NAME" --format='{{.Size}}' | awk '{printf "%.0fMB", $1/1024/1024}')
+  log "构建完成: ${IMAGE_NAME} (${size})"
 }
 
 cmd_migrate() {
   check_env
   log "[$ENV] 运行数据库迁移..."
-  compose exec app-claude npx prisma migrate deploy
+  compose exec app-claude node /app/node_modules/prisma/build/index.js migrate deploy
   log "迁移完成"
 }
 
@@ -194,7 +210,138 @@ cmd_deploy() {
   fi
   cmd_migrate
   log "部署完成！"
-  info "访问地址: https://ems-claude.ben-le.net"
+  info "访问地址: https://ems.ben-le.cn"
+}
+
+# SSH 工具函数
+ssh_cmd() {
+  ssh -p "$VPS_PORT" "${VPS_USER}@${VPS_HOST}" "$@"
+}
+
+cmd_ssh_deploy() {
+  if [ "$ENV" != "prod" ]; then
+    err "ssh-deploy 仅支持 prod 环境"
+  fi
+  check_env
+
+  # 1a. 本地 native build（Mac 原生速度，~30s）
+  log "[ssh-deploy] 步骤 1/6: 本地 native build..."
+  npx prisma generate
+  npm run build
+  log "本地 build 完成"
+
+  # 1b. Docker 只做打包（安装 linux/amd64 runtime 依赖 + COPY 产物，~1min）
+  log "[ssh-deploy] 步骤 2/6: 打包 Docker 镜像 (linux/amd64)..."
+  docker build --platform linux/amd64 -t "$IMAGE_NAME" .
+  log "镜像打包完成"
+
+  # 3. 导出并压缩镜像
+  log "[ssh-deploy] 步骤 3/6: 导出镜像..."
+  local tmp_file="/tmp/ems-app-image.tar.gz"
+  docker save "$IMAGE_NAME" | gzip > "$tmp_file"
+  local size
+  size=$(du -h "$tmp_file" | cut -f1)
+  log "镜像已导出: ${size}"
+
+  # 4. 传输到 VPS
+  log "[ssh-deploy] 步骤 4/6: 传输镜像到 VPS (${VPS_HOST})..."
+  scp -P "$VPS_PORT" "$tmp_file" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/ems-app-image.tar.gz"
+  rm -f "$tmp_file"
+  log "镜像传输完成"
+
+  # 5. VPS 加载镜像
+  log "[ssh-deploy] 步骤 5/6: VPS 加载镜像..."
+  ssh_cmd "gunzip -c ${VPS_EMS_DIR}/ems-app-image.tar.gz | docker load && rm -f ${VPS_EMS_DIR}/ems-app-image.tar.gz"
+  log "镜像加载完成"
+
+  # 6. 传输 compose 和 env 文件，重启服务
+  log "[ssh-deploy] 步骤 6/6: 重启服务..."
+  scp -P "$VPS_PORT" "$COMPOSE_FILE" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/docker-compose.prod.yml"
+  scp -P "$VPS_PORT" "$ENV_FILE" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/.env.production"
+  if [ -f "$ENV_LOCAL" ]; then
+    scp -P "$VPS_PORT" "$ENV_LOCAL" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/.env.production.local"
+  fi
+  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local up -d"
+  log "服务已重启"
+
+  # 等待健康检查
+  log "等待应用就绪..."
+  local retries=0
+  while [ $retries -lt 30 ]; do
+    if ssh_cmd "wget -q --spider http://127.0.0.1:21300/api/health" 2>/dev/null; then
+      log "应用已就绪 ✅"
+      break
+    fi
+    retries=$((retries + 1))
+    sleep 3
+  done
+  if [ $retries -ge 30 ]; then
+    warn "应用启动超时，请检查日志: ssh ${VPS_USER}@${VPS_HOST} 'cd ${VPS_EMS_DIR} && docker compose logs -f app-claude'"
+    return
+  fi
+
+  # 运行迁移（standalone 镜像无 .bin 软链，直接 node 调 prisma 入口）
+  log "运行数据库迁移..."
+  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml exec app-claude node /app/node_modules/prisma/build/index.js migrate deploy"
+  log "迁移完成"
+
+  echo ""
+  log "🎉 部署完成！"
+  info "访问地址: https://ems.ben-le.cn"
+}
+
+# 远程 compose 命令（在 VPS 上执行 docker compose）
+remote_compose() {
+  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local $*"
+}
+
+cmd_db_reset() {
+  check_env
+
+  if [ "$ENV" = "prod" ]; then
+    echo ""
+    warn "⚠️  即将重置生产数据库！所有数据将被清空！"
+    warn "操作内容: 删除全部表 → 重新迁移 → 写入初始种子数据"
+    echo ""
+    read -rp "确认重置生产数据库？输入 YES 继续: " confirm
+    if [ "$confirm" != "YES" ]; then
+      log "已取消"
+      return
+    fi
+
+    # 备份当前数据库
+    log "备份当前数据库..."
+    local backup_file="ems-before-reset-$(date +%Y%m%d-%H%M%S).sql.gz"
+    ssh_cmd "docker exec postgres-claude pg_dump -U \$(docker exec postgres-claude printenv POSTGRES_USER) ems | gzip > ${VPS_EMS_DIR}/backups/${backup_file}"
+    log "备份已保存: ${VPS_EMS_DIR}/backups/${backup_file}"
+
+    # 重置: prisma migrate reset 默认会跑 package.json#prisma.seed（dev seed），生产不需要
+    # 加 --skip-seed 跳过自动 seed，下面手动跑 seed-prod.ts
+    log "重置数据库..."
+    remote_compose "exec app-claude node /app/node_modules/prisma/build/index.js migrate reset --force --skip-seed"
+    log "数据库已重置（全部迁移已重新执行）"
+
+    # 写入生产种子数据
+    read -rp "请输入 admin 初始密码（至少8位）: " admin_pw
+    if [ ${#admin_pw} -lt 8 ]; then
+      err "密码长度不足 8 位"
+    fi
+    remote_compose "exec -e ADMIN_INITIAL_PASSWORD=${admin_pw} app-claude node /app/prisma/seed-prod.cjs"
+    log "种子数据已写入"
+
+    echo ""
+    log "🎉 数据库重置完成！"
+    info "admin 密码: 你刚才设置的密码"
+    info "备份文件: ${VPS_EMS_DIR}/backups/${backup_file}"
+
+  else
+    # 开发环境：直接 reset + seed
+    log "[dev] 重置数据库..."
+    compose exec app-claude npx prisma migrate reset --force
+    log "重新导入种子数据..."
+    compose exec app-claude npx prisma db seed
+    log "开发环境数据库重置完成"
+  fi
 }
 
 # 主入口
@@ -207,7 +354,9 @@ case "$CMD" in
   seed)    cmd_seed ;;
   logs)    cmd_logs ;;
   status)  cmd_status ;;
-  deploy)  cmd_deploy ;;
+  deploy)     cmd_deploy ;;
+  ssh-deploy) cmd_ssh_deploy ;;
+  db-reset)   cmd_db_reset ;;
   *)
     err "未知命令: $CMD（运行 $0 查看帮助）"
     ;;

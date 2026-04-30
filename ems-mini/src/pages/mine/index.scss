@@ -1,23 +1,70 @@
 .mine-page {
   padding: 40px;
+  min-height: 100vh;
+  background: #f5f5f5;
 
   .mine-header {
-    margin-bottom: 60px;
+    margin-bottom: 40px;
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
 
     .mine-title {
       font-size: 40px;
       font-weight: bold;
       color: #333;
     }
+
+    .mine-role {
+      font-size: 24px;
+      color: #999;
+      background: #f0f0f0;
+      padding: 4px 16px;
+      border-radius: 8px;
+    }
   }
 
   .mine-section {
+    background: #fff;
+    border-radius: 16px;
+    margin-bottom: 20px;
+    overflow: hidden;
+
+    .menu-item {
+      display: flex;
+      align-items: center;
+      padding: 28px;
+      border-bottom: 1px solid #f5f5f5;
+
+      &:last-child {
+        border-bottom: none;
+      }
+
+      .menu-icon {
+        font-size: 36px;
+        margin-right: 16px;
+      }
+
+      .menu-text {
+        flex: 1;
+        font-size: 30px;
+        color: #333;
+      }
+
+      .menu-arrow {
+        font-size: 28px;
+        color: #ccc;
+      }
+    }
+
     .logout-btn {
       background: #fff;
       color: #e74c3c;
-      border: 1px solid #e74c3c;
-      border-radius: 12px;
+      border: none;
+      border-radius: 0;
       font-size: 30px;
+      width: 100%;
+      line-height: 2.8;
     }
   }
 }

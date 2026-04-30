@@ -2,17 +2,17 @@ import { prisma } from "@/lib/prisma";
 import type { CreateGoodsInput, UpdateGoodsInput } from "@/schemas/goods";
 
 /** 查询商品列表 */
-export async function queryGoods() {
+export async function queryGoods(categoryType?: string) {
   return prisma.goods.findMany({
-    where: { deletedAt: null },
+    where: { deletedAt: null, ...(categoryType && { categoryType }) },
     orderBy: [{ sort: "asc" }, { createdAt: "desc" }],
   });
 }
 
 /** 获取上架商品简要（下拉框用） */
-export async function getGoodsSimple() {
+export async function getGoodsSimple(categoryType?: string) {
   return prisma.goods.findMany({
-    where: { deletedAt: null, status: 1 },
+    where: { deletedAt: null, status: 1, ...(categoryType && { categoryType }) },
     select: { id: true, name: true, categoryType: true, price: true, priceB: true },
     orderBy: [{ sort: "asc" }],
   });

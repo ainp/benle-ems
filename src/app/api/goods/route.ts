@@ -8,11 +8,12 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 async function handleGet(request: NextRequest, _ctx: AuthContext) {
   try {
     const simple = request.nextUrl.searchParams.get("simple");
+    const categoryType = request.nextUrl.searchParams.get("categoryType") ?? undefined;
     if (simple === "true") {
-      const goods = await getGoodsSimple();
+      const goods = await getGoodsSimple(categoryType);
       return success(goods);
     }
-    const goods = await queryGoods();
+    const goods = await queryGoods(categoryType);
     return success(goods);
   } catch {
     return error("INTERNAL_ERROR", "获取商品列表失败", 500);

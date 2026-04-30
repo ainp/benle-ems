@@ -29,6 +29,11 @@ test.describe("线索管理", () => {
     // 填写表单
     await page.getByPlaceholder("请输入学生姓名").fill(testName);
     await page.getByPlaceholder("请输入手机号").fill("13800138000");
+    // 选择课程顾问（必填）
+    const dlg = page.locator("[role=dialog]");
+    await dlg.locator("button[role=combobox]").nth(1).click();
+    await page.waitForTimeout(300);
+    await page.locator("[role=option]").first().click();
     await page.getByPlaceholder("线索备注").fill("E2E 自动化测试线索");
 
     // 拦截 POST 请求并验证 API 响应
