@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { PaymentQueryInput, OfflinePaymentInput, OfflineDepositPaymentInput, ReviewPaymentInput } from "@/schemas/finance";
 import { generateClassHoursForOrder } from "./class-hour-generator";
-import { createNativeOrder, yuanToFen } from "@/lib/wechat-pay";
+import { createNativeOrder, closeOrder as closeWechatOrder } from "@/lib/wechat-pay";
 import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
 import type { AlipayNotifyData } from "@/lib/alipay";
@@ -243,20 +243,32 @@ export async function createWechatPayment(orderId: string) {
     const existing = await tx.payment.findUnique({ where: { orderId } });
     if (existing) {
       if (existing.status === 10) throw new Error("订单已支付");
-      // 如果已有待支付的微信支付单，直接返回（可能还没过期）
-      if (existing.payMethod === "wechat" && existing.status === 0 && existing.channelOrderNo) {
-        return { paymentId: existing.id, codeUrl: existing.channelOrderNo };
+      if (existing.reviewStatus === 1) throw new Error("已有待审核支付单，请等待审核");
+
+      // 复用旧微信支付单的条件：未过期 + 金额一致 + 已生成 codeUrl
+      const isStale = existing.expireTime && existing.expireTime < new Date();
+      const priceChanged = existing.price !== order.payPrice;
+      const canReuse =
+        existing.payMethod === "wechat" &&
+        existing.status === 0 &&
+        !!existing.channelOrderNo &&
+        !isStale &&
+        !priceChanged;
+      if (canReuse) {
+        return { paymentId: existing.id, codeUrl: existing.channelOrderNo as string };
       }
-      // 删除旧的失效支付单
-      if (existing.reviewStatus !== 1) {
-        await tx.payment.delete({ where: { id: existing.id } });
-      } else {
-        throw new Error("已有待审核支付单，请等待审核");
+      // 失效（过期/金额变更/支付方式不同/无 codeUrl）：关闭微信侧 + 删除本地，重建
+      if (existing.payMethod === "wechat" && existing.no) {
+        try { await closeWechatOrder(existing.no); } catch (e) {
+          console.warn("[wechat] 关闭旧订单失败（已忽略）:", e);
+        }
       }
+      await tx.payment.delete({ where: { id: existing.id } });
     }
 
     const paymentNo = generatePaymentNo();
-    const totalFen = yuanToFen(order.payPrice);
+    // payPrice 在 DB 即"分"，微信支付 v3 也期望"分"，直接传不要再乘 100
+    const totalFen = order.payPrice;
 
     // 调用微信支付 Native 下单接口
     const codeUrl = await createNativeOrder({
@@ -297,18 +309,30 @@ export async function createWechatDepositPayment(depositId: string) {
     const existing = await tx.payment.findUnique({ where: { depositId } });
     if (existing) {
       if (existing.status === 10) throw new Error("该定金已支付");
-      if (existing.payMethod === "wechat" && existing.status === 0 && existing.channelOrderNo) {
-        return { paymentId: existing.id, codeUrl: existing.channelOrderNo };
+      if (existing.reviewStatus === 1) throw new Error("已有待审核支付单，请等待审核");
+
+      const isStale = existing.expireTime && existing.expireTime < new Date();
+      const priceChanged = existing.price !== deposit.amount;
+      const canReuse =
+        existing.payMethod === "wechat" &&
+        existing.status === 0 &&
+        !!existing.channelOrderNo &&
+        !isStale &&
+        !priceChanged;
+      if (canReuse) {
+        return { paymentId: existing.id, codeUrl: existing.channelOrderNo as string };
       }
-      if (existing.reviewStatus !== 1) {
-        await tx.payment.delete({ where: { id: existing.id } });
-      } else {
-        throw new Error("已有待审核支付单，请等待审核");
+      if (existing.payMethod === "wechat" && existing.no) {
+        try { await closeWechatOrder(existing.no); } catch (e) {
+          console.warn("[wechat] 关闭旧订单失败（已忽略）:", e);
+        }
       }
+      await tx.payment.delete({ where: { id: existing.id } });
     }
 
     const paymentNo = generatePaymentNo("D");
-    const totalFen = yuanToFen(deposit.amount);
+    // deposit.amount 在 DB 即"分"，微信支付 v3 期望"分"，直接传
+    const totalFen = deposit.amount;
 
     const codeUrl = await createNativeOrder({
       outTradeNo: paymentNo,

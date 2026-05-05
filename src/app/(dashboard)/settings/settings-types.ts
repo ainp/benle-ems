@@ -95,19 +95,31 @@ export interface PeriodTemplateRow {
   seqNo: number;
   allowedSeasons: string; // 逗号分隔的 SeasonCode
   periodHours: number;
-  tuition: number;
+  /** 标准档学费（分），null = 该期在标准档校区不销售（与 SKU.price 联动） */
+  tuition: number | null;
+  /** 优惠档学费（分），null = 同 tuition（兼容旧数据） */
+  tuitionB: number | null;
   textbookGoodsId: string | null;
-  textbookPrice: number;
+  /** 标准档教材金额（分） */
+  textbookPrice: number | null;
+  /** 优惠档教材金额（分），null = 同 textbookPrice */
+  textbookPriceB: number | null;
 }
 
 export interface CourseSkuRow {
   id: string;
   name: string | null;
-  price: number;
+  /** 标准档价格（分），null = 该 SKU 在标准档校区不销售 */
+  price: number | null;
+  /** 优惠档价格（分），null = 该 SKU 在优惠档校区不销售 */
   priceB: number | null;
   period: number;
   /** seasonal=分季节  rolling=不分季节滚动 */
   seasonality?: string;
+  /** 排序值，从 0 开始 */
+  sort?: number;
+  /** 精准可售校区白名单；null/空 = 按 price/priceB 推导 */
+  availableCampusIds?: string[] | null;
   periodTemplates: PeriodTemplateRow[];
 }
 

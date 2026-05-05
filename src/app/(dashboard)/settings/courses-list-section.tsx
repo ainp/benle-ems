@@ -35,7 +35,6 @@ export function CoursesListSection() {
   const { mutate } = useMutation();
   const [formName, setFormName] = useState("");
   const [formCategoryId, setFormCategoryId] = useState("");
-  const [formSeasonTag, setFormSeasonTag] = useState("");
   const [formDescription, setFormDescription] = useState("");
 
   const flatCategories = categories.flatMap((c) =>
@@ -61,13 +60,13 @@ export function CoursesListSection() {
   useEffect(() => { loadCategories(); }, [loadCategories]);
 
   function resetForm() {
-    setFormName(""); setFormCategoryId(""); setFormSeasonTag(""); setFormDescription("");
+    setFormName(""); setFormCategoryId(""); setFormDescription("");
     setEditingCourse(null);
   }
   function openCreate() { resetForm(); loadCategories(); setDialogOpen(true); }
   function openEdit(course: CourseRow) {
     setEditingCourse(course); setFormName(course.name);
-    setFormCategoryId(course.category.id); setFormSeasonTag(course.seasonTag || "");
+    setFormCategoryId(course.category.id);
     setFormDescription(course.description || "");
     loadCategories(); setDialogOpen(true);
   }
@@ -77,19 +76,33 @@ export function CoursesListSection() {
     const body = {
       name: formName.trim(),
       categoryId: formCategoryId,
-      seasonTag: formSeasonTag.trim() || undefined,
       description: formDescription.trim() || undefined,
     };
     const url = editingCourse ? `/api/courses/${editingCourse.id}` : "/api/courses";
     const result = await mutate(url, editingCourse ? "PUT" : "POST", body);
-    if (result) { toast.success(editingCourse ? "课程更新成功" : "课程创建成功"); setDialogOpen(false); resetForm(); loadCourses(); }
-    else toast.error(editingCourse ? "更新失败" : "创建失败");
+    if (!result) return;
+    toast.success(editingCourse ? "课程更新成功" : "课程创建成功"); setDialogOpen(false); resetForm(); loadCourses();
   }
 
   async function handleDelete() {
     if (!deleteTarget) return;
     const result = await mutate(`/api/courses/${deleteTarget.id}`, "DELETE");
-    if (result) { toast.success("课程已删除"); setDeleteTarget(null); loadCourses(); } else toast.error("删除失败");
+    if (!result) return;
+    toast.success("课程已删除"); setDeleteTarget(null); loadCourses();
+  }
+
+  async function handleToggleStatus(course: CourseRow) {
+    const next = course.status === 1 ? 0 : 1;
+    const action = next === 1 ? "上架" : "下架";
+    if (next === 0) {
+      if (!confirm(`确定将课程「${course.name}」下架吗？\n\n• 销售将无法新建此课程的订单\n• 已成交订单 / 班级 / 课时不受影响`)) return;
+    } else {
+      if (!confirm(`确定将课程「${course.name}」重新上架吗？销售将可以新建此课程的订单。`)) return;
+    }
+    const result = await mutate(`/api/courses/${course.id}`, "PUT", { status: next });
+    if (!result) return;
+    toast.success(`课程已${action}`);
+    loadCourses();
   }
 
   function handleSkuChange() {
@@ -116,7 +129,6 @@ export function CoursesListSection() {
               <TableRow>
                 <TableHead>课程名称</TableHead>
                 <TableHead>分类</TableHead>
-                <TableHead>学期标签</TableHead>
                 <TableHead>课时规格</TableHead>
                 <TableHead>班级/订单</TableHead>
                 <TableHead>状态</TableHead>
@@ -125,23 +137,42 @@ export function CoursesListSection() {
             </TableHeader>
             <TableBody>
               {courses.length === 0 ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">暂无课程</TableCell></TableRow>
+                <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">暂无课程</TableCell></TableRow>
               ) : courses.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell className="font-medium">{c.name}</TableCell>
                   <TableCell>{c.category.name}</TableCell>
-                  <TableCell>{c.seasonTag ?? "-"}</TableCell>
                   <TableCell>
                     <div className="space-y-0.5">
-                      {c.skus.length === 0 ? <span className="text-xs text-muted-foreground">无</span> : c.skus.map((sku) => (
-                        <div key={sku.id} className="text-xs">
-                          {sku.name || `${sku.period}课时包`} · {formatMoney(sku.price)}{sku.priceB != null ? ` / ${formatMoney(sku.priceB)}` : ""} · {sku.period}节
-                        </div>
-                      ))}
+                      {c.skus.length === 0 ? <span className="text-xs text-muted-foreground">无</span> : c.skus.map((sku) => {
+                        const hasA = sku.price != null;
+                        const hasB = sku.priceB != null;
+                        let priceLabel: string;
+                        if (hasA && hasB) priceLabel = `${formatMoney(sku.price as number)} / ${formatMoney(sku.priceB as number)}`;
+                        else if (hasA) priceLabel = `${formatMoney(sku.price as number)}（仅标准档）`;
+                        else if (hasB) priceLabel = `${formatMoney(sku.priceB as number)}（仅优惠档）`;
+                        else priceLabel = "—（未配置价格）";
+                        return (
+                          <div key={sku.id} className="text-xs">
+                            {sku.name || `${sku.period}课时包`} · {priceLabel} · {sku.period}节
+                          </div>
+                        );
+                      })}
                     </div>
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">{c._count.classes}班 / {c._count.orderItems}单</TableCell>
-                  <TableCell><Badge variant={c.status === 1 ? "default" : "secondary"}>{c.status === 1 ? "上架" : "下架"}</Badge></TableCell>
+                  <TableCell>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStatus(c)}
+                      className="cursor-pointer"
+                      title={c.status === 1 ? "点击下架" : "点击上架"}
+                    >
+                      <Badge variant={c.status === 1 ? "default" : "secondary"}>
+                        {c.status === 1 ? "上架" : "下架"}
+                      </Badge>
+                    </button>
+                  </TableCell>
                   <TableCell>
                     <div className="flex gap-1">
                       <Button variant="ghost" size="sm" onClick={() => openEdit(c)}>编辑</Button>
@@ -176,10 +207,6 @@ export function CoursesListSection() {
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium">学期标签</label>
-              <Input value={formSeasonTag} onChange={(e) => setFormSeasonTag(e.target.value)} placeholder="如 2026_summer" />
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">课程描述</label>

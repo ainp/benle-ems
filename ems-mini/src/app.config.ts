@@ -11,6 +11,8 @@ export default defineAppConfig({
     "pages/homework/grade",
     "pages/login/index",
     "pages/mine/index",
+    "pages/agreement/user-service",
+    "pages/agreement/privacy-policy",
   ],
   window: {
     backgroundTextStyle: "light",

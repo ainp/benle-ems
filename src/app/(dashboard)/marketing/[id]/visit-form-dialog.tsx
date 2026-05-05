@@ -43,14 +43,11 @@ export function VisitFormDialog({ open, onOpenChange, leadId, studentId, campusI
 
   async function onSubmit(data: CreateVisitInput) {
     const result = await mutate("/api/visits", "POST", data);
-    if (result) {
-      toast.success("到访记录添加成功");
-      form.reset();
-      onOpenChange(false);
-      onSuccess();
-    } else {
-      toast.error("操作失败");
-    }
+    if (!result) return;
+    toast.success("到访记录添加成功");
+    form.reset();
+    onOpenChange(false);
+    onSuccess();
   }
 
   return (

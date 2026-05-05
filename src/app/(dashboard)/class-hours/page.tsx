@@ -71,8 +71,8 @@ export default function ClassHoursPage() {
       campusId: adjustTarget.campus.id, adjustType, operatePeriod: Number(adjustPeriod),
       remark: adjustRemark || undefined,
     });
-    if (result) { toast.success("调整申请已提交，等待审核"); setAdjustDialogOpen(false); }
-    else toast.error("提交失败");
+    if (!result) return;
+    toast.success("调整申请已提交，等待审核"); setAdjustDialogOpen(false);
   }
 
   const totalPages = Math.ceil(total / 20);

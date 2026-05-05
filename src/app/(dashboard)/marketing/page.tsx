@@ -89,12 +89,9 @@ export default function MarketingPage() {
   async function handleDelete(lead: LeadRow) {
     if (!confirm(`确定删除线索「${lead.student.name}」吗？`)) return;
     const result = await deleteMutate(`/api/leads/${lead.id}`, "DELETE");
-    if (result) {
-      toast.success("删除成功");
-      loadData();
-    } else {
-      toast.error("删除失败");
-    }
+    if (!result) return;
+    toast.success("删除成功");
+    loadData();
   }
 
   const salesRoleName = useRoleName("sales");

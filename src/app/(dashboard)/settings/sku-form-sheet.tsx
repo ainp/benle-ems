@@ -28,9 +28,15 @@ interface FormTemplate {
   seqNo: number;
   seasons: Record<SeasonCode, boolean>;
   periodHours: string;
+  /** 标准档学费（元，字符串） */
   tuition: string;
+  /** 优惠档学费（元，字符串），空串 = 同标准档 */
+  tuitionB: string;
   textbookGoodsId: string;
+  /** 标准档教材金额（元） */
   textbookPrice: string;
+  /** 优惠档教材金额（元），空串 = 同标准档 */
+  textbookPriceB: string;
 }
 
 const ALL_SEASONS: SeasonCode[] = ["spring", "summer", "autumn", "winter"];
@@ -41,8 +47,10 @@ function emptyTemplate(seqNo: number): FormTemplate {
     seasons: { spring: false, summer: false, autumn: false, winter: false },
     periodHours: "",
     tuition: "",
+    tuitionB: "",
     textbookGoodsId: "",
-    textbookPrice: "0",
+    textbookPrice: "",
+    textbookPriceB: "",
   };
 }
 
@@ -57,9 +65,11 @@ function fromRow(row: PeriodTemplateRow): FormTemplate {
       winter: active.includes("winter"),
     },
     periodHours: String(row.periodHours),
-    tuition: String(row.tuition / 100),
+    tuition: row.tuition != null ? String(row.tuition / 100) : "",
+    tuitionB: row.tuitionB != null ? String(row.tuitionB / 100) : "",
     textbookGoodsId: row.textbookGoodsId ?? "",
-    textbookPrice: String((row.textbookPrice ?? 0) / 100),
+    textbookPrice: row.textbookPrice != null ? String(row.textbookPrice / 100) : "",
+    textbookPriceB: row.textbookPriceB != null ? String(row.textbookPriceB / 100) : "",
   };
 }
 
@@ -67,11 +77,14 @@ type Seasonality = "seasonal" | "rolling";
 
 export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props) {
   const [name, setName] = useState("");
+  const [sort, setSort] = useState("0");
   const [price, setPrice] = useState("");
   const [priceB, setPriceB] = useState("");
   const [seasonality, setSeasonality] = useState<Seasonality>("seasonal");
   const [templates, setTemplates] = useState<FormTemplate[]>([]);
   const [textbooks, setTextbooks] = useState<TextbookOption[]>([]);
+  const [availableCampusIds, setAvailableCampusIds] = useState<string[]>([]);
+  const [campusList, setCampusList] = useState<{ id: string; name: string; priceTier: number }[]>([]);
   const [saving, setSaving] = useState(false);
   const { mutate } = useMutation();
 
@@ -80,23 +93,30 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
     fetch("/api/goods?simple=true&categoryType=material").then((r) => r.json()).then((j) => {
       if (j.success) setTextbooks(j.data);
     });
+    fetch("/api/campuses?simple=true").then((r) => r.json()).then((j) => {
+      if (j.success) setCampusList(j.data ?? []);
+    });
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
     if (sku) {
       setName(sku.name ?? "");
-      setPrice(String(sku.price / 100));
+      setSort(String(sku.sort ?? 0));
+      setPrice(sku.price != null ? String(sku.price / 100) : "");
       setPriceB(sku.priceB != null ? String(sku.priceB / 100) : "");
       setSeasonality((sku.seasonality === "rolling" ? "rolling" : "seasonal") as Seasonality);
+      setAvailableCampusIds(sku.availableCampusIds ?? []);
       setTemplates(sku.periodTemplates.length > 0
         ? sku.periodTemplates.map(fromRow)
         : [emptyTemplate(1)]);
     } else {
       setName("");
+      setSort("0");
       setPrice("");
       setPriceB("");
       setSeasonality("seasonal");
+      setAvailableCampusIds([]);
       setTemplates([emptyTemplate(1)]);
     }
   }, [sku, open]);
@@ -110,19 +130,58 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       : t));
   }
   function addTemplate() {
+    // rolling（不分季节滚动）模式默认 1 期足够，避免误增
+    if (seasonality === "rolling" && templates.length >= 1) {
+      if (!confirm("不分季节滚动模式建议只用 1 期。如果你确定要新增一期（如分多次缴费的年报），点击确定继续。")) return;
+    }
     setTemplates((prev) => [...prev, emptyTemplate(prev.length + 1)]);
   }
   function removeTemplate(idx: number) {
     setTemplates((prev) => prev.filter((_, i) => i !== idx).map((t, i) => ({ ...t, seqNo: i + 1 })));
   }
 
-  // 汇总课时总数
+  // 顶层档位是否启用：标准档由 price 是否填决定；优惠档由 priceB 是否填决定
+  const tierAEnabled = price.trim() !== "";
+  const tierBEnabled = priceB.trim() !== "";
+
+  // 汇总课时数与双档学费、教材金额（仅在该档启用时计算合计）
   const totalPeriod = templates.reduce((s, t) => s + (Number(t.periodHours) || 0), 0);
-  const totalTuition = templates.reduce((s, t) => s + (Number(t.tuition) || 0) * 100, 0);
+  const sumTuitionA = !tierAEnabled
+    ? 0
+    : templates.reduce((s, t) => s + (Number(t.tuition) || 0) * 100, 0);
+  const sumTuitionB = !tierBEnabled
+    ? 0
+    : templates.reduce((s, t) => {
+        const v = t.tuitionB.trim()
+          ? Number(t.tuitionB)
+          : t.tuition.trim() ? Number(t.tuition) : 0;
+        return s + (Number.isFinite(v) ? v : 0) * 100;
+      }, 0);
+  const sumTextbookA = !tierAEnabled
+    ? 0
+    : templates.reduce((s, t) => s + (Number(t.textbookPrice) || 0) * 100, 0);
+  const sumTextbookB = !tierBEnabled
+    ? 0
+    : templates.reduce((s, t) => {
+        const v = t.textbookPriceB.trim()
+          ? Number(t.textbookPriceB)
+          : t.textbookPrice.trim() ? Number(t.textbookPrice) : 0;
+        return s + (Number.isFinite(v) ? v : 0) * 100;
+      }, 0);
+  const priceAFen = tierAEnabled ? Math.round(Number(price) * 100) : 0;
+  const priceBFen = tierBEnabled ? Math.round(Number(priceB) * 100) : 0;
+  // 期合计 = 学费 + 教材；与 SKU 顶部双价对账
+  const totalAFen = sumTuitionA + sumTextbookA;
+  const totalBFen = sumTuitionB + sumTextbookB;
+  const tierAMatch = !tierAEnabled || totalAFen === priceAFen;
+  const tierBMatch = !tierBEnabled || totalBFen === priceBFen;
 
   async function handleSubmit() {
     if (!course) return;
-    if (!price.trim()) { toast.error("请填写标准价"); return; }
+    if (!tierAEnabled && !tierBEnabled) {
+      toast.error("标准价 / 优惠价 至少需填一个，否则该规格任何校区都不可售");
+      return;
+    }
     if (templates.length === 0) { toast.error("至少需要 1 期"); return; }
 
     // 校验每期
@@ -133,24 +192,62 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       }
       const hours = Number(t.periodHours);
       if (!Number.isInteger(hours) || hours < 1) { toast.error(`第 ${i + 1} 期课时数必须为正整数`); return; }
-      const tuition = Number(t.tuition);
-      if (!Number.isFinite(tuition) || tuition < 0) { toast.error(`第 ${i + 1} 期学费不合法`); return; }
-      const tbPrice = Number(t.textbookPrice);
-      if (!Number.isFinite(tbPrice) || tbPrice < 0) { toast.error(`第 ${i + 1} 期教材金额不合法`); return; }
+      // 标准档启用时，每期标准档学费必填
+      if (tierAEnabled) {
+        if (!t.tuition.trim()) { toast.error(`第 ${i + 1} 期标准档学费必填（顶部已填标准价）`); return; }
+        const tuition = Number(t.tuition);
+        if (!Number.isFinite(tuition) || tuition < 0) { toast.error(`第 ${i + 1} 期标准档学费不合法`); return; }
+      }
+      if (t.tuitionB.trim()) {
+        const tB = Number(t.tuitionB);
+        if (!Number.isFinite(tB) || tB < 0) { toast.error(`第 ${i + 1} 期优惠档学费不合法`); return; }
+      }
+      // 优惠档启用时，期 tuition / tuitionB 至少一个必填（tuitionB 留空时 fallback tuition）
+      if (tierBEnabled && !t.tuition.trim() && !t.tuitionB.trim()) {
+        toast.error(`第 ${i + 1} 期至少填写「标准档学费」或「优惠档学费」之一（顶部已填优惠价）`);
+        return;
+      }
+      if (t.textbookPrice.trim()) {
+        const tbPrice = Number(t.textbookPrice);
+        if (!Number.isFinite(tbPrice) || tbPrice < 0) { toast.error(`第 ${i + 1} 期教材金额不合法`); return; }
+      }
+      if (t.textbookPriceB.trim()) {
+        const tbB = Number(t.textbookPriceB);
+        if (!Number.isFinite(tbB) || tbB < 0) { toast.error(`第 ${i + 1} 期优惠档教材金额不合法`); return; }
+      }
     }
 
+    // 双档对账软提醒（不阻止保存）：期合计 ≠ 顶部规格双价时弹提示让用户核对
+    if (tierAEnabled && !tierAMatch) {
+      const ok = confirm(
+        `标准档对账提示：期合计 ¥${(totalAFen / 100).toFixed(2)} ≠ 标准价 ¥${(priceAFen / 100).toFixed(2)}\n\n是否仍要保存？`,
+      );
+      if (!ok) return;
+    } else if (tierBEnabled && !tierBMatch) {
+      const ok = confirm(
+        `优惠档对账提示：期合计 ¥${(totalBFen / 100).toFixed(2)} ≠ 优惠价 ¥${(priceBFen / 100).toFixed(2)}\n\n是否仍要保存？`,
+      );
+      if (!ok) return;
+    }
+
+    const sortNum = Math.max(0, Math.floor(Number(sort) || 0));
     const payload = {
       name: name.trim() || undefined,
-      price: Math.round(Number(price) * 100),
-      priceB: priceB.trim() ? Math.round(Number(priceB) * 100) : undefined,
+      sort: sortNum,
+      price: tierAEnabled ? priceAFen : null,
+      priceB: tierBEnabled ? priceBFen : null,
       seasonality,
+      availableCampusIds: availableCampusIds.length > 0 ? availableCampusIds : null,
       periodTemplates: templates.map((t, i) => ({
         seqNo: i + 1,
         allowedSeasons: seasonality === "rolling" ? [] : ALL_SEASONS.filter((s) => t.seasons[s]),
         periodHours: Number(t.periodHours),
-        tuition: Math.round(Number(t.tuition) * 100),
+        // 标准档未启用时 tuition/textbookPrice 写 null
+        tuition: tierAEnabled && t.tuition.trim() ? Math.round(Number(t.tuition) * 100) : null,
+        tuitionB: t.tuitionB.trim() ? Math.round(Number(t.tuitionB) * 100) : null,
         textbookGoodsId: t.textbookGoodsId || null,
-        textbookPrice: Math.round(Number(t.textbookPrice) * 100),
+        textbookPrice: tierAEnabled && t.textbookPrice.trim() ? Math.round(Number(t.textbookPrice) * 100) : null,
+        textbookPriceB: t.textbookPriceB.trim() ? Math.round(Number(t.textbookPriceB) * 100) : null,
       })),
     };
 
@@ -161,13 +258,10 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
         : `/api/courses/${course.id}/skus`;
       const method = sku ? "PUT" : "POST";
       const result = await mutate(url, method, payload);
-      if (result) {
-        toast.success(sku ? "规格已更新" : "规格已创建");
-        onOpenChange(false);
-        onSaved();
-      } else {
-        toast.error(sku ? "更新失败" : "创建失败");
-      }
+      if (!result) return;
+      toast.success(sku ? "规格已更新" : "规格已创建");
+      onOpenChange(false);
+      onSaved();
     } finally {
       setSaving(false);
     }
@@ -183,20 +277,39 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
         </SheetHeader>
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-6">
           {/* 基础信息 */}
-          <div className="grid grid-cols-3 gap-3">
-            <div className="space-y-1.5 col-span-1">
+          <div className="grid grid-cols-4 gap-3">
+            <div className="space-y-1.5">
               <label className="text-sm text-muted-foreground">规格名称</label>
               <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 1.1 / 年报 / 体验课" />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm text-muted-foreground">标准价（元）*</label>
-              <Input type="number" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0.00" />
+              <label className="text-sm text-muted-foreground">排序（从 0 开始）</label>
+              <Input type="number" min={0} value={sort} onChange={(e) => setSort(e.target.value)} placeholder="0" />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm text-muted-foreground">优惠价（元）</label>
-              <Input type="number" value={priceB} onChange={(e) => setPriceB(e.target.value)} placeholder="留空同标准价" />
+              <label className="text-sm text-muted-foreground">标准价（元，标准档校区实付）</label>
+              <Input
+                type="number"
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+                placeholder="留空表示标准档校区不销售"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-sm text-muted-foreground">优惠价（元，优惠档校区实付）</label>
+              <Input
+                type="number"
+                value={priceB}
+                onChange={(e) => setPriceB(e.target.value)}
+                placeholder="留空表示优惠档校区不销售"
+              />
             </div>
           </div>
+          {!tierAEnabled && !tierBEnabled && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              ⚠ 「标准价」「优惠价」至少需填一个，否则该规格任何校区都不可售。
+            </div>
+          )}
 
           {/* 季节性切换 */}
           <div className="space-y-1.5">
@@ -239,9 +352,43 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
                 <Plus className="h-3 w-3 mr-1" />新增期
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              SKU 总课时 = 各期之和：<strong>{totalPeriod}</strong> 节；期学费之和：<strong>¥{(totalTuition / 100).toFixed(2)}</strong>（仅供参考，实收按规格标准/优惠价）
-            </p>
+
+            {/* 双档对账提示 */}
+            <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs space-y-1">
+              <div className="text-muted-foreground">SKU 总课时 = 各期之和：<strong className="text-foreground">{totalPeriod}</strong> 节</div>
+              {/* 标准档行 */}
+              <div className={cn("flex items-center gap-1 flex-wrap",
+                tierAEnabled ? (tierAMatch ? "text-green-700" : "text-amber-700") : "text-muted-foreground"
+              )}>
+                <span>标准档：</span>
+                {tierAEnabled ? (
+                  <>
+                    <span>期合计 <strong>¥{(totalAFen / 100).toFixed(2)}</strong></span>
+                    <span>·</span>
+                    <span>规格标准价 <strong>¥{(priceAFen / 100).toFixed(2)}</strong></span>
+                    <span>{tierAMatch ? "✓ 对齐" : "⚠ 不一致（可保存，建议核对）"}</span>
+                  </>
+                ) : (
+                  <span>顶部「标准价」留空 → 标准档校区不销售此规格</span>
+                )}
+              </div>
+              {/* 优惠档行 */}
+              <div className={cn("flex items-center gap-1 flex-wrap",
+                tierBEnabled ? (tierBMatch ? "text-green-700" : "text-amber-700") : "text-muted-foreground"
+              )}>
+                <span>优惠档：</span>
+                {tierBEnabled ? (
+                  <>
+                    <span>期合计 <strong>¥{(totalBFen / 100).toFixed(2)}</strong></span>
+                    <span>·</span>
+                    <span>规格优惠价 <strong>¥{(priceBFen / 100).toFixed(2)}</strong></span>
+                    <span>{tierBMatch ? "✓ 对齐" : "⚠ 不一致（可保存，建议核对）"}</span>
+                  </>
+                ) : (
+                  <span>顶部「优惠价」留空 → 优惠档校区不销售此规格</span>
+                )}
+              </div>
+            </div>
 
             <div className="space-y-3">
               {templates.map((t, idx) => (
@@ -272,7 +419,8 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
                     </div>
                   )}
 
-                  <div className="grid grid-cols-4 gap-3">
+                  {/* 课时 / 学费(标准档/优惠档) */}
+                  <div className="grid grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <label className="text-xs text-muted-foreground">课时数 *</label>
                       <Input type="number" value={t.periodHours}
@@ -280,11 +428,25 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
                         placeholder="30" />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-xs text-muted-foreground">学费（元）*</label>
-                      <Input type="number" value={t.tuition}
+                      <label className="text-xs text-muted-foreground">学费 标准档（元）{tierAEnabled ? "*" : ""}</label>
+                      <Input type="number"
+                        value={tierAEnabled ? t.tuition : ""}
                         onChange={(e) => updateTemplate(idx, { tuition: e.target.value })}
-                        placeholder="0.00" />
+                        placeholder={tierAEnabled ? "0.00" : "标准档校区不销售"}
+                        disabled={!tierAEnabled} />
                     </div>
+                    <div className="space-y-1">
+                      <label className="text-xs text-muted-foreground">学费 优惠档（元）</label>
+                      <Input type="number"
+                        value={tierBEnabled ? t.tuitionB : ""}
+                        onChange={(e) => updateTemplate(idx, { tuitionB: e.target.value })}
+                        placeholder={tierBEnabled ? "留空同标准档" : "优惠档校区不销售"}
+                        disabled={!tierBEnabled} />
+                    </div>
+                  </div>
+
+                  {/* 教材：商品 / 金额(标准档/优惠档) */}
+                  <div className="grid grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <label className="text-xs text-muted-foreground">教材商品</label>
                       <Select
@@ -301,16 +463,60 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
                       </Select>
                     </div>
                     <div className="space-y-1">
-                      <label className={cn("text-xs text-muted-foreground", Number(t.textbookPrice) === 0 && "font-medium")}>
-                        教材金额（元，0=免）
-                      </label>
-                      <Input type="number" value={t.textbookPrice}
+                      <label className="text-xs text-muted-foreground">教材金额 标准档（元，0=免）</label>
+                      <Input type="number"
+                        value={tierAEnabled ? t.textbookPrice : ""}
                         onChange={(e) => updateTemplate(idx, { textbookPrice: e.target.value })}
-                        placeholder="0.00" />
+                        placeholder={tierAEnabled ? "0.00" : "标准档校区不销售"}
+                        disabled={!tierAEnabled} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs text-muted-foreground">教材金额 优惠档（元）</label>
+                      <Input type="number"
+                        value={tierBEnabled ? t.textbookPriceB : ""}
+                        onChange={(e) => updateTemplate(idx, { textbookPriceB: e.target.value })}
+                        placeholder={tierBEnabled ? "留空同标准档" : "优惠档校区不销售"}
+                        disabled={!tierBEnabled} />
                     </div>
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+
+          {/* 可售校区白名单（精准粒度，可选） */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium">可售校区（可选）</p>
+              <span className="text-xs text-muted-foreground">
+                {availableCampusIds.length === 0 ? "默认按价格档位推导" : `已选 ${availableCampusIds.length} 个`}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              留空（默认）：按上方「标准价/优惠价」自动推导可售校区。
+              选定校区：仅这些校区可售，与价格档位 <strong>取交集</strong>（即所选校区还需当前档位有价）。
+            </p>
+            <div className="grid grid-cols-3 gap-2 rounded-md border p-3 max-h-48 overflow-y-auto">
+              {campusList.length === 0 ? (
+                <span className="text-xs text-muted-foreground col-span-3">加载中...</span>
+              ) : (
+                campusList.map((c) => (
+                  <label key={c.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                    <Checkbox
+                      checked={availableCampusIds.includes(c.id)}
+                      onCheckedChange={(checked) => {
+                        setAvailableCampusIds((prev) =>
+                          checked ? [...prev, c.id] : prev.filter((id) => id !== c.id),
+                        );
+                      }}
+                    />
+                    <span>{c.name}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {c.priceTier === 2 ? "（优惠档）" : "（标准档）"}
+                    </span>
+                  </label>
+                ))
+              )}
             </div>
           </div>
         </div>

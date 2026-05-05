@@ -199,18 +199,17 @@ export function useClassCrud() {
       endTime: classEndTime || undefined,
       teacherIds: classTeachers.length > 0 ? classTeachers : undefined,
     });
-    if (result) {
-      toast.success(editClass ? "更新成功" : "创建成功");
-      setClassDialogOpen(false);
-      loadClasses();
-    } else { toast.error("操作失败"); }
+    if (!result) return;
+    toast.success(editClass ? "更新成功" : "创建成功");
+    setClassDialogOpen(false);
+    loadClasses();
   }
 
   async function handleDeleteClass(cls: ClassRow) {
     if (!confirm(`确定删除班级「${cls.name}」吗？`)) return;
     const result = await mutate(`/api/classes/${cls.id}`, "DELETE");
-    if (result) { toast.success("删除成功"); loadClasses(); }
-    else toast.error("删除失败");
+    if (!result) return;
+    toast.success("删除成功"); loadClasses();
   }
 
   // ===== 教室 CRUD =====
@@ -241,18 +240,17 @@ export function useClassCrud() {
       ? { name: roomName, maxStudent: Number(roomMaxStudent) }
       : { name: roomName, campusId: roomCampusId, maxStudent: Number(roomMaxStudent) };
     const result = await mutate(url, method, body);
-    if (result) {
-      toast.success(editRoom ? "更新成功" : "创建成功");
-      setRoomDialogOpen(false);
-      loadClassrooms();
-    } else { toast.error("操作失败"); }
+    if (!result) return;
+    toast.success(editRoom ? "更新成功" : "创建成功");
+    setRoomDialogOpen(false);
+    loadClassrooms();
   }
 
   async function handleDeleteRoom(room: ClassroomRow) {
     if (!confirm(`确定删除教室「${room.name}」吗？`)) return;
     const result = await mutate(`/api/classrooms/${room.id}`, "DELETE");
-    if (result) { toast.success("删除成功"); loadClassrooms(); }
-    else toast.error("删除失败");
+    if (!result) return;
+    toast.success("删除成功"); loadClassrooms();
   }
 
   const totalPages = Math.ceil(total / 20);

@@ -60,12 +60,12 @@ function SignQrCodeDialog({
           setTimeout(() => {
             onOpenChange(false);
             onSigned();
-          }, 1500);
+          }, 600);
         }
       } catch { /* 忽略网络错误 */ }
     };
 
-    timerRef.current = setInterval(poll, 3000);
+    timerRef.current = setInterval(poll, 1500);
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
@@ -121,6 +121,25 @@ export function AgreementListCard({
     onRefresh?.();
   }, [onRefresh]);
 
+  // onRefresh 引用稳定化（page.tsx 的 refreshOrder 不是 useCallback）
+  const onRefreshRef = useRef(onRefresh);
+  useEffect(() => { onRefreshRef.current = onRefresh; }, [onRefresh]);
+
+  // 自动后台刷新：只要有合同还没生成 PDF，每 2s 拉一次订单数据，最长 60s 保险
+  const hasPendingPdf = agreements.some((a) => a.status === 1 && !a.pdfUrl);
+  useEffect(() => {
+    if (!hasPendingPdf) return;
+    const start = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - start > 60_000) {
+        clearInterval(timer);
+        return;
+      }
+      onRefreshRef.current?.();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [hasPendingPdf]);
+
   const notSigned = agreements.length === 0;
 
   return (
@@ -173,13 +192,15 @@ export function AgreementListCard({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0 ml-2">
-                      {ag.status === 1 && ag.pdfUrl && (
+                      {ag.status === 1 && ag.pdfUrl ? (
                         <Button variant="outline" size="icon" className="h-8 w-8" asChild>
                           <a href={ag.pdfUrl} target="_blank" rel="noopener noreferrer">
                             <Download className="h-4 w-4" />
                           </a>
                         </Button>
-                      )}
+                      ) : ag.status === 1 ? (
+                        <span className="text-xs text-muted-foreground italic">PDF 生成中…</span>
+                      ) : null}
                     </div>
                   </div>
                 );

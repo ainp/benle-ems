@@ -57,8 +57,17 @@ export async function request<T = unknown>(
 
     return res.data as ApiResponse<T>;
   } catch (err) {
-    console.error("[request] 网络错误:", err);
-    Taro.showToast({ title: "网络请求失败", icon: "none" });
-    return { success: false, data: null as T, error: { code: "NETWORK_ERROR", message: "网络异常" } };
+    // Taro.request fail：把具体 errMsg 暴露出来便于诊断（ssl/timeout/dns/domain 等）
+    const e = err as { errMsg?: string };
+    const rawErr = e?.errMsg ?? String(err);
+    console.error("[request] 网络错误:", rawErr, err);
+    // 识别常见 errMsg → 友好提示
+    let title = `网络异常: ${rawErr.slice(0, 40)}`;
+    if (rawErr.includes("not in domain list")) title = "小程序合法域名未配置，请联系管理员";
+    else if (rawErr.includes("ssl hand shake")) title = "SSL 握手失败，请检查证书或重启小程序";
+    else if (rawErr.includes("timeout")) title = "请求超时，请检查网络后重试";
+    else if (rawErr.includes("network connect")) title = "网络连接失败，请检查网络";
+    Taro.showToast({ title, icon: "none", duration: 5000 });
+    return { success: false, data: null as T, error: { code: "NETWORK_ERROR", message: rawErr } };
   }
 }

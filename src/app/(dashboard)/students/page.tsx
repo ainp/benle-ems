@@ -58,8 +58,8 @@ export default function StudentsPage() {
     onDelete: async (s) => {
       if (!confirm(`确定删除学生「${s.name}」吗？`)) return;
       const result = await deleteMutate(`/api/students/${s.id}`, "DELETE");
-      if (result) { toast.success("删除成功"); loadData(); }
-      else toast.error("删除失败");
+      if (!result) return;
+      toast.success("删除成功"); loadData();
     },
   });
 

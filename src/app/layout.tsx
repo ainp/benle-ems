@@ -26,7 +26,19 @@ export default function RootLayout({
     <html lang="zh-CN">
       <body className="min-h-screen antialiased">
         {children}
-        <Toaster richColors position="top-right" />
+        <Toaster
+          richColors
+          position="top-center"
+          closeButton
+          expand
+          toastOptions={{
+            style: {
+              fontSize: "15px",
+              padding: "14px 18px",
+              minWidth: "320px",
+            },
+          }}
+        />
       </body>
     </html>
   );

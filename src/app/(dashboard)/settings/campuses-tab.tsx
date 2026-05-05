@@ -55,11 +55,8 @@ export function CampusesTab() {
   async function handleDelete() {
     if (!deleteTarget) return;
     const result = await mutate(`/api/campuses?id=${deleteTarget.id}`, "DELETE");
-    if (result) {
-      toast.success("校区已删除"); setDeleteTarget(null); loadCampuses(); refreshSwitcher();
-    } else {
-      toast.error("删除失败");
-    }
+    if (!result) return;
+    toast.success("校区已删除"); setDeleteTarget(null); loadCampuses(); refreshSwitcher();
   }
 
   return (

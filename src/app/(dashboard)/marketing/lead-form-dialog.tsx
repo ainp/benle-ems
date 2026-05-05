@@ -98,14 +98,11 @@ export function LeadFormDialog({
     const method = isEdit ? "PUT" : "POST";
     const result = await mutate(url, method, data);
 
-    if (result) {
-      toast.success(isEdit ? "线索更新成功" : "线索创建成功");
-      form.reset();
-      onOpenChange(false);
-      onSuccess();
-    } else {
-      toast.error("操作失败，请重试");
-    }
+    if (!result) return;
+    toast.success(isEdit ? "线索更新成功" : "线索创建成功");
+    form.reset();
+    onOpenChange(false);
+    onSuccess();
   }
 
   return (

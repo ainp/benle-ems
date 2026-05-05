@@ -66,13 +66,10 @@ export function HolidayFormDialog({ open, onOpenChange, editHoliday, year, onSuc
     const url = editHoliday ? `/api/holidays/${editHoliday.id}` : "/api/holidays";
     const method = editHoliday ? "PUT" : "POST";
     const result = await mutate(url, method, body);
-    if (result) {
-      toast.success(editHoliday ? "更新成功" : "创建成功");
-      onOpenChange(false);
-      onSuccess();
-    } else {
-      toast.error("操作失败");
-    }
+    if (!result) return;
+    toast.success(editHoliday ? "更新成功" : "创建成功");
+    onOpenChange(false);
+    onSuccess();
   }
 
   return (

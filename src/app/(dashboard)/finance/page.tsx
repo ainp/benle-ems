@@ -83,8 +83,8 @@ export default function FinancePage() {
   async function handleSimulatePay(payment: PaymentRow) {
     if (!confirm(`模拟支付成功：${payment.no}（${formatMoney(payment.price)}）？`)) return;
     const result = await mutate(`/api/payments/${payment.id}`, "POST");
-    if (result) { toast.success("支付成功，课时已生成"); loadPayments(); }
-    else toast.error("操作失败");
+    if (!result) return;
+    toast.success("支付成功，课时已生成"); loadPayments();
   }
 
   function openReview(payment: PaymentRow) {

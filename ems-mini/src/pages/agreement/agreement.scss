@@ -1,0 +1,60 @@
+.agreement-page {
+  padding: 32px 32px 80px;
+  background: #fff;
+  min-height: 100vh;
+
+  .title {
+    display: block;
+    font-size: 36px;
+    font-weight: bold;
+    color: #222;
+    text-align: center;
+    margin-top: 16px;
+  }
+
+  .meta {
+    display: block;
+    font-size: 24px;
+    color: #999;
+    text-align: center;
+    margin: 12px 0 32px;
+  }
+
+  .section {
+    margin-bottom: 32px;
+  }
+
+  .h2 {
+    display: block;
+    font-size: 30px;
+    font-weight: bold;
+    color: #222;
+    margin: 24px 0 16px;
+    padding-left: 12px;
+    border-left: 6px solid #27ae60;
+    line-height: 1.4;
+  }
+
+  .p {
+    display: block;
+    font-size: 26px;
+    line-height: 1.8;
+    color: #444;
+    margin-bottom: 12px;
+  }
+
+  .b {
+    font-weight: bold;
+    color: #222;
+  }
+
+  .hint {
+    display: block;
+    font-size: 26px;
+    line-height: 1.8;
+    color: #666;
+    background: #f7f7f7;
+    border-radius: 12px;
+    padding: 24px;
+  }
+}

@@ -61,12 +61,12 @@ export function CoursesCategorySection() {
     const body = { name: catFormName.trim(), parentId: catFormParentId || undefined, sort: Number(catFormSort) || 0 };
     if (catEditing) {
       const result = await mutate("/api/categories", "PUT", { id: catEditing.id, ...body });
-      if (result) { toast.success("分类更新成功"); setCatDialogOpen(false); resetCatForm(); loadCategories(); }
-      else toast.error("更新失败");
+      if (!result) return;
+      toast.success("分类更新成功"); setCatDialogOpen(false); resetCatForm(); loadCategories();
     } else {
       const result = await mutate("/api/categories", "POST", body);
-      if (result) { toast.success("分类创建成功"); setCatDialogOpen(false); resetCatForm(); loadCategories(); }
-      else toast.error("创建失败");
+      if (!result) return;
+      toast.success("分类创建成功"); setCatDialogOpen(false); resetCatForm(); loadCategories();
     }
   }
 

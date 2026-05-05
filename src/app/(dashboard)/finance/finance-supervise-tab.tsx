@@ -44,8 +44,8 @@ export function FinanceSuperviseTab({ campusId }: Props) {
 
   async function handleReviewSupervise(id: string, checkStatus: number) {
     const result = await mutate(`/api/supervise-pays/${id}/review`, "POST", { checkStatus });
-    if (result) { toast.success("审核成功"); loadSupervises(); }
-    else toast.error("审核失败");
+    if (!result) return;
+    toast.success("审核成功"); loadSupervises();
   }
 
   return (

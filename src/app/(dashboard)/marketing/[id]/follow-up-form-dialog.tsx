@@ -45,14 +45,11 @@ export function FollowUpFormDialog({ open, onOpenChange, leadId, studentId, camp
 
   async function onSubmit(data: CreateFollowUpInput) {
     const result = await mutate("/api/follow-ups", "POST", data);
-    if (result) {
-      toast.success("沟通记录添加成功");
-      form.reset({ studentId, leadId, campusId, contactType: 1, detail: "", result: "", booked: false });
-      onOpenChange(false);
-      onSuccess();
-    } else {
-      toast.error("操作失败");
-    }
+    if (!result) return;
+    toast.success("沟通记录添加成功");
+    form.reset({ studentId, leadId, campusId, contactType: 1, detail: "", result: "", booked: false });
+    onOpenChange(false);
+    onSuccess();
   }
 
   return (

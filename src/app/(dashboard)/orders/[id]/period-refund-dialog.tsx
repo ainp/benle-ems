@@ -47,11 +47,11 @@ export function PeriodRefundDialog({ open, onOpenChange, orderItemId, seqNo, onD
       const created = await mutate("/api/refunds/by-period", "POST", {
         orderItemId, seqNos: [seqNo], reason: reason.trim() || undefined,
       });
-      if (!created) { toast.error("创建失败"); return; }
+      if (!created) return;
       // 2. 立即审批通过（MVP：同一会话直接审批）
       const refundId = (created as { id: string }).id;
       const approved = await mutate(`/api/refunds/${refundId}/approve-period`, "POST", {});
-      if (!approved) { toast.error("审批失败"); return; }
+      if (!approved) return;
       toast.success(`已退费 ¥${formatMoney((approved as { refundAmount: number }).refundAmount)}`);
       onOpenChange(false);
       onDone();

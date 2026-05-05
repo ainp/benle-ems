@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
@@ -15,10 +16,30 @@ interface CourseItemsCardProps {
   courses: CourseOption[];
   items: OrderItemRow[];
   priceTier: number;
+  campusId: string | null;
   onAddItem: (skuId: string) => void;
   onRemoveItem: (skuId: string) => void;
   onUpdateQuantity: (skuId: string, quantity: number) => void;
   onUpdatePeriod: (skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>) => void;
+  onUpdateStartPoint?: (skuId: string, patch: { startSeason?: import("./types").SeasonCode; startSeasonYear?: number }) => void;
+}
+
+/**
+ * 判断 SKU 是否在指定校区销售
+ * - 白名单非空 → 必须包含 campusId
+ * - 否则按档位检查：tier=1 需 price 非空；tier=2 需 priceB 或 price 非空
+ */
+function isSkuAvailable(
+  sku: CourseOption["skus"][number],
+  priceTier: number,
+  campusId: string | null,
+): boolean {
+  const allowList = Array.isArray(sku.availableCampusIds) ? sku.availableCampusIds : null;
+  if (allowList && allowList.length > 0) {
+    if (!campusId || !allowList.includes(campusId)) return false;
+  }
+  const effective = priceTier === 2 ? (sku.priceB ?? sku.price) : sku.price;
+  return effective != null;
 }
 
 // 课程项目选择卡片
@@ -26,11 +47,22 @@ export function CourseItemsCard({
   courses,
   items,
   priceTier,
+  campusId,
   onAddItem,
   onRemoveItem,
   onUpdateQuantity,
   onUpdatePeriod,
+  onUpdateStartPoint,
 }: CourseItemsCardProps) {
+  // 受控空值：每次选择 SKU 后立即重置，避免 Radix Select 内部记住上次选项
+  // 否则用户「选 → 删除 → 再选同一项」时 onValueChange 不会触发
+  const [pendingSkuId, setPendingSkuId] = useState("");
+  function handleSelectSku(skuId: string) {
+    if (!skuId) return;
+    onAddItem(skuId);
+    // 用 timeout 让 Radix 完成内部状态更新，避免 setValue("") 在 onValueChange 之前被覆盖
+    setTimeout(() => setPendingSkuId(""), 0);
+  }
   return (
     <Card>
       <CardHeader>
@@ -42,15 +74,20 @@ export function CourseItemsCard({
         {/* 添加课程 */}
         <div className="space-y-2">
           <label className="text-sm font-medium">选择课时规格</label>
-          <Select onValueChange={onAddItem}>
+          <Select value={pendingSkuId} onValueChange={handleSelectSku}>
             <SelectTrigger><SelectValue placeholder="选择课程规格添加..." /></SelectTrigger>
             <SelectContent>
               {courses.map((course) =>
-                course.skus.map((sku) => (
-                  <SelectItem key={sku.id} value={sku.id}>
-                    {course.name} - {sku.name || `${sku.period}课时包`} ({formatMoney(priceTier === 2 && sku.priceB != null ? sku.priceB : sku.price)})
-                  </SelectItem>
-                ))
+                course.skus
+                  .filter((sku) => isSkuAvailable(sku, priceTier, campusId))
+                  .map((sku) => {
+                    const effective = priceTier === 2 ? (sku.priceB ?? sku.price) : sku.price;
+                    return (
+                      <SelectItem key={sku.id} value={sku.id}>
+                        {course.name} - {sku.name || `${sku.period}课时包`} ({effective != null ? formatMoney(effective) : "—"})
+                      </SelectItem>
+                    );
+                  })
               )}
             </SelectContent>
           </Select>
@@ -90,7 +127,7 @@ export function CourseItemsCard({
                     </Button>
                   </div>
                 </div>
-                <OrderItemPeriodsEditor item={item} onUpdatePeriod={onUpdatePeriod} />
+                <OrderItemPeriodsEditor item={item} onUpdatePeriod={onUpdatePeriod} onUpdateStartPoint={onUpdateStartPoint} />
               </div>
             ))}
           </div>

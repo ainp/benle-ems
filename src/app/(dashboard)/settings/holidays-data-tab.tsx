@@ -54,8 +54,8 @@ export function HolidaysDataTab() {
   async function handleDelete(h: HolidayRow) {
     if (!confirm(`确定删除假期「${h.name}」吗？`)) return;
     const result = await mutate(`/api/holidays/${h.id}`, "DELETE");
-    if (result) { toast.success("已删除"); loadHolidays(); }
-    else toast.error("删除失败");
+    if (!result) return;
+    toast.success("已删除"); loadHolidays();
   }
 
   function formatDate(d: string) {

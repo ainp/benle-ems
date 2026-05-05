@@ -74,13 +74,32 @@ echo "MEILI_MASTER_KEY=${MEILI_KEY}"
 
 ## 3. 日常部署（每次代码更新）
 
-### 3.1 仅构建镜像（不部署）
+### 3.1 一键部署（推荐）★
+
+```bash
+./redeploy.sh
+```
+
+最常用的部署入口。等价于 `npx tsc --noEmit + ./deploy.sh prod ssh-deploy`，但多一层 TypeScript 类型检查保护，**有错时不会推坏代码上线**。
+
+**输出示例：**
+```
+▶ 1/2 TypeScript 检查
+✓ TypeScript 零错误
+▶ 2/2 生产部署（local build → image → scp → remote restart → migrate → seed）
+... [部署日志] ...
+✓ 全部完成 — https://ems.ben-le.cn
+```
+
+**失败重试**：SSH 传输偶尔被 VPS 端断开（出现 `Connection closed by ... port 22`），直接重跑 `./redeploy.sh` 即可——Docker layer 缓存让 build 接近瞬时，整体只需 1-2 分钟。
+
+### 3.2 仅构建镜像（不部署）
 ```bash
 ./deploy.sh prod build
 ```
 自动执行本地 native build + Docker 打包，构建完成后显示镜像大小。适用于本地验证构建是否成功。
 
-### 3.2 一键部署（构建+传输+重启+迁移）
+### 3.3 ssh-deploy 完整流程（redeploy.sh 内部调用）
 ```bash
 ./deploy.sh prod ssh-deploy
 ```
@@ -93,10 +112,11 @@ echo "MEILI_MASTER_KEY=${MEILI_KEY}"
 5. VPS `docker load` 加载镜像
 6. `docker compose up -d` 重启服务 + 等待健康检查
 7. `prisma migrate deploy` 执行数据库迁移
+8. `node /app/prisma/seed-prod.cjs` 幂等同步种子数据（角色 / admin / 课程级别字典 / 优惠政策；已存在不覆盖）
 
 **加速原理**: Next.js standalone 产物是纯 JS，跨平台兼容。本地 Mac 用 native ARM 速度编译，Docker 只在 amd64 下安装 Prisma native binding + COPY 产物。避免了 QEMU 模拟编译（之前 ~25 分钟）。
 
-### 3.3 手动分步部署
+### 3.4 手动分步部署
 ```bash
 # 步骤 1: 本地 native build
 npx prisma generate && npm run build
@@ -125,7 +145,7 @@ ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.y
 ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml exec app-claude npx prisma migrate deploy"
 ```
 
-### 3.4 首次部署额外步骤：种子数据
+### 3.5 首次部署额外步骤：种子数据
 ```bash
 ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml exec -e ADMIN_INITIAL_PASSWORD=你的强密码 app-claude npx tsx prisma/seed-prod.ts"
 ```

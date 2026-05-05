@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useRef, useEffect } from "react";
+import { toast } from "sonner";
 
 const FETCH_TIMEOUT = 15_000; // 15 秒超时
 
@@ -131,7 +132,13 @@ export function useMutation<TInput, TOutput = unknown>() {
           setState({ data: json.data, loading: false, error: null });
           return json.data;
         } else {
-          const msg = json.error?.message ?? "操作失败";
+          // 后端明确返回了 error.message：直接展示具体原因（如同名校验、权限不足等业务错误），
+          // 让调用方原有的通用 fallback toast 不再显示重复信息。
+          const backendMsg = json.error?.message;
+          if (backendMsg) {
+            toast.error(backendMsg);
+          }
+          const msg = backendMsg ?? "操作失败";
           lastErrorRef.current = msg;
           setState({ data: null, loading: false, error: msg });
           return null;
@@ -142,7 +149,8 @@ export function useMutation<TInput, TOutput = unknown>() {
         if (!mountedRef.current) return null;
         const message = err instanceof DOMException && err.name === "AbortError"
           ? "请求超时，请重试"
-          : "网络请求失败";
+          : "网络请求失败，请检查网络后重试";
+        toast.error(message);
         lastErrorRef.current = message;
         setState({ data: null, loading: false, error: message });
         return null;

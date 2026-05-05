@@ -51,6 +51,12 @@ export interface PriceCalcItem {
   discountPolicyPrice: number;
   adjustPrice: number;
   payPrice: number;
+  /**
+   * SKU 期模板数量（不含 quantity）。
+   * 用于"按季数比例计算"的特殊定价（如员工子女 ¥800/季）：quarters = periodCount × quantity。
+   * 商品项 / rolling 已合并 / 无期模板项 = 1。
+   */
+  periodCount: number;
   /** 期明细：课程项带期模板时生成；商品项为空数组 */
   periods: PriceCalcPeriod[];
 }
@@ -108,7 +114,7 @@ export async function calculatePrice(
   const priceTier = campus?.priceTier ?? 1;
 
   // 构建计算项
-  const courseItems = await buildCourseItems(inputItems, priceTier);
+  const courseItems = await buildCourseItems(inputItems, priceTier, campusId);
   const goodsCalcItems = await buildGoodsItems(inputGoodsItems, priceTier);
   const calcItems = [...courseItems, ...goodsCalcItems];
 

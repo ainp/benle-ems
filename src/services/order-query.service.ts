@@ -89,7 +89,7 @@ export async function getOrderById(id: string) {
           },
         },
       },
-      agreements: true,
+      agreements: { orderBy: [{ sequenceNo: "asc" }, { createdAt: "asc" }] },
       discountLogs: { orderBy: { createdAt: "asc" } },
       orderDiscounts: {
         select: {

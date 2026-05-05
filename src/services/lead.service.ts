@@ -1,13 +1,25 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateLeadInput, UpdateLeadInput, LeadQueryInput } from "@/schemas/lead";
+import { findDuplicateStudentInCampus } from "@/services/student.service";
 
 /** 创建线索（同时创建学生） */
 export async function createLead(input: CreateLeadInput, createdById?: string) {
+  const trimmedName = input.studentName.trim();
+  if (!trimmedName) throw new Error("学生姓名不能为空");
+
+  // 同校区重名校验（统一走 student.service 的校验逻辑）
+  const dup = await findDuplicateStudentInCampus(input.campusId, trimmedName);
+  if (dup) {
+    throw new Error(
+      `该校区已存在同名学生「${dup.name}」${dup.mobile ? `（手机号 ${dup.mobile}）` : ""}，请核对后再操作`,
+    );
+  }
+
   return prisma.$transaction(async (tx) => {
     // 1. 创建学生
     const student = await tx.student.create({
       data: {
-        name: input.studentName,
+        name: trimmedName,
         mobile: input.studentMobile || null,
         gender: input.studentGender,
         birthday: input.studentBirthday ? new Date(input.studentBirthday) : null,
@@ -104,6 +116,25 @@ export async function getLeadById(id: string) {
 
 /** 更新线索 */
 export async function updateLead(id: string, input: UpdateLeadInput) {
+  // 学生改名时同校区重名校验
+  if (input.studentName) {
+    const trimmedName = input.studentName.trim();
+    if (!trimmedName) throw new Error("学生姓名不能为空");
+    const lead = await prisma.lead.findFirst({
+      where: { id, deletedAt: null },
+      select: { campusId: true, studentId: true, student: { select: { name: true } } },
+    });
+    if (lead?.campusId && trimmedName.toLowerCase() !== (lead.student?.name ?? "").toLowerCase()) {
+      const dup = await findDuplicateStudentInCampus(lead.campusId, trimmedName, lead.studentId);
+      if (dup) {
+        throw new Error(
+          `该校区已存在同名学生「${dup.name}」${dup.mobile ? `（手机号 ${dup.mobile}）` : ""}，请核对后再操作`,
+        );
+      }
+    }
+    input = { ...input, studentName: trimmedName };
+  }
+
   return prisma.$transaction(async (tx) => {
     const lead = await tx.lead.findFirst({ where: { id, deletedAt: null } });
     if (!lead) throw new Error("线索不存在");

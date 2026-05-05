@@ -100,27 +100,29 @@ export function StudentFormDialog({ open, onOpenChange, campusId, editData, onSu
     if (!salesUserId) { toast.error(`请选择${salesRoleName}`); return; }
     const effectiveSalesUserId = salesUserId;
 
+    // useMutation 在后端返回 error.message 时已自动 toast 具体原因（如重名），
+    // 调用方的 toast.error 仅作网络错误等无 message 场景的兜底文案
     if (isEdit) {
       const { campusSchoolId, schoolClass, grade, detailAddress, ...baseData } = data;
       const r1 = await mutate(`/api/students/${editData.id}`, "PUT", baseData);
-      if (!r1) { toast.error("更新基础信息失败"); return; }
+      if (!r1) return;
       const r2 = await mutate(`/api/students/${editData.id}`, "PUT", {
         _type: "detail", campusSchoolId: campusSchoolId || null,
         schoolClass: schoolClass || undefined, grade: grade || undefined, detailAddress: detailAddress || undefined,
       });
-      if (!r2) { toast.error("更新详情失败"); return; }
+      if (!r2) return;
       // 如果课程顾问变更，更新 Lead
       const oldSalesUserId = editData.lead?.salesUser?.id || "";
       if (oldSalesUserId !== effectiveSalesUserId) {
         const r3 = await mutate(`/api/students/${editData.id}`, "PUT", {
           _type: "salesUser", salesUserId: effectiveSalesUserId,
         });
-        if (!r3) { toast.error(`更新${salesRoleName}失败`); return; }
+        if (!r3) return;
       }
       toast.success("学生更新成功");
     } else {
       const result = await mutate("/api/students", "POST", { ...data, salesUserId: effectiveSalesUserId });
-      if (!result) { toast.error("创建失败"); return; }
+      if (!result) return;
       toast.success("学生创建成功");
     }
     form.reset(); onOpenChange(false); onSuccess();

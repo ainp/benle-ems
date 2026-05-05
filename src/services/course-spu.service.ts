@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type {
   CreateCourseInput, UpdateCourseInput, CreateSkuInput, UpdateSkuInput,
@@ -7,15 +8,20 @@ import type {
 // ========== 课程 SPU ==========
 
 const SKU_WITH_TEMPLATES_SELECT = {
-  id: true, name: true, price: true, priceB: true, period: true, kind: true, seasonality: true,
+  id: true, name: true, price: true, priceB: true, period: true, kind: true, seasonality: true, sort: true,
+  availableCampusIds: true,
   periodTemplates: {
     orderBy: { seqNo: "asc" as const },
     select: {
       id: true, seqNo: true, allowedSeasons: true, periodHours: true,
-      tuition: true, textbookGoodsId: true, textbookPrice: true,
+      tuition: true, tuitionB: true,
+      textbookGoodsId: true, textbookPrice: true, textbookPriceB: true,
     },
   },
 } as const;
+
+/** SKU 列表统一排序：sort 升序，sort 相同时按 period 升序（兼容旧数据 sort=0） */
+const SKU_ORDER_BY = [{ sort: "asc" as const }, { period: "asc" as const }];
 
 /** 查询课程列表 */
 export async function queryCourses(input: CourseQueryInput) {
@@ -31,7 +37,7 @@ export async function queryCourses(input: CourseQueryInput) {
       where, skip, take: pageSize, orderBy: { sort: "asc" },
       include: {
         category: { select: { id: true, name: true } },
-        skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: { period: "asc" } },
+        skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: SKU_ORDER_BY },
         _count: { select: { orderItems: true, classes: true } },
       },
     }),
@@ -46,7 +52,7 @@ export async function getCourseById(id: string) {
     where: { id, deletedAt: null },
     include: {
       category: { select: { id: true, name: true } },
-      skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: { period: "asc" } },
+      skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: SKU_ORDER_BY },
     },
   });
 }
@@ -93,9 +99,11 @@ function buildTemplateCreateData(templates: PeriodTemplateInput[]) {
     seqNo: t.seqNo,
     allowedSeasons: t.allowedSeasons.join(","),
     periodHours: t.periodHours,
-    tuition: t.tuition,
+    tuition: t.tuition ?? null,
+    tuitionB: t.tuitionB ?? null,
     textbookGoodsId: t.textbookGoodsId ?? null,
-    textbookPrice: t.textbookPrice ?? 0,
+    textbookPrice: t.textbookPrice ?? null,
+    textbookPriceB: t.textbookPriceB ?? null,
   }));
 }
 
@@ -111,10 +119,14 @@ export async function createSku(input: CreateSkuInput) {
       data: {
         courseId: input.courseId,
         name: input.name,
-        price: input.price,
-        priceB: input.priceB,
+        price: input.price ?? null,
+        priceB: input.priceB ?? null,
         kind: input.kind ?? "normal",
         seasonality: input.seasonality ?? "seasonal",
+        sort: input.sort ?? 0,
+        availableCampusIds: input.availableCampusIds && input.availableCampusIds.length > 0
+          ? input.availableCampusIds
+          : Prisma.JsonNull,
         period,
         periodTemplates: {
           create: buildTemplateCreateData(input.periodTemplates),
@@ -134,10 +146,14 @@ export async function updateSku(id: string, input: UpdateSkuInput) {
       where: { id },
       data: {
         ...(input.name !== undefined && { name: input.name }),
-        price: input.price,
+        price: input.price ?? null,
         priceB: input.priceB ?? null,
         kind: input.kind ?? "normal",
         seasonality: input.seasonality ?? "seasonal",
+        sort: input.sort ?? 0,
+        availableCampusIds: input.availableCampusIds && input.availableCampusIds.length > 0
+          ? input.availableCampusIds
+          : Prisma.JsonNull,
         period,
         periodTemplates: {
           create: buildTemplateCreateData(input.periodTemplates),
@@ -162,7 +178,7 @@ export async function getAllCoursesSimple() {
     select: {
       id: true, name: true, categoryId: true,
       category: { select: { id: true, name: true } },
-      skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: { period: "asc" } },
+      skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: SKU_ORDER_BY },
     },
     orderBy: { sort: "asc" },
   });

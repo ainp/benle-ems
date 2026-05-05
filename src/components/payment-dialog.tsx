@@ -52,6 +52,7 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [campusQrCodes, setCampusQrCodes] = useState<Array<{ id: string; name: string; imageUrl: string }>>([]);
+  const [enlargedQr, setEnlargedQr] = useState<{ url: string; name: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 在线支付状态（微信/支付宝共用）
@@ -318,15 +319,25 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
           <div className="space-y-4 py-2">
             {subChannel === "emergency_qr" && campusQrCodes.length > 0 && (
               <div className="space-y-2">
-                <Label className="text-sm font-medium">校区应急码（展示给学生扫码）</Label>
+                <Label className="text-sm font-medium">
+                  校区应急码（展示给学生扫码）<span className="ml-1 text-xs text-muted-foreground font-normal">点击放大</span>
+                </Label>
                 <div className="grid grid-cols-2 gap-2">
                   {campusQrCodes.map((qr) => (
                     <div key={qr.id} className="rounded-lg border p-2 text-center">
-                      <img
-                        src={qr.imageUrl}
-                        alt={qr.name}
-                        className="mx-auto h-32 w-32 object-contain rounded"
-                      />
+                      <button
+                        type="button"
+                        onClick={() => setEnlargedQr({ url: qr.imageUrl, name: qr.name })}
+                        className="block mx-auto rounded hover:ring-2 hover:ring-primary/50 transition focus:outline-none focus:ring-2 focus:ring-primary"
+                        title="点击放大"
+                      >
+                        <img
+                          src={qr.imageUrl}
+                          alt={qr.name}
+                          className="h-48 w-48 object-contain rounded"
+                          style={{ imageRendering: "pixelated" }}
+                        />
+                      </button>
                       <p className="text-xs text-muted-foreground mt-1">{qr.name}</p>
                     </div>
                   ))}
@@ -449,6 +460,25 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
         )}
       </DialogContent>
     </Dialog>
+    )}
+    {/* 应急码放大查看 */}
+    {enlargedQr && portalContainer && (
+      <Dialog open={!!enlargedQr} onOpenChange={(o) => { if (!o) setEnlargedQr(null); }}>
+        <DialogContent className="max-w-md" container={portalContainer}>
+          <DialogHeader>
+            <DialogTitle>{enlargedQr.name}</DialogTitle>
+            <DialogDescription>展示给学生扫码支付</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-center py-2">
+            <img
+              src={enlargedQr.url}
+              alt={enlargedQr.name}
+              className="w-full max-w-[420px] h-auto object-contain rounded border"
+              style={{ imageRendering: "pixelated" }}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
     )}
     </>
   );

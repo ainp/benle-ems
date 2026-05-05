@@ -63,15 +63,15 @@ export default function OrdersPage() {
   async function handleConfirmPayment(order: OrderRow) {
     if (!confirm(`确认订单「${order.no}」已支付？将自动生成课时记录。`)) return;
     const result = await mutate(`/api/orders/${order.id}/confirm-payment`, "POST");
-    if (result) { toast.success("支付确认成功，课时已生成"); loadOrders(); }
-    else toast.error("操作失败");
+    if (!result) return;
+    toast.success("支付确认成功，课时已生成"); loadOrders();
   }
 
   async function handleCancelOrder(order: OrderRow) {
     if (!confirm(`确定取消订单「${order.no}」吗？`)) return;
     const result = await mutate(`/api/orders/${order.id}`, "PUT", { _action: "cancel" });
-    if (result) { toast.success("订单已取消"); loadOrders(); }
-    else toast.error("取消失败");
+    if (!result) return;
+    toast.success("订单已取消"); loadOrders();
   }
 
   const totalPages = Math.ceil(total / 20);

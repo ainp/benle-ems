@@ -46,30 +46,32 @@ model Campus {
   deletedAt DateTime?
 
   // 反向关联
-  users            User[]             @relation("UserPrimaryCampus")
-  userCampuses     UserCampus[]
-  leads            Lead[]
-  followUps        FollowUp[]
-  visits           Visit[]
-  students         Student[]
-  orders           Order[]
-  classHours       ClassHour[]
-  classHourAdjusts ClassHourAdjust[]
-  classes          Class[]
-  classrooms       Classroom[]
-  schedules        Schedule[]
-  paymentApps      CampusPaymentApp[]
-  supervisePays    SupervisePay[]
-  qrCodes          CampusQrCode[]
-  promotionCodes   PromotionCode[]
-  coupons          Coupon[]
-  couponTemplates  CouponTemplate[]
-  combinations     Combination[]
-  campusSchools    CampusSchool[]
-  deposits         Deposit[]
-  holidays         Holiday[]
-  refunds          Refund[]
-  remedials        Remedial[]
+  users                User[]                  @relation("UserPrimaryCampus")
+  userCampuses         UserCampus[]
+  leads                Lead[]
+  followUps            FollowUp[]
+  visits               Visit[]
+  students             Student[]
+  orders               Order[]
+  classHours           ClassHour[]
+  classHourAdjusts     ClassHourAdjust[]
+  classes              Class[]
+  classrooms           Classroom[]
+  schedules            Schedule[]
+  paymentApps          CampusPaymentApp[]
+  supervisePays        SupervisePay[]
+  qrCodes              CampusQrCode[]
+  promotionCodes       PromotionCode[]
+  coupons              Coupon[]
+  couponTemplates      CouponTemplate[]
+  combinations         Combination[]
+  campusSchools        CampusSchool[]
+  deposits             Deposit[]
+  holidays             Holiday[]
+  refunds              Refund[]
+  remedials            Remedial[]
+  studentTransfersFrom StudentCampusTransfer[] @relation("StudentCampusTransferFrom")
+  studentTransfersTo   StudentCampusTransfer[] @relation("StudentCampusTransferTo")
 
   @@map("campuses")
 }
@@ -104,31 +106,33 @@ model User {
   userCampuses UserCampus[]
 
   // 反向关联（作为销售/教师/审核人等角色）
-  leadsAsSales          Lead[]                 @relation("LeadSales")
-  leadsAsTelemarketing  Lead[]                 @relation("LeadTelemarketing")
-  leadsAsMarketer       Lead[]                 @relation("LeadMarketer")
-  followUps             FollowUp[]
-  visitsAsCreator       Visit[]
-  ordersAsSeller        Order[]
-  classHourAdjustChecks ClassHourAdjust[]      @relation("AdjustChecker")
-  classTeachers         ClassTeacher[]
-  schedulesAsTeacher    Schedule[]             @relation("ScheduleTeacher")
-  schedulesAsAssistant  Schedule[]             @relation("ScheduleAssistant")
-  studentModifyChecks   StudentModifyRequest[] @relation("ModifyChecker")
-  badgeRecords          BadgeRecord[]          @relation("BadgeTeacher")
-  promotionCodes        PromotionCode[]        @relation("CodeManager")
-  discountPolicies      DiscountPolicy[]       @relation("PolicyApprover")
-  orderApprovals        OrderApproval[]        @relation("OrderApprover")
-  reviewedPayments      Payment[]              @relation("PaymentReviewer")
-  refundsApproved       Refund[]               @relation("RefundApprover")
-  refundsCreated        Refund[]               @relation("RefundOperator")
-  homeworksCreated      Homework[]             @relation("HomeworkCreator")
-  homeworksGraded       HomeworkStudent[]      @relation("HomeworkGrader")
-  wechatNotifications   WechatNotification[]
-  periodTransfers       PeriodTransfer[]       @relation("PeriodTransferOperator")
+  leadsAsSales                   Lead[]                  @relation("LeadSales")
+  leadsAsTelemarketing           Lead[]                  @relation("LeadTelemarketing")
+  leadsAsMarketer                Lead[]                  @relation("LeadMarketer")
+  followUps                      FollowUp[]
+  visitsAsCreator                Visit[]
+  ordersAsSeller                 Order[]
+  classHourAdjustChecks          ClassHourAdjust[]       @relation("AdjustChecker")
+  classTeachers                  ClassTeacher[]
+  schedulesAsTeacher             Schedule[]              @relation("ScheduleTeacher")
+  schedulesAsAssistant           Schedule[]              @relation("ScheduleAssistant")
+  studentModifyChecks            StudentModifyRequest[]  @relation("ModifyChecker")
+  badgeRecords                   BadgeRecord[]           @relation("BadgeTeacher")
+  promotionCodes                 PromotionCode[]         @relation("CodeManager")
+  discountPolicies               DiscountPolicy[]        @relation("PolicyApprover")
+  orderApprovals                 OrderApproval[]         @relation("OrderApprover")
+  reviewedPayments               Payment[]               @relation("PaymentReviewer")
+  refundsApproved                Refund[]                @relation("RefundApprover")
+  refundsCreated                 Refund[]                @relation("RefundOperator")
+  homeworksCreated               Homework[]              @relation("HomeworkCreator")
+  homeworksGraded                HomeworkStudent[]       @relation("HomeworkGrader")
+  wechatNotifications            WechatNotification[]
+  periodTransfers                PeriodTransfer[]        @relation("PeriodTransferOperator")
   // 转岗记录（作为离职者 / 操作人）
-  transfersFrom         UserTransfer[]         @relation("UserTransferFrom")
-  transfersOperated     UserTransfer[]         @relation("UserTransferOperator")
+  transfersFrom                  UserTransfer[]          @relation("UserTransferFrom")
+  transfersOperated              UserTransfer[]          @relation("UserTransferOperator")
+  // 学生转校区操作记录
+  studentCampusTransfersOperated StudentCampusTransfer[] @relation("StudentCampusTransferOperator")
 
   // 微信绑定字段（同一微信可绑定多个用户，如一人兼任管理员+课程顾问）
   wechatUnionId    String? @db.VarChar(100)
@@ -456,7 +460,7 @@ model Student {
   lead             Lead?
   followUps        FollowUp[]
   visits           Visit[]
-  referralsFrom    Referral[]        @relation("ReferrerStudent")
+  referralsFrom    Referral[]              @relation("ReferrerStudent")
   orders           Order[]
   classHours       ClassHour[]
   classHourAdjusts ClassHourAdjust[]
@@ -468,6 +472,7 @@ model Student {
   coupons          Coupon[]
   deposits         Deposit[]
   refunds          Refund[]
+  campusTransfers  StudentCampusTransfer[]
 
   @@index([mobile])
   @@index([campusId])
@@ -636,20 +641,23 @@ model CourseSku {
   courseId String
   course   Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
 
-  name   String? @db.VarChar(200) // 规格名称
-  price  Int // 标准档价格（分）
-  priceB Int? // 优惠档价格（分），为空则同标准档
-  period Int // 课时数
-  status Int     @default(1)
+  name               String? @db.VarChar(200) // 规格名称
+  price              Int? // 标准档价格（分）；null = 该规格不在标准档校区销售
+  priceB             Int? // 优惠档价格（分）；null = 该规格不在优惠档校区销售
+  period             Int // 课时数
+  status             Int     @default(1)
+  sort               Int     @default(0) // 排序值，从 0 开始，越小越靠前；相同 sort 时按 period 升序
+  /// 精准可售校区白名单。null/空数组 = 按 price/priceB 推导；非空数组 = 仅这些校区可售。
+  availableCampusIds Json?
   /**
    * SKU 类型：normal=常规课程 transfer_upgrade=暑寒→春秋升档专用（Phase 6）
    */
-  kind   String  @default("normal") @db.VarChar(20)
+  kind               String  @default("normal") @db.VarChar(20)
   /**
    * 季节性：seasonal=分季节（春/夏/秋/冬期，每期绑定季节）
-   *        rolling=不分季节（如四期 160 课时，可滚动开课，期次仅作计费/消课单位）
+   * rolling=不分季节（如四期 160 课时，可滚动开课，期次仅作计费/消课单位）
    */
-  seasonality String @default("seasonal") @db.VarChar(20)
+  seasonality        String  @default("seasonal") @db.VarChar(20)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -671,10 +679,12 @@ model CourseSkuPeriodTemplate {
   seqNo           Int // 第几期（1..n）
   allowedSeasons  String  @db.VarChar(50) // 逗号分隔的季节候选：spring/summer/autumn/winter
   periodHours     Int // 该期课时数
-  tuition         Int // 该期学费（分）
+  tuition         Int? // 标准档学费（分，对应 priceTier=1）；SKU.price 非空时该字段必填
+  tuitionB        Int? // 优惠档学费（分，对应 priceTier=2）；SKU.priceB 非空且本字段为空时 fallback 同 tuition
   textbookGoodsId String?
   textbookGoods   Goods?  @relation("SkuPeriodTextbook", fields: [textbookGoodsId], references: [id])
-  textbookPrice   Int     @default(0) // 该期教材金额（分，0 = 免）
+  textbookPrice   Int? // 标准档教材金额（分，0 = 免）
+  textbookPriceB  Int? // 优惠档教材金额（分），null = 同 textbookPrice
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2138,4 +2148,31 @@ model Holiday {
   @@index([campusId])
   @@index([startDate, endDate])
   @@map("holidays")
+}
+
+/// 学生转校区记录（审计用）
+model StudentCampusTransfer {
+  id            String   @id @default(cuid())
+  studentId     String
+  student       Student  @relation(fields: [studentId], references: [id])
+  fromCampusId  String
+  fromCampus    Campus   @relation("StudentCampusTransferFrom", fields: [fromCampusId], references: [id])
+  toCampusId    String
+  toCampus      Campus   @relation("StudentCampusTransferTo", fields: [toCampusId], references: [id])
+  operatorId    String
+  operator      User     @relation("StudentCampusTransferOperator", fields: [operatorId], references: [id])
+  // 转入时如果改了名字，记录旧名/新名
+  oldName       String?  @db.VarChar(100)
+  newName       String?  @db.VarChar(100)
+  // 转入时该学生在原校区的未完成订单数 / 剩余课时（提示已知悉的快照）
+  pendingOrders Int      @default(0)
+  remainPeriods Int      @default(0)
+  reason        String?  @db.VarChar(500)
+  createdAt     DateTime @default(now())
+
+  @@index([studentId])
+  @@index([fromCampusId])
+  @@index([toCampusId])
+  @@index([operatorId])
+  @@map("student_campus_transfers")
 }

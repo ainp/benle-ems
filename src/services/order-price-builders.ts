@@ -3,7 +3,13 @@
 
 import { prisma } from "@/lib/prisma";
 import type { PriceCalcItem, PriceCalcPeriod, DiscountLogEntry } from "./order-price.service";
-import { parseAllowedSeasons } from "@/lib/season";
+import type { SeasonCode } from "@/lib/season";
+import {
+  buildSeasonToTuitionMap,
+  buildSeasonToTextbookPriceMap,
+  buildSeasonToTextbookGoodsIdMap,
+  type PeriodTemplateLike,
+} from "@/lib/sku-cycle";
 
 // ========== 构建计算项 ==========
 
@@ -17,7 +23,8 @@ interface OrderItemInputWithPeriods {
 /** 根据校区定价档位构建课程项 */
 export async function buildCourseItems(
   inputItems: OrderItemInputWithPeriods[],
-  priceTier: number
+  priceTier: number,
+  campusId?: string,
 ): Promise<PriceCalcItem[]> {
   if (inputItems.length === 0) return [];
 
@@ -34,8 +41,27 @@ export async function buildCourseItems(
   return inputItems.map((item) => {
     const sku = skuMap.get(item.skuId);
     if (!sku) throw new Error(`课时规格 ${item.skuId} 不存在`);
-    const unitPrice =
-      priceTier === 2 && sku.priceB != null ? sku.priceB : sku.price;
+    const skuLabel = sku.name ?? `${sku.period}课时包`;
+    // 1) 可售校区白名单校验
+    const allowList = Array.isArray(sku.availableCampusIds)
+      ? (sku.availableCampusIds as string[])
+      : [];
+    if (allowList.length > 0 && campusId && !allowList.includes(campusId)) {
+      throw new Error(`规格「${skuLabel}」未在当前校区开放销售（不在可售校区白名单内）`);
+    }
+    // 2) 按校区档位选 SKU 单价；选到 null 表示该档不卖
+    let unitPrice: number | null;
+    if (priceTier === 2) {
+      // 优惠档：优先 priceB，未配置时 fallback price
+      unitPrice = sku.priceB ?? sku.price;
+    } else {
+      // 标准档：必须有 price（不能 fallback 到优惠档）
+      unitPrice = sku.price;
+    }
+    if (unitPrice == null) {
+      const tierLabel = priceTier === 2 ? "优惠档" : "标准档";
+      throw new Error(`规格「${skuLabel}」未配置${tierLabel}价格，不能在当前校区销售`);
+    }
     const originalPrice = unitPrice * item.quantity;
 
     // 展开期明细（只支持 quantity=1 的场景；>1 时按 quantity 份依次展开）
@@ -43,46 +69,107 @@ export async function buildCourseItems(
     const templates = sku.periodTemplates;
     if (templates.length > 0) {
       const inputPeriods = item.periods ?? [];
-      // 需要：quantity × templates.length 条 period 输入
-      const expectedCount = templates.length * item.quantity;
-      if (inputPeriods.length !== expectedCount) {
-        throw new Error(
-          `SKU「${sku.name ?? sku.id}」需要 ${expectedCount} 条 period 明细（期数 ${templates.length} × 数量 ${item.quantity}），实际收到 ${inputPeriods.length} 条`,
-        );
-      }
-      for (let q = 0; q < item.quantity; q++) {
-        for (let t = 0; t < templates.length; t++) {
-          const tpl = templates[t];
-          const seqNo = q * templates.length + t + 1;
-          const p = inputPeriods[q * templates.length + t];
-          if (!p || p.seqNo !== seqNo) {
-            throw new Error(`期序号错位：第 ${seqNo} 期的期明细缺失或序号不匹配`);
+      const tplLike: PeriodTemplateLike[] = templates.map((t) => ({
+        seqNo: t.seqNo,
+        allowedSeasons: t.allowedSeasons,
+        periodHours: t.periodHours,
+        tuition: t.tuition,
+        tuitionB: t.tuitionB,
+        textbookGoodsId: t.textbookGoodsId,
+        textbookPrice: t.textbookPrice,
+        textbookPriceB: t.textbookPriceB,
+      }));
+
+      if (sku.seasonality === "rolling") {
+        // ===== rolling SKU：合并为单一 period（业界标准：1 笔购买 = 1 个课时池）=====
+        // 期数无业务意义，按 quantity × 总课时 / 总学费 / 总教材金额 累加
+        if (inputPeriods.length !== 1) {
+          throw new Error(
+            `Rolling SKU「${sku.name ?? sku.id}」应只提交 1 条 period 明细（汇总），实际收到 ${inputPeriods.length} 条`,
+          );
+        }
+        const p = inputPeriods[0];
+        // 单期模板的 tuition 累加 × quantity
+        let tplTotalTuition = 0;
+        let tplTotalTextbook = 0;
+        for (const tpl of templates) {
+          const tierT = priceTier === 2 ? (tpl.tuitionB ?? tpl.tuition) : tpl.tuition;
+          if (tierT == null) {
+            const tierLabel = priceTier === 2 ? "优惠档" : "标准档";
+            throw new Error(`规格「${skuLabel}」未配置${tierLabel}学费`);
           }
-          // P5 双 SKU：rolling SKU 的期次不需要季节，跳过校验
-          if (sku.seasonality === "seasonal") {
+          const tierTb = priceTier === 2 ? (tpl.textbookPriceB ?? tpl.textbookPrice ?? 0) : (tpl.textbookPrice ?? 0);
+          tplTotalTuition += tierT;
+          tplTotalTextbook += tierTb;
+        }
+        const totalTuition = tplTotalTuition * item.quantity;
+        const totalTextbook = tplTotalTextbook * item.quantity;
+        const totalPeriodHours = templates.reduce((s, t) => s + t.periodHours, 0) * item.quantity;
+        periods.push({
+          seqNo: 1,
+          season: null,
+          seasonYear: null,
+          periodHours: totalPeriodHours,
+          tuitionOriginal: totalTuition,
+          tuitionDiscount: 0,
+          tuition: totalTuition,
+          textbookGoodsId: templates[0]?.textbookGoodsId ?? null,
+          textbookOriginalPrice: totalTextbook,
+          textbookPaid: totalTextbook,
+          classId: p?.classId ?? null,
+        });
+      } else {
+        // ===== seasonal SKU：原 N 期展开（quantity × templates.length 条）=====
+        const expectedCount = templates.length * item.quantity;
+        if (inputPeriods.length !== expectedCount) {
+          throw new Error(
+            `SKU「${sku.name ?? sku.id}」需要 ${expectedCount} 条 period 明细（期数 ${templates.length} × 数量 ${item.quantity}），实际收到 ${inputPeriods.length} 条`,
+          );
+        }
+        const seasonTuition = buildSeasonToTuitionMap(tplLike, priceTier);
+        const seasonTextbookPrice = buildSeasonToTextbookPriceMap(tplLike, priceTier);
+        const seasonTextbookGoodsId = buildSeasonToTextbookGoodsIdMap(tplLike);
+
+        for (let q = 0; q < item.quantity; q++) {
+          for (let t = 0; t < templates.length; t++) {
+            const tpl = templates[t];
+            const seqNo = q * templates.length + t + 1;
+            const p = inputPeriods[q * templates.length + t];
+            if (!p || p.seqNo !== seqNo) {
+              throw new Error(`期序号错位：第 ${seqNo} 期的期明细缺失或序号不匹配`);
+            }
+
             if (!p.season || p.seasonYear == null) {
               throw new Error(`第 ${seqNo} 期缺少 season/seasonYear（seasonal SKU 必填）`);
             }
-            const allowed = parseAllowedSeasons(tpl.allowedSeasons);
-            if (!allowed.includes(p.season as "spring" | "summer" | "autumn" | "winter")) {
+            if (!seasonTuition.has(p.season as SeasonCode)) {
               throw new Error(
-                `第 ${seqNo} 期季节 ${p.season} 不在允许集合 [${allowed.join(",")}] 内`,
+                `第 ${seqNo} 期季节 ${p.season} 不在 SKU 涉及季节内（${Array.from(seasonTuition.keys()).join(",")}）`,
               );
             }
+            const tierTuition = seasonTuition.get(p.season as SeasonCode) ?? null;
+            const tierTextbookPrice = seasonTextbookPrice.get(p.season as SeasonCode) ?? 0;
+            const tierTextbookGoodsId = seasonTextbookGoodsId.get(p.season as SeasonCode) ?? null;
+
+            if (tierTuition == null) {
+              const tierLabel = priceTier === 2 ? "优惠档" : "标准档";
+              throw new Error(`规格「${skuLabel}」第 ${seqNo} 期未配置${tierLabel}学费`);
+            }
+
+            periods.push({
+              seqNo,
+              season: p.season ?? null,
+              seasonYear: p.seasonYear ?? null,
+              periodHours: tpl.periodHours,
+              tuitionOriginal: tierTuition,
+              tuitionDiscount: 0,
+              tuition: tierTuition,
+              textbookGoodsId: tierTextbookGoodsId,
+              textbookOriginalPrice: tierTextbookPrice,
+              textbookPaid: tierTextbookPrice,
+              classId: p.classId ?? null,
+            });
           }
-          periods.push({
-            seqNo,
-            season: sku.seasonality === "rolling" ? null : (p.season ?? null),
-            seasonYear: sku.seasonality === "rolling" ? null : (p.seasonYear ?? null),
-            periodHours: tpl.periodHours,
-            tuitionOriginal: tpl.tuition,
-            tuitionDiscount: 0,
-            tuition: tpl.tuition,
-            textbookGoodsId: tpl.textbookGoodsId,
-            textbookOriginalPrice: tpl.textbookPrice,
-            textbookPaid: tpl.textbookPrice,
-            classId: p.classId ?? null,
-          });
         }
       }
     }
@@ -108,6 +195,13 @@ export async function buildCourseItems(
       discountPolicyPrice: 0,
       adjustPrice: 0,
       payPrice: periodBasedOriginal,
+      // 季数：用于"按季计价"的特殊定价（如员工子女 ¥800/季）
+      // 业务定义：40 课时 = 1 季（不足 40 按 1 季计）
+      // - 0 个 template：按 SKU 总课时 / 40 推
+      // - 多 template：每个 template 按自身 periodHours / 40 算季再求和（兼容 1 期 160 / 4 期 40 两种配置）
+      periodCount: templates.length === 0
+        ? Math.max(1, Math.round(sku.period / 40))
+        : templates.reduce((s, t) => s + Math.max(1, Math.round(t.periodHours / 40)), 0),
       periods,
     };
   });
@@ -148,6 +242,7 @@ export async function buildGoodsItems(
       discountPolicyPrice: 0,
       adjustPrice: 0,
       payPrice: originalPrice,
+      periodCount: 1,
       periods: [],
     };
   });

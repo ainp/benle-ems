@@ -71,20 +71,20 @@ export function CoursesLevelSection() {
     };
     if (editing) {
       const res = await mutate("/api/class-levels", "PUT", { id: editing.id, ...body });
-      if (res) { toast.success("级别更新成功"); setDialogOpen(false); resetForm(); loadLevels(); }
-      else toast.error("级别更新失败");
+      if (!res) return;
+      toast.success("级别更新成功"); setDialogOpen(false); resetForm(); loadLevels();
     } else {
       const res = await mutate("/api/class-levels", "POST", body);
-      if (res) { toast.success("级别创建成功"); setDialogOpen(false); resetForm(); loadLevels(); }
-      else toast.error("级别创建失败");
+      if (!res) return;
+      toast.success("级别创建成功"); setDialogOpen(false); resetForm(); loadLevels();
     }
   }
 
   async function toggleStatus(lv: ClassLevelRow) {
     const next = lv.status === 1 ? 0 : 1;
     const res = await mutate("/api/class-levels", "PUT", { id: lv.id, status: next });
-    if (res) { toast.success(next === 1 ? "已启用" : "已停用"); loadLevels(); }
-    else toast.error("操作失败");
+    if (!res) return;
+    toast.success(next === 1 ? "已启用" : "已停用"); loadLevels();
   }
 
   async function handleDelete() {
@@ -120,17 +120,21 @@ export function CoursesLevelSection() {
                 <TableCell>{lv.sort}</TableCell>
                 <TableCell className="font-medium">{lv.value}</TableCell>
                 <TableCell>
-                  <Badge variant={lv.status === 1 ? "default" : "secondary"}>
-                    {lv.status === 1 ? "启用" : "停用"}
-                  </Badge>
+                  <button
+                    type="button"
+                    onClick={() => toggleStatus(lv)}
+                    className="cursor-pointer"
+                    title={lv.status === 1 ? "点击停用" : "点击启用"}
+                  >
+                    <Badge variant={lv.status === 1 ? "default" : "secondary"}>
+                      {lv.status === 1 ? "启用" : "停用"}
+                    </Badge>
+                  </button>
                 </TableCell>
                 <TableCell className="text-muted-foreground text-sm">{lv.remark || "-"}</TableCell>
                 <TableCell>
                   <div className="flex gap-1">
                     <Button variant="ghost" size="sm" onClick={() => openEdit(lv)}>编辑</Button>
-                    <Button variant="ghost" size="sm" onClick={() => toggleStatus(lv)}>
-                      {lv.status === 1 ? "停用" : "启用"}
-                    </Button>
                     <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => setDeleteTarget(lv)}>删除</Button>
                   </div>
                 </TableCell>

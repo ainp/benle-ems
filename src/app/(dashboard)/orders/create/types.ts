@@ -6,19 +6,25 @@ export interface CourseOption {
   skus: {
     id: string;
     name: string | null;
-    price: number;
+    /** 标准档价格（分），null = 该 SKU 在标准档校区不销售 */
+    price: number | null;
+    /** 优惠档价格（分），null = 该 SKU 在优惠档校区不销售 */
     priceB: number | null;
     period: number;
     /** seasonal=分季节  rolling=不分季节滚动 */
     seasonality?: string;
+    /** 精准可售校区白名单；null 或空 = 按 price/priceB 推导 */
+    availableCampusIds?: string[] | null;
     periodTemplates?: {
       id?: string;
       seqNo: number;
       allowedSeasons: string;
       periodHours: number;
-      tuition: number;
+      tuition: number | null;
+      tuitionB?: number | null;
       textbookGoodsId: string | null;
-      textbookPrice: number;
+      textbookPrice: number | null;
+      textbookPriceB?: number | null;
     }[];
   }[];
 }
@@ -65,6 +71,10 @@ export interface OrderItemRow {
   quantity: number;
   /** rolling = 不分季节，前端跳过季节选择 */
   seasonality?: string;
+  /** 多期 seasonal SKU 的起点季节（K≥2 时使用，单期 SKU 不需要） */
+  startSeason?: SeasonCode | null;
+  /** 多期 seasonal SKU 的起点学年 */
+  startSeasonYear?: number | null;
   periods: OrderPeriodRow[];
 }
 

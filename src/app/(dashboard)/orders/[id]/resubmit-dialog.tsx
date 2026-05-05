@@ -114,13 +114,10 @@ export function ResubmitDialog({ open, onOpenChange, order, onSuccess }: Props) 
       remark: remark || undefined,
     });
     setSubmitting(false);
-    if (result) {
-      toast.success("已重新提交审批");
-      onOpenChange(false);
-      onSuccess();
-    } else {
-      toast.error("提交失败");
-    }
+    if (!result) return;
+    toast.success("已重新提交审批");
+    onOpenChange(false);
+    onSuccess();
   }
 
   return (

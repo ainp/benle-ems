@@ -20,7 +20,9 @@ import { SEASON_TUITION_WEIGHT, type SeasonCode } from "@/lib/season";
  *      → 减免额 = 清零前 sum(textbookPaid)
  *  - applyTo = "tuition" (默认):
  *      - type=1 固定减免：按期季节权重分摊（春/秋=2、暑/寒=1）到所有符合 scope 的期的 tuitionDiscount
- *      - type=2 特殊定价：value 是单季（40 课时）价格，按 period/40 计算每 item 固定价，超出部分减免
+ *      - type=2 特殊定价：value 是单季价格（如员工子女 ¥800/季）。季数由 buildCourseItems 算好放入 item.periodCount：
+ *          每个 template 按 periodHours/40 折算季数后求和（0 template 时退化为 sku.period/40），
+ *          最终 quarters = item.periodCount × item.quantity；超出 value × quarters 部分为减免
  *
  *  scope=1（仅年报）：过滤 period ≥ 160 的 items
  *  多个政策可累加，按 sort 顺序依次应用
@@ -46,7 +48,9 @@ export async function applyDiscountPolicies(
     const applyTo = (policy as { applyTo?: string }).applyTo ?? "tuition";
 
     // 按 scope 过滤可用 item
-    const eligibleItems = policy.scope === 1
+    // 注意：type=2（特殊定价，如员工子女按季比例计算）不受 scope=1「仅年报可用」限制——
+    // 它本身就是按"季数"等比缩放的，单期 SKU 也能算（quarters=1 → ¥800）
+    const eligibleItems = (policy.scope === 1 && policy.type !== 2)
       ? calcItems.filter((i) => i.skuId !== null && i.period >= 160)
       : calcItems.filter((i) => i.skuId !== null);
 
@@ -136,11 +140,15 @@ export async function applyDiscountPolicies(
 
     // ===== 分支 3：特殊定价 type=2（单季价×季数 的保底价） =====
     if (policy.type === 2) {
-      // 按 item 计算 "期望价格" = value × (period/40)，超出部分为减免
+      // 季数由 buildCourseItems 计算后放入 item.periodCount（按 template.periodHours / 40 求和）
+      // 例：30课时1期=1季；160课时1期=4季；4×40课时 rolling=4季；240课时8期=8季
+      const calcQuarters = (item: PriceCalcItem) =>
+        (item.periodCount || 1) * item.quantity;
+
+      // 按 item 计算 "期望价格" = value × quarters（已含 quantity），超出部分为减免
       let totalCourseDiscount = 0;
       for (const item of eligibleItems) {
-        const quarters = item.period / 40;
-        const fixedPrice = Math.round(policy.value * quarters) * item.quantity;
+        const fixedPrice = Math.round(policy.value * calcQuarters(item));
         const itemDiscount = Math.max(0, item.payPrice - fixedPrice);
         totalCourseDiscount += itemDiscount;
       }
@@ -149,8 +157,7 @@ export async function applyDiscountPolicies(
 
       let remaining = discount;
       for (const item of eligibleItems) {
-        const quarters = item.period / 40;
-        const fixedPrice = Math.round(policy.value * quarters) * item.quantity;
+        const fixedPrice = Math.round(policy.value * calcQuarters(item));
         const itemDiscount = Math.min(Math.max(0, item.payPrice - fixedPrice), remaining);
         if (itemDiscount <= 0) continue;
         item.discountPolicyPrice += itemDiscount;

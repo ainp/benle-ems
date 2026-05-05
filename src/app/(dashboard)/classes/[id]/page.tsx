@@ -93,12 +93,9 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
   async function handleCancelSchedule(scheduleId: string) {
     if (!confirm("确定取消该排课吗？")) return;
     const result = await mutate(`/api/schedules/${scheduleId}`, "PUT", { _action: "cancel" });
-    if (result) {
-      toast.success("已取消");
-      refreshSchedules();
-    } else {
-      toast.error("取消失败");
-    }
+    if (!result) return;
+    toast.success("已取消");
+    refreshSchedules();
   }
 
   function openEditSchedule(s: ScheduleRow) {

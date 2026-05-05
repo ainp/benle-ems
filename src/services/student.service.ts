@@ -7,12 +7,49 @@ import type {
   StudentFormInput,
 } from "@/schemas/student";
 
+/**
+ * 同校区重名校验：在指定校区内查找同名（不区分大小写、忽略首尾空格）的有效学生
+ * @param excludeId 编辑场景下排除自身
+ * @returns 命中的学生（含手机号、创建时间）；无则返回 null
+ */
+export async function findDuplicateStudentInCampus(
+  campusId: string,
+  rawName: string,
+  excludeId?: string,
+) {
+  const name = rawName.trim();
+  if (!name) return null;
+  const dup = await prisma.student.findFirst({
+    where: {
+      campusId,
+      deletedAt: null,
+      name: { equals: name, mode: "insensitive" },
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    },
+    select: { id: true, name: true, mobile: true, createdAt: true },
+  });
+  return dup;
+}
+
 /** 创建学生（始终创建 Lead，可指定课程顾问 salesUserId） */
 export async function createStudent(
   input: CreateStudentInput | StudentFormInput,
   opts: { salesUserId?: string; createdById?: string } = {},
 ) {
   const { name, nickname, mobile, gender, birthday, campusId } = input;
+  const trimmedName = name.trim();
+  if (!trimmedName) throw new Error("学生姓名不能为空");
+
+  // 同校区重名校验
+  if (campusId) {
+    const dup = await findDuplicateStudentInCampus(campusId, trimmedName);
+    if (dup) {
+      throw new Error(
+        `该校区已存在同名学生「${dup.name}」${dup.mobile ? `（手机号 ${dup.mobile}）` : ""}，请核对后再操作`,
+      );
+    }
+  }
+
   const detailFields: Record<string, unknown> = {};
   for (const key of ["campusSchoolId", "schoolClass", "grade", "detailAddress"] as const) {
     if (key in input && (input as Record<string, unknown>)[key]) detailFields[key] = (input as Record<string, unknown>)[key];
@@ -20,7 +57,7 @@ export async function createStudent(
   return prisma.$transaction(async (tx) => {
     const student = await tx.student.create({
       data: {
-        name,
+        name: trimmedName,
         nickname,
         mobile: mobile || null,
         gender,
@@ -188,6 +225,23 @@ export async function getStudentById(id: string) {
 
 /** 更新学生基础信息 */
 export async function updateStudent(id: string, input: UpdateStudentInput) {
+  if (input.name) {
+    const trimmedName = input.name.trim();
+    if (!trimmedName) throw new Error("学生姓名不能为空");
+    const current = await prisma.student.findUnique({
+      where: { id },
+      select: { campusId: true, name: true },
+    });
+    if (current?.campusId && trimmedName.toLowerCase() !== current.name.toLowerCase()) {
+      const dup = await findDuplicateStudentInCampus(current.campusId, trimmedName, id);
+      if (dup) {
+        throw new Error(
+          `该校区已存在同名学生「${dup.name}」${dup.mobile ? `（手机号 ${dup.mobile}）` : ""}，请核对后再操作`,
+        );
+      }
+    }
+    input = { ...input, name: trimmedName };
+  }
   return prisma.student.update({
     where: { id },
     data: {
@@ -254,4 +308,192 @@ export async function queryStudentsSimple(campusId?: string, keyword?: string, c
   }
 
   return students.map((s) => ({ ...s, remainHours: 0 }));
+}
+
+/**
+ * 转校区预检：返回原校区/目标校区信息、目标校区是否同名、未完订单数、剩余课时
+ */
+export async function previewTransferCampus(studentId: string, toCampusId: string) {
+  const student = await prisma.student.findFirst({
+    where: { id: studentId, deletedAt: null },
+    select: {
+      id: true,
+      name: true,
+      mobile: true,
+      campusId: true,
+      campus: { select: { id: true, name: true } },
+    },
+  });
+  if (!student) throw new Error("学生不存在");
+  if (!student.campusId) throw new Error("学生未关联校区，无法转校区");
+  if (student.campusId === toCampusId) throw new Error("目标校区与原校区相同");
+
+  const toCampus = await prisma.campus.findFirst({
+    where: { id: toCampusId, deletedAt: null },
+    select: { id: true, name: true },
+  });
+  if (!toCampus) throw new Error("目标校区不存在");
+
+  // 同名学生检测（在目标校区）
+  const duplicate = await findDuplicateStudentInCampus(toCampusId, student.name, studentId);
+
+  // 未完成订单数（status = 0 待支付 或 10 已支付未完成）
+  const pendingOrders = await prisma.order.count({
+    where: { studentId, deletedAt: null, status: { in: [0, 10] } },
+  });
+
+  // 剩余课时总数
+  const periodAgg = await prisma.classHour.aggregate({
+    where: { studentId, deprecated: false },
+    _sum: { periodRemains: true },
+  });
+  const remainPeriods = periodAgg._sum.periodRemains ?? 0;
+
+  return {
+    student: { id: student.id, name: student.name, mobile: student.mobile },
+    fromCampus: student.campus,
+    toCampus,
+    duplicate, // null 或 { id, name, mobile, createdAt }
+    pendingOrders,
+    remainPeriods,
+  };
+}
+
+interface TransferCampusInput {
+  studentId: string;
+  toCampusId: string;
+  /** 必填：新校区的课程顾问（sales）用户 ID */
+  newSalesUserId: string;
+  /** 目标校区命中同名时由用户填写的新姓名 */
+  newName?: string;
+  reason?: string;
+  /** 用户已确认知悉未完成订单/剩余课时仍归原校区 */
+  acknowledgePending?: boolean;
+}
+
+/**
+ * 执行学生转校区
+ * - 同步 Lead.campusId 和 Lead.salesUserId（强制指定新校区课程顾问）
+ * - 清空 StudentDetail.campusSchoolId（旧校区学校不属于新校区，需要重选）
+ * - 写审计记录 StudentCampusTransfer
+ * - 历史 Order/ClassHour/Attendance 等保持不动（归属原校区销售/教师）
+ */
+export async function transferStudentCampus(
+  input: TransferCampusInput,
+  operatorId: string,
+) {
+  const { studentId, toCampusId, newSalesUserId, newName, reason, acknowledgePending } = input;
+
+  if (!newSalesUserId?.trim()) {
+    throw new Error("请选择新校区的课程顾问");
+  }
+
+  const preview = await previewTransferCampus(studentId, toCampusId);
+
+  // 校验新课程顾问必须属于目标校区，且为 sales 角色（防止跨校区分配）
+  const salesUser = await prisma.user.findFirst({
+    where: {
+      id: newSalesUserId,
+      deletedAt: null,
+      status: 1,
+      userCampuses: { some: { campusId: toCampusId } },
+      userRoles: { some: { role: { code: "sales" } } },
+    },
+    select: { id: true, nickname: true },
+  });
+  if (!salesUser) {
+    throw new Error("所选课程顾问不属于目标校区或不是有效的课程顾问");
+  }
+
+  // 命中同名时必须传 newName 才能继续
+  let finalName = preview.student.name;
+  if (preview.duplicate) {
+    const trimmed = (newName ?? "").trim();
+    if (!trimmed) {
+      throw new Error(
+        `目标校区已存在同名学生「${preview.duplicate.name}」，请填写新姓名后再提交`,
+      );
+    }
+    if (trimmed.toLowerCase() === preview.duplicate.name.toLowerCase()) {
+      throw new Error(`新姓名不能与目标校区现有学生「${preview.duplicate.name}」重复`);
+    }
+    // 二次校验（防并发期间又有同名插入）
+    const dupCheck = await findDuplicateStudentInCampus(toCampusId, trimmed, studentId);
+    if (dupCheck) {
+      throw new Error(`目标校区已存在同名学生「${dupCheck.name}」，请使用其他姓名`);
+    }
+    finalName = trimmed;
+  }
+
+  // 未完成订单/课时强提示
+  if ((preview.pendingOrders > 0 || preview.remainPeriods > 0) && !acknowledgePending) {
+    throw new Error(
+      `该学生在原校区还有 ${preview.pendingOrders} 个未完成订单 / ${preview.remainPeriods} 节剩余课时，请确认知悉后再提交`,
+    );
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // 1. 更新 Student
+    await tx.student.update({
+      where: { id: studentId },
+      data: {
+        campusId: toCampusId,
+        ...(finalName !== preview.student.name && { name: finalName }),
+      },
+    });
+
+    // 2. 同步 Lead.campusId + 强制指定新校区课程顾问；若没有 Lead 则补建
+    const lead = await tx.lead.findUnique({
+      where: { studentId },
+      select: { id: true },
+    });
+    if (lead) {
+      await tx.lead.update({
+        where: { id: lead.id },
+        data: {
+          campusId: toCampusId,
+          salesUserId: newSalesUserId,
+        },
+      });
+    } else {
+      await tx.lead.create({
+        data: {
+          studentId,
+          campusId: toCampusId,
+          salesUserId: newSalesUserId,
+          createdById: operatorId,
+        },
+      });
+    }
+
+    // 3. 清空 StudentDetail.campusSchoolId（旧校区学校不属于新校区）
+    await tx.studentDetail.updateMany({
+      where: { studentId },
+      data: { campusSchoolId: null },
+    });
+
+    // 4. 写审计记录
+    await tx.studentCampusTransfer.create({
+      data: {
+        studentId,
+        fromCampusId: preview.fromCampus!.id,
+        toCampusId,
+        operatorId,
+        oldName: preview.student.name,
+        newName: finalName !== preview.student.name ? finalName : null,
+        pendingOrders: preview.pendingOrders,
+        remainPeriods: preview.remainPeriods,
+        reason: reason || null,
+      },
+    });
+
+    return {
+      studentId,
+      fromCampusId: preview.fromCampus!.id,
+      toCampusId,
+      finalName,
+      pendingOrders: preview.pendingOrders,
+      remainPeriods: preview.remainPeriods,
+    };
+  });
 }

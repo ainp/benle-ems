@@ -24,7 +24,7 @@ export default function CreateOrderPage() {
     priceResult,
     calcLoading, submitting,
     selectedDepositTotal, hasItems, rawTotal,
-    addItem, removeItem, updateItemQuantity, updatePeriod,
+    addItem, removeItem, updateItemQuantity, updatePeriod, updateItemStartPoint,
     addGoodsItem, removeGoodsItem, updateGoodsQuantity,
     toggleDeposit, togglePolicy, updateCustomAmount, calcPrice, handleSubmit,
   } = useCreateOrder();
@@ -78,10 +78,12 @@ export default function CreateOrderPage() {
             courses={courses}
             items={items}
             priceTier={priceTier}
+            campusId={campusId}
             onAddItem={addItem}
             onRemoveItem={removeItem}
             onUpdateQuantity={updateItemQuantity}
             onUpdatePeriod={updatePeriod}
+            onUpdateStartPoint={updateItemStartPoint}
           />
 
           <GoodsItemsCard

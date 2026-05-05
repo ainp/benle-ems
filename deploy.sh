@@ -285,6 +285,11 @@ cmd_ssh_deploy() {
   ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml exec app-claude node /app/node_modules/prisma/build/index.js migrate deploy"
   log "迁移完成"
 
+  # 幂等同步种子数据（角色 + admin 已存在则跳过 + 课程级别字典 + 优惠政策）
+  log "同步种子数据（幂等）..."
+  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml exec app-claude node /app/prisma/seed-prod.cjs"
+  log "种子同步完成"
+
   echo ""
   log "🎉 部署完成！"
   info "访问地址: https://ems.ben-le.cn"

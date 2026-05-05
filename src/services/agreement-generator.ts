@@ -104,13 +104,66 @@ export interface SignOrderInput {
   signatureData: string; // base64 PNG
 }
 
+/** 签名 URL 占位符：表示后台正在上传 */
+const SIGNATURE_URL_PENDING = "pending://uploading";
+
+/**
+ * 后台延迟启动时间（ms）：让前端先轮询命中、关闭弹窗，再开始重活
+ * 关键：PDFKit 渲染是同步 CPU 操作，并发会饿死 HTTP handler 队列，必须串行 + 延迟
+ */
+const BACKGROUND_DELAY_MS = 1500;
+
+/**
+ * 后台异步处理：上传签名图 → 更新 signatureUrl → 串行生成 PDF
+ * - 延迟启动：让前端管理端有时间轮询命中并关闭 QR 弹窗
+ * - 串行 PDF：避免多份合同并发 PDFKit 渲染压垮单线程 event loop
+ */
+async function processSignaturesAndPdfsAsync(
+  agreementIds: string[],
+  signatureBase64: string,
+): Promise<void> {
+  // 0. 让步给前端轮询：1.5s 后才启动重活
+  await new Promise<void>((resolve) => setTimeout(resolve, BACKGROUND_DELAY_MS));
+
+  // 1. 上传签名图片（I/O 异步，不阻塞 event loop）
+  let signatureUrl = "";
+  try {
+    const base64Data = signatureBase64.replace(/^data:image\/\w+;base64,/, "");
+    const buffer = Buffer.from(base64Data, "base64");
+    const result = await uploadFile(buffer, "image/png", "signatures");
+    signatureUrl = result.url;
+  } catch (err) {
+    console.error("[合同签署][后台] 签名图上传失败，使用 base64 兜底", err);
+    signatureUrl = signatureBase64.slice(0, 500);
+  }
+
+  // 2. 批量替换 agreement.signatureUrl
+  try {
+    await prisma.agreement.updateMany({
+      where: { id: { in: agreementIds }, signatureUrl: SIGNATURE_URL_PENDING },
+      data: { signatureUrl },
+    });
+  } catch (err) {
+    console.error("[合同签署][后台] 更新 signatureUrl 失败", err);
+    return; // 不触发 PDF（PDF 生成依赖 signatureUrl）
+  }
+
+  // 3. 串行生成各份合同 PDF（每份失败不影响下一份）
+  //    串行而非并发：避免多个 PDFKit 同时渲染压垮单线程
+  for (const agId of agreementIds) {
+    try {
+      await generateAgreementPdf(agId);
+    } catch (err) {
+      console.error(`[合同PDF] 生成失败: ${agId}`, err);
+    }
+  }
+}
+
 /**
  * 为订单一次性签署并生成所有合同
- * 1. 上传签名图片到 R2
- * 2. 保存监护人信息到 StudentDetail
- * 3. 按课程项+合规规则分份
- * 4. 为每份合同设置递增日期并标记已签署
- * 5. 异步为每份合同生成 PDF
+ * 1. 同步：保存监护人信息 + 创建 agreement 记录（signatureUrl 占位）
+ * 2. 立即返回响应（管理端轮询尽快命中）
+ * 3. 后台 fire-and-forget：上传签名图 + 替换占位 URL + 触发 PDF 生成
  */
 export async function signAndGenerateAgreements(
   orderId: string,
@@ -145,17 +198,8 @@ export async function signAndGenerateAgreements(
     throw new Error("该订单无课程项，无需签署合同");
   }
 
-  // 2. 上传签名图片
-  let signatureUrl = "";
-  try {
-    const base64Data = input.signatureData.replace(/^data:image\/\w+;base64,/, "");
-    const buffer = Buffer.from(base64Data, "base64");
-    const result = await uploadFile(buffer, "image/png", "signatures");
-    signatureUrl = result.url;
-  } catch {
-    // R2 未配置时，直接存 base64（开发环境兜底）
-    signatureUrl = input.signatureData.slice(0, 500);
-  }
+  // 2. 签名占位（后台异步上传后会被替换）
+  const signatureUrl = SIGNATURE_URL_PENDING;
 
   // 3. 保存监护人信息到 StudentDetail
   if (order.student.detail) {
@@ -261,15 +305,14 @@ export async function signAndGenerateAgreements(
     }
   }
 
-  // 5. 异步为每份合同生成 PDF（不阻塞签署响应）
-  for (const agId of agreementIds) {
-    void generateAgreementPdf(agId).catch((err) =>
-      console.error(`[合同PDF] 生成失败: ${agId}`, err)
-    );
-  }
+  // 5. fire-and-forget：上传签名图 → 替换占位 URL → 触发 PDF 生成
+  //    主响应不等这步，管理端轮询能在 ~200ms 内命中 agreement
+  void processSignaturesAndPdfsAsync(agreementIds, input.signatureData).catch((err) =>
+    console.error(`[合同签署][后台] 整体处理失败 order=${order.no}`, err),
+  );
 
   console.log(
-    `[合同签署] 订单 ${order.no}: 一次签署生成 ${agreementIds.length} 份合同`
+    `[合同签署] 订单 ${order.no}: 一次签署生成 ${agreementIds.length} 份合同（签名图 + PDF 异步处理中）`
   );
 
   return { agreementCount: agreementIds.length };

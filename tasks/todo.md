@@ -432,6 +432,71 @@
   - 可选：R2 Lifecycle Rules 自动清理未完成的 multipart upload（7 天）
   - 考虑日志记录和告警
 
+### 学生重名校验 + Toast 位置 + 学生转校区 + 生产种子合并 ✅ 已完成 (2026-04-30)
+- [x] 同校区学生重名校验：`findDuplicateStudentInCampus` + `createStudent`/`updateStudent`/`createLead`/`updateLead`
+- [x] Toast 位置: `top-right` → `top-center`（含 closeButton/expand/字号优化）
+- [x] 新增 `StudentCampusTransfer` 审计模型 + Migration `20260430000000`
+- [x] 转校区 service: `previewTransferCampus` / `transferStudentCampus`（同名拦截 + 改名 + 未完成订单/课时强提示 + 同步 Lead.campusId/清空 salesUserId/清空 StudentDetail.campusSchoolId + 写审计）
+- [x] 转校区 API: `GET/POST /api/students/[id]/transfer-campus`（仅 super_admin/campus_admin，campus_admin 跨校区需双校区权限）
+- [x] 学生详情页转校区按钮 + `transfer-campus-dialog.tsx`（同名提示+输入新姓名 / 未完成订单提示+确认勾选 / 备注）
+- [x] 扩充 `seed-prod.cjs`：6 角色 + admin（已存在跳过密码）+ class_level 字典 12 条 + 优惠政策 7 条（全幂等）
+- [x] `deploy.sh`: ssh-deploy 末尾追加 `seed-prod.cjs` 幂等同步
+- [x] 部署验证：生产 12 条 class_level + 7 条 discount_policies 全部就位
+- [x] 端到端验证：创建同名→拦截 / 转校区预检命中同名 / 不传 newName 拦截 / 改名转入成功 / Toast 位置 top-center 确认
+
+### 课程状态 toggle + 紧凑价格展示 ✅ 已完成 (2026-05-01)
+- courses-list-section：状态 Badge 改为乒乓按钮（上架↔下架），含二次确认 + 影响说明
+- courses-list-section：SKU 价格紧凑显示按双档/单档分支（¥A/¥B / ¥A（仅标准档）/ ¥B（仅优惠档）/ —（未配置））
+- /api/courses?simple=true：从 successDict 改为 success（去掉 5min 缓存），避免 toggle 后订单创建端仍显示下架课程
+- 端到端验证：上架/下架 toggle → 订单创建 SKU 列表实时变化 ✓
+- 后端 / schema 已就绪（getAllCoursesSimple 早就过滤 status=1，updateCourse 已支持 status）
+- lessons.md #95 新增：加 toggle 前必须把对应 simple API 的 successDict 改回 success
+
+### SKU 可售校区双层设计（按档位 + 精准白名单）✅ 已完成 (2026-05-01)
+- Schema 改动：`CourseSku.price` Int → Int?；`CourseSku.priceB` 已是 Int?；新增 `availableCampusIds Json?`；`CourseSkuPeriodTemplate.tuition` Int → Int?；`textbookPrice` 也 nullable
+- Migration `20260501000000_sku_optional_pricing` ALTER COLUMN DROP NOT NULL
+- Zod schema：`applySkuRules` 共用 refine（至少一档非空 + 启用档位时期金额必填）
+- order-price-builders 按校区档位选档：选到 null 报错「未配置 X 档价格」；白名单非空时校验 campusId 命中
+- 订单创建页 SKU 列表 `isSkuAvailable(sku, priceTier, campusId)` 过滤；不可售 SKU 不显示
+- sku-form-sheet UI：标准价/优惠价均改为非必填（双向 placeholder「留空表示 X 档校区不销售」）；启用/禁用联动期学费输入；底部加「可售校区」多选（默认空 = 按价格档位推导）
+- courses-sku-dialog/courses-list-section：null 价显示「—」
+- 端到端验证（生产）4/4：仅优惠档 SKU 创建、标准档下单拦截、优惠档下单成功且期金额 ¥9900、白名单仅含 A 校区 → B 校区下单拦截、A 校区下单成功
+
+### 转校区强制指定新校区课程顾问（sales）✅ 已完成 (2026-04-30)
+- 之前设计是"清空 Lead.salesUserId 让新校区接手"，结果学生转入后无主，新校区销售看不到
+- 改为：弹窗加「新校区课程顾问」必填下拉，选项按目标校区过滤（`/api/users?simple=true&roleCode=sales&campusId=xxx`）
+- 后端 transferStudentCampus 接收 `newSalesUserId`：校验 user 必须属于目标校区且为 sales 角色，写入 Lead.salesUserId（无 lead 则补建）
+- 端到端验证：缺字段拦截、错校区 sales 拦截、正常流程成功并正确写入 Lead.salesUserId
+
+### Bug 修复：seed-prod.cjs 不再覆盖用户修改的角色名/字典 ✅ 已修复 (2026-04-30)
+- 根因：扩充 seed-prod.cjs 时 `prisma.role.upsert({ update: { name, description, sort } })` 每次部署都把用户改过的角色名覆盖回硬编码默认值
+- 修复：`seedRoles` 和 `seedClassLevels` 改为"已存在就跳过"（findUnique → 存在则 continue），仅在数据库缺失时才插入默认值
+- 部署日志可见：`✅ 角色: 新增 0，已存在保留 6` 而非旧版的"幂等同步"覆盖
+- Playwright 验证：改名→重跑 seed-prod.cjs→名字保留 ✓
+- lessons.md 已新增铁律 #93：「生产 seed 函数永远不能 update 已有数据，只能 insert」
+
+### CourseSku 排序 + 移除多余横幅 ✅ 已完成 (2026-04-30)
+- [x] 删除 sku-form-sheet 顶部蓝色"价格档位说明"横幅（顶部 label/汇总区已说明）
+- [x] CourseSku 增加 `sort Int @default(0)` 字段，新建 migration `20260430130000_course_sku_sort`
+- [x] zod schema/service 透传 sort，列表排序改为 `[sort asc, period asc]`（旧数据 sort=0 自动按 period 升序）
+- [x] sku-form-sheet 顶行布局调整为 4 列：规格名称 / 排序 / 标准价 / 优惠价
+- [x] 规格列表 Sheet 新增「排序」列展示
+- [x] 生产端到端验证：3 个不同 sort 值的 SKU 按预期顺序返回；修改 sort 后顺序立即变化
+
+### 课程规格双档学费/教材金额（按校区档位分摊）✅ 已完成 (2026-04-30)
+- [x] Schema：CourseSkuPeriodTemplate 加 `tuitionB`/`textbookPriceB`（nullable，旧数据 fallback 标准档）
+- [x] Migration `20260430120000_period_template_tier_b`
+- [x] Zod schema + course-spu.service 透传新字段
+- [x] order-price-builders 按 `student.campus.priceTier` 选学费/教材档位
+- [x] sku-form-sheet UI：双档说明横幅 + 顶部价格 label 标注「标准档校区/优惠档校区实付」+ 期表格双档学费/双档教材金额 + 双档汇总对账（不一致软提示）+ 滚动模式新增期二次确认
+- [x] /api/skus/missing-tier-b 检测接口 + courses-tab MissingTierBBanner 黄色横幅引导补填
+- [x] 生产端到端验证：印象城（标准档）下单 tuitionOriginal=¥3698 / 斗门井岸（优惠档）下单 tuitionOriginal=¥2998 ✓
+
+### 错误提示统一：useMutation 失败自动展示后端 message ✅ 已完成 (2026-04-30)
+- [x] `src/hooks/use-fetch.ts` 的 `mutate`：失败时自动 `toast.error(json.error?.message ?? "操作失败")`，网络错误自动 toast "网络请求失败，请检查网络后重试"
+- [x] 批量清理历史 fallback toast.error 写死文案 ~25 处（settings/students/marketing/orders/finance/classes/remedials/class-hours 全覆盖）
+- [x] 部署生产 + Playwright 端到端验证：编辑学生改重名 → toast 显示「该校区已存在同名学生「XXX」（手机号 XXX），请核对后再操作」具体提示
+
 ### TODO：线上退款接入（后续迭代）
 - 现状：审批通过后仅记账（Refund.status=0，Ledger 已写入 REFUND 条目扣减课时），未发起真实资金退款
 - 待做：Refund.status 流转（0=仅记账 → 10=已打款）、对接微信/支付宝退款 API（使用原 payment.no）、退款成功回调更新 status/successTime、失败重试、与 Payment 已退金额联动

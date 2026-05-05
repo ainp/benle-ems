@@ -8,13 +8,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
-  ArrowLeft, User, BookOpen, ShoppingCart, Clock, CalendarCheck, Award, Banknote, QrCode, CheckCircle, Loader2,
+  ArrowLeft, User, BookOpen, ShoppingCart, Clock, CalendarCheck, Award, Banknote, QrCode, CheckCircle, Loader2, ArrowRightLeft,
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/money";
 import { getGradeDisplay } from "@/lib/grade-data";
 import { getChannelLabel } from "@/app/(dashboard)/marketing/lead-form-fields";
 import { useRoleName } from "@/hooks/use-role-names";
+import { useAuth } from "@/hooks/use-auth";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -23,11 +24,16 @@ import { StudentDepositsTab } from "./student-deposits-tab";
 import { StudentOrdersTab } from "./student-orders-tab";
 import { StudentAttendanceTab } from "./student-attendance-tab";
 import { TabClassHours } from "./tab-class-hours";
+import { TransferCampusDialog } from "./transfer-campus-dialog";
+import { ROLES } from "@/lib/permissions";
 
 export default function StudentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
   const salesRoleName = useRoleName("sales");
+  const { roles } = useAuth();
+  const canTransferCampus = roles.some((r) => r === ROLES.SUPER_ADMIN || r === ROLES.CAMPUS_ADMIN);
+  const [transferOpen, setTransferOpen] = useState(false);
   const [student, setStudent] = useState<StudentDetail | null>(null);
   const [loading, setLoading] = useState(true);
   // 家长微信绑定（服务号）
@@ -188,14 +194,30 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
         <Button variant="ghost" size="icon" onClick={() => router.back()}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
-        <div>
+        <div className="flex-1">
           <h1 className="text-2xl font-semibold">{student.name}</h1>
           <p className="text-sm text-muted-foreground">
             {student.campus.name}
             {student.mobile && ` · ${student.mobile}`}
           </p>
         </div>
+        {canTransferCampus && (
+          <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setTransferOpen(true)}>
+            <ArrowRightLeft className="h-4 w-4" />转校区
+          </Button>
+        )}
       </div>
+
+      {canTransferCampus && (
+        <TransferCampusDialog
+          open={transferOpen}
+          onOpenChange={setTransferOpen}
+          studentId={student.id}
+          studentName={student.name}
+          fromCampusName={student.campus.name}
+          onSuccess={loadStudent}
+        />
+      )}
 
       <Tabs defaultValue="info">
         <TabsList className="flex-wrap">

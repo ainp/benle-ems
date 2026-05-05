@@ -287,6 +287,136 @@
     - 默认 folder 从 `uploads` 改为 `system/uploads`，确保未明确指定的文件也归入正确分类
     - 生命周期规则按前缀设置，不要用全 bucket 规则（否则 system/ 也会被降级）
 
+88. **生产环境 Playwright 自动化测试不能直接走破坏性流程**
+    - 上线后用 Playwright 验证转校区时若直接点"确认转入"，会真实修改生产数据（学生被转到别的校区）
+    - 解决：可以查 API 但不要点真实提交按钮；或者验证完后立即写恢复脚本（restore）
+    - 一定要选用"无副作用"的验证路径：fetch GET 接口 / 测试自创建数据后清理
+    - 这次教训：在校验弹窗 UI 时点了"确认转入"，需要立即写恢复脚本把学生转回原校区
+
+89. **Sonner Toaster `data-sonner-toaster` 元素是延迟挂载**
+    - sonner 的 `<ol data-sonner-toaster>` 元素只有在第一次 toast() 调用后才插入到 DOM
+    - mount 后只挂载 `<section aria-label="Notifications alt+T">` 容器，没有 position 数据
+    - 验证 Toaster 配置时必须先触发一次真实 toast，再读 `data-y-position` / `data-x-position`
+
+97. **`prisma db push` 在 dev 同步过的字段不会自动生成 migration → 生产 DB schema drift**
+    - 这次踩到：`MemberUser.wechatMpOpenId/wechatMiniOpenId/wechatUnionId` 和 `WechatNotification.memberUserId` 在 schema 中存在，dev 可正常使用，但生产 DB 没有这些列
+    - `prisma migrate status` 显示 "up to date" —— 因为 `_prisma_migrations` 表只看已记录的 migration 号，不实际比对 schema vs DB
+    - 症状：API 报错 `The column XXX does not exist in the current database`
+    - 修复：手写 migration（`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`）补齐字段；用 `IF NOT EXISTS` 保证幂等（dev 已有字段不会冲突）
+    - 永远规则：**改 prisma schema 后必须 `migrate dev --name ...` 生成 migration，永远不要用 `db push` 直接同步**
+
+103. **type=2「特殊定价」类政策不受 scope=1「仅年报可用」限制**
+    - 前端 `discount-policy-card.tsx` 已按 `p.type !== 2 && p.scope === 1 && !hasAnnualItem` 判 disabled — 即特殊定价例外
+    - 但后端 `order-price-helpers.ts` 的 eligibleItems 过滤之前没区分 type，把 type=2 的也按 period >= 160 过滤掉了 → UI 允许选但后端不应用
+    - 修复：`(policy.scope === 1 && policy.type !== 2)` 才过滤，type=2 始终允许任何 SKU（特殊定价本身按"季数"等比缩放，单期也能算）
+
+105. **fire-and-forget 不等于"不影响 HTTP 响应"——CPU 密集任务会饿死单线程 Node**
+    - Node.js 是单线程 event loop，纯 I/O 异步 fire-and-forget OK，但 **CPU 密集型同步代码（如 PDFKit 渲染、JSON 大对象序列化）会卡住整个进程**，包括正在排队的 HTTP handler
+    - 这次踩到：合同签署 PUT 改成"立即返回 + 后台 fire-and-forget 4 份 PDF 生成"，PUT 接口降到 100ms，但管理端轮询 GET 被 PDFKit 同时渲染 4 份 A4 PDF 卡住 12 秒
+    - 修复三件套：
+      1. **延迟启动**（`await setTimeout(1500)`）：让前端先有 1-2 个轮询周期能命中 agreement，关闭弹窗后再开始重活
+      2. **串行而非并发**：`for ... await generateAgreementPdf()`，避免 N 个 PDFKit 同时渲染
+      3. **每份独立 try/catch**：单份失败不影响下一份
+    - 适用场景判断：fire-and-forget 任务**只要内部含同步 CPU 操作**（PDF/Excel/图片处理/JWT 签名/大对象序列化），就要按这套来
+    - 终极方案（暂未做）：worker_threads / 独立进程 / 任务队列（BullMQ）
+    - 实测改善：PUT 2-3s → 50ms；端到端（家长签字 → 管理端弹窗关闭）3.5-4.5s → 2.3s
+
+104. **特殊定价的"季数"按 template.periodHours 折算，不是简单 templates.length**
+    - **铁律**：40 课时 = 1 季；不足 40 按 1 季计
+    - 公式（`order-price-builders.ts:199`）：
+      - `templates.length === 0` → `Math.max(1, round(sku.period / 40))`
+      - 否则 → `Σ Math.max(1, round(t.periodHours / 40))`
+    - 然后 `quarters = item.periodCount × quantity`
+    - 这次踩到：用户配了"1 期 160 课时" SKU（rolling 或 seasonal 都可能，看用户是否选"分季节"还是"不分季节"），原代码 `templates.length || 1 = 1` 把 4 季算成 1 季，员工子女 ¥3200 错算 ¥800
+    - 新公式覆盖三种配置形式，结果一致：
+      - 4×40 课时 rolling templates → Σ round(40/40)=4
+      - 1×160 课时 templates → round(160/40)=4
+      - 0 templates（period=160 SKU 顶层数）→ round(160/40)=4
+    - 业务一致性：30课时 1 期 → 1 季 ¥800；60课时(春/秋+暑/寒) 2 期 → 2 季 ¥1600；160课时 4 季 → ¥3200；240课时 8 期 → 8 季 ¥6400
+    - 保护：`itemDiscount = max(0, payPrice - fixedPrice)`，原价低于 fixedPrice 时不应用（如 1 课时 ¥120 选员工子女不会变 ¥800）
+
+102. **rolling SKU 业界标准：1 笔购买 = 1 个汇总 OrderItemPeriod，不分期**
+    - 不要为 rolling 展开 quantity × templates.length 条 OrderItemPeriod —— 业界（鹰雀/校管家/Mindbody/Acuity）统一做法是 1 笔订单 = 1 个累加余额
+    - rolling 路径：order-price-builders 合并为单 period（periodHours = quantity × Σtemplate.periodHours，tuition 同累加）
+    - seasonal 路径不变：N 期保留（季节/学年/期级班级有业务意义）
+    - 合同合规：单 period 超 40 课时/5000 元时，agreement-generator 第 193 行的 `splitContracts` 自动按 ≤40 课时/≤5000 元/3 个月间隔拆分（已存在逻辑天然兼容）
+    - 退款服务无需改：rolling 1 条 period = 退整笔，逻辑一致
+    - 这次踩到：rolling 默认走 N 期展开，订单创建端显示成 #1/#2/#3 期编辑器，与业界 UX 不符且违背 rolling 语义
+
+101. **生产 E2E 测试创建临时数据后必须验证清理成功**
+    - 这次踩到：verify-ui-batch.mjs 创建 `UIE2E_xxx` 临时课程，结尾调 DELETE API 但没验证返回结果，结果有 1 条 course 没被软删除，污染生产订单创建下拉
+    - 修复：清理后**额外查询确认 deletedAt IS NOT NULL**，否则脚本必须 `process.exit(1)` 报错
+    - 命名约定：所有 E2E 临时数据用 **统一前缀**（如 `__E2E_`、`__TEST_`）方便事后批量软删除查漏
+    - 兜底脚本：写一个 `cleanup-e2e-leftovers.sh`，搜 `__E2E_` 前缀的活动 row 全部软删
+    - 关联铁律：lessons.md #88（生产 Playwright 不能走破坏性 UI 操作）
+
+100. **复用支付单的 codeUrl 必须做"过期 + 金额一致"双重校验**
+    - 微信支付 Native 模式生成的 codeUrl 是和具体金额绑定的；存到 Payment.channelOrderNo 后下次复用前必须验证：
+      - `expireTime > now()` —— 否则用户扫码时微信会报"订单已失效"
+      - `existing.price === 当前请求金额` —— 否则金额变化（如修复 bug、订单调整）后旧 codeUrl 仍指向错误金额
+    - 不满足时：调 `closeOrder(outTradeNo)` 关闭微信侧订单（避免重复挂单）+ 本地 delete + 重新创建
+    - 这次踩到：fix 微信金额放大 bug 后，旧 Payment 仍复用旧 codeUrl，用户扫到的还是错误金额二维码
+
+99. **微信支付金额传分（int），支付宝传元（小数），不要混用 yuanToFen / fenToYuan**
+    - DB 所有金额（payPrice, deposit.amount 等）单位都是"分"（INT），见 lessons.md #50
+    - 微信支付 v3 API 接受"分"（int），所以应该**直接传** `order.payPrice` 不要再 `yuanToFen` 一次（否则 ¥0.10 会被放大成 ¥10.00）
+    - 支付宝 API 接受"元"（小数），所以要 `fenToYuan(order.payPrice)`
+    - 这次踩到：finance-payment.service.ts 微信分支错用 `yuanToFen(order.payPrice)`，金额放大 100 倍
+    - 检查清单：触碰任何支付/退款 SDK 时核对该 SDK 文档要求的金额单位，不要假设和我们 DB 一致
+
+98. **Radix UI Select 非受控时无法重选同一项**
+    - 现象：Select 选 SKU-A → 删除 → 再选 SKU-A，onValueChange 不触发
+    - 根因：Radix Select 内部记住上次 value，再选同值视为"无变化"
+    - 修复：受控 Select，每次 onValueChange 后 `setTimeout(() => setValue(""), 0)` 重置内部状态；setTimeout 必要（避免与 Radix 内部 state 同步竞态）
+    - 适用于所有"选择即触发动作 + 不需要保留选中态"的场景（添加项目/触发动作）
+
+96. **多期 seasonal SKU：起点偏移 + 学费按季节映射（不按模板序号）**
+    - 240课时（春暑秋寒×2 年=8 期）这类 SKU 是"语义循环"，用户报名时只需指定起点季节+学年，后续期机械推理
+    - "周期长度 K" = SKU 涉及季节并集大小（240=4，180=3，60(春/秋)=2）；起点候选 = K 个季节
+    - 学费/教材金额必须按"实际季节"查映射（春=3098, 暑=1652, 秋=3098, 寒=1652）—— **不能按模板序号取**，因为起点偏移后期序号和实际季节不再对齐
+    - 公共算法位置：`src/lib/sku-cycle.ts`（前后端共用）：getOrderedSeasons / buildSeasonToTuitionMap / inferPeriodsFromStart
+    - 后端 order-price-builders 的 seasonal 分支按 period.season 查 seasonTuition 映射
+    - 期合法性校验：season 必须在"SKU 涉及季节并集"内，**不能只校验模板各自的 allowedSeasons**（起点偏移后第 1 期可能落在第 2 个模板的 allowedSeasons 里）
+
+95. **加 toggle / 任何高频变更操作前，必须把对应 list API 的 successDict 改回 success**
+    - successDict 设 `Cache-Control: max-age=300`，浏览器缓存 5 分钟
+    - 当为某模型加上"上架/下架 toggle"或"启用/禁用 toggle"后，原本 simple 模式列表（下拉框/订单创建端）会因为缓存返回旧数据
+    - 这次踩到：给课程加状态 toggle 后，下架立即查询 simple 列表仍显示该课程；改 `successDict → success` 解决
+    - 检查清单：新加 toggle 时全局搜索同模型的 simple GET API，确认是否还在用 successDict
+
+94. **SKU 可售校区设计：双层方案（按档位 + 精准白名单）**
+    - 第 1 层：`CourseSku.price`/`priceB` 都改为 nullable，对应档位为 null 表示该档校区不销售；同样 `CourseSkuPeriodTemplate.tuition` nullable 联动
+    - 第 2 层：`CourseSku.availableCampusIds Json?` 精准白名单覆盖个别校区限定（如「印象城专属体验课」）
+    - 校验顺序：白名单 → 档位价格 → 期学费
+    - 订单创建端 SKU 列表过滤：`isSkuAvailable(sku, priceTier, campusId)` —— 白名单非空时必须包含；否则按档位查 price/priceB
+    - UI 联动：标准价/优惠价留空时，对应档位的「期学费」「教材金额」输入框 disable + placeholder 显示「该档校区不销售」
+    - 不能省第 1 层只做第 2 层：schema NOT NULL 约束会强制用户填占位价格，造成数据语义错乱
+
+93. **生产 seed 函数永远不能 update 已有数据，只能 insert**
+    - 错误模式：`prisma.role.upsert({ where, update: { name, description, sort }, create })` —— 每次部署都会把用户在系统设置里改过的角色名/描述/排序覆盖回硬编码默认值，破坏数据完整性
+    - 正确模式：`existing = findUnique(); if (existing) continue; create()` —— 已存在直接跳过，仅在数据库缺失时才插入默认值
+    - 适用于所有 seed 项：role / dictionary / discount_policy / 任何"系统初始数据"
+    - 唯一例外：admin 用户密码可以在显式传 `ADMIN_INITIAL_PASSWORD` 环境变量时更新（这是运维显式指令，不是自动覆盖）
+    - 这次教训：扩充 seed-prod.cjs 时图省事用 upsert 自动同步默认值，导致用户的角色名修改在每次 ssh-deploy 后被还原
+
+92. **价格档位（priceTier）必须贯穿到期模板，不能只在 SKU 顶层**
+    - Campus.priceTier（1=标准/2=优惠）只决定 CourseSku.price vs priceB（顾客实付总额）
+    - 但期模板 `CourseSkuPeriodTemplate.tuition` / `textbookPrice` 需独立分两档（`tuitionB` / `textbookPriceB`），否则订单创建时按错误档位分摊到 `OrderItemPeriod.tuitionOriginal`，影响消课/退款金额计算
+    - 修复：schema 加 `tuitionB`/`textbookPriceB` nullable，旧数据 fallback 到标准档
+    - `order-price-builders.ts` 在构建 period 时按 priceTier 选档：`priceTier === 2 ? (tpl.tuitionB ?? tpl.tuition) : tpl.tuition`
+    - 同步暴露未配置优惠档的 SKU 检测接口 + UI banner，引导用户补填
+
+91. **`useMutation` 失败时统一在 hook 内 toast 后端 message**
+    - 历史调用方写 `if (!result) { toast.error("更新失败"); return; }` 把后端具体原因（如重名校验、权限拒绝）覆盖成模糊文案
+    - 修复：`use-fetch.ts` 的 `mutate` 在失败时自动 `toast.error(json.error?.message)`，网络错误自动 toast "网络请求失败"
+    - 调用方应改写为 `if (!result) return;`（不再需要 fallback toast.error）
+    - 已批量清理 ~25 处历史 toast.error 写死文案；新写代码遵循"hook 自动 toast，调用方只 return"
+
+90. **同校区学生重名校验入口必须双重覆盖**
+    - 同校区学生姓名唯一规则需在 `createLead`（线索创建会同步创建学生）和 `createStudent` 两个入口都做
+    - 编辑场景 `updateLead` / `updateStudent` 也要做（除非新名 == 原名才跳过）
+    - 校验函数（`findDuplicateStudentInCampus`）应放在 student.service 中，lead.service 复用 import
+
 87. **successDict 5min 浏览器缓存 vs 管理列表实时刷新**
     - `successDict()` 设 `Cache-Control: private, max-age=300, stale-while-revalidate=600`，仅适用于"极少变动的下拉字典"
     - **绝对不能用在有 CRUD 按钮的完整管理列表上**——删除成功后 loadX() 重新 fetch 会命中浏览器缓存，用户看到"删除成功"但行不消失

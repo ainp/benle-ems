@@ -199,13 +199,11 @@ export function useCreateOrder() {
     setSubmitting(true);
     const result = await mutate("/api/orders", "POST", { ...buildPayload(), remark: remark || undefined });
     setSubmitting(false);
-    if (result) {
-      submittedRef.current = true;
-      useOrderDraft.getState().clearDraft();
-      toast.success("订单创建成功");
-      router.push(`/orders/${(result as { id: string }).id}?pay=1`);
-    }
-    else toast.error("创建失败");
+    if (!result) return;
+    submittedRef.current = true;
+    useOrderDraft.getState().clearDraft();
+    toast.success("订单创建成功");
+    router.push(`/orders/${(result as { id: string }).id}?pay=1`);
   }
 
   // 当前订单中所有课程项的 period 列表（用于前端禁用非年报政策）
@@ -237,6 +235,7 @@ export function useCreateOrder() {
     selectedDepositTotal, hasItems: orderItems.hasItems, rawTotal: orderItems.rawTotal,
     addItem: orderItems.addItem, removeItem: orderItems.removeItem, updateItemQuantity: orderItems.updateItemQuantity,
     updatePeriod: orderItems.updatePeriod,
+    updateItemStartPoint: orderItems.updateItemStartPoint,
     addGoodsItem: orderItems.addGoodsItem, removeGoodsItem: orderItems.removeGoodsItem,
     updateGoodsQuantity: orderItems.updateGoodsQuantity,
     toggleDeposit, togglePolicy, updateCustomAmount, calcPrice, handleSubmit,

@@ -50,13 +50,10 @@ export function PeriodClassPickerDialog({ open, onOpenChange, periodId, courseId
     const newClassId = value === "none" ? null : value;
     const result = await mutate(`/api/order-item-periods/${periodId}`, "PATCH", { classId: newClassId });
     setLoading(false);
-    if (result) {
-      toast.success("班级已更新");
-      onOpenChange(false);
-      onSaved();
-    } else {
-      toast.error("更新失败");
-    }
+    if (!result) return;
+    toast.success("班级已更新");
+    onOpenChange(false);
+    onSaved();
   }
 
   return (

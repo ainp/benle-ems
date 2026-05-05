@@ -106,15 +106,15 @@ export default function RemedialsPage() {
   async function handleComplete(r: RemedialRow) {
     if (!confirm(`确认学生「${r.student.name}」已完成补课？`)) return;
     const result = await mutate(`/api/remedials/${r.id}`, "PUT", { _action: "complete" });
-    if (result) { toast.success("已标记补课完成"); loadRemedials(); }
-    else toast.error("操作失败");
+    if (!result) return;
+    toast.success("已标记补课完成"); loadRemedials();
   }
 
   async function handleCancel(r: RemedialRow) {
     if (!confirm(`确定取消「${r.student.name}」的补课安排？`)) return;
     const result = await mutate(`/api/remedials/${r.id}`, "PUT", { _action: "cancel" });
-    if (result) { toast.success("补课已取消"); loadRemedials(); }
-    else toast.error("操作失败");
+    if (!result) return;
+    toast.success("补课已取消"); loadRemedials();
   }
 
   function handleEdit(r: RemedialRow) {

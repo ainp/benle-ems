@@ -3,7 +3,7 @@
  */
 
 import { useState } from "react";
-import { View, Text, Input, Button } from "@tarojs/components";
+import { View, Text, Input, Button, Checkbox } from "@tarojs/components";
 import Taro from "@tarojs/taro";
 import { bindLogin, parentBindLogin, getUserType } from "../../utils/auth";
 import "./index.scss";
@@ -16,6 +16,14 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [mobile, setMobile] = useState("");
   const [loading, setLoading] = useState(false);
+  const [agreed, setAgreed] = useState(false);
+
+  function openUserService() {
+    Taro.navigateTo({ url: "/pages/agreement/user-service" });
+  }
+  function openPrivacyPolicy() {
+    Taro.navigateTo({ url: "/pages/agreement/privacy-policy" });
+  }
 
   /** 跳转到首页（根据用户类型） */
   function goHome(userType: string | null) {
@@ -27,6 +35,10 @@ export default function LoginPage() {
   }
 
   async function handleStaffLogin() {
+    if (!agreed) {
+      Taro.showToast({ title: "请先阅读并勾选同意协议", icon: "none" });
+      return;
+    }
     if (!username.trim() || !password.trim()) {
       Taro.showToast({ title: "请输入账号和密码", icon: "none" });
       return;
@@ -43,6 +55,10 @@ export default function LoginPage() {
   }
 
   async function handleParentLogin() {
+    if (!agreed) {
+      Taro.showToast({ title: "请先阅读并勾选同意协议", icon: "none" });
+      return;
+    }
     if (!mobile.trim()) {
       Taro.showToast({ title: "请输入手机号", icon: "none" });
       return;
@@ -113,6 +129,7 @@ export default function LoginPage() {
             className="login-btn"
             type="primary"
             loading={loading}
+            disabled={!agreed}
             onClick={handleStaffLogin}
           >
             绑定并登录
@@ -144,12 +161,30 @@ export default function LoginPage() {
           <Button
             className="login-btn parent-btn"
             loading={loading}
+            disabled={!agreed}
             onClick={handleParentLogin}
           >
             绑定并登录
           </Button>
         </View>
       )}
+
+      {/* 协议授权同意（员工 / 家长 共用） */}
+      <View className="agreement-consent">
+        <View className="checkbox-row" onClick={() => setAgreed(!agreed)}>
+          <Checkbox value="agreed" checked={agreed} className="agree-cb" />
+          <View className="agree-text">
+            <Text>我已阅读并同意</Text>
+            <Text className="link" onClick={(e) => { e.stopPropagation(); openUserService(); }}>《用户服务协议》</Text>
+            <Text>与</Text>
+            <Text className="link" onClick={(e) => { e.stopPropagation(); openPrivacyPolicy(); }}>《隐私政策》</Text>
+          </View>
+        </View>
+        <Text className="agree-hint">
+          首次登录将收集您的微信 OpenID；选择"家长登录"时将收集您输入的手机号用于
+          匹配学生家长身份。详见上述协议。
+        </Text>
+      </View>
     </View>
   );
 }
