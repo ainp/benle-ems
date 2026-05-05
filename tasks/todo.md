@@ -793,3 +793,100 @@ Phase 1 范围：**仅修复上述三点**，不引入 Outbox/状态机重构/�
 - 第三方退款 API 响应慢（异步），需要 polling/webhook 双保险
 - 部分支付方式不支持原路退款（如线下凭证），需要 fallback 到人工财务退款
 - 现有 Refund 模型 status=0 仅记账，未记真实打款流水 → 需要扩展字段
+
+---
+
+## 订单取消现代化改造 — Phase 2（B/C 触发场景 + 撤销窗口 + Outbox + 灰度）⏳ 待执行（一次做完）
+
+### 用户决策（已锁定）
+1. ✅ 24h 订单超时阈值，env var 可配（`ORDER_PAYMENT_TIMEOUT_HOURS=24`）
+2. ✅ cron 框架用 **node-cron**（项目单实例够用，未来分布式再迁 BullMQ）
+3. ✅ 撤销窗口 **15 分钟**
+4. ✅ 撤销窗口内 Payment 不允许"继续支付"（status=30 立即生效）
+5. ✅ Outbox handler 一期做：**微信通知 + Lead achievementStatus 重算**两个；Sentry/Umami 后做
+6. ✅ 一次做完（不分批）
+
+### 总工时 ≈ 6 天，5 阶段执行
+
+#### 阶段 0：基础设施（0.5d）
+- [ ] feature flag 系统：`src/lib/feature-flags.ts`，`FF_ORDER_CANCEL_PHASE2` + `FF_ORDER_CANCEL_PHASE2_CAMPUSES` env var
+- [ ] cron 框架：node-cron + Next.js 15 `instrumentation.ts` 注册启动
+- [ ] cron 容器重启 catch-up 机制（避免漏跑）
+
+#### 阶段 1：B/C 场景（1d）
+**B 二维码过期 cron**：
+- [ ] `src/lib/cron/expire-payments.ts` 每 10 分钟扫描 `expireTime < now() AND status=0` → status=30
+- [ ] 同 cron 内：order 创建超 24h 仍未支付 → 调 `cancelOrder(orderId, { reasonCode: "payment_timeout" }, { operatorId: null })`
+- [ ] env: `ORDER_PAYMENT_TIMEOUT_HOURS=24`
+
+**C 切换支付方式**：
+- [ ] `createWechatPayment` / `createAlipayPayment` 入口判断：existing.payMethod 不一致 → 调三方 closeOrder + DB status=30 + 创建新 Payment
+- [ ] 幂等保护：existing 5 分钟内有 channelOrderNo → 拒绝（"检测到您可能已完成支付，请刷新"）
+- [ ] CancelLogCard 兼容显示 cancelReasonCode=payment_timeout（系统码）+ operatorId=null（显示"系统"）
+
+#### 阶段 2：Outbox 模式（1.5d）
+- [ ] schema：`OutboxEvent` 模型（id/topic/payload/status/retryCount/lastError/nextRetryAt）+ 索引
+- [ ] `cancelOrder` 事务内追加写入 outbox event：`topic="order.cancelled"`，payload 含完整快照
+- [ ] `src/lib/cron/outbox-worker.ts` 每 5s 扫描，`FOR UPDATE SKIP LOCKED` 并发安全
+- [ ] handler 注册表：`order.cancelled → [sendWechatNotification, recalcLeadAchievement]`
+- [ ] sendWechatNotification handler：复用现有 `WechatNotification` 表，幂等（按 eventId 查重）
+- [ ] recalcLeadAchievement handler：把订单关联的 Lead 的 achievementStatus 重算（学生没成单的 Lead 标记回"跟进中"）
+- [ ] 指数退避重试：1+2+4+8+16=31 分钟，5 次失败 → status=dead_letter
+- [ ] dead_letter 后台页（最简版本：只读 list，可后做）
+
+#### 阶段 3：撤销窗口 15 分钟（2d）
+**Schema 改动（4 张表加冻结字段）**：
+- [ ] `Coupon.pendingReleaseAt DateTime?` + 索引
+- [ ] `PromotionCode.pendingReleaseAt DateTime?` + 索引
+- [ ] `Deposit.pendingReleaseAt DateTime?` + 索引
+- [ ] `Payment.pendingReleaseAt DateTime?` + 索引（Payment 仍立即 status=30，但加标记用于撤销）
+
+**Service 改动**：
+- [ ] `cancelOrder` 改造：副作用从"立即真释放" → "标记 pendingReleaseAt + 维持原 status"（Payment 例外，仍立即 status=30）
+- [ ] 新增 `undoCancelOrder(id, ctx)`：超时 15min 拒绝；清除 pendingReleaseAt；恢复 Order 状态；写新审计记录 reasonCode="undo"
+- [ ] 列表/详情 API 过滤：所有"我的优惠券/可用定金"等接口必须排除 `pendingReleaseAt IS NOT NULL` 的记录
+- [ ] `src/lib/cron/release-pending.ts` 每分钟扫描：`pendingReleaseAt + 15min < now()` → 真正释放副作用
+- [ ] startup 检查：server 启动时立即跑一次（catch up 容器重启期间漏掉的）
+
+**前端改动**：
+- [ ] CancelOrderDialog onSuccess：toast 加 `action: { label: "撤销", onClick: undoCancel }`，duration=15000ms
+- [ ] CancelLogCard：当 `cancelledAt + 15min > now()` 显示「⏱ 还可在 X 分钟内撤销取消」按钮 + 倒计时
+- [ ] 详情页：撤销成功后 toast "已恢复订单"
+
+**API 路由**：
+- [ ] `POST /api/orders/[id]/undo-cancel`：调 undoCancelOrder + 权限检查（仅原 cancelledById 或 super_admin/campus_admin 可撤销）
+
+#### 阶段 4：灰度 + 双写影子 + 监控（1d）
+**灰度发布流程文档**：
+- [ ] 编写 `docs/phase2-rollout.md`：Day0 全 false → Day1 印象城单点 → Day4 全开
+- [ ] CI 强制：上线时 `FF_ORDER_CANCEL_PHASE2=false` 默认值
+
+**双写影子（仅撤销窗口阶段，临时启用）**：
+- [ ] schema：`ShadowCompareLog` 模型
+- [ ] `simulateOldCancelOrder(order)` dry-run 函数（不写库，模拟老逻辑结果）
+- [ ] cancelOrder 内：`if (FF_SHADOW_COMPARE)` 写 ShadowCompareLog
+- [ ] 每天 cron 扫描 matched=false → 邮件告警
+
+**监控**：
+- [ ] schema：`MetricsDaily` 模型（metric/date/value/campusId/metadata）
+- [ ] cron 每天凌晨 1:00 写入昨日各校区取消量
+- [ ] 异常检测：今日 > 30 天均值 + 3σ → 写 audit 表（Sentry 接入后改发 Sentry）
+
+### 验证矩阵（E2E 全覆盖）
+- [ ] B：手动改 expireTime 为过去 → cron 跑 → payment.status=30 ✓
+- [ ] B：建订单 + 25h 不付 → 自动取消 + cancelReasonCode=payment_timeout ✓
+- [ ] C：先微信再支付宝 → 旧 Payment status=30 + 新 Payment 创建 ✓
+- [ ] Outbox：取消订单 → outbox_events 写入 → 5s 后变 delivered ✓
+- [ ] Outbox：handler 抛错 → retryCount++ + nextRetryAt 正确 ✓
+- [ ] Outbox：5 次失败 → dead_letter ✓
+- [ ] Undo：取消 → 5 分钟内撤销 → 订单恢复 + 优惠券仍锁定 ✓
+- [ ] Undo：取消 → 16 分钟后撤销 → 报错 + 优惠券已释放 ✓
+- [ ] Undo：撤销期间 cron 跑过 → 不释放（pendingReleaseAt 未到期）✓
+- [ ] Feature flag：FF=false 全部走老路径 ✓
+- [ ] Feature flag：CAMPUSES=印象城 → 印象城走新，斗门走老 ✓
+
+### 风险与回滚
+- **风险**：cron 漏跑（容器重启期间）→ startup catch-up 兜底
+- **风险**：撤销窗口期 Payment 状态混乱 → 立即 status=30 简化状态机
+- **风险**：handler 死循环 → try-catch 包到 handler 级别
+- **回滚**：feature flag 一键关闭即可回到 Phase 1 行为
