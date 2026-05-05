@@ -137,6 +137,11 @@ export interface OrderDetail {
       releasedPromotionCodeIds?: string[];
       releasedDepositIds?: string[];
       closedPaymentIds?: string[];
+      // 金额聚合（分），事后 SQL 直接查"取消单释放了多少钱"无需 join
+      releasedCouponAmount?: number;
+      releasedPromotionCodeAmount?: number;
+      releasedDepositAmount?: number;
+      closedPaymentAmount?: number;
     } | null;
     createdAt: string;
     operator: { id: string; nickname: string; username: string } | null;

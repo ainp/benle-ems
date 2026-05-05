@@ -249,19 +249,27 @@ export async function cancelOrder(
     throw new Error("订单待审批中，请等待审批完成后再操作");
 
   return prisma.$transaction(async (tx) => {
-    // 1) 收集副作用快照（用于审计 metadata；万一回滚业务数据时反向恢复）
+    // 1) 收集副作用快照（id + 金额）—— 用于审计 metadata、前端取消提示、业务数据回滚
     const couponsToRelease = await tx.coupon.findMany({
-      where: { orderId: id }, select: { id: true },
+      where: { orderId: id }, select: { id: true, discountPrice: true },
     });
     const promotionCodesToRelease = await tx.promotionCode.findMany({
-      where: { orderId: id }, select: { id: true },
+      where: { orderId: id }, select: { id: true, discountPrice: true },
     });
     const depositsToRelease = await tx.deposit.findMany({
-      where: { appliedOrderId: id, status: 2 }, select: { id: true },
+      where: { appliedOrderId: id, status: 2 }, select: { id: true, amount: true },
     });
     const paymentsToClose = await tx.payment.findMany({
-      where: { orderId: id, status: 0 }, select: { id: true },
+      where: { orderId: id, status: 0 }, select: { id: true, price: true },
     });
+    const sumAmount = (
+      arr: { discountPrice?: number | null; amount?: number; price?: number }[],
+      key: "discountPrice" | "amount" | "price",
+    ) => arr.reduce((s, r) => s + ((r as Record<string, number | null | undefined>)[key] ?? 0), 0);
+    const releasedCouponAmount = sumAmount(couponsToRelease, "discountPrice");
+    const releasedPromotionCodeAmount = sumAmount(promotionCodesToRelease, "discountPrice");
+    const releasedDepositAmount = sumAmount(depositsToRelease, "amount");
+    const closedPaymentAmount = sumAmount(paymentsToClose, "price");
 
     // 2) 释放优惠券
     await tx.coupon.updateMany({
@@ -274,6 +282,7 @@ export async function cancelOrder(
       data: { status: 1, orderId: null, studentId: null, dealTime: null },
     });
     // 4) 还原已抵扣定金（status=2 → 1，清空关联）
+    //    注意：定金钱仍留在系统作"学生可用余额"，不退银行卡；如需现金退还须单独走 Refund
     await tx.deposit.updateMany({
       where: { appliedOrderId: id, status: 2 },
       data: { status: 1, appliedOrderId: null, appliedAt: null },
@@ -312,11 +321,24 @@ export async function cancelOrder(
           releasedPromotionCodeIds: promotionCodesToRelease.map((p) => p.id),
           releasedDepositIds: depositsToRelease.map((d) => d.id),
           closedPaymentIds: paymentsToClose.map((p) => p.id),
+          releasedCouponAmount,
+          releasedPromotionCodeAmount,
+          releasedDepositAmount,
+          closedPaymentAmount,
         },
       },
     });
 
-    return updated;
+    // 返回订单 + 金额摘要（前端 toast 根据释放定金额提示用户）
+    return {
+      ...updated,
+      releasedAmounts: {
+        coupon: releasedCouponAmount,
+        promotionCode: releasedPromotionCodeAmount,
+        deposit: releasedDepositAmount,
+        payment: closedPaymentAmount,
+      },
+    };
   });
 }
 

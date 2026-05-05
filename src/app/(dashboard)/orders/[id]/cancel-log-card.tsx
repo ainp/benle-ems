@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChevronDown, ChevronUp, XCircle } from "lucide-react";
 import { CANCEL_REASONS, type CancelReasonCode } from "@/lib/order-cancel-reasons";
+import { formatMoney } from "@/lib/money";
 import type { OrderDetail } from "./order-detail-types";
 
 interface Props {
@@ -34,6 +35,7 @@ export function CancelLogCard({ order }: Props) {
       (md.releasedDepositIds?.length ?? 0) > 0 ||
       (md.closedPaymentIds?.length ?? 0) > 0
     );
+  const depositAmount = md?.releasedDepositAmount ?? 0;
 
   return (
     <Card className="border-destructive/30">
@@ -60,6 +62,13 @@ export function CancelLogCard({ order }: Props) {
           </div>
         )}
 
+        {depositAmount > 0 && (
+          <div className="rounded-md border border-orange-200 bg-orange-50 p-3 text-xs text-orange-700">
+            ⚠️ 释放了 <span className="font-semibold">{formatMoney(depositAmount)}</span> 定金回到学生账户（仍留在系统作可用余额）。
+            如需现金退款到银行卡，请到学生详情页「定金」tab 单独发起退款审批。
+          </div>
+        )}
+
         {hasSnapshot && (
           <div>
             <Button
@@ -76,25 +85,33 @@ export function CancelLogCard({ order }: Props) {
               <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-muted-foreground">
                 {(md?.closedPaymentIds?.length ?? 0) > 0 && (
                   <div>
-                    <div className="font-medium text-foreground mb-0.5">关闭的支付单（{md!.closedPaymentIds!.length}）</div>
+                    <div className="font-medium text-foreground mb-0.5">
+                      关闭的支付单（{md!.closedPaymentIds!.length} 张，{formatMoney(md!.closedPaymentAmount ?? 0)}）
+                    </div>
                     <div className="font-mono break-all">{md!.closedPaymentIds!.join(", ")}</div>
                   </div>
                 )}
                 {(md?.releasedCouponIds?.length ?? 0) > 0 && (
                   <div>
-                    <div className="font-medium text-foreground mb-0.5">释放的优惠券（{md!.releasedCouponIds!.length}）</div>
+                    <div className="font-medium text-foreground mb-0.5">
+                      释放的优惠券（{md!.releasedCouponIds!.length} 张，{formatMoney(md!.releasedCouponAmount ?? 0)}）
+                    </div>
                     <div className="font-mono break-all">{md!.releasedCouponIds!.join(", ")}</div>
                   </div>
                 )}
                 {(md?.releasedPromotionCodeIds?.length ?? 0) > 0 && (
                   <div>
-                    <div className="font-medium text-foreground mb-0.5">释放的优惠码（{md!.releasedPromotionCodeIds!.length}）</div>
+                    <div className="font-medium text-foreground mb-0.5">
+                      释放的优惠码（{md!.releasedPromotionCodeIds!.length} 个，{formatMoney(md!.releasedPromotionCodeAmount ?? 0)}）
+                    </div>
                     <div className="font-mono break-all">{md!.releasedPromotionCodeIds!.join(", ")}</div>
                   </div>
                 )}
                 {(md?.releasedDepositIds?.length ?? 0) > 0 && (
                   <div>
-                    <div className="font-medium text-foreground mb-0.5">还原的定金（{md!.releasedDepositIds!.length}）</div>
+                    <div className="font-medium text-foreground mb-0.5">
+                      还原的定金（{md!.releasedDepositIds!.length} 笔，{formatMoney(md!.releasedDepositAmount ?? 0)}）
+                    </div>
                     <div className="font-mono break-all">{md!.releasedDepositIds!.join(", ")}</div>
                   </div>
                 )}

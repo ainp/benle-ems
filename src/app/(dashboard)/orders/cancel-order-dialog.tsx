@@ -19,6 +19,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import { cancelOrderSchema, type CancelOrderInput } from "@/schemas/order";
 import { CANCEL_REASONS, getVisibleReasonsForRoles } from "@/lib/order-cancel-reasons";
+import { formatMoney } from "@/lib/money";
 
 interface Props {
   open: boolean;
@@ -50,9 +51,20 @@ export function CancelOrderDialog({ open, onOpenChange, orderId, orderNo, onSucc
     const result = await mutate(`/api/orders/${orderId}`, "PUT", {
       _action: "cancel",
       ...values,
-    });
+    }) as { releasedAmounts?: { coupon: number; promotionCode: number; deposit: number; payment: number } } | null;
     if (!result) return;
-    toast.success(`订单 ${orderNo} 已取消`);
+    const depositReleased = result.releasedAmounts?.deposit ?? 0;
+    if (depositReleased > 0) {
+      toast.success(
+        `订单 ${orderNo} 已取消，释放 ${formatMoney(depositReleased)} 定金到学生账户`,
+        {
+          duration: 8000,
+          description: "定金钱仍留在系统作可用余额。如需现金退款到银行卡，请到学生详情页定金 tab 单独发起退款审批。",
+        },
+      );
+    } else {
+      toast.success(`订单 ${orderNo} 已取消`);
+    }
     onOpenChange(false);
     onSuccess();
   }

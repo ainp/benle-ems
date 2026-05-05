@@ -756,4 +756,40 @@ Phase 1 范围：**仅修复上述三点**，不引入 Outbox/状态机重构/�
 5. tsc + 生产 Playwright 全部 ✅
 
 ---
-**👉 等你确认后再动代码。** 也可指出哪条要砍/要加再开工。
+
+## 订单取消金额快照 + 定金归属提示（Phase 1.5）✅ 已完成 (2026-05-05)
+- [x] cancelOrder service 新增 4 个金额聚合字段写入 `OrderStatusLog.metadata`：`releasedCouponAmount` / `releasedPromotionCodeAmount` / `releasedDepositAmount` / `closedPaymentAmount`（事后 SQL 直接查"取消单释放了多少钱"无需 join）
+- [x] cancelOrder 返回值新增 `releasedAmounts` 摘要供前端展示
+- [x] 详情页"取消记录"卡片：当 `releasedDepositAmount > 0` 时显示橙色警告框「⚠️ 释放了 ¥X 定金回到学生账户（仍留在系统作可用余额）。如需现金退款到银行卡，请到学生详情页「定金」tab 单独发起退款审批」
+- [x] CancelOrderDialog 提交成功后：若释放定金 > 0，toast 显示金额 + description 提示用户走单独退款流程，duration=8000ms
+- [x] CancelLogCard Collapsible 展开区在每个 ID 列表标题加金额（如「关闭的支付单（1 张，¥140）」）
+- [x] OrderDetail 类型补 4 个 amount 字段
+- [x] verify-order-cancel-audit.mjs 增强：断言 metadata 4 个 amount 字段都是 number；F 段验证 closedPaymentAmount === payment.price
+- [x] 生产 E2E 验证：closedPaymentAmount=14000 与 payment.price 完全一致 ✅
+
+## 取消+退款统一入口（Phase 2 — 待立项）⏳
+**业界 Stripe / Shopify / 美团均采用 Unified Cancellation API**：用户视角永远只点一个"取消"按钮，后端自动分流：
+- `order.status < 10` → 直接走当前 cancelOrder（已实现）
+- `order.status >= 10` → 自动触发 Refund Saga：
+  - 创建 Refund 记录（联动现有审批流）
+  - 调微信支付 / 支付宝退款 SDK（使用原 payment.no）
+  - 等待第三方回调 → status: 0 → 10（已打款）
+  - 失败重试 + 告警
+  - 与 `Payment.refunds` / `Refund.status` 联动
+
+### 前置依赖（必须先做）
+- 接入退款 SDK（`tasks/todo.md` 已有"TODO：线上退款接入"条目）：微信支付退款 API（V3）+ 支付宝退款 API + 退款回调通知 endpoint
+- 退款失败重试机制（指数退避，3 次后人工介入）
+
+### Phase 2 范围（依赖完成后）
+- [ ] cancelOrder 入口对 `status >= 10` 不再抛错，改为自动调 startRefundSaga
+- [ ] 详情页"取消订单"按钮文案根据 status 动态切换：「取消订单」/「取消并退款」
+- [ ] CancelOrderDialog 在 status >= 10 时增加退款进度条 UI：「退款已发起 → 等待第三方回调 → 已到账」
+- [ ] OrderStatusLog metadata 加 `refundId`、`refundAmount`、`refundChannel` 快照
+- [ ] 与 Phase 1 metadata 金额快照打通：取消单完整资金链路一查到底
+- [ ] 工时预估：3~5 天（含 SDK 接入 + 回调 + 退款审批 UI 优化 + E2E 验证）
+
+### 风险
+- 第三方退款 API 响应慢（异步），需要 polling/webhook 双保险
+- 部分支付方式不支持原路退款（如线下凭证），需要 fallback 到人工财务退款
+- 现有 Refund 模型 status=0 仅记账，未记真实打款流水 → 需要扩展字段

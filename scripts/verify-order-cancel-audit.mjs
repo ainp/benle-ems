@@ -152,6 +152,14 @@ const TAG = `cancelP1_${Date.now().toString(36)}`;
   if (c5.status !== 200) { fail(`正常取消失败: ${JSON.stringify(c5.body)}`); }
   else ok(`正常取消通过`);
 
+  // 响应必须含 releasedAmounts（前端 toast 据此提示用户）
+  const ra = c5.body?.data?.releasedAmounts;
+  if (!ra) fail("响应缺 releasedAmounts");
+  else if (typeof ra.coupon !== "number" || typeof ra.promotionCode !== "number"
+    || typeof ra.deposit !== "number" || typeof ra.payment !== "number") {
+    fail(`releasedAmounts 字段不全: ${JSON.stringify(ra)}`);
+  } else ok(`响应含 releasedAmounts: coupon=${ra.coupon} pc=${ra.promotionCode} deposit=${ra.deposit} payment=${ra.payment}`);
+
   // === D) 验证审计字段 ===
   const detail = await api(`/api/orders/${orderId}`);
   const o = detail.body?.data;
@@ -171,6 +179,11 @@ const TAG = `cancelP1_${Date.now().toString(36)}`;
     else ok(`cancelLog.metadata.closedPaymentIds=${md.closedPaymentIds.length}`);
     if (!Array.isArray(md?.releasedCouponIds)) fail("metadata.releasedCouponIds 缺失");
     else ok(`metadata.releasedCouponIds=${md.releasedCouponIds.length}`);
+    // 金额聚合字段（即使 0 也必须存在，便于 SQL 直接查取消单释放金额）
+    for (const k of ["releasedCouponAmount", "releasedPromotionCodeAmount", "releasedDepositAmount", "closedPaymentAmount"]) {
+      if (typeof md?.[k] !== "number") fail(`metadata.${k} 应为 number，实际 ${typeof md?.[k]}`);
+      else ok(`metadata.${k}=${md[k]}`);
+    }
   }
 
   // payment.status 应为 30（不是误用的 20）
@@ -237,6 +250,16 @@ const TAG = `cancelP1_${Date.now().toString(36)}`;
           const md2 = detail2.body?.data?.cancelLog?.metadata;
           if (!md2?.closedPaymentIds?.length) fail("F: metadata.closedPaymentIds 应非空");
           else ok(`F: metadata.closedPaymentIds=[${md2.closedPaymentIds.join(",")}]`);
+          // 金额快照：closedPaymentAmount 应等于支付单 price
+          const expectedAmount = pay.body?.data?.price ?? 0;
+          if (md2?.closedPaymentAmount !== expectedAmount) {
+            fail(`F: closedPaymentAmount 应=${expectedAmount}，实际=${md2?.closedPaymentAmount}`);
+          } else ok(`F: closedPaymentAmount=${md2.closedPaymentAmount}（与 payment.price 一致）✅`);
+          // releasedAmounts 在响应里也应该有
+          const ra2 = cancel2.body?.data?.releasedAmounts;
+          if (ra2?.payment !== expectedAmount) {
+            fail(`F: response.releasedAmounts.payment 应=${expectedAmount}，实际=${ra2?.payment}`);
+          } else ok(`F: response.releasedAmounts.payment=${ra2.payment} ✅`);
         }
       }
     }
