@@ -39,6 +39,7 @@ export const PAY_STATUS: Record<number, { label: string; variant: "default" | "s
   0: { label: "待支付", variant: "outline" },
   10: { label: "已支付", variant: "default" },
   20: { label: "已退款", variant: "destructive" },
+  30: { label: "已关闭", variant: "secondary" },
 };
 
 // 核对状态映射

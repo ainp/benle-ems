@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import type { UpdateOrderInput, OrderQueryInput } from "@/schemas/order";
+import type { UpdateOrderInput, OrderQueryInput, CancelOrderInput } from "@/schemas/order";
+import type { CancelReasonCode } from "@/lib/order-cancel-reasons";
 
 // ========== 订单查询 ==========
 
@@ -106,6 +107,7 @@ export async function getOrderById(id: string) {
           approverUser: { select: { id: true, nickname: true } },
         },
       },
+      cancelledBy: { select: { id: true, nickname: true, username: true } },
       classHours: {
         select: {
           id: true,
@@ -184,7 +186,24 @@ export async function getOrderById(id: string) {
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  return { ...order, refunds: orderRefunds };
+  // 附加：取消审计日志（仅当订单已取消时）
+  const cancelLog = order.cancelledAt
+    ? await prisma.orderStatusLog.findFirst({
+        where: { orderId: id, toStatus: 30 },
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          fromStatus: true,
+          reasonCode: true,
+          reason: true,
+          metadata: true,
+          createdAt: true,
+          operator: { select: { id: true, nickname: true, username: true } },
+        },
+      })
+    : null;
+
+  return { ...order, refunds: orderRefunds, cancelLog };
 }
 
 // ========== 订单更新 ==========
@@ -199,41 +218,116 @@ export async function updateOrder(id: string, input: UpdateOrderInput) {
 
 // ========== 订单取消 ==========
 
-/** 取消订单 */
-export async function cancelOrder(id: string) {
+export interface CancelOrderContext {
+  /** 操作人 userId；系统自动取消（payment_timeout/approval_rejected）传 null */
+  operatorId: string | null;
+}
+
+export type CancelOrderServiceInput = CancelOrderInput | {
+  reasonCode: CancelReasonCode;
+  reason: string;
+};
+
+/**
+ * 取消订单
+ * - 前端入口走 cancelOrderSchema（含 confirmText="CANCEL" 二次确认）
+ * - 系统自动入口（如 Phase 2 cron / 审批拒绝）直接传 reasonCode + reason
+ * - Payment.status: 0 → 30（已关闭，不再写 20=已退款）
+ * - 审计：写一条 OrderStatusLog（含 metadata 副作用快照），写失败 = 整事务回滚
+ */
+export async function cancelOrder(
+  id: string,
+  input: CancelOrderServiceInput,
+  ctx: CancelOrderContext,
+) {
   const order = await prisma.order.findUnique({ where: { id } });
   if (!order) throw new Error("订单不存在");
+  if (order.status === 30) throw new Error("订单已取消，请勿重复操作");
   if (order.status === 10)
     throw new Error("已支付订单不能直接取消，请走退款流程");
   if (order.approvalStatus === 1)
     throw new Error("订单待审批中，请等待审批完成后再操作");
 
   return prisma.$transaction(async (tx) => {
-    // 恢复优惠券
+    // 1) 收集副作用快照（用于审计 metadata；万一回滚业务数据时反向恢复）
+    const couponsToRelease = await tx.coupon.findMany({
+      where: { orderId: id }, select: { id: true },
+    });
+    const promotionCodesToRelease = await tx.promotionCode.findMany({
+      where: { orderId: id }, select: { id: true },
+    });
+    const depositsToRelease = await tx.deposit.findMany({
+      where: { appliedOrderId: id, status: 2 }, select: { id: true },
+    });
+    const paymentsToClose = await tx.payment.findMany({
+      where: { orderId: id, status: 0 }, select: { id: true },
+    });
+
+    // 2) 释放优惠券
     await tx.coupon.updateMany({
       where: { orderId: id },
       data: { status: 1, orderId: null, dealTime: null },
     });
-    // 恢复优惠码
+    // 3) 释放优惠码
     await tx.promotionCode.updateMany({
       where: { orderId: id },
       data: { status: 1, orderId: null, studentId: null, dealTime: null },
     });
-    // 恢复已抵扣的定金（status=2 → 1，清空关联）
+    // 4) 还原已抵扣定金（status=2 → 1，清空关联）
     await tx.deposit.updateMany({
       where: { appliedOrderId: id, status: 2 },
       data: { status: 1, appliedOrderId: null, appliedAt: null },
     });
-    // 清理待支付/审核被拒的支付单（已支付的不动，走退款流程）
+    // 5) 关闭待支付的支付单（已支付的不动，走退款流程）
+    //    Payment.status: 0 → 30（"已关闭"，不再误用 20）
     await tx.payment.updateMany({
       where: { orderId: id, status: 0 },
-      data: { status: 20 }, // 标记为已关闭
-    });
-    // 更新订单状态
-    return tx.order.update({
-      where: { id },
       data: { status: 30 },
     });
+
+    // 6) 更新订单状态 + 取消审计字段
+    const now = new Date();
+    const updated = await tx.order.update({
+      where: { id },
+      data: {
+        status: 30,
+        cancelledAt: now,
+        cancelReasonCode: input.reasonCode,
+        cancelReason: input.reason,
+        cancelledById: ctx.operatorId,
+      },
+    });
+
+    // 7) 写审计日志（写失败会自动回滚整个事务，保证审计完整性）
+    await tx.orderStatusLog.create({
+      data: {
+        orderId: id,
+        fromStatus: order.status,
+        toStatus: 30,
+        reasonCode: input.reasonCode,
+        reason: input.reason,
+        operatorId: ctx.operatorId,
+        metadata: {
+          releasedCouponIds: couponsToRelease.map((c) => c.id),
+          releasedPromotionCodeIds: promotionCodesToRelease.map((p) => p.id),
+          releasedDepositIds: depositsToRelease.map((d) => d.id),
+          closedPaymentIds: paymentsToClose.map((p) => p.id),
+        },
+      },
+    });
+
+    return updated;
+  });
+}
+
+/** 查询订单取消审计记录（详情页"取消记录"区块用） */
+export async function getOrderCancelLog(orderId: string) {
+  return prisma.orderStatusLog.findFirst({
+    where: { orderId, toStatus: 30 },
+    orderBy: { createdAt: "desc" },
+    include: {
+      operator: { select: { id: true, nickname: true, username: true } },
+    },
   });
 }
 

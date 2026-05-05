@@ -293,6 +293,27 @@
     - 一定要选用"无副作用"的验证路径：fetch GET 接口 / 测试自创建数据后清理
     - 这次教训：在校验弹窗 UI 时点了"确认转入"，需要立即写恢复脚本把学生转回原校区
 
+108. **Payment.status 枚举不能滥用：20=已退款（曾到账后退回）、30=已关闭（从未到账，订单取消/二维码过期/切换支付方式）**
+    - 历史 bug：`cancelOrder` 把待支付支付单写成 `status=20`（注释"已关闭"），但 schema 定义 20=已退款 → 财务月报 `SUM(price WHERE status=20)` 把"取消未付"误算成退款金额
+    - 修复：新增 30=已关闭，与 20 严格区分；30 不进任何金额统计；30 状态字段（price/payMethod/proofImages/channelOrderNo）冻结作审计
+    - 规则：枚举字段加新值前必须 grep 所有读侧逻辑（金额统计 / Badge 渲染 / 业务流转）—— 财务系统枚举尤其敏感
+    - 30 触发场景三类：A 订单取消（Phase 1 已实现）/ B 二维码过期（Phase 2 cron）/ C 切换支付方式（Phase 2）
+
+107. **不可逆操作必须 shadcn Dialog + 表单 + 双重确认输入特定文案**
+    - 历史模式：原生 `confirm("确定取消订单？")` —— 不能填原因、不能在移动端用、与项目 Toast top-center 风格脱节
+    - 新模式：`<Dialog>` + `RadioGroup` 必填原因码 + `Textarea` 必填备注 + `Input` 输入 `CANCEL` 才能提交
+    - 备注门槛按原因码分级：客户类（≥2 字）/ 运营作废 + 其他（≥10 字，强制详细说明）
+    - 后端兜底：`isReasonAllowedForRoles` 校验 — 例如 `operational_void` 仅 super_admin/campus_admin 可用
+    - 适用范围：取消订单、删除学生、转校区、退费 — 所有"不可逆 + 影响多张表"的动作都该走这个模式
+    - 待清理 backlog：仍在用原生 confirm 的入口（grep `confirm(`）— class-hours/remedials/schedules/students 后续逐步替换
+
+106. **业务状态扭转必须落 audit log（操作人/时间/原因/metadata 快照），仅靠 updatedAt 不够**
+    - 新增 `OrderStatusLog` 表：append-only，禁止 UPDATE/DELETE，记 fromStatus → toStatus + reasonCode + reason + operatorId + metadata
+    - metadata 是"业务数据回滚的保险丝"：包含释放的 couponIds / promotionCodeIds / depositIds / 关闭的 paymentIds，万一新代码 bug 误取消订单，可凭此反向恢复
+    - 审计写入失败 = 整事务回滚（在同一个 prisma.$transaction 内插入）—— 永远不允许"操作成功但日志丢失"
+    - 详情页"取消记录"区块：操作人 + 时间 + 原因 Badge（按 tone 分色：客户类灰/系统类蓝/运营作废橙）+ 备注 + Collapsible 展开 metadata 快照
+    - 同模式适用：未来扩展退费、合同作废、班级解散等任何关键状态扭转，都建议加同类 audit log
+
 89. **Sonner Toaster `data-sonner-toaster` 元素是延迟挂载**
     - sonner 的 `<ol data-sonner-toaster>` 元素只有在第一次 toast() 调用后才插入到 DOM
     - mount 后只挂载 `<section aria-label="Notifications alt+T">` 容器，没有 position 数据

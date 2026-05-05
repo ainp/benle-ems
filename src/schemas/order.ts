@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { paginationSchema } from "./common";
+import { CANCEL_REASONS, type CancelReasonCode } from "@/lib/order-cancel-reasons";
 
 /** 订单项-期 输入（Phase 3 + P5 双 SKU）*/
 const seasonEnum = z.enum(["spring", "summer", "autumn", "winter"]);
@@ -96,8 +97,30 @@ export const resubmitOrderSchema = z.object({
   remark: z.string().optional(),
 });
 
+/** 取消订单（前端可写入的原因码，系统码 payment_timeout/approval_rejected 不在此列） */
+const userFacingCancelReasonCodes = [
+  "customer_request", "course_mismatch", "price_objection",
+  "duplicate", "operational_void", "other",
+] as const satisfies readonly CancelReasonCode[];
+
+export const cancelOrderSchema = z.object({
+  reasonCode: z.enum(userFacingCancelReasonCodes),
+  reason: z.string().max(500),
+  confirmText: z.literal("CANCEL", { message: '请输入"CANCEL"以确认' }),
+}).superRefine((v, ctx) => {
+  const min = CANCEL_REASONS[v.reasonCode].minReasonLength;
+  if (v.reason.trim().length < min) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["reason"],
+      message: `请填写取消原因（至少 ${min} 字）`,
+    });
+  }
+});
+
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 export type UpdateOrderInput = z.infer<typeof updateOrderSchema>;
 export type OrderQueryInput = z.infer<typeof orderQuerySchema>;
 export type PriceCalcInput = z.infer<typeof priceCalcSchema>;
 export type ResubmitOrderInput = z.infer<typeof resubmitOrderSchema>;
+export type CancelOrderInput = z.infer<typeof cancelOrderSchema>;

@@ -501,3 +501,259 @@
 - 现状：审批通过后仅记账（Refund.status=0，Ledger 已写入 REFUND 条目扣减课时），未发起真实资金退款
 - 待做：Refund.status 流转（0=仅记账 → 10=已打款）、对接微信/支付宝退款 API（使用原 payment.no）、退款成功回调更新 status/successTime、失败重试、与 Payment 已退金额联动
 - 入口：`confirmRefund` 已支持手动标记，需在 UI 加操作 + 接入 SDK
+
+---
+
+## 订单取消现代化改造 — Phase 1（语义修复 + 审计 + 安全二次确认）⏳ 待执行
+
+### 背景与目标
+当前 `cancelOrder`（`src/services/order-query.service.ts:203`）存在三个问题：
+1. **🔴 Payment.status=20 语义冲突**：schema 定义 `20=已退款`（schema.prisma:1050），但 cancelOrder 把待支付支付单也置为 20 并注释「已关闭」。导致退款统计/查询会把「取消未付」误算成「已退款」。
+2. **🔴 零审计**：谁、何时、为何取消全部丢失，仅靠 `Order.updatedAt` 推断；客户投诉无法回查。
+3. **🟠 浏览器原生 `confirm()`**：不符合 shadcn/ui 规范，不能填原因/不可移动端，与项目 Toast 已统一 `top-center` 的体验脱节。
+
+Phase 1 范围：**仅修复上述三点**，不引入 Outbox/状态机重构/撤销窗口（那些放 Phase 2）。
+
+### Payment.status=30「已关闭」三个触发场景
+> 30 的核心定义：**支付单从未到账，且永不会再到账**（与 20=已退款"曾到账后退回"严格区分；财务报表退款总额 `SUM(price WHERE status=20)` 不能掺杂 30）。
+
+| 场景 | 触发方 | Phase 1 | Phase 2 |
+|---|---|---|---|
+| **A. 订单被取消（未支付）** — 用户/销售点"取消订单"按钮，把关联的待支付 Payment 一并关停 | cancelOrder service | ✅ 本期实现 | — |
+| **B. 支付二维码过期** — cron 扫描 `expireTime < now()` 的待支付 Payment 自动关闭 | cron worker | ❌ 不做 | ⏳ Phase 2 加 cron |
+| **C. 用户切换支付方式** — 同一订单先生成微信支付单，后改用线下转账，旧支付单需关闭 | createWechatPayment/createAlipayPayment 入口 | ❌ 不做 | ⏳ Phase 2 |
+
+**冻结字段（进入 30 后不可改）**：`price` / `payMethod` / `subChannel` / `proofImages` / `channelOrderNo` 全部保留作审计；`successTime` 永远 null。
+
+**前端禁止行为**：30 状态的支付单不允许"重新发起支付"、不允许"上传新凭证"，列表 Badge 灰色显示「已关闭」。
+
+### 影响面（必须事先理清）
+- Payment.status 语义改动会触发对**全仓** `payment.status === 20` 的搜索与替换；目前已知用法（grep 自查）：
+  - `cancelOrder` 写入 → 改为 `30`
+  - `finance-payment.service.ts` 多处读取（确认/退款/审核流程）
+  - 报表 / 财务 supervise tab / 列表 Badge 渲染
+- 不动 `Order.status=30` 的语义（仍然是"已取消"），只在其上加审计字段。
+- 不删除/重构 `OrderApproval` 模型，只在 cancel 时把待审批的 approval 也一并 close。
+
+### 取消原因枚举（8 项，业界对齐 + 教育业定制）
+| code | 中文 label | 写入方 | 备注最少字数 |
+|---|---|---|---|
+| `customer_request` | 客户主动放弃 | 销售/前台 | 2 字 |
+| `course_mismatch` | 课程不合适（时间/类型/级别） | 销售/前台 | 2 字 |
+| `price_objection` | 价格异议 | 销售/前台 | 2 字 |
+| `duplicate` | 重复下单 | 销售/前台 | 2 字 |
+| `payment_timeout` | 支付超时 | 系统自动（Phase 2 cron） | 自动文案 |
+| `approval_rejected` | 审批未通过 | 系统自动（审批流回写） | 自动带审批意见 |
+| `operational_void` | 运营作废（数据测试/价格录错/孤儿单等内部修正） | 校管/超管 | **≥10 字** |
+| `other` | 其他 | 任意角色 | **≥10 字** |
+
+### 1. Schema 改动（Senior DBA 视角）
+- [ ] `Payment.status` 注释改为 `0=待支付 10=已支付 20=已退款 30=已关闭（订单取消/二维码过期/切换支付方式）`，**新增 30**，保留 20 原义不动
+- [ ] `Order` 模型新增字段：
+  - [ ] `cancelledAt DateTime?`（取消时间戳，独立于 updatedAt）
+  - [ ] `cancelReasonCode String? @db.VarChar(50)`（枚举见上表 8 项）
+  - [ ] `cancelReason String? @db.Text`（自由文本，必填）
+  - [ ] `cancelledById String?` + `cancelledBy User? @relation("OrderCancelledBy")`（操作人）
+  - [ ] User 反向关联 `ordersCancelled Order[] @relation("OrderCancelledBy")`
+- [ ] 新增 `OrderStatusLog` 模型（审计表，未来 Phase 2 也能复用其它扭转 + 是业务数据回滚的"保险丝"）：
+  ```prisma
+  model OrderStatusLog {
+    id         String   @id @default(cuid())
+    orderId    String
+    order      Order    @relation(fields: [orderId], references: [id])
+    fromStatus Int
+    toStatus   Int
+    reasonCode String?  @db.VarChar(50)
+    reason     String?  @db.Text
+    operatorId String?
+    operator   User?    @relation("OrderStatusLogOperator", fields: [operatorId], references: [id])
+    metadata   Json?    // 释放的 couponIds/promotionCodeIds/depositIds/closedPaymentIds 快照（业务数据回滚靠它）
+    createdAt  DateTime @default(now())
+    @@index([orderId])
+    @@index([createdAt])
+    @@map("order_status_logs")
+  }
+  ```
+- [ ] 索引：`Order` 加 `@@index([cancelledAt])` 便于"撤销窗口" Phase 2 cron 扫描
+- [ ] **append-only 约束**：`OrderStatusLog` 不允许 UPDATE/DELETE（service 层只暴露 create + findMany；DBA 层后续可加 trigger 兜底）
+
+### 2. Migration
+- [ ] 新建 `prisma/migrations/20260505xxxxxx_order_cancel_audit/migration.sql`：
+  - `ALTER TABLE orders ADD COLUMN cancelled_at TIMESTAMP, cancel_reason_code VARCHAR(50), cancel_reason TEXT, cancelled_by_id VARCHAR;` + FK + index
+  - `CREATE TABLE order_status_logs ...` + 两个索引
+  - **不**回填历史数据（已取消订单 cancelledAt=null 表示"历史无审计"）
+- [ ] 本地 `npx prisma migrate dev` 验证表结构 + `prisma generate`
+
+### 3. Service 层重构（Backend Architect 视角）
+- [ ] 改造 `cancelOrder(id, input, ctx)`（`src/services/order-query.service.ts:203`）：
+  - [ ] 入参从 `(id)` 改为 `(id, input: { reasonCode, reason }, ctx: { userId })`
+  - [ ] 前置校验保留：`status===10` / `approvalStatus===1` 拒绝
+  - [ ] 把待支付 payment 的 `status: 0 → 30`（不再写 20）
+  - [ ] 同步把 `OrderApproval`（如果存在）置为"已关闭"或软删（具体行为取决于现有审批流，需要先读 OrderApproval 模型确认）
+  - [ ] 事务内插入一条 `OrderStatusLog`：`fromStatus=order.status, toStatus=30, reasonCode, reason, operatorId, metadata={ releasedCouponIds, releasedPromotionCodeIds, releasedDepositIds, closedPaymentIds }`
+  - [ ] 在 Order 上写 `cancelledAt=now()`, `cancelReasonCode`, `cancelReason`, `cancelledById`, `status=30`
+  - [ ] **审计写入失败 = 整事务回滚**（保证审计完整性，不允许"取消成功但日志丢失"）
+- [ ] 新增 `getOrderCancelLog(orderId)` 查询函数供详情页展示
+- [ ] **不**动 deleteOrder（软删除独立维度）
+
+### 4. Zod schema（Frontend Infrastructure 视角）
+- [ ] `src/schemas/order.ts` 新增：
+  ```ts
+  export const cancelReasonCodeEnum = z.enum([
+    "customer_request", "course_mismatch", "price_objection", "duplicate",
+    "payment_timeout", "approval_rejected", "operational_void", "other",
+  ]);
+  export const cancelOrderSchema = z.object({
+    reasonCode: cancelReasonCodeEnum,
+    reason: z.string().max(500),
+    confirmText: z.literal("CANCEL", { message: '请输入"CANCEL"以确认' }),
+  }).superRefine((v, ctx) => {
+    // operational_void 和 other 备注门槛 ≥10 字，其余 ≥2 字
+    const min = (v.reasonCode === "operational_void" || v.reasonCode === "other") ? 10 : 2;
+    if (v.reason.trim().length < min) {
+      ctx.addIssue({ code: "custom", path: ["reason"],
+        message: `请填写取消原因（≥${min} 字）` });
+    }
+  });
+  ```
+- [ ] 文案常量统一放 `src/lib/order-cancel-reasons.ts`（label 中文映射 + 备注门槛 + 写入方角色限制）
+- [ ] 角色限制：`operational_void` 仅 `super_admin` / `campus_admin` 可选（前端 RadioGroup 按 ctx.role 过滤）；`payment_timeout` / `approval_rejected` 不出现在前端选项（系统自动写入）
+
+### 5. API route 调整
+- [ ] `src/app/api/orders/[id]/route.ts` 的 `_action === "cancel"` 分支：
+  - [ ] 用 `cancelOrderSchema.safeParse(body)` 校验
+  - [ ] 失败返回 `VALIDATION_ERROR` + 具体 message
+  - [ ] 后端兜底校验：若 `reasonCode === "operational_void"` 但 `ctx.role` 不在 `[super_admin, campus_admin]` → 返回 403
+  - [ ] 调用 `cancelOrder(id, parsed.data, { userId: ctx.userId })`
+
+### 6. 前端 UI（shadcn AlertDialog 替代原生 confirm）
+- [ ] 新建 `src/app/(dashboard)/orders/cancel-order-dialog.tsx`：
+  - [ ] 受控 dialog，props: `order`, `open`, `onOpenChange`, `onSuccess`
+  - [ ] 表单：`<RadioGroup>` 取消原因（按角色过滤后 5~6 选 1）+ `<Textarea>` 备注（动态 placeholder + minLength 提示）+ `<Input>` 输入 `CANCEL`
+  - [ ] react-hook-form + zodResolver(cancelOrderSchema)
+  - [ ] 提交按钮 `disabled` 直到 `confirmText==="CANCEL" && form.formState.isValid`
+  - [ ] 调 `mutate("/api/orders/${id}", "PUT", { _action:"cancel", ...form.values })`，成功 toast.success
+- [ ] 列表页 `src/app/(dashboard)/orders/page.tsx`：
+  - [ ] 删除 `handleCancelOrder` 里的 `confirm(...)`
+  - [ ] 改为弹 `<CancelOrderDialog>` 受控
+- [ ] 详情页 `src/app/(dashboard)/orders/[id]/page.tsx`：
+  - [ ] "取消订单"按钮（line 98 附近）也接入同一 Dialog 组件
+  - [ ] **详情页底部新增「取消记录」区块**（仅当 `cancelledAt` 非空时渲染）：
+    - 操作人姓名 + 角色
+    - 取消时间（YYYY-MM-DD HH:mm:ss）
+    - 原因码中文 label（带 Badge 颜色：客户类灰色 / 系统类蓝色 / 运营作废橙色）
+    - 备注全文
+    - 关联快照（释放的优惠券号 / 优惠码 / 关闭的支付单号）—— 折叠 `<Collapsible>` 默认收起
+
+### 7. 一致性扫尾（举一反三铁律 #9）
+- [ ] grep `payment.status === 20` / `status: 20` 全仓，确认改成 30 后没有把"已退款"误判成"已关闭"的地方
+- [ ] grep `confirm(` 全仓，列出所有原生 confirm（remedials/schedules/students 等），**Phase 1 不动它们**，但记录到 lessons.md 作为后续清理 backlog
+- [ ] 确认报表/财务侧 `payment.status === 20` 的统计逻辑维持原义（仅退款），不会被新加的 30 影响
+- [ ] 前端 Payment STATUS_MAP 增加 `30 → { label: "已关闭", variant: "secondary" }` 兜底渲染
+
+### 8. lessons.md 新增条目
+- [ ] 「Payment.status 枚举值不可滥用：20=已退款（曾到账后退回）、30=已关闭（从未到账且永不会再到账），绝不能把'未支付的关停'写成 20」
+- [ ] 「不可逆操作（取消订单、删除学生等）一律走 shadcn AlertDialog + 双重确认（输入特定文案），禁止原生 confirm()」
+- [ ] 「业务状态扭转必须落 audit log（操作人/时间/原因/metadata 快照），仅靠 updatedAt 不够；审计表必须 append-only，写入失败必须整事务回滚」
+- [ ] 「枚举字段加新值前必须检查所有读侧统计逻辑（payment.status=30 不能进退款金额统计），举一反三全仓 grep」
+
+### 9. 验证（CLAUDE.md 铁律 #18 — Playwright 亲自跑通）
+- [ ] 编译：`npx tsc --noEmit` 零错误
+- [ ] 单元自查（手动）：本地起 dev → 创建订单 → 取消（不填备注 → 拦截 / 不输 CANCEL → 提交灰 / 选 operational_void 但备注 <10 字 → 拦截 / 完整填写 → 成功）
+- [ ] 数据库查：取消后 `select * from order_status_logs where order_id=...` 应有一条；`payments.status` 应为 30 不是 20；`orders.cancelled_at/cancel_reason_code/cancel_reason/cancelled_by_id` 全部正确写入
+- [ ] 副作用回归：被取消订单关联的优惠券/优惠码/定金状态正确还原（与改造前一致）
+- [ ] 详情页：取消记录区块渲染正确，`<Collapsible>` 展开能看到 metadata 快照
+- [ ] 部署：`./redeploy.sh`（含 tsc + ssh-deploy + 远程 migrate deploy + 幂等 seed）
+- [ ] 生产 Playwright（`scripts/diagnose-order-cancel.mjs` 新建）：登录 → 创建订单 → 走完取消 Dialog → 验证 toast.success + 详情页"取消记录"展示正确 + DB 审计记录就位
+
+### 10. 风险与回滚（三层）
+
+#### 风险清单
+- **风险 1**：Payment.status=30 在前端列表 Badge 没渲染 → **缓解**：前端 STATUS_MAP 加 30 兜底（见 §7）；测试覆盖
+- **风险 2**：迁移期间老订单已经写了 status=20 表示"关闭"（旧版 cancelOrder 留下的脏数据）→ **核查**：`SELECT count(*) FROM payments WHERE status=20 AND id NOT IN (SELECT payment_id FROM refunds WHERE payment_id IS NOT NULL)` 检查脏数据；如有需补数据修正脚本（一次性 UPDATE 把这部分改为 30）
+- **风险 3**：OrderApproval 关闭逻辑写错把待审批订单也清掉 → **缓解**：cancelOrder 已有 `approvalStatus===1` 拦截，先读懂 OrderApproval schema 再写
+- **风险 4**：审计表写入失败但事务没回滚 → **缓解**：所有写操作放同一 `prisma.$transaction`，任何 step 报错全部回滚
+
+#### 三层回滚预案
+
+**A. 数据库 Schema 回滚**（最少触发 — 新字段都是 nullable + 新表独立，对老代码 backward compatible，基本不需要真回滚）
+- 工具：手写补丁式 forward migration（Prisma 不自动生成 down）
+  ```sql
+  -- prisma/migrations/20260506_revert_order_cancel_audit/migration.sql
+  ALTER TABLE orders DROP COLUMN cancelled_at, cancel_reason_code, cancel_reason, cancelled_by_id;
+  DROP TABLE order_status_logs;
+  ```
+- **实际策略**：保留 schema，仅回退代码即可
+
+**B. 应用代码回滚**（最常见）
+- 触发：上线后 Dialog 卡死 / 审计写失败连带事务挂掉 / 30 状态前端渲染错乱
+- 操作：`git revert <phase1-commit>` → `./redeploy.sh`
+- 回退后：代码恢复老版（继续误用 status=20，但功能能跑）；新表保留无人写入零开销；期间已写入的 OrderStatusLog 数据不丢只是 UI 暂时不再展示
+
+**C. 业务数据回滚**（最危险，OrderStatusLog 是救命稻草）
+- 触发：新代码 bug 把不该取消的订单也取消了 / 副作用乱了
+- 利用 `OrderStatusLog.fromStatus` + `metadata` 快照反向恢复：
+  ```sql
+  -- 1. 找出误取消窗口
+  SELECT order_id, from_status, metadata
+  FROM order_status_logs
+  WHERE created_at BETWEEN '2026-XX-XX HH:MM' AND '...'
+    AND to_status = 30;
+
+  -- 2. 批量恢复 Order
+  UPDATE orders SET status = osl.from_status,
+    cancelled_at = NULL, cancel_reason_code = NULL,
+    cancel_reason = NULL, cancelled_by_id = NULL
+  FROM order_status_logs osl
+  WHERE orders.id = osl.order_id AND osl.created_at BETWEEN ...;
+
+  -- 3. 反向锁回优惠券（metadata.releasedCouponIds）
+  UPDATE coupons SET status = 2, order_id = osl.order_id, deal_time = osl.created_at
+  FROM order_status_logs osl
+  WHERE coupons.id = ANY(SELECT jsonb_array_elements_text(osl.metadata->'releasedCouponIds'))
+    AND osl.order_id IN (...);
+  -- 优惠码/定金/支付单同理
+  ```
+- **没有 OrderStatusLog 完全无法恢复** —— 这是必须做这张表的根本原因
+
+#### 5 项预防措施（预防 > 回滚）
+1. **灰度策略**：先在测试校区"印象城"开启 → 跑 3 天 → 全量
+2. **双写影子验证**：上线第一天，新 cancelOrder 跑完后再 dry-run 老逻辑对比结果（不实际写库），diff 写日志
+3. **取消量监控**：每日取消数 > 历史均值 3σ → Sentry 告警（Sentry 接入 Phase 2 才做，本期手动看）
+4. **审计写失败 = 事务回滚**：见 §3，保证不会"取消成功但日志丢失"
+5. **审计表 append-only**：service 层只暴露 create + findMany，禁止 UPDATE/DELETE（DB 层 trigger 后续加）
+
+### 工时预估
+- Schema + migration: 0.3h
+- Service + API + Zod: 0.6h（含 superRefine + 角色兜底）
+- 前端 Dialog + 列表/详情接入 + 取消记录区块: 1.0h
+- 全仓 status=20 一致性扫尾: 0.3h
+- 验证 + 部署 + Playwright 脚本: 0.5h
+- **合计 ≈ 2.7h**
+
+### 验收标准（Definition of Done）
+1. 取消订单必须填原因码 + 备注（按 reasonCode 校验字数）+ 输 CANCEL
+2. 取消后 `order_status_logs` 必有一条审计记录，详情页"取消记录"区块渲染完整（操作人/时间/原因 Badge/备注/metadata 快照）
+3. `payments.status` 不再误用 20 表示"关闭"，新增 30 渲染正确
+4. 现有 cancelOrder 副作用（优惠券/码/定金恢复）行为零回归
+5. `operational_void` 仅校管/超管可选，备注 ≥10 字；前后端双重校验
+6. 审计写失败 → 整事务回滚（手动注入异常验证）
+7. tsc + 生产 Playwright 全部 ✅
+
+### 工时预估
+- Schema + migration: 0.3h
+- Service + API + Zod: 0.5h
+- 前端 Dialog + 列表/详情接入: 0.7h
+- 全仓 status=20 一致性扫尾: 0.3h
+- 验证 + 部署 + Playwright 脚本: 0.5h
+- **合计 ≈ 2.3h**
+
+### 验收标准（Definition of Done）
+1. 取消订单必须填原因码 + 备注 + 输 CANCEL
+2. 取消后 `order_status_logs` 必有一条审计记录，可在详情页查看
+3. `payments.status` 不再误用 20 表示"关闭"
+4. 现有 cancelOrder 副作用（优惠券/码/定金恢复）行为零回归
+5. tsc + 生产 Playwright 全部 ✅
+
+---
+**👉 等你确认后再动代码。** 也可指出哪条要砍/要加再开工。

@@ -133,6 +133,9 @@ model User {
   transfersOperated              UserTransfer[]          @relation("UserTransferOperator")
   // 学生转校区操作记录
   studentCampusTransfersOperated StudentCampusTransfer[] @relation("StudentCampusTransferOperator")
+  // 订单取消（作为操作人）
+  ordersCancelled                Order[]                 @relation("OrderCancelledBy")
+  orderStatusLogsOperated        OrderStatusLog[]        @relation("OrderStatusLogOperator")
 
   // 微信绑定字段（同一微信可绑定多个用户，如一人兼任管理员+课程顾问）
   wechatUnionId    String? @db.VarChar(100)
@@ -783,6 +786,13 @@ model Order {
   deliverTime DateTime? // 交付时间
   remark      String?   @db.Text
 
+  // 取消审计字段（status=30 时填充；详细变更链路看 OrderStatusLog）
+  cancelledAt      DateTime?
+  cancelReasonCode String?   @db.VarChar(50) // customer_request/course_mismatch/price_objection/duplicate/payment_timeout/approval_rejected/operational_void/other
+  cancelReason     String?   @db.Text
+  cancelledById    String?
+  cancelledBy      User?     @relation("OrderCancelledBy", fields: [cancelledById], references: [id])
+
   createdById String?   @db.VarChar(100)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -801,13 +811,35 @@ model Order {
   orderDiscounts         OrderDiscount[]
   approval               OrderApproval?
   periodTransfersUpgrade PeriodTransfer[]  @relation("PeriodTransferUpgradeOrder")
+  statusLogs             OrderStatusLog[]
 
   @@index([campusId])
   @@index([studentId])
   @@index([status])
   @@index([approvalStatus])
   @@index([no])
+  @@index([cancelledAt])
   @@map("orders")
+}
+
+/// 订单状态扭转审计表（append-only，业务数据回滚的"保险丝"）
+/// service 层只暴露 create + findMany，禁止 UPDATE/DELETE
+model OrderStatusLog {
+  id         String   @id @default(cuid())
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id])
+  fromStatus Int
+  toStatus   Int
+  reasonCode String?  @db.VarChar(50)
+  reason     String?  @db.Text
+  operatorId String?
+  operator   User?    @relation("OrderStatusLogOperator", fields: [operatorId], references: [id])
+  metadata   Json? // 副作用快照：{ releasedCouponIds, releasedPromotionCodeIds, releasedDepositIds, closedPaymentIds, closedApprovalId }
+  createdAt  DateTime @default(now())
+
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("order_status_logs")
 }
 
 /// 订单项（课程项 或 商品项，二选一）
@@ -1047,7 +1079,7 @@ model Payment {
   deposit   Deposit? @relation(fields: [depositId], references: [id])
 
   price          Int // 支付金额（分）
-  status         Int     @default(0) // 0=待支付 10=已支付 20=已退款
+  status         Int     @default(0) // 0=待支付 10=已支付 20=已退款（曾到账后退回）30=已关闭（从未到账：订单取消/二维码过期/切换支付方式）
   channelCode    String? @db.VarChar(50) // 支付渠道编码
   channelOrderNo String? @db.VarChar(100) // 渠道流水号
 

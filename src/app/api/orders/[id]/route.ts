@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { updateOrderSchema, resubmitOrderSchema } from "@/schemas/order";
+import { updateOrderSchema, resubmitOrderSchema, cancelOrderSchema } from "@/schemas/order";
 import {
   getOrderById,
   updateOrder,
@@ -10,6 +10,7 @@ import {
 } from "@/services/order.service";
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { isReasonAllowedForRoles } from "@/lib/order-cancel-reasons";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -57,7 +58,16 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
 
     // 特殊操作：取消订单
     if (body._action === "cancel") {
-      const result = await cancelOrder(id);
+      const parsed = cancelOrderSchema.safeParse(body);
+      if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+      // 后端兜底：operational_void 仅 super_admin/campus_admin 可用
+      if (!isReasonAllowedForRoles(parsed.data.reasonCode, ctx.roles)) {
+        return error("FORBIDDEN", "当前角色无权使用该取消原因", 403);
+      }
+      const result = await cancelOrder(id, {
+        reasonCode: parsed.data.reasonCode,
+        reason: parsed.data.reason,
+      }, { operatorId: ctx.userId });
       return success(result);
     }
 

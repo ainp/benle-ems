@@ -17,6 +17,7 @@ import { useCampusStore } from "@/hooks/use-campus";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
+import { CancelOrderDialog } from "./cancel-order-dialog";
 
 interface OrderRow {
   id: string; no: string; status: number; approvalStatus: number; totalPrice: number; discountPrice: number;
@@ -50,6 +51,8 @@ export default function OrdersPage() {
     return () => { usePageStateStore.getState().save(PAGE_KEY, stateRef.current); };
   }, []);
 
+  const [cancelTarget, setCancelTarget] = useState<OrderRow | null>(null);
+
   const loadOrders = useCallback(() => {
     if (!campusId) return;
     const params = new URLSearchParams({ page: String(page), pageSize: "20", campusId });
@@ -67,11 +70,8 @@ export default function OrdersPage() {
     toast.success("支付确认成功，课时已生成"); loadOrders();
   }
 
-  async function handleCancelOrder(order: OrderRow) {
-    if (!confirm(`确定取消订单「${order.no}」吗？`)) return;
-    const result = await mutate(`/api/orders/${order.id}`, "PUT", { _action: "cancel" });
-    if (!result) return;
-    toast.success("订单已取消"); loadOrders();
+  function handleCancelOrder(order: OrderRow) {
+    setCancelTarget(order);
   }
 
   const totalPages = Math.ceil(total / 20);
@@ -205,6 +205,16 @@ export default function OrdersPage() {
             </div>
           )}
         </div>
+      )}
+
+      {cancelTarget && (
+        <CancelOrderDialog
+          open={!!cancelTarget}
+          onOpenChange={(o) => { if (!o) setCancelTarget(null); }}
+          orderId={cancelTarget.id}
+          orderNo={cancelTarget.no}
+          onSuccess={() => { setCancelTarget(null); loadOrders(); }}
+        />
       )}
     </div>
   );

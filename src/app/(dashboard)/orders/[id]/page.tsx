@@ -8,24 +8,24 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { ArrowLeft, CheckCircle, XCircle, RefreshCw } from "lucide-react";
 import { formatMoney } from "@/lib/money";
-import { useMutation } from "@/hooks/use-fetch";
-import { toast } from "sonner";
 import { type OrderDetail, STATUS_MAP, APPROVAL_STATUS_MAP, REVIEW_STATUS_MAP, PAY_METHOD_MAP, SUB_CHANNEL_MAP } from "./order-detail-types";
 import { OrderItemsCard } from "./order-items-card";
 import { AgreementListCard } from "./agreement-list-card";
 import { ResubmitDialog } from "./resubmit-dialog";
 import { PaymentDialog } from "@/components/payment-dialog";
 import { DepartedUserCell } from "@/components/departed-user-cell";
+import { CancelOrderDialog } from "../cancel-order-dialog";
+import { CancelLogCard } from "./cancel-log-card";
 
 export default function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { mutate } = useMutation();
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [resubmitOpen, setResubmitOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
 
   function refreshOrder() {
     fetch(`/api/orders/${id}`)
@@ -51,17 +51,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  async function handleCancel() {
-    if (!confirm("确定取消此订单吗？")) return;
-    const result = await mutate(`/api/orders/${id}`, "PUT", { _action: "cancel" });
-    if (result) {
-      toast.success("订单已取消");
-      const res = await fetch(`/api/orders/${id}`);
-      const json = await res.json();
-      if (json.success) setOrder(json.data);
-    } else {
-      toast.error("取消失败");
-    }
+  function handleCancel() {
+    setCancelOpen(true);
   }
 
   if (loading) return <p className="text-center py-8 text-muted-foreground">加载中...</p>;
@@ -362,6 +353,11 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         </Card>
       )}
 
+      {/* 取消记录 — 仅当订单已取消时展示 */}
+      {order.status === 30 && order.cancelledAt && (
+        <CancelLogCard order={order} />
+      )}
+
       {/* 合同区域 — 任何已提交订单都可签署/查看合同（排除已取消） */}
       {order.status !== 30 && (
         <AgreementListCard orderId={order.id} agreements={order.agreements ?? []} onRefresh={refreshOrder} />
@@ -387,6 +383,14 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         bizId={order.id}
         amount={order.payPrice}
         campusId={order.campus.id}
+        onSuccess={refreshOrder}
+      />
+
+      <CancelOrderDialog
+        open={cancelOpen}
+        onOpenChange={setCancelOpen}
+        orderId={order.id}
+        orderNo={order.no}
         onSuccess={refreshOrder}
       />
     </div>

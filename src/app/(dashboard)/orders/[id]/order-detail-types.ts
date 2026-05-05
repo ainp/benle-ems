@@ -121,6 +121,26 @@ export interface OrderDetail {
     periodsInOrder: number;
     amountInOrder: number;
   }[];
+
+  // 取消审计（status=30 时填充）
+  cancelledAt: string | null;
+  cancelReasonCode: string | null;
+  cancelReason: string | null;
+  cancelledBy: { id: string; nickname: string; username: string } | null;
+  cancelLog: {
+    id: string;
+    fromStatus: number;
+    reasonCode: string | null;
+    reason: string | null;
+    metadata: {
+      releasedCouponIds?: string[];
+      releasedPromotionCodeIds?: string[];
+      releasedDepositIds?: string[];
+      closedPaymentIds?: string[];
+    } | null;
+    createdAt: string;
+    operator: { id: string; nickname: string; username: string } | null;
+  } | null;
 }
 
 export const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {

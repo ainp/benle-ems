@@ -13,4 +13,5 @@ export {
   updateOrder,
   cancelOrder,
   deleteOrder,
+  getOrderCancelLog,
 } from "./order-query.service";
