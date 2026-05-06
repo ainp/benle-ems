@@ -1,16 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ChevronDown, ChevronUp, XCircle } from "lucide-react";
+import { ChevronDown, ChevronUp, XCircle, Undo2 } from "lucide-react";
 import { CANCEL_REASONS, type CancelReasonCode } from "@/lib/order-cancel-reasons";
 import { formatMoney } from "@/lib/money";
+import { toast } from "sonner";
 import type { OrderDetail } from "./order-detail-types";
 
+const UNDO_WINDOW_MS = 15 * 60 * 1000;
+
 interface Props {
-  order: Pick<OrderDetail, "cancelledAt" | "cancelReasonCode" | "cancelReason" | "cancelledBy" | "cancelLog">;
+  order: Pick<OrderDetail, "id" | "no" | "cancelledAt" | "cancelReasonCode" | "cancelReason" | "cancelledBy" | "cancelLog">;
+  onUndone?: () => void;
 }
 
 const TONE_CLASS: Record<"neutral" | "system" | "warning", string> = {
@@ -19,9 +23,43 @@ const TONE_CLASS: Record<"neutral" | "system" | "warning", string> = {
   warning: "bg-orange-50 text-orange-700 border-orange-200",
 };
 
-export function CancelLogCard({ order }: Props) {
+export function CancelLogCard({ order, onUndone }: Props) {
   const [open, setOpen] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [undoing, setUndoing] = useState(false);
+
+  // 撤销窗口倒计时（每秒刷新）
+  useEffect(() => {
+    if (!order.cancelledAt) return;
+    const cancelMs = new Date(order.cancelledAt).getTime();
+    const remaining = cancelMs + UNDO_WINDOW_MS - Date.now();
+    if (remaining <= 0) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [order.cancelledAt]);
+
   if (!order.cancelledAt) return null;
+  const cancelMs = new Date(order.cancelledAt).getTime();
+  const remainingMs = cancelMs + UNDO_WINDOW_MS - now;
+  const canUndo = remainingMs > 0 && (order.cancelLog?.metadata as { mode?: string } | null)?.mode === "soft_freeze";
+  const remainingMin = Math.floor(remainingMs / 60000);
+  const remainingSec = Math.floor((remainingMs % 60000) / 1000);
+
+  async function handleUndo() {
+    setUndoing(true);
+    try {
+      const r = await fetch(`/api/orders/${order.id}/undo-cancel`, { method: "POST" });
+      const j = await r.json();
+      if (j.success) {
+        toast.success(`订单 ${order.no} 已恢复`);
+        onUndone?.();
+      } else {
+        toast.error(j.error?.message ?? "撤销失败");
+      }
+    } finally {
+      setUndoing(false);
+    }
+  }
 
   const code = order.cancelReasonCode as CancelReasonCode | null;
   const meta = code ? CANCEL_REASONS[code] : null;
@@ -59,6 +97,17 @@ export function CancelLogCard({ order }: Props) {
         {order.cancelReason && (
           <div className="rounded-md bg-muted/40 p-3 text-muted-foreground whitespace-pre-wrap">
             {order.cancelReason}
+          </div>
+        )}
+
+        {canUndo && (
+          <div className="flex items-center justify-between rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-700">
+            <span>
+              ⏱ 还可在 {remainingMin}:{String(remainingSec).padStart(2, "0")} 内撤销取消
+            </span>
+            <Button size="sm" variant="outline" disabled={undoing} onClick={handleUndo}>
+              <Undo2 className="mr-1 h-3 w-3" /> 撤销
+            </Button>
           </div>
         )}
 

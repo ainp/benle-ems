@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { UpdateOrderInput, OrderQueryInput, CancelOrderInput } from "@/schemas/order";
 import type { CancelReasonCode } from "@/lib/order-cancel-reasons";
+import { isPhase2EnabledForCampus } from "@/lib/feature-flags";
 
 // ========== 订单查询 ==========
 
@@ -248,6 +249,10 @@ export async function cancelOrder(
   if (order.approvalStatus === 1)
     throw new Error("订单待审批中，请等待审批完成后再操作");
 
+  // 灰度判断：Phase 2 开启 + 校区在白名单 → 走"软冻结+撤销窗口"模式
+  // 否则走 Phase 1 老路径（立即真释放副作用）
+  const usePhase2 = isPhase2EnabledForCampus(order.campusId);
+
   return prisma.$transaction(async (tx) => {
     // 1) 收集副作用快照（id + 金额）—— 用于审计 metadata、前端取消提示、业务数据回滚
     const couponsToRelease = await tx.coupon.findMany({
@@ -270,32 +275,50 @@ export async function cancelOrder(
     const releasedPromotionCodeAmount = sumAmount(promotionCodesToRelease, "discountPrice");
     const releasedDepositAmount = sumAmount(depositsToRelease, "amount");
     const closedPaymentAmount = sumAmount(paymentsToClose, "price");
+    const now = new Date();
 
-    // 2) 释放优惠券
-    await tx.coupon.updateMany({
-      where: { orderId: id },
-      data: { status: 1, orderId: null, dealTime: null },
-    });
-    // 3) 释放优惠码
-    await tx.promotionCode.updateMany({
-      where: { orderId: id },
-      data: { status: 1, orderId: null, studentId: null, dealTime: null },
-    });
-    // 4) 还原已抵扣定金（status=2 → 1，清空关联）
-    //    注意：定金钱仍留在系统作"学生可用余额"，不退银行卡；如需现金退还须单独走 Refund
-    await tx.deposit.updateMany({
-      where: { appliedOrderId: id, status: 2 },
-      data: { status: 1, appliedOrderId: null, appliedAt: null },
-    });
-    // 5) 关闭待支付的支付单（已支付的不动，走退款流程）
-    //    Payment.status: 0 → 30（"已关闭"，不再误用 20）
-    await tx.payment.updateMany({
-      where: { orderId: id, status: 0 },
-      data: { status: 30 },
-    });
+    if (usePhase2) {
+      // ===== Phase 2：软冻结模式（撤销窗口 15 分钟内可恢复）=====
+      // Coupon/PromotionCode/Deposit 状态保持原值，仅打 pendingReleaseAt 标记
+      // 列表/详情接口必须过滤 pendingReleaseAt 非空的记录（视同已使用）
+      // Payment 立即 status=30（防止用户继续支付），但加 pendingReleaseAt，撤销时恢复
+      await tx.coupon.updateMany({
+        where: { orderId: id },
+        data: { pendingReleaseAt: now },
+      });
+      await tx.promotionCode.updateMany({
+        where: { orderId: id },
+        data: { pendingReleaseAt: now },
+      });
+      await tx.deposit.updateMany({
+        where: { appliedOrderId: id, status: 2 },
+        data: { pendingReleaseAt: now },
+      });
+      await tx.payment.updateMany({
+        where: { orderId: id, status: 0 },
+        data: { status: 30, pendingReleaseAt: now },
+      });
+    } else {
+      // ===== Phase 1：硬释放模式（兼容老路径）=====
+      await tx.coupon.updateMany({
+        where: { orderId: id },
+        data: { status: 1, orderId: null, dealTime: null },
+      });
+      await tx.promotionCode.updateMany({
+        where: { orderId: id },
+        data: { status: 1, orderId: null, studentId: null, dealTime: null },
+      });
+      await tx.deposit.updateMany({
+        where: { appliedOrderId: id, status: 2 },
+        data: { status: 1, appliedOrderId: null, appliedAt: null },
+      });
+      await tx.payment.updateMany({
+        where: { orderId: id, status: 0 },
+        data: { status: 30 },
+      });
+    }
 
     // 6) 更新订单状态 + 取消审计字段
-    const now = new Date();
     const updated = await tx.order.update({
       where: { id },
       data: {
@@ -325,6 +348,33 @@ export async function cancelOrder(
           releasedPromotionCodeAmount,
           releasedDepositAmount,
           closedPaymentAmount,
+          mode: usePhase2 ? "soft_freeze" : "hard_release",
+        },
+      },
+    });
+
+    // 8) 写 Outbox 事件（异步通知 + Lead 重算）
+    //    事务内写入，cron worker 后续拉取并分发；写失败 = 整事务回滚
+    await tx.outboxEvent.create({
+      data: {
+        topic: "order.cancelled",
+        payload: {
+          orderId: id,
+          orderNo: order.no,
+          studentId: order.studentId,
+          campusId: order.campusId,
+          leadId: order.leadId,
+          fromStatus: order.status,
+          cancelledById: ctx.operatorId,
+          reasonCode: input.reasonCode,
+          reason: input.reason,
+          releasedAmounts: {
+            coupon: releasedCouponAmount,
+            promotionCode: releasedPromotionCodeAmount,
+            deposit: releasedDepositAmount,
+            payment: closedPaymentAmount,
+          },
+          occurredAt: now.toISOString(),
         },
       },
     });
@@ -350,6 +400,100 @@ export async function getOrderCancelLog(orderId: string) {
     include: {
       operator: { select: { id: true, nickname: true, username: true } },
     },
+  });
+}
+
+/** 撤销窗口长度（分钟），与 release-pending cron 保持一致 */
+export const UNDO_CANCEL_WINDOW_MINUTES = 15;
+
+/**
+ * 撤销订单取消（Phase 2 软冻结模式专属）
+ * - 仅在 cancelledAt + 15min 内允许
+ * - 仅当 OrderStatusLog.metadata.mode === "soft_freeze" 才能撤销（硬释放模式无法回滚）
+ * - 反向操作：清除 pendingReleaseAt + 恢复 Order.status + Payment.status=0
+ * - 写一条新审计记录 reasonCode="undo"
+ */
+export async function undoCancelOrder(
+  id: string,
+  ctx: { operatorId: string },
+) {
+  const order = await prisma.order.findUnique({ where: { id } });
+  if (!order) throw new Error("订单不存在");
+  if (order.status !== 30) throw new Error("订单未处于已取消状态");
+  if (!order.cancelledAt) throw new Error("订单缺少取消时间戳，无法撤销");
+
+  const elapsedMs = Date.now() - order.cancelledAt.getTime();
+  if (elapsedMs > UNDO_CANCEL_WINDOW_MINUTES * 60 * 1000) {
+    throw new Error(`已过撤销窗口（${UNDO_CANCEL_WINDOW_MINUTES} 分钟），无法恢复`);
+  }
+
+  // 取最近一条 toStatus=30 的审计记录
+  const lastLog = await prisma.orderStatusLog.findFirst({
+    where: { orderId: id, toStatus: 30 },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!lastLog) throw new Error("找不到取消审计记录");
+  const md = lastLog.metadata as { mode?: string } | null;
+  if (md?.mode !== "soft_freeze") {
+    throw new Error("该订单使用硬释放模式取消，无法撤销（请重新创建订单）");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // 1) 清除冻结标记（恢复优惠券/优惠码/定金的可用性）
+    await tx.coupon.updateMany({
+      where: { orderId: id, pendingReleaseAt: { not: null } },
+      data: { pendingReleaseAt: null },
+    });
+    await tx.promotionCode.updateMany({
+      where: { orderId: id, pendingReleaseAt: { not: null } },
+      data: { pendingReleaseAt: null },
+    });
+    await tx.deposit.updateMany({
+      where: { appliedOrderId: id, pendingReleaseAt: { not: null } },
+      data: { pendingReleaseAt: null },
+    });
+    // 2) Payment 恢复 status=0（重新可支付）
+    await tx.payment.updateMany({
+      where: { orderId: id, status: 30, pendingReleaseAt: { not: null } },
+      data: { status: 0, pendingReleaseAt: null },
+    });
+    // 3) 恢复订单状态
+    const restored = await tx.order.update({
+      where: { id },
+      data: {
+        status: lastLog.fromStatus,
+        cancelledAt: null,
+        cancelReasonCode: null,
+        cancelReason: null,
+        cancelledById: null,
+      },
+    });
+    // 4) 写新审计：toStatus = fromStatus（即恢复目标状态），reasonCode="undo"
+    await tx.orderStatusLog.create({
+      data: {
+        orderId: id,
+        fromStatus: 30,
+        toStatus: lastLog.fromStatus,
+        reasonCode: "undo",
+        reason: "撤销取消",
+        operatorId: ctx.operatorId,
+        metadata: { restoredFromLogId: lastLog.id },
+      },
+    });
+    // 5) 通知（Outbox）：撤销也是一种值得通知的事件
+    await tx.outboxEvent.create({
+      data: {
+        topic: "order.cancel.undone",
+        payload: {
+          orderId: id,
+          orderNo: order.no,
+          restoredToStatus: lastLog.fromStatus,
+          operatorId: ctx.operatorId,
+          occurredAt: new Date().toISOString(),
+        },
+      },
+    });
+    return restored;
   });
 }
 

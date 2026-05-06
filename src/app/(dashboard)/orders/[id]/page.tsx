@@ -355,7 +355,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
 
       {/* 取消记录 — 仅当订单已取消时展示 */}
       {order.status === 30 && order.cancelledAt && (
-        <CancelLogCard order={order} />
+        <CancelLogCard order={order} onUndone={refreshOrder} />
       )}
 
       {/* 合同区域 — 任何已提交订单都可签署/查看合同（排除已取消） */}

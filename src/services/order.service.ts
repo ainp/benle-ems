@@ -14,4 +14,6 @@ export {
   cancelOrder,
   deleteOrder,
   getOrderCancelLog,
+  undoCancelOrder,
+  UNDO_CANCEL_WINDOW_MINUTES,
 } from "./order-query.service";

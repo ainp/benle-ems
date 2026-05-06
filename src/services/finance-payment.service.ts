@@ -257,13 +257,17 @@ export async function createWechatPayment(orderId: string) {
       if (canReuse) {
         return { paymentId: existing.id, codeUrl: existing.channelOrderNo as string };
       }
-      // 失效（过期/金额变更/支付方式不同/无 codeUrl）：关闭微信侧 + 删除本地，重建
+      // 失效（过期/金额变更/支付方式不同/无 codeUrl）：关闭微信侧 + 旧支付单作审计保留
       if (existing.payMethod === "wechat" && existing.no) {
         try { await closeWechatOrder(existing.no); } catch (e) {
           console.warn("[wechat] 关闭旧订单失败（已忽略）:", e);
         }
       }
-      await tx.payment.delete({ where: { id: existing.id } });
+      // 旧 Payment 改 status=30 + orderId=null（保留审计字段；orderId 为空避免 1:1 unique 冲突）
+      await tx.payment.update({
+        where: { id: existing.id },
+        data: { status: 30, orderId: null },
+      });
     }
 
     const paymentNo = generatePaymentNo();
@@ -327,7 +331,11 @@ export async function createWechatDepositPayment(depositId: string) {
           console.warn("[wechat] 关闭旧订单失败（已忽略）:", e);
         }
       }
-      await tx.payment.delete({ where: { id: existing.id } });
+      // 旧 Payment 改 status=30 + depositId=null（保留审计；清 unique 字段避免冲突）
+      await tx.payment.update({
+        where: { id: existing.id },
+        data: { status: 30, depositId: null },
+      });
     }
 
     const paymentNo = generatePaymentNo("D");
@@ -378,9 +386,12 @@ export async function createAlipayPayment(orderId: string) {
       if (existing.payMethod === "alipay" && existing.status === 0 && existing.channelOrderNo) {
         return { paymentId: existing.id, codeUrl: existing.channelOrderNo };
       }
-      // 删除旧的失效支付单
+      // 旧的失效支付单：保留审计 + 清空 orderId 释放 unique 约束
       if (existing.reviewStatus !== 1) {
-        await tx.payment.delete({ where: { id: existing.id } });
+        await tx.payment.update({
+          where: { id: existing.id },
+          data: { status: 30, orderId: null },
+        });
       } else {
         throw new Error("已有待审核支付单，请等待审核");
       }
@@ -429,7 +440,10 @@ export async function createAlipayDepositPayment(depositId: string) {
         return { paymentId: existing.id, codeUrl: existing.channelOrderNo };
       }
       if (existing.reviewStatus !== 1) {
-        await tx.payment.delete({ where: { id: existing.id } });
+        await tx.payment.update({
+          where: { id: existing.id },
+          data: { status: 30, depositId: null },
+        });
       } else {
         throw new Error("已有待审核支付单，请等待审核");
       }

@@ -54,16 +54,33 @@ export function CancelOrderDialog({ open, onOpenChange, orderId, orderNo, onSucc
     }) as { releasedAmounts?: { coupon: number; promotionCode: number; deposit: number; payment: number } } | null;
     if (!result) return;
     const depositReleased = result.releasedAmounts?.deposit ?? 0;
+
+    // 撤销动作：调 undo-cancel API；失败由 useMutation 自动 toast
+    const undo = async () => {
+      const r = await fetch(`/api/orders/${orderId}/undo-cancel`, { method: "POST" });
+      const j = await r.json();
+      if (j.success) {
+        toast.success(`订单 ${orderNo} 已恢复`);
+        onSuccess();
+      } else {
+        toast.error(j.error?.message ?? "撤销失败");
+      }
+    };
+
     if (depositReleased > 0) {
       toast.success(
         `订单 ${orderNo} 已取消，释放 ${formatMoney(depositReleased)} 定金到学生账户`,
         {
-          duration: 8000,
+          duration: 15000,
           description: "定金钱仍留在系统作可用余额。如需现金退款到银行卡，请到学生详情页定金 tab 单独发起退款审批。",
+          action: { label: "撤销", onClick: undo },
         },
       );
     } else {
-      toast.success(`订单 ${orderNo} 已取消`);
+      toast.success(`订单 ${orderNo} 已取消`, {
+        duration: 15000,
+        action: { label: "撤销", onClick: undo },
+      });
     }
     onOpenChange(false);
     onSuccess();

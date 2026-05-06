@@ -293,6 +293,26 @@
     - 一定要选用"无副作用"的验证路径：fetch GET 接口 / 测试自创建数据后清理
     - 这次教训：在校验弹窗 UI 时点了"确认转入"，需要立即写恢复脚本把学生转回原校区
 
+111. **撤销窗口必须用"软冻结"模式 vs 硬释放反向**
+    - 硬释放路径（Phase 1）：取消立即真释放优惠券/码/定金 → undo 时需反向 lock 回；但期间券可能被别人用了，反向无法保证
+    - 软冻结路径（Phase 2）：状态保持原值，仅打 pendingReleaseAt 标记 → 列表/详情接口天然过滤掉（Coupon.status=2 本来就不在"可用"列表里），undo 时只需清标记
+    - 关键设计：cron 每分钟扫描 pendingReleaseAt + 15min < now() 真正释放，failsafe（即使 cron 漏跑也不会数据丢失）
+    - audit metadata 加 mode 字段（soft_freeze / hard_release），undo 入口只允许 soft_freeze 撤销
+
+110. **Outbox 模式的 5 个非教科书细节**
+    - FOR UPDATE SKIP LOCKED 是单实例也要加的：未来扩容时不必重写
+    - 一个 event 的多个 handler 串行执行；任一失败 → 整 event 重试（保证全部 handler 成功才算 delivered）
+    - 未注册的 topic 直接 status=delivered + lastError="no handler registered"（避免无限重试空 topic）
+    - 指数退避 1+2+4+8+16=31 分钟：超过 5 次 → dead_letter，不再重试，需人工介入
+    - 微信通知 handler 的幂等做法：检查 `WechatNotification.relatedId + type` 是否已存在（不是用 eventId）
+
+109. **Next.js 15 instrumentation.ts 启动 cron 的最简范式**
+    - 不引入 node-cron / BullMQ，直接 setInterval 在 register() 里启动
+    - 必须 `if (process.env.NEXT_RUNTIME !== "nodejs") return`（避免 Edge runtime 加载 Node 模块）
+    - 必须用动态 import（`await import("./lib/cron")`）避免 build 时静态依赖问题
+    - 单容器单进程时无并发问题；多实例需加 Postgres advisory lock（暂未做）
+    - 每个 job 独立 try-catch，单 job 挂了不影响其他
+
 108. **Payment.status 枚举不能滥用：20=已退款（曾到账后退回）、30=已关闭（从未到账，订单取消/二维码过期/切换支付方式）**
     - 历史 bug：`cancelOrder` 把待支付支付单写成 `status=20`（注释"已关闭"），但 schema 定义 20=已退款 → 财务月报 `SUM(price WHERE status=20)` 把"取消未付"误算成退款金额
     - 修复：新增 30=已关闭，与 20 严格区分；30 不进任何金额统计；30 状态字段（price/payMethod/proofImages/channelOrderNo）冻结作审计

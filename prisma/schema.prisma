@@ -743,8 +743,12 @@ model Deposit {
 
   payment Payment? // 反向关联：定金支付记录
 
+  // Phase 2 撤销窗口：非 null = 处于 15min 撤销冻结期，cron 到期后真释放
+  pendingReleaseAt DateTime?
+
   @@index([studentId])
   @@index([campusId])
+  @@index([pendingReleaseAt])
   @@index([status])
   @@map("deposits")
 }
@@ -1110,7 +1114,11 @@ model Payment {
   refunds       Refund[]
   notifications PayNotification[]
 
+  // Phase 2 撤销窗口：Payment 立即 status=30 但加标记，撤销时 status 恢复 0
+  pendingReleaseAt DateTime?
+
   @@index([bizType])
+  @@index([pendingReleaseAt])
   @@map("payments")
 }
 
@@ -1933,8 +1941,12 @@ model Coupon {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // Phase 2 撤销窗口：非 null = 处于 15min 冻结期，cron 到期后真释放
+  pendingReleaseAt DateTime?
+
   @@index([studentId])
   @@index([status])
+  @@index([pendingReleaseAt])
   @@map("coupons")
 }
 
@@ -1975,9 +1987,13 @@ model PromotionCode {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // Phase 2 撤销窗口：非 null = 处于 15min 冻结期，cron 到期后真释放
+  pendingReleaseAt DateTime?
+
   @@index([code])
   @@index([batchId])
   @@index([status])
+  @@index([pendingReleaseAt])
   @@map("promotion_codes")
 }
 
@@ -2207,4 +2223,56 @@ model StudentCampusTransfer {
   @@index([toCampusId])
   @@index([operatorId])
   @@map("student_campus_transfers")
+}
+
+/// Outbox 事件表（异步事件分发）
+/// 业务事务内写入，cron worker 拉取分发到各 handler
+/// status: pending → delivered（成功）/ dead_letter（5 次失败）
+model OutboxEvent {
+  id          String    @id @default(cuid())
+  topic       String    @db.VarChar(100) // "order.cancelled" / "order.created" 等
+  payload     Json // 完整快照，handler 不应再回查 DB
+  status      String    @default("pending") @db.VarChar(20) // pending / delivered / dead_letter
+  retryCount  Int       @default(0)
+  lastError   String?   @db.Text
+  nextRetryAt DateTime? // 指数退避下次重试时间
+  createdAt   DateTime  @default(now())
+  deliveredAt DateTime?
+
+  @@index([status, nextRetryAt])
+  @@index([topic])
+  @@index([createdAt])
+  @@map("outbox_events")
+}
+
+/// 双写影子对比日志（仅 Phase 2 上线第一周临时启用）
+/// 比对新代码 vs 老代码的预期结果差异，diff 写日志供事后分析
+model ShadowCompareLog {
+  id         String   @id @default(cuid())
+  scenario   String   @db.VarChar(100) // "order.cancel.v2" 等
+  primaryKey String   @db.VarChar(100) // 通常是 orderId
+  newOutput  Json
+  oldOutput  Json
+  diff       Json // 差异列表（jsondiffpatch 格式）
+  matched    Boolean
+  createdAt  DateTime @default(now())
+
+  @@index([scenario, matched])
+  @@index([createdAt])
+  @@map("shadow_compare_logs")
+}
+
+/// 每日指标统计（取消量异常监控等）
+model MetricsDaily {
+  id        String   @id @default(cuid())
+  metric    String   @db.VarChar(100) // "order.cancelled.count" 等
+  date      DateTime @db.Date
+  campusId  String? // 可选维度
+  value     Float
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@unique([metric, date, campusId])
+  @@index([metric, date])
+  @@map("metrics_daily")
 }
