@@ -1,8 +1,8 @@
 # 订单操作与维护手册
 
-> **版本：** v1.0（对应代码 Phase 1.5，2026-05-05）
-> **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管）
-> **特别强调：** 取消订单对**钱**和**各类实体**的具体走向、对各角色的影响
+> **版本：** v1.1（对应代码 Phase 2 灰度上线，2026-05-06）
+> **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
+> **特别强调：** 取消订单对**钱**和**各类实体**的具体走向、对各角色的影响、Phase 2 灰度运维 SOP
 
 ---
 
@@ -26,7 +26,13 @@
   - [4.5 教师（teacher）](#45-教师teacher)
 - [五、常见问题排查](#五常见问题排查)
 - [六、SQL 速查（DBA / 财务对账用）](#六sql-速查dba--财务对账用)
-- [七、Phase 2 即将上线的能力（预告）](#七phase-2-即将上线的能力预告)
+- [七、Phase 2 已上线能力速览](#七phase-2-已上线能力速览2026-05-06-起)
+- [八、Phase 2 灰度运维 SOP](#八phase-2-灰度运维-sop)
+  - [8.1 每日健康检查](#81-每日健康检查必做1-分钟)
+  - [8.2 全量上线 SOP](#82-全量上线-sop灰度跑稳-3-天后)
+  - [8.3 三层回滚预案](#83-三层回滚预案)
+  - [8.4 Cron worker 异常排查](#84-cron-worker-异常排查)
+  - [8.5 微信通知模板配置维护](#85-微信通知模板配置维护)
 
 ---
 
@@ -684,34 +690,190 @@ ROLLBACK;
 
 ---
 
-## 七、Phase 2 即将上线的能力（预告）
+## 七、Phase 2 已上线能力速览（2026-05-06 起）
 
-按 `tasks/todo.md` Phase 2 计划，以下能力将在下一轮迭代上线（约 6 个工作日）：
+> **状态**：印象城旗舰校区灰度运行中；其他校区维持 Phase 1 老路径。完整 SOP 见 [§ 八](#八phase-2-灰度运维-sop)。
 
-### 7.1 二维码过期 + 切换支付方式（B/C 场景）⏳
-- 二维码 24h 后系统自动关闭（payment.status=30）
-- 订单 24h 未支付 → 系统自动取消（reasonCode=payment_timeout）
-- 用户切换支付方式时旧 Payment 自动作废、新 Payment 创建
+### 7.1 二维码过期 + 切换支付方式（B/C 场景）✅
+- 二维码过期（`expireTime < now`）系统自动 status=30（cron 每 10 分钟）
+- 订单创建超 `ORDER_PAYMENT_TIMEOUT_HOURS`（默认 24h）未支付 → 系统自动取消（reasonCode=payment_timeout，operatorId=null）
+- 用户切换支付方式时旧 Payment 自动 status=30 + 清 unique 字段（保留审计），新 Payment 创建
 
-### 7.2 撤销窗口 15 分钟 ⏳
+### 7.2 撤销窗口 15 分钟 ✅（仅灰度白名单内校区）
 - 取消后 toast 显示"撤销"按钮（duration=15s）
-- 详情页 CancelLogCard 显示"⏱ 还可在 X 分钟内撤销取消"
-- 副作用从"立即真释放"改为"软冻结 + 15 分钟后 cron 真释放"
-- 撤销期间优惠券/定金对其他订单**不可见、不可用**
+- 详情页 CancelLogCard 显示"⏱ 还可在 X 分钟内撤销取消"+ 倒计时
+- 副作用模式：**软冻结**（status 不变，仅打 `pendingReleaseAt` 标记）→ 15min 后 cron 真释放
+- 撤销期间优惠券/定金对其他订单**不可见、不可用**（status 仍是已使用）
+- 灰度外校区维持 Phase 1 **硬释放**模式（取消即真释放，不可撤销）
 
-### 7.3 Outbox 异步事件 ⏳
+### 7.3 Outbox 异步事件 ✅
 - 取消订单后异步触发：
-  - 微信小程序通知学生家长
-  - Lead 状态自动重算（销售看到学生回到"跟进中"）
-- 失败自动重试（指数退避，5 次后 dead_letter 人工介入）
+  - **微信通知**学生家长（公众号"模板消息"，订单卡片 5 字段：学员姓名/报名课程/金额/取消原因/订单编号）
+  - **Lead 状态自动重算**（无已支付订单 → achievementStatus 置 null，销售看到学生回到"跟进中"）
+- 失败自动重试（指数退避 1+2+4+8+16=31min，5 次后 status=dead_letter）
 
-### 7.4 灰度 + 监控 ⏳
-- Feature flag 控制：先在印象城旗舰校区灰度 3 天，无异常再全开
-- 取消量异常监控：超过 30 天均值 + 3σ 触发告警
+### 7.4 灰度 + 监控 ✅
+- Feature flag 控制（env：`FF_ORDER_CANCEL_PHASE2` + `FF_ORDER_CANCEL_PHASE2_CAMPUSES`）
+- 取消量异常监控（cron 每日凌晨 1 点写 metrics_daily，3σ 异常告警）
 
 ### 7.5 长期路线图（Phase 2.5+）
 - **取消 + 退款统一入口**（Stripe / Shopify 范式）：用户视角永远只点"取消"按钮，后端按 status 自动分流
 - **依赖**：必须先接入微信支付 V3 / 支付宝退款 SDK（详见 todo.md "TODO：线上退款接入"）
+
+---
+
+## 八、Phase 2 灰度运维 SOP
+
+> **当前灰度状态**：仅 `cmokpw18t00jnqo01rvxr0mck`（印象城旗舰校区）启用 Phase 2，其他校区维持 Phase 1。
+> **运维节奏**：印象城跑稳 3 天 → 全量上线；任何指标红灯立即回滚到上一档。
+
+### 8.1 每日健康检查（必做，1 分钟）
+
+**命令**：
+```bash
+bash scripts/phase2-daily-health-check.sh
+```
+
+**5 个指标判读**：
+
+| # | 指标 | 期望值 | 红灯应对 |
+|---|---|---|---|
+| 1 | Outbox 死信队列（dead_letter）| **0** | 看 `lastError` 字段排查对应 handler |
+| 2 | 微信通知失败（24h 内 status=2）| **≤2 偶发可接受** | 多于此说明 templateId 失效 / access_token 异常 / 字段名漂移 |
+| 3 | 印象城最近 7 天取消量 | **单日 ≤5（按现规模）** | 飙到 20+ → 销售误用或业务异常 |
+| 4 | 撤销窗口异常滞留（>30min 未释放）| **4 张表全部 = 0** | 非 0 → cron 漏跑，重启 app-claude |
+| 5 | Outbox 状态分布（pending）| **<50** | pending 堆积 → outbox-worker 卡死，重启容器 |
+
+**单条排查 SQL**：
+
+```sql
+-- 看一条具体死信的错误
+SELECT topic, payload, "retryCount", "lastError", "createdAt"
+FROM outbox_events WHERE status = 'dead_letter' ORDER BY "createdAt" DESC LIMIT 5;
+
+-- 看一条具体微信失败的错误码
+SELECT type, content, "errorMsg", "createdAt"
+FROM wechat_notifications WHERE status = 2 ORDER BY "createdAt" DESC LIMIT 5;
+```
+
+### 8.2 全量上线 SOP（灰度跑稳 3 天后）
+
+**前置条件**：
+- [ ] 连续 3 天健康检查 5 项全绿
+- [ ] 至少 1 个真实学生取消订单后家长**真收到**通知卡片（手动确认）
+- [ ] 业务方（校区运营 / 财务）确认"取消记录"功能符合预期
+
+**执行命令**（远程改 env + 重启容器，不需要重 build 镜像）：
+
+```bash
+# Step 1: 清空灰度白名单（设为空 = 全开）
+ssh deploy@ems.ben-le.cn 'sed -i "s/^FF_ORDER_CANCEL_PHASE2_CAMPUSES=.*/FF_ORDER_CANCEL_PHASE2_CAMPUSES=/" /opt/ems/.env.production.local && grep "FF_ORDER_CANCEL_PHASE2" /opt/ems/.env.production.local'
+
+# Step 2: 重启 app-claude
+ssh deploy@ems.ben-le.cn 'cd /opt/ems && docker compose -f docker-compose.prod.yml up -d --force-recreate app-claude'
+```
+
+**生效后**：所有校区从此走 Phase 2（撤销窗口 / outbox / 二维码过期 / 24h 自动取消）。
+
+**全量后第 1 天必做**：再跑一次 §8.1 健康检查，确认其他校区取消事件被正常处理。
+
+### 8.3 三层回滚预案
+
+#### 🟡 层 1：缩回灰度（推荐 — 用于"某校区/某个流程偶发异常"）
+
+```bash
+# 回到仅印象城灰度
+ssh deploy@ems.ben-le.cn 'sed -i "s/^FF_ORDER_CANCEL_PHASE2_CAMPUSES=.*/FF_ORDER_CANCEL_PHASE2_CAMPUSES=cmokpw18t00jnqo01rvxr0mck/" /opt/ems/.env.production.local'
+ssh deploy@ems.ben-le.cn 'cd /opt/ems && docker compose -f docker-compose.prod.yml up -d --force-recreate app-claude'
+```
+
+#### 🟠 层 2：完全关闭 Phase 2（用于"软冻结/撤销窗口"出严重 bug）
+
+```bash
+# 所有校区回到 Phase 1 硬释放老路径
+ssh deploy@ems.ben-le.cn 'sed -i "s/^FF_ORDER_CANCEL_PHASE2=.*/FF_ORDER_CANCEL_PHASE2=false/" /opt/ems/.env.production.local && cd /opt/ems && docker compose -f docker-compose.prod.yml up -d --force-recreate app-claude'
+```
+
+⚠️ 注意：
+- `release-pending` cron 不依赖 FF，**已经冻结的 pendingReleaseAt 记录仍会被释放**（safe）
+- `expire-payments` 在 FF=false 时不再自动取消订单，但已经过期的 Payment 仍会被关闭（这是它的兜底逻辑）
+
+#### 🔴 层 3：代码回滚（极端：发现某 commit 引入数据破坏）
+
+```bash
+git revert <bad-commit-hash>     # 反向生成新 commit，安全可逆
+./redeploy.sh                     # 重新构建镜像 + 部署
+```
+
+回退后：
+- 数据库 schema 字段保留（pendingReleaseAt / cancelledAt 等无害留空）
+- 旧代码不读这些字段，零冲突
+- OrderStatusLog 审计记录保留（旧代码不展示 UI 但表数据无损）
+
+#### 业务数据回滚（误取消批量恢复，详见 §6 SQL 速查）
+
+如果某次操作误取消了一批订单 → 用 OrderStatusLog.metadata 反向恢复：
+```sql
+-- 模板见 §6 "业务数据回滚"
+WITH wrong_cancels AS (
+  SELECT "orderId", "fromStatus", metadata FROM order_status_logs
+  WHERE "createdAt" BETWEEN 'YYYY-MM-DD HH:MM' AND '...' AND "toStatus" = 30
+) SELECT * FROM wrong_cancels;
+-- 再 BEGIN; UPDATE; COMMIT/ROLLBACK
+```
+
+### 8.4 Cron worker 异常排查
+
+4 个 cron 任务都跑在 app-claude 容器内，由 Next.js 15 instrumentation hook 启动。
+
+**查 cron 是否还活着**：
+```bash
+ssh deploy@ems.ben-le.cn 'docker logs --tail 200 app-claude 2>&1 | grep "\[cron"'
+```
+
+期望看到：
+- `[cron] 已注册: expire-payments（每 600s）`
+- `[cron] 已注册: release-pending（每 60s）`
+- `[cron] 已注册: outbox-worker（每 5s）`
+- `[cron] 已注册: daily-metrics（每 3600s）`
+
+**单 job 失败的日志**：
+```bash
+# expire-payments 报错
+ssh deploy@ems.ben-le.cn 'docker logs --tail 500 app-claude 2>&1 | grep "cron:expire-payments"'
+
+# outbox-worker 报错
+ssh deploy@ems.ben-le.cn 'docker logs --tail 500 app-claude 2>&1 | grep "cron:outbox\|outbox]"'
+```
+
+**重启 cron**（不重启数据库 / 反代）：
+```bash
+ssh deploy@ems.ben-le.cn 'docker restart app-claude'
+```
+
+容器 restart 后 cron 会自动 catch up（启动时立即跑一次每个 job），不会丢任务。
+
+### 8.5 微信通知模板配置维护
+
+**当前模板信息**：
+- AppID：`wx76d6d4eb617cae3a`（服务号「本乐宇宙」）
+- 入口：mp.weixin.qq.com → 广告与服务 → 模板消息（**不是订阅通知**）
+- 模板 ID：`fCG6G0Dvxw2WdYpORVpJdEnWbAiv2VdOGUEW5rMgDno`
+- 字段映射：thing7=学员姓名 / thing6=报名课程 / amount2=金额 / const4=取消原因 / character_string9=订单编号
+- 8 个原因码枚举值已审核通过（注意"其他原因"而非"其他"）
+
+**模板字段名变更场景**（如重新申请新模板）：
+1. 后台拿新模板 ID + 5 个新字段名
+2. SSH 改 `/opt/ems/.env.production.local` 对应的 `WECHAT_ORDER_CANCEL_*` 变量
+3. `docker compose up -d --force-recreate app-claude` 重启即可（不需要重新 build）
+
+**模板枚举值变更场景**（如新增/重命名取消原因）：
+1. 微信后台模板"管理枚举值"加新枚举（≤20 字）
+2. 等审核通过
+3. 同步改代码 `src/lib/order-cancel-reasons.ts` 的 `label` 字段
+4. `./redeploy.sh` 完整部署（必须重新 build，因为代码改了）
+
+⚠️ **重要**：微信侧 label 与代码侧 label **必须严格一致**，差一个字模板消息就会被微信拒收（errcode 47003 之类）。
 
 ---
 
