@@ -241,7 +241,13 @@ export async function cancelOrder(
   input: CancelOrderServiceInput,
   ctx: CancelOrderContext,
 ) {
-  const order = await prisma.order.findUnique({ where: { id } });
+  const order = await prisma.order.findUnique({
+    where: { id },
+    include: {
+      student: { select: { name: true } },
+      items: { select: { courseName: true }, take: 1 },
+    },
+  });
   if (!order) throw new Error("订单不存在");
   if (order.status === 30) throw new Error("订单已取消，请勿重复操作");
   if (order.status === 10)
@@ -354,6 +360,7 @@ export async function cancelOrder(
     });
 
     // 8) 写 Outbox 事件（异步通知 + Lead 重算）
+    //    payload 含完整事实快照（studentName/courseName/payPrice），handler 不需要回查 DB
     //    事务内写入，cron worker 后续拉取并分发；写失败 = 整事务回滚
     await tx.outboxEvent.create({
       data: {
@@ -362,6 +369,9 @@ export async function cancelOrder(
           orderId: id,
           orderNo: order.no,
           studentId: order.studentId,
+          studentName: order.student.name,
+          firstCourseName: order.items[0]?.courseName ?? "课程",
+          payPrice: order.payPrice, // 订单实付金额（分）
           campusId: order.campusId,
           leadId: order.leadId,
           fromStatus: order.status,

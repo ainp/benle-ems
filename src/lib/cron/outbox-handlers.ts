@@ -8,54 +8,105 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { CANCEL_REASONS, type CancelReasonCode } from "@/lib/order-cancel-reasons";
 
 // === handler 类型 ===
 export type OutboxHandler = (payload: Record<string, unknown>, eventId: string) => Promise<void>;
 
-// === handler 1：取消订单 → 微信通知学生家长 ===
+// === 工具：字符串截断（微信 thing 字段最多 20 字） ===
+function truncate(s: string | null | undefined, max = 20): string {
+  if (!s) return "-";
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+}
+
+// === 工具：拼装订单取消模板数据 ===
+// 微信订阅通知字段名取决于模板配置（thing1/thing2/amount1 等）
+// 用 env var 让运维在模板审核通过后无需改代码即可调整字段名
+function buildOrderCancelTemplateData(payload: Record<string, unknown>) {
+  const fStudent = process.env.WECHAT_ORDER_CANCEL_FIELD_STUDENT ?? "thing1";
+  const fCourse  = process.env.WECHAT_ORDER_CANCEL_FIELD_COURSE  ?? "thing2";
+  const fAmount  = process.env.WECHAT_ORDER_CANCEL_FIELD_AMOUNT  ?? "amount1";
+  const fReason  = process.env.WECHAT_ORDER_CANCEL_FIELD_REASON  ?? "const1";
+  const fOrderNo = process.env.WECHAT_ORDER_CANCEL_FIELD_ORDER_NO ?? "character_string1";
+
+  const reasonCode = payload.reasonCode as CancelReasonCode | undefined;
+  const reasonLabel = reasonCode && CANCEL_REASONS[reasonCode]
+    ? CANCEL_REASONS[reasonCode].label
+    : "其他";
+
+  const payPriceFen = Number(payload.payPrice ?? 0);
+  return {
+    [fStudent]: { value: truncate(payload.studentName as string, 20) },
+    [fCourse]:  { value: truncate(payload.firstCourseName as string, 20) },
+    [fAmount]:  { value: (payPriceFen / 100).toFixed(2) },
+    [fReason]:  { value: reasonLabel },
+    [fOrderNo]: { value: truncate(payload.orderNo as string, 32) },
+  };
+}
+
+// === handler 1：取消订单 → 微信订阅通知家长 ===
 async function notifyOrderCancelled(payload: Record<string, unknown>, eventId: string) {
   const templateId = process.env.WECHAT_ORDER_CANCEL_TEMPLATE_ID;
   if (!templateId) {
-    // 模板未配置 → 优雅跳过（日志一次）
-    console.log(`[outbox:notify-cancel] WECHAT_ORDER_CANCEL_TEMPLATE_ID 未配置，跳过 event=${eventId}`);
+    // 模板未配置 → 优雅跳过（管理员未发布该模板时不影响其他 handler）
     return;
   }
   const studentId = payload.studentId as string | undefined;
+  const orderId = payload.orderId as string | undefined;
   const orderNo = payload.orderNo as string | undefined;
-  const orderId = payload.orderId as string;
-  if (!studentId || !orderNo) return;
+  if (!studentId || !orderId || !orderNo) return;
 
-  // 查找学生关联的 MemberUser（小程序绑定的家长账号）
+  // 查找学生绑定的小程序家长账号
   const student = await prisma.student.findUnique({
     where: { id: studentId },
     select: { memberUser: { select: { id: true, wechatMpOpenId: true } } },
   });
-  const memberUsers = student?.memberUser ? [student.memberUser] : [];
-  if (memberUsers.length === 0) return;
+  const mu = student?.memberUser;
+  if (!mu?.wechatMpOpenId) {
+    // 家长未绑定服务号 → 不发送（不算失败）
+    return;
+  }
 
-  // 幂等检查：同一 event + 同一 memberUser 不重复发
-  for (const mu of memberUsers) {
-    if (!mu.wechatMpOpenId) continue;
-    const existing = await prisma.wechatNotification.findFirst({
-      where: { memberUserId: mu.id, relatedId: orderId, type: "order_cancelled" },
-      select: { id: true },
-    });
-    if (existing) continue;
+  // 幂等检查：同一订单 + 同一类型 已发送过 → 跳过
+  const existing = await prisma.wechatNotification.findFirst({
+    where: { memberUserId: mu.id, relatedId: orderId, type: "order_cancelled" },
+    select: { id: true, status: true },
+  });
+  if (existing && existing.status === 1) return; // 已成功发过
 
-    // 写一条通知记录（status=0 待发送，由独立的发送逻辑或本同步发送逻辑处理）
-    // 当前实现只写库不实际调微信 SDK（避免在没配置 mp 凭证的环境下失败）
-    // 后续接入实际 sendTemplateMessage 时只需扩展此处
-    await prisma.wechatNotification.create({
-      data: {
-        memberUserId: mu.id,
-        type: "order_cancelled",
-        templateId,
-        openId: mu.wechatMpOpenId,
-        content: { eventId, orderNo, orderId, payload: payload as Record<string, never> },
-        relatedId: orderId,
-        status: 0, // 0=待发送，独立发送进程处理
-      },
-    });
+  // 构造模板数据 + 调微信 SDK
+  // 公众号后台「模板消息」入口（/advanced/tmplmsg）用的是 cgi-bin/message/template/send API
+  // ≠ 「订阅通知」入口（subscribe/bizsend），两者数据格式相同但 API endpoint 不同
+  const data = buildOrderCancelTemplateData(payload);
+  let result;
+  try {
+    const { sendTemplateMessage } = await import("@/lib/wechat");
+    result = await sendTemplateMessage(mu.wechatMpOpenId, templateId, data);
+  } catch (e) {
+    throw new Error(`微信模板消息发送异常: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  // 写审计记录（成功/失败都写，便于后台排查）
+  const success = result.errcode === 0;
+  await prisma.wechatNotification.create({
+    data: {
+      memberUserId: mu.id,
+      type: "order_cancelled",
+      templateId,
+      openId: mu.wechatMpOpenId,
+      content: { eventId, request: data, response: { errcode: result.errcode, errmsg: result.errmsg, msgid: result.msgid } },
+      relatedId: orderId,
+      status: success ? 1 : 2, // 1=已发送 2=失败
+      wechatMsgId: success ? String(result.msgid) : null,
+      errorMsg: success ? null : `${result.errcode} ${result.errmsg}`.slice(0, 500),
+    },
+  });
+
+  // 微信侧失败 → 抛错让 outbox 重试（只有非可重试错误才直接 swallow）
+  // 41030（page 不正确）/ 43101（用户拒收）等是配置/用户问题，不重试
+  const NON_RETRYABLE = new Set([41030, 43101, 47003]);
+  if (!success && !NON_RETRYABLE.has(result.errcode)) {
+    throw new Error(`微信通知失败 errcode=${result.errcode} ${result.errmsg}`);
   }
 }
 
@@ -82,17 +133,10 @@ async function recalcLeadAchievement(payload: Record<string, unknown>) {
       data: { achievementStatus: null },
     });
   }
-  // 如果还有已支付订单 → 不动 achievementStatus（保持成交状态）
 }
-
-// === handler 3：撤销取消 → Lead 状态恢复（复用 recalcLeadAchievement 也行，但语义更清晰）===
-// 撤销时实际上不需要专门处理 achievementStatus —— 因为撤销恢复 order.status=0，
-// recalcLeadAchievement 同样会判断"无已支付订单则置 null"。
-// 但撤销前 cancelOrder 可能已经把 achievementStatus 置 null 了，撤销时仍保持 null 即可
-// （销售可以手动点"标记成交"重置），不在 outbox 里恢复
 
 // === 路由表 ===
 export const HANDLERS: Record<string, OutboxHandler[]> = {
   "order.cancelled": [notifyOrderCancelled, recalcLeadAchievement],
-  "order.cancel.undone": [recalcLeadAchievement], // 撤销也触发 lead 重算
+  "order.cancel.undone": [recalcLeadAchievement],
 };

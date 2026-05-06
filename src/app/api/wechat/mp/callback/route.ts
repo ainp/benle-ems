@@ -16,7 +16,7 @@ export async function GET(request: NextRequest) {
   const nonce = searchParams.get("nonce") ?? "";
   const echostr = searchParams.get("echostr") ?? "";
 
-  if (!verifySignature(signature, timestamp, nonce)) {
+  if (!(await verifySignature(signature, timestamp, nonce))) {
     return new NextResponse("签名验证失败", { status: 403 });
   }
 
@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
   const timestamp = searchParams.get("timestamp") ?? "";
   const nonce = searchParams.get("nonce") ?? "";
 
-  if (!verifySignature(signature, timestamp, nonce)) {
+  if (!(await verifySignature(signature, timestamp, nonce))) {
     return new NextResponse("签名验证失败", { status: 403 });
   }
 

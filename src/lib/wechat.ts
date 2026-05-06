@@ -202,18 +202,19 @@ export async function code2Session(code: string): Promise<Code2SessionResult> {
 }
 
 // ========== 签名验证 ==========
+// 用动态 import("crypto") 避免 instrumentation 链路被 webpack 静态分析时报
+// "Module not found: Can't resolve 'crypto'"（top-level import 触发该错误）
 
-import { createHash } from "crypto";
-
-/** 验证微信消息签名 */
-export function verifySignature(
+/** 验证微信消息签名（异步：内部 dynamic import crypto） */
+export async function verifySignature(
   signature: string,
   timestamp: string,
   nonce: string
-): boolean {
+): Promise<boolean> {
   const token = process.env.WECHAT_TOKEN;
   if (!token) throw new Error("缺少 WECHAT_TOKEN 配置");
 
+  const { createHash } = await import(/* webpackIgnore: true */ "crypto");
   const arr = [token, timestamp, nonce].sort();
   const hash = createHash("sha1").update(arr.join("")).digest("hex");
   return hash === signature;

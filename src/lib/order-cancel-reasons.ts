@@ -87,7 +87,7 @@ export const CANCEL_REASONS: Record<CancelReasonCode, CancelReasonMeta> = {
   },
   other: {
     code: "other",
-    label: "其他",
+    label: "其他原因", // 微信订阅通知模板枚举值审核要求：必须 4 字"其他原因"，单字"其他"被驳回
     minReasonLength: 10,
     visibleToUser: true,
     badgeTone: "neutral",
