@@ -33,8 +33,9 @@ const PERMISSIONS: Record<string, RoleCode[]> = {
   "orders:write": ["super_admin", "campus_admin", "sales", "receptionist"],
 
   // 财务模块
+  // receptionist 仅可读对账 / 退款列表（看清楚财务在做什么），不可写（不能审凭证 / 不能审退款）
   "finance:read": ["super_admin", "campus_admin", "finance", "receptionist"],
-  "finance:write": ["super_admin", "finance", "receptionist"],
+  "finance:write": ["super_admin", "finance"],
 
   // 教务模块
   "classes:read": ["super_admin", "campus_admin", "teacher", "receptionist"],

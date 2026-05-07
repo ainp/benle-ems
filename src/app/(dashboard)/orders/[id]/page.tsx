@@ -16,11 +16,14 @@ import { PaymentDialog } from "@/components/payment-dialog";
 import { DepartedUserCell } from "@/components/departed-user-cell";
 import { CancelOrderDialog } from "../cancel-order-dialog";
 import { CancelLogCard } from "./cancel-log-card";
+import { useAuth } from "@/hooks/use-auth";
 
 export default function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { can } = useAuth();
+  const canAccessFinance = can("finance:read");
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [resubmitOpen, setResubmitOpen] = useState(false);
@@ -109,21 +112,25 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               variant="outline"
               disabled
               title={
-                order.payment?.payMethod === "offline"
-                  ? "凭证待对账中，请到财务页将凭证「拒绝（作废）」后再取消"
-                  : "已通过渠道方收款，无法直接取消，请走退款流程"
+                canAccessFinance
+                  ? (order.payment?.payMethod === "offline"
+                      ? "凭证待对账中，请到财务页将凭证「拒绝（作废）」后再取消"
+                      : "已通过渠道方收款，无法直接取消，请走退款流程")
+                  : "订单凭证待财务对账，如需作废请联系校区管理员/财务"
               }
             >
               <XCircle className="mr-2 h-4 w-4" />取消订单
             </Button>
-            <Button variant="default" onClick={() => router.push("/finance")}>
-              <Wallet className="mr-2 h-4 w-4" />前往财务对账
-            </Button>
+            {canAccessFinance && (
+              <Button variant="default" onClick={() => router.push("/finance")}>
+                <Wallet className="mr-2 h-4 w-4" />前往财务对账
+              </Button>
+            )}
           </div>
         )}
       </div>
 
-      {/* status=5 顶部 banner — 提示 T+1 结算延迟 + 引导对账路径 */}
+      {/* status=5 顶部 banner — 提示 T+1 结算延迟 + 引导对账路径（按角色分支文案） */}
       {order.status === 5 && (
         <div className="rounded-md border border-amber-300 bg-amber-50 p-3 flex items-start gap-2 text-sm">
           <Hourglass className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
@@ -131,9 +138,11 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             <p className="font-medium text-amber-900">已支付待对账（{PAY_METHOD_MAP[order.payment?.payMethod || ""] || "支付方式未知"}）</p>
             <p className="text-amber-800">
               客户已完成支付，等待财务核对到账（{order.payment?.payMethod === "offline" ? "凭证审核 + " : ""}T+1 结算到公司银行账户）。
-              {order.payment?.payMethod === "offline"
-                ? "如需作废，请到财务页将凭证「拒绝」后订单会回退到「待支付」。"
-                : "如需退款，请待财务对账通过后走退款流程；不可直接取消订单（钱已在渠道方）。"}
+              {canAccessFinance
+                ? (order.payment?.payMethod === "offline"
+                    ? "如需作废，请到财务页将凭证「拒绝」后订单会回退到「待支付」。"
+                    : "如需退款，请待财务对账通过后走退款流程；不可直接取消订单（钱已在渠道方）。")
+                : "如需作废订单或退款，请联系校区管理员或财务处理。"}
             </p>
           </div>
         </div>
