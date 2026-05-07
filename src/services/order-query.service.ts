@@ -2,6 +2,14 @@ import { prisma } from "@/lib/prisma";
 import type { UpdateOrderInput, OrderQueryInput, CancelOrderInput } from "@/schemas/order";
 import type { CancelReasonCode } from "@/lib/order-cancel-reasons";
 import { isPhase2EnabledForCampus } from "@/lib/feature-flags";
+import { UNDO_CANCEL_WINDOW_MINUTES } from "@/lib/cancel-window";
+
+// 注意：本文件不直接 import wechat-pay/alipay，避免被 cron / instrumentation 链路把
+// Node 内置模块（crypto/fs）拉进 Edge candidate 导致 build 失败。
+// "关闭三方支付通道" 由 API route handler 在 cancelOrder 之后调用 closePaymentChannels()
+// （在 @/lib/payment-channels），cron 自身不调用（24h 超时单的渠道二维码已经自然过期）。
+// 撤销窗口长度常量从 @/lib/cancel-window 引入（再 re-export 以保持 import 兼容）。
+export { UNDO_CANCEL_WINDOW_MINUTES };
 
 // ========== 订单查询 ==========
 
@@ -231,10 +239,24 @@ export type CancelOrderServiceInput = CancelOrderInput | {
 
 /**
  * 取消订单
- * - 前端入口走 cancelOrderSchema（含 confirmText="CANCEL" 二次确认）
- * - 系统自动入口（如 Phase 2 cron / 审批拒绝）直接传 reasonCode + reason
- * - Payment.status: 0 → 30（已关闭，不再写 20=已退款）
- * - 审计：写一条 OrderStatusLog（含 metadata 副作用快照），写失败 = 整事务回滚
+ *
+ * 状态机守卫：
+ * - status=30: 已取消不可重复
+ * - status=10: 已对账（已支付），必须走退款
+ * - status=5: 已支付待对账（钱可能在渠道方），按 payMethod 引导：
+ *     offline → 财务页"作废凭证"（reviewOfflinePayment reject）让订单退回 0 后再取消
+ *     wechat/alipay → 必须走退款流程（无法反悔渠道方收款）
+ * - approvalStatus=1: 待审批中，等审批完成
+ *
+ * 课时守卫（status=0 取消时）：
+ * - 任一 ClassHour 已被消耗（periodRemains < period）→ 拒绝（"请走退款"）
+ * - 全部未消耗 → 回收 ClassHour + Ledger
+ *
+ * 三方支付通道：
+ * - 事务成功后 best-effort 调 closeWechatOrder / closeAlipayOrder
+ * - 失败仅 warn 不阻塞（DB 是 source of truth；新到的回调被防御逻辑挡住）
+ *
+ * 灰度（Phase 2 软冻结 vs Phase 1 硬释放）：保留原有逻辑
  */
 export async function cancelOrder(
   id: string,
@@ -246,20 +268,44 @@ export async function cancelOrder(
     include: {
       student: { select: { name: true } },
       items: { select: { courseName: true }, take: 1 },
+      payment: { select: { id: true, payMethod: true } },
     },
   });
   if (!order) throw new Error("订单不存在");
   if (order.status === 30) throw new Error("订单已取消，请勿重复操作");
   if (order.status === 10)
-    throw new Error("已支付订单不能直接取消，请走退款流程");
+    throw new Error("已对账订单不能直接取消，请走退款流程");
+  if (order.status === 5) {
+    const pm = order.payment?.payMethod;
+    if (pm === "offline") {
+      throw new Error("订单凭证待对账，请到财务页将凭证「拒绝（作废）」后再取消");
+    }
+    if (pm === "wechat" || pm === "alipay") {
+      throw new Error(`订单已通过${pm === "wechat" ? "微信" : "支付宝"}收款，无法直接取消，请走退款流程`);
+    }
+    throw new Error("订单已支付待对账，无法直接取消");
+  }
   if (order.approvalStatus === 1)
     throw new Error("订单待审批中，请等待审批完成后再操作");
+
+  // ===== 课时守卫 =====
+  const classHours = await prisma.classHour.findMany({
+    where: { orderId: id },
+    select: { id: true, period: true, periodRemains: true },
+  });
+  const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
+  if (consumed.length > 0) {
+    throw new Error(
+      `该订单已开始上课（${consumed.length} 节课时已消耗），请走退款流程而非取消`
+    );
+  }
+  const recyclableClassHourIds = classHours.map((ch) => ch.id);
 
   // 灰度判断：Phase 2 开启 + 校区在白名单 → 走"软冻结+撤销窗口"模式
   // 否则走 Phase 1 老路径（立即真释放副作用）
   const usePhase2 = isPhase2EnabledForCampus(order.campusId);
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // 1) 收集副作用快照（id + 金额）—— 用于审计 metadata、前端取消提示、业务数据回滚
     const couponsToRelease = await tx.coupon.findMany({
       where: { orderId: id }, select: { id: true, discountPrice: true },
@@ -271,7 +317,8 @@ export async function cancelOrder(
       where: { appliedOrderId: id, status: 2 }, select: { id: true, amount: true },
     });
     const paymentsToClose = await tx.payment.findMany({
-      where: { orderId: id, status: 0 }, select: { id: true, price: true },
+      where: { orderId: id, status: 0 },
+      select: { id: true, price: true, payMethod: true, no: true },
     });
     const sumAmount = (
       arr: { discountPrice?: number | null; amount?: number; price?: number }[],
@@ -284,10 +331,7 @@ export async function cancelOrder(
     const now = new Date();
 
     if (usePhase2) {
-      // ===== Phase 2：软冻结模式（撤销窗口 15 分钟内可恢复）=====
-      // Coupon/PromotionCode/Deposit 状态保持原值，仅打 pendingReleaseAt 标记
-      // 列表/详情接口必须过滤 pendingReleaseAt 非空的记录（视同已使用）
-      // Payment 立即 status=30（防止用户继续支付），但加 pendingReleaseAt，撤销时恢复
+      // ===== Phase 2：软冻结模式 =====
       await tx.coupon.updateMany({
         where: { orderId: id },
         data: { pendingReleaseAt: now },
@@ -305,7 +349,7 @@ export async function cancelOrder(
         data: { status: 30, pendingReleaseAt: now },
       });
     } else {
-      // ===== Phase 1：硬释放模式（兼容老路径）=====
+      // ===== Phase 1：硬释放模式 =====
       await tx.coupon.updateMany({
         where: { orderId: id },
         data: { status: 1, orderId: null, dealTime: null },
@@ -324,7 +368,19 @@ export async function cancelOrder(
       });
     }
 
-    // 6) 更新订单状态 + 取消审计字段
+    // 2) 课时回收（status=0 取消时所有课时都未消耗 = 全可回收）
+    let recycledCount = 0;
+    if (recyclableClassHourIds.length > 0) {
+      await tx.classHourLedger.deleteMany({
+        where: { classHourId: { in: recyclableClassHourIds } },
+      });
+      const del = await tx.classHour.deleteMany({
+        where: { id: { in: recyclableClassHourIds } },
+      });
+      recycledCount = del.count;
+    }
+
+    // 3) 更新订单状态 + 取消审计字段
     const updated = await tx.order.update({
       where: { id },
       data: {
@@ -336,7 +392,7 @@ export async function cancelOrder(
       },
     });
 
-    // 7) 写审计日志（写失败会自动回滚整个事务，保证审计完整性）
+    // 4) 写审计日志（写失败会自动回滚整个事务，保证审计完整性）
     await tx.orderStatusLog.create({
       data: {
         orderId: id,
@@ -350,18 +406,18 @@ export async function cancelOrder(
           releasedPromotionCodeIds: promotionCodesToRelease.map((p) => p.id),
           releasedDepositIds: depositsToRelease.map((d) => d.id),
           closedPaymentIds: paymentsToClose.map((p) => p.id),
+          recycledClassHourIds: recyclableClassHourIds,
           releasedCouponAmount,
           releasedPromotionCodeAmount,
           releasedDepositAmount,
           closedPaymentAmount,
+          recycledClassHourCount: recycledCount,
           mode: usePhase2 ? "soft_freeze" : "hard_release",
         },
       },
     });
 
-    // 8) 写 Outbox 事件（异步通知 + Lead 重算）
-    //    payload 含完整事实快照（studentName/courseName/payPrice），handler 不需要回查 DB
-    //    事务内写入，cron worker 后续拉取并分发；写失败 = 整事务回滚
+    // 5) 写 Outbox 事件
     await tx.outboxEvent.create({
       data: {
         topic: "order.cancelled",
@@ -371,7 +427,7 @@ export async function cancelOrder(
           studentId: order.studentId,
           studentName: order.student.name,
           firstCourseName: order.items[0]?.courseName ?? "课程",
-          payPrice: order.payPrice, // 订单实付金额（分）
+          payPrice: order.payPrice,
           campusId: order.campusId,
           leadId: order.leadId,
           fromStatus: order.status,
@@ -384,22 +440,34 @@ export async function cancelOrder(
             deposit: releasedDepositAmount,
             payment: closedPaymentAmount,
           },
+          recycledClassHourCount: recycledCount,
           occurredAt: now.toISOString(),
         },
       },
     });
 
-    // 返回订单 + 金额摘要（前端 toast 根据释放定金额提示用户）
     return {
-      ...updated,
+      updated,
       releasedAmounts: {
         coupon: releasedCouponAmount,
         promotionCode: releasedPromotionCodeAmount,
         deposit: releasedDepositAmount,
         payment: closedPaymentAmount,
       },
+      recycledClassHourCount: recycledCount,
+      thirdPartyPaymentsToClose: paymentsToClose
+        .filter((p) => (p.payMethod === "wechat" || p.payMethod === "alipay") && p.no)
+        .map((p) => ({ no: p.no, payMethod: p.payMethod as "wechat" | "alipay" })),
     };
   });
+
+  return {
+    ...result.updated,
+    releasedAmounts: result.releasedAmounts,
+    recycledClassHourCount: result.recycledClassHourCount,
+    // API route 层在事务之后调 closePaymentChannels(thirdPartyPaymentsToClose)
+    thirdPartyPaymentsToClose: result.thirdPartyPaymentsToClose,
+  };
 }
 
 /** 查询订单取消审计记录（详情页"取消记录"区块用） */
@@ -413,8 +481,7 @@ export async function getOrderCancelLog(orderId: string) {
   });
 }
 
-/** 撤销窗口长度（分钟），与 release-pending cron 保持一致 */
-export const UNDO_CANCEL_WINDOW_MINUTES = 15;
+// 撤销窗口长度常量已在文件顶部 import + re-export
 
 /**
  * 撤销订单取消（Phase 2 软冻结模式专属）

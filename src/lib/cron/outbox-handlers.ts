@@ -135,8 +135,41 @@ async function recalcLeadAchievement(payload: Record<string, unknown>) {
   }
 }
 
+// === handler 3：取消后晚到的支付回调（异常事件，需要财务介入退款） ===
+async function alertPaymentCallbackAfterCancel(payload: Record<string, unknown>) {
+  // Sentry 接入前的兜底：写显眼日志（docker logs 可查）
+  // 该事件极罕见（取消后用户仍扫码成功），但一旦发生必须人工处理：
+  //   - 微信/支付宝侧已扣款，但订单已 status=30
+  //   - 需财务发起退款（payMethod 对应的渠道方平台）
+  console.warn("[ALERT][outbox] payment.callback_after_cancel — 财务需介入退款:", {
+    orderId: payload.orderId,
+    paymentId: payload.paymentId,
+    payMethod: payload.payMethod,
+    channelOrderNo: payload.channelOrderNo,
+    amount: payload.amount,
+    occurredAt: payload.occurredAt,
+  });
+  // TODO(Sentry 接入后): Sentry.captureMessage(..., "warning")
+}
+
+// === handler 4：微信/支付宝对账异常（财务标记后通知运营介入） ===
+async function alertReconcileAnomaly(payload: Record<string, unknown>) {
+  console.warn("[ALERT][outbox] payment.reconcile_anomaly — 渠道对账异常需运营跟进:", {
+    orderId: payload.orderId,
+    paymentId: payload.paymentId,
+    payMethod: payload.payMethod,
+    channelOrderNo: payload.channelOrderNo,
+    amount: payload.amount,
+    reviewerUserId: payload.reviewerUserId,
+    reviewComment: payload.reviewComment,
+  });
+  // TODO(Sentry 接入后): Sentry.captureMessage(..., "warning")
+}
+
 // === 路由表 ===
 export const HANDLERS: Record<string, OutboxHandler[]> = {
   "order.cancelled": [notifyOrderCancelled, recalcLeadAchievement],
   "order.cancel.undone": [recalcLeadAchievement],
+  "payment.callback_after_cancel": [alertPaymentCallbackAfterCancel],
+  "payment.reconcile_anomaly": [alertReconcileAnomaly],
 };

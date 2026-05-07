@@ -465,3 +465,60 @@
     - 已按此修：`/api/campuses`、`/api/categories`
     - `/api/roles` 是只读 tab 无 CRUD，保留全量 `successDict` 无害
     - 新增 list API 一律先默认 `success()`，有字典复用需求再加 simple 分支
+
+88. **VPS 系统盘静默膨胀 / Docker dangling 镜像吞磁盘**
+    - 现象（2026-05-06）: 用户没操作，VPS 系统盘从正常飙到 95G/99G（97%），`/var/lib/containerd` 占 91G
+    - 真因: 每次 `./deploy.sh prod ssh-deploy` 走 `docker load` 加载新 `ems-app:latest`（约 1.7G），旧版立刻失去 tag 变 dangling，但部署流程**没有任何清理步骤**。115 次部署后堆到 96.92GB
+    - `docker system df` 才是诊断利器：`Images 120 个、Active 4 个、Reclaimable 101.5GB (104%)` 一眼看穿
+    - `docker system df` 报 `RECLAIMABLE 101.5GB` ≠ 实际盘释放量，因为底层 overlayfs 层有共享；这次实际从 95G→6.5G 释放 88.5GB
+    - **修复**: deploy.sh 在种子同步完成后追加 `docker image prune -f`（不动 active 镜像，仅清 dangling），失败用 `|| warn` 容错不阻塞部署
+    - **诊断 SOP**: `df -h /` → `du -sh /var/*` → `du -sh /var/lib/*` → `docker system df` → `docker images` 看 Active 与总数差距
+    - **教训**: 任何使用 `docker load` 替换同名 tag 的部署脚本都必须在尾部 prune；否则只是把"哪天爆盘"延后而已
+
+112. **微信/支付宝也是 T+1 结算延迟**——客户端"扫码成功"≠ 公司银行账户到账
+    - 业务事实：第三方（POS/应急码/粤预付/全国监管）+ 微信支付 + 支付宝，**三种支付方式都有 T+1 结算延迟**。客户端看到"支付成功"只代表渠道方（微信/支付宝/银行）已扣款；钱实际落到公司账户要 T+1
+    - 旧设计错误：offline 走"两步制"（凭证→财务审核），微信/支付宝走"一步制"（回调=已支付）。导致财务无法在系统里看到"哪些微信/支付宝订单还没结算到银行账户"，对账依赖手工
+    - 新模型：引入 `Order.status=5` "已支付待对账" 中间态，**三种支付方式统一**走 0→5→10。reviewStatus=1 不再仅限 offline，wechat/alipay 回调成功后也置 1（待对账）
+    - 财务对账界面统一处理三种支付方式：offline 看凭证图、wechat/alipay 看 channelOrderNo（复制到剪贴板去商户后台核对）
+
+113. **Order.status=5 取消订单一律禁止**——已扣款的订单只能走作废凭证 / 退款
+    - status=5 = 客户已扣款（钱在渠道方手里）→ 禁止 `cancelOrder` 直接 0→30，否则对账时账实必崩
+    - 守卫分支：
+      - `payMethod="offline"` → 报错"请到财务页将凭证「拒绝（作废）」后再取消"（财务作废 → 5→0 → 再取消）
+      - `payMethod="wechat"|"alipay"` → 报错"已通过渠道方收款，无法直接取消，请走退款流程"
+    - reviewOfflinePayment(reject) 只允许 offline；微信/支付宝拒绝改用 `markReconcileAnomaly`（不回退订单状态，仅标 reviewStatus=3 + 写 audit + Outbox）
+
+114. **取消订单时课时回收 vs 课时已消耗禁止取消**——补 cancelOrder 历史漏洞
+    - 历史 bug：`cancelOrder` 完全没动 ClassHour 表。订单虽取消但课时还在学生名下，理论上学生可继续消课
+    - 新规则（status=0 取消时）：
+      - 任一 `ClassHour.periodRemains < period`（已消耗）→ 报错"已开始上课，请走退款流程"
+      - 全部未消耗 → 删 ClassHour + ClassHourLedger（在事务内回收）
+    - audit log metadata 增 `recycledClassHourIds` + `recycledClassHourCount`，前端 toast 显示"已回收 X 个课时账户"
+
+115. **回调防御：handleWechatNotify / handleAlipayNotify / simulatePaymentSuccess 必须先查 Order.status**
+    - 历史 bug：取消订单后晚到的微信/支付宝回调会把 `Payment.status=10` + `Order.status=10`，让已取消订单"复活"
+    - 新规则：在更新前 `findUnique(order)`，若 `status === 30`：
+      - `Payment.status=20`（已退款待财务介入）+ 写 OrderStatusLog `reasonCode="delayed_callback_after_cancel"` + Outbox `payment.callback_after_cancel`
+      - **不更新 Order.status**（保持 30）
+    - cancelOrder 同时 best-effort 调三方 closeOrder 关闭通道（在 API route 层调，不在 service 层）
+
+116. **Webpack Edge candidate 链路：cron + service 静态依赖会把 Node 内置模块拉爆 client/edge bundle**
+    - 现象：order-query.service 静态 import wechat-pay/alipay → wechat-pay 用 `crypto`/`fs` Node 内置 → Webpack build 报 `Module not found: Can't resolve 'crypto'`，trace 显示 `instrumentation.ts → cron/index.ts → cron/release-pending.ts → order-query.service → wechat-pay`
+    - 根因：Next.js 15 的 Webpack 在分析 instrumentation 链路时把整条静态依赖图当 Edge candidate，client/edge bundle 不支持 Node 内置
+    - 错误解法：
+      - 改 `from "node:crypto"` —— 反而更严格，报 `UnhandledSchemeError: Reading from "node:crypto" is not handled`
+      - 把 service 内调用改成 `await import(...)` 动态 —— Webpack 5 仍会静态分析字符串字面量，不解耦
+    - **正确解法（三件套）**：
+      1. **常量抽出**：`UNDO_CANCEL_WINDOW_MINUTES` 从 service 抽到 `lib/cancel-window.ts`，cron/release-pending 只 import 这个常量文件 → 切断"cron → service → wechat-pay"链
+      2. **cron 真正用 dynamic import**：`cron/expire-payments` 内 `await import("@/services/order-query.service")`，且加入"无候选订单时不加载"短路（lazy load）
+      3. **API route 持有 Node helper**：把"用 Node 内置模块的副作用调用"（closeWechatOrder/closeAlipayOrder）抽到 `lib/payment-channels.ts`，仅 API route 层（纯 nodejs runtime）静态 import；service 不持有
+    - 验证方式：`docker logs --tail 200 app-claude 2>&1 | grep -A8 "Module not found"` 看 Import trace 链
+
+117. **export ... from 是纯 re-export，本文件作用域里仍要单独 import 一次才能用**
+    - 这次踩到：`export { UNDO_CANCEL_WINDOW_MINUTES } from "@/lib/cancel-window"` 让外部能从本文件 import，但本文件函数体内用 `UNDO_CANCEL_WINDOW_MINUTES` 会报 `Cannot find name`
+    - 修复：先 `import { UNDO_CANCEL_WINDOW_MINUTES } from "..."` 再 `export { UNDO_CANCEL_WINDOW_MINUTES }`
+
+118. **Zod `z.string().optional()` 不接 null**——脚本/前端传 null 会触发 `Expected string, received null`
+    - 这次踩到：自动化测试给 createOrder 传 `promotionCode: null`，schema 是 `z.string().optional()`（即 `string | undefined`），收到 null 直接 reject
+    - 规则：optional 字段在调用方应**省略**而不是显式传 null；除非 schema 明确写了 `.nullable()`
+    - 验证：`safeParse` 报 "Expected string, received null" 几乎都是这个错

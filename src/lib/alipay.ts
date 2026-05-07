@@ -185,6 +185,19 @@ export async function queryAlipayOrder(outTradeNo: string): Promise<QueryResult>
   });
 }
 
+// ========== 关闭订单 ==========
+
+/**
+ * 关闭支付宝订单（取消未支付订单时调用）
+ * - 已支付/已结束的订单调 close 会返回错误码（业务上忽略即可）
+ * - 用法：cancelOrder 时 best-effort 关闭，避免用户继续扫码成功后回调到达
+ */
+export async function closeAlipayOrder(outTradeNo: string): Promise<void> {
+  await alipayRequest("alipay.trade.close", {
+    out_trade_no: outTradeNo,
+  });
+}
+
 // ========== 退款 ==========
 
 interface RefundParams {

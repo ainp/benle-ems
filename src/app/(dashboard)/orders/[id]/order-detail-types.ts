@@ -150,7 +150,8 @@ export interface OrderDetail {
 
 export const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
   0: { label: "待支付", variant: "outline" },
-  10: { label: "已支付", variant: "default" },
+  5: { label: "已支付待对账", variant: "secondary" },
+  10: { label: "已对账", variant: "default" },
   20: { label: "已完成", variant: "secondary" },
   30: { label: "已取消", variant: "destructive" },
 };
@@ -173,9 +174,9 @@ export const APPROVAL_STATUS_MAP: Record<number, { label: string; variant: "defa
 
 export const REVIEW_STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
   0: { label: "不适用", variant: "secondary" },
-  1: { label: "待财务审核", variant: "outline" },
-  2: { label: "审核通过", variant: "default" },
-  3: { label: "审核被拒", variant: "destructive" },
+  1: { label: "待对账", variant: "outline" },
+  2: { label: "对账通过", variant: "default" },
+  3: { label: "对账异常", variant: "destructive" },
 };
 
 export const PAY_METHOD_MAP: Record<string, string> = {

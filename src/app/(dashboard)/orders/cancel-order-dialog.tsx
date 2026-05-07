@@ -51,9 +51,13 @@ export function CancelOrderDialog({ open, onOpenChange, orderId, orderNo, onSucc
     const result = await mutate(`/api/orders/${orderId}`, "PUT", {
       _action: "cancel",
       ...values,
-    }) as { releasedAmounts?: { coupon: number; promotionCode: number; deposit: number; payment: number } } | null;
+    }) as {
+      releasedAmounts?: { coupon: number; promotionCode: number; deposit: number; payment: number };
+      recycledClassHourCount?: number;
+    } | null;
     if (!result) return;
     const depositReleased = result.releasedAmounts?.deposit ?? 0;
+    const recycled = result.recycledClassHourCount ?? 0;
 
     // 撤销动作：调 undo-cancel API；失败由 useMutation 自动 toast
     const undo = async () => {
@@ -67,9 +71,10 @@ export function CancelOrderDialog({ open, onOpenChange, orderId, orderNo, onSucc
       }
     };
 
+    const recycleNote = recycled > 0 ? `；已回收 ${recycled} 个课时账户` : "";
     if (depositReleased > 0) {
       toast.success(
-        `订单 ${orderNo} 已取消，释放 ${formatMoney(depositReleased)} 定金到学生账户`,
+        `订单 ${orderNo} 已取消，释放 ${formatMoney(depositReleased)} 定金到学生账户${recycleNote}`,
         {
           duration: 15000,
           description: "定金钱仍留在系统作可用余额。如需现金退款到银行卡，请到学生详情页定金 tab 单独发起退款审批。",
@@ -77,7 +82,7 @@ export function CancelOrderDialog({ open, onOpenChange, orderId, orderNo, onSucc
         },
       );
     } else {
-      toast.success(`订单 ${orderNo} 已取消`, {
+      toast.success(`订单 ${orderNo} 已取消${recycleNote}`, {
         duration: 15000,
         action: { label: "撤销", onClick: undo },
       });
@@ -95,7 +100,10 @@ export function CancelOrderDialog({ open, onOpenChange, orderId, orderNo, onSucc
             取消订单 {orderNo}
           </DialogTitle>
           <DialogDescription>
-            取消后将释放优惠券/优惠码/定金，关闭未支付的支付单。此操作不可撤销。
+            取消后将：① 释放优惠券/优惠码/定金 ② 回收订单中所有未消耗的课时账户
+            ③ 关闭未支付的支付单（含微信/支付宝支付通道）。
+            <br />
+            <span className="text-amber-700">⚠️ 若任一课时已开始消耗，系统会拒绝取消，请改走退款流程。</span>
           </DialogDescription>
         </DialogHeader>
 

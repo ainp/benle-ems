@@ -23,6 +23,7 @@ import { type PaymentRow, PAY_STATUS, REVIEW_STATUS, PAY_METHOD_LABEL, SUB_CHANN
 import { FinanceSuperviseTab } from "./finance-supervise-tab";
 import { FinanceRefundTab } from "./finance-refund-tab";
 import { PaymentReviewDialog } from "./payment-review-dialog";
+import { InFlightCard } from "./in-flight-card";
 import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
 
 const PAGE_KEY = "/finance";
@@ -105,6 +106,7 @@ export default function FinancePage() {
           <TabsTrigger value="supervise">监管核对</TabsTrigger>
         </TabsList>
         <TabsContent value="payments" className="space-y-4">
+          <InFlightCard campusId={campusId} />
           {/* 筛选栏 */}
           <div className="flex gap-3 items-center">
             <Select value={filterBizType} onValueChange={setFilterBizType}>
@@ -187,8 +189,9 @@ export default function FinancePage() {
                     <TableHead>学生</TableHead>
                     <TableHead className="text-right">金额</TableHead>
                     <TableHead>渠道</TableHead>
+                    <TableHead>渠道流水号</TableHead>
                     <TableHead>支付状态</TableHead>
-                    <TableHead>审核</TableHead>
+                    <TableHead>对账</TableHead>
                     <TableHead>时间</TableHead>
                     <TableHead className="text-right">操作</TableHead>
                   </TableRow>
@@ -213,6 +216,9 @@ export default function FinancePage() {
                         <TableCell className="text-xs">
                           {methodLabel}{channelLabel ? `/${channelLabel}` : ""}
                         </TableCell>
+                        <TableCell className="font-mono text-[10px] max-w-[140px] truncate" title={p.channelOrderNo ?? ""}>
+                          {p.channelOrderNo ?? "-"}
+                        </TableCell>
                         <TableCell><Badge variant={st.variant}>{st.label}</Badge></TableCell>
                         <TableCell>
                           {p.reviewStatus > 0 && <Badge variant={rs.variant}>{rs.label}</Badge>}
@@ -223,11 +229,12 @@ export default function FinancePage() {
                             : new Date(p.createdAt).toLocaleString("zh-CN")}
                         </TableCell>
                         <TableCell className="text-right space-x-1">
-                          {/* 待审核的线下支付单 → 审核按钮 */}
-                          {p.payMethod === "offline" && p.reviewStatus === 1 && (
+                          {/* 待对账的支付单 → 对账按钮（offline/wechat/alipay 都可以）*/}
+                          {p.reviewStatus === 1 && (
                             <Button variant="ghost" size="sm" className="h-7 text-xs"
                               onClick={() => openReview(p)}>
-                              <Eye className="mr-1 h-3 w-3" />审核
+                              <Eye className="mr-1 h-3 w-3" />
+                              {p.payMethod === "offline" ? "审核" : "对账"}
                             </Button>
                           )}
                           {/* 无渠道的待支付单 → 模拟支付（开发用） */}

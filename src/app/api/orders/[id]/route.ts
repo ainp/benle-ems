@@ -11,6 +11,7 @@ import {
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
 import { isReasonAllowedForRoles } from "@/lib/order-cancel-reasons";
+import { closePaymentChannels } from "@/lib/payment-channels";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -68,6 +69,10 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
         reasonCode: parsed.data.reasonCode,
         reason: parsed.data.reason,
       }, { operatorId: ctx.userId });
+      // 事务后 best-effort 关闭三方支付通道（API route 层调用，避免 cron 链路把 wechat-pay/alipay 拉进 Edge candidate）
+      if (result.thirdPartyPaymentsToClose?.length) {
+        await closePaymentChannels(result.thirdPartyPaymentsToClose);
+      }
       return success(result);
     }
 

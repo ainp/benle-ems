@@ -1,8 +1,10 @@
 "use client";
 
 /**
- * 财务审核线下支付凭证弹窗
- * 显示凭证图片 + 通过/拒绝操作
+ * 财务对账弹窗（offline / wechat / alipay 共用）
+ *
+ * - offline: 显示凭证图片 + 「通过」/「拒绝（作废凭证 + 订单回到待支付）」
+ * - wechat/alipay: 显示渠道流水号 + 「通过」/「标记异常（不回退订单）」
  */
 
 import { useState } from "react";
@@ -11,10 +13,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Loader2, CheckCircle, XCircle } from "lucide-react";
+import { Loader2, CheckCircle, XCircle, AlertTriangle, Copy } from "lucide-react";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
-import { type PaymentRow, SUB_CHANNEL_LABEL, BIZ_TYPE_LABEL } from "./finance-types";
+import { type PaymentRow, SUB_CHANNEL_LABEL, BIZ_TYPE_LABEL, PAY_METHOD_LABEL } from "./finance-types";
 
 interface Props {
   open: boolean;
@@ -31,28 +33,46 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
   if (!payment) return null;
 
   const images = Array.isArray(payment.proofImages) ? payment.proofImages : [];
-  const channelLabel = payment.subChannel ? SUB_CHANNEL_LABEL[payment.subChannel] || payment.subChannel : "-";
+  const channelLabel = payment.subChannel ? SUB_CHANNEL_LABEL[payment.subChannel] || payment.subChannel : "";
+  const methodLabel = payment.payMethod ? PAY_METHOD_LABEL[payment.payMethod] || payment.payMethod : "未知";
+  const isOffline = payment.payMethod === "offline";
 
-  async function handleAction(reviewStatus: 2 | 3) {
-    if (reviewStatus === 3 && !comment.trim()) {
-      toast.error("拒绝时请填写原因");
+  async function handleAction(action: "approve" | "reject" | "anomaly") {
+    if (action !== "approve" && !comment.trim()) {
+      toast.error(action === "reject" ? "作废凭证时请填写原因" : "标记异常时请填写说明");
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/payments/${payment!.id}/review`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          reviewStatus,
-          reviewComment: comment.trim() || undefined,
-        }),
-      });
+      let res;
+      if (action === "anomaly") {
+        res = await fetch(`/api/payments/${payment!.id}/anomaly`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reviewComment: comment.trim() }),
+        });
+      } else {
+        res = await fetch(`/api/payments/${payment!.id}/review`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reviewStatus: action === "approve" ? 2 : 3,
+            reviewComment: comment.trim() || undefined,
+          }),
+        });
+      }
       const json = await res.json();
       if (json.success) {
-        const passMsg = payment!.bizType === "deposit" ? "审核通过，定金已到账" : "审核通过，订单已支付";
-        toast.success(reviewStatus === 2 ? passMsg : "已拒绝");
+        let msg: string;
+        if (action === "approve") {
+          msg = payment!.bizType === "deposit" ? "对账通过，定金已到账" : "对账通过，订单已对账";
+        } else if (action === "reject") {
+          msg = "凭证已作废，订单已退回到待支付";
+        } else {
+          msg = "已标记对账异常，财务工单已生成";
+        }
+        toast.success(msg);
         onOpenChange(false);
         setComment("");
         onSuccess();
@@ -66,12 +86,18 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
     }
   }
 
+  function copyChannelOrderNo() {
+    if (!payment?.channelOrderNo) return;
+    navigator.clipboard.writeText(payment.channelOrderNo);
+    toast.success("流水号已复制");
+  }
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>审核线下支付</DialogTitle>
+            <DialogTitle>财务对账 — {methodLabel}{channelLabel ? `/${channelLabel}` : ""}</DialogTitle>
             <DialogDescription>支付单号：{payment.no}</DialogDescription>
           </DialogHeader>
 
@@ -95,13 +121,22 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
                 <span className="font-semibold">{formatMoney(payment.price)}</span>
               </div>
               <div>
-                <span className="text-muted-foreground">渠道：</span>
-                <Badge variant="outline">{channelLabel}</Badge>
+                <span className="text-muted-foreground">支付方式：</span>
+                <Badge variant="outline">{methodLabel}{channelLabel ? `/${channelLabel}` : ""}</Badge>
               </div>
               {payment.channelOrderNo && (
-                <div className="col-span-2">
-                  <span className="text-muted-foreground">流水号：</span>
-                  <span className="font-mono text-xs">{payment.channelOrderNo}</span>
+                <div className="col-span-2 flex items-center gap-1">
+                  <span className="text-muted-foreground shrink-0">渠道流水号：</span>
+                  <span className="font-mono text-xs break-all">{payment.channelOrderNo}</span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 shrink-0"
+                    onClick={copyChannelOrderNo}
+                    title="复制流水号"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </Button>
                 </div>
               )}
               {payment.proofRemark && (
@@ -112,27 +147,39 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
               )}
             </div>
 
-            {/* 凭证图片 */}
-            <div className="space-y-2">
-              <Label className="text-sm font-medium">支付凭证（{images.length}张）</Label>
-              <div className="grid grid-cols-4 gap-2">
-                {images.map((url, i) => (
-                  <button
-                    key={i}
-                    className="rounded-lg border overflow-hidden aspect-square hover:ring-2 ring-primary transition-all"
-                    onClick={() => setPreviewImage(url)}
-                  >
-                    <img src={url} alt={`凭证${i + 1}`} className="h-full w-full object-cover" />
-                  </button>
-                ))}
+            {/* offline 显示凭证图片；wechat/alipay 显示对账提示 */}
+            {isOffline ? (
+              <div className="space-y-2">
+                <Label className="text-sm font-medium">支付凭证（{images.length}张）</Label>
+                <div className="grid grid-cols-4 gap-2">
+                  {images.map((url, i) => (
+                    <button
+                      key={i}
+                      className="rounded-lg border overflow-hidden aspect-square hover:ring-2 ring-primary transition-all"
+                      onClick={() => setPreviewImage(url)}
+                    >
+                      <img src={url} alt={`凭证${i + 1}`} className="h-full w-full object-cover" />
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm space-y-1">
+                <p className="font-medium text-blue-900">{methodLabel}支付对账</p>
+                <p className="text-blue-800">
+                  请到{methodLabel}商户后台核对该流水号是否已结算到公司银行账户（T+1）。
+                  确认入账后点「通过」；如发现渠道方说收款但银行账户没收到，点「标记对账异常」生成财务工单。
+                </p>
+              </div>
+            )}
 
             {/* 审核意见 */}
             <div className="space-y-1">
-              <Label className="text-sm">审核意见（拒绝时必填）</Label>
+              <Label className="text-sm">
+                {isOffline ? "审核意见（拒绝时必填）" : "对账说明（标记异常时必填）"}
+              </Label>
               <Textarea
-                placeholder="请输入审核意见..."
+                placeholder={isOffline ? "请输入审核意见..." : "请说明异常情况（如：商户后台显示收款但公司账户未到账）..."}
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
                 rows={2}
@@ -141,16 +188,28 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
           </div>
 
           <DialogFooter className="gap-2 sm:gap-0">
+            {isOffline ? (
+              <Button
+                variant="destructive"
+                onClick={() => handleAction("reject")}
+                disabled={submitting}
+              >
+                {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <XCircle className="mr-1 h-4 w-4" />拒绝（作废凭证）
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                className="border-amber-400 text-amber-700 hover:bg-amber-50"
+                onClick={() => handleAction("anomaly")}
+                disabled={submitting}
+              >
+                {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <AlertTriangle className="mr-1 h-4 w-4" />标记对账异常
+              </Button>
+            )}
             <Button
-              variant="destructive"
-              onClick={() => handleAction(3)}
-              disabled={submitting}
-            >
-              {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              <XCircle className="mr-1 h-4 w-4" />拒绝
-            </Button>
-            <Button
-              onClick={() => handleAction(2)}
+              onClick={() => handleAction("approve")}
               disabled={submitting}
             >
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

@@ -890,3 +890,268 @@ Phase 1 范围：**仅修复上述三点**，不引入 Outbox/状态机重构/�
 - **风险**：撤销窗口期 Payment 状态混乱 → 立即 status=30 简化状态机
 - **风险**：handler 死循环 → try-catch 包到 handler 级别
 - **回滚**：feature flag 一键关闭即可回到 Phase 1 行为
+
+---
+
+## 取消订单与"准已支付"中间态改造 — Phase 3（C 方案 v3）⏳ 待用户最终确认
+
+### 业务背景（用户 2026-05-06 确认）
+- 三种支付方式（第三方/微信/支付宝）**都有 T+1 结算延迟**：客户端支付成功后，钱实际 T+1 才到公司银行账户
+- 现状不一致：offline 走"两步制"（凭证→财务审核），微信/支付宝走"一步制"（回调=已支付，无对账）
+- 财务无法在系统里看到"哪些微信/支付宝订单待结算到银行账户"，对账依赖手工
+- "订单创建即生成课时" 的现有行为不能改（家长付款后即可安排上课）
+
+### 核心目标
+1. 引入 `Order.status=5` "已支付待对账" 中间态（三种支付方式统一）
+2. 三种支付方式回调成功后**统一推到 status=5**（不再直接到 10）
+3. `status=5` 严禁直接 cancelOrder（必须走凭证作废 / 退款流程）
+4. 修复"已取消订单被晚到回调复活"的并发漏洞
+5. 取消时未消耗课时回收 + 已消耗时禁止取消（强制走退款）
+
+### 状态机最终方案
+
+| Order.status | 名称 | 触发 | Payment.status | reviewStatus | 客户/财务视角 |
+|---|---|---|---|---|---|
+| `0` | 待支付 | 订单创建 | - / 0 | 0 / 3 | 未付款 / 凭证被拒 |
+| `5` | **已支付待对账** | offline 提交凭证 / 微信回调 / 支付宝回调 | 0(offline) / 10(微信支付宝) | **1** | 客户已付，财务待对账 |
+| `10` | 已对账 | 财务审核通过 | 10 | 2 | 资金已落账 |
+| `30` | 已取消 | cancelOrder | 30 | - | - |
+
+### 阶段 3.1 ── Schema + 数据迁移（半天）
+
+#### 3.1.1 Prisma schema 变更（不要 db push，必须 migrate dev）
+- `Order.status` 注释更新："0=待支付 5=已支付待对账 10=已对账 20=已完成 30=已取消"
+- `Payment` 模型不动（status/reviewStatus 字段语义扩展，不改字段）
+
+#### 3.1.2 迁移脚本（migrations/<ts>_add_order_status_5/migration.sql）
+```sql
+-- 历史数据：offline 已提交凭证未审核的订单 → status 0→5
+UPDATE orders SET status = 5
+WHERE status = 0
+  AND id IN (
+    SELECT order_id FROM payments
+    WHERE pay_method = 'offline' AND status = 0 AND review_status = 1
+      AND order_id IS NOT NULL
+  );
+-- 微信/支付宝历史订单：已经在 status=10 的不动（旧数据当作"已对账"）
+-- 不回溯改造历史数据，避免影响财务月报历史口径
+```
+
+#### 3.1.3 影响范围统计（先 dry-run）
+- [ ] 跑统计：当前 `status=0 + Payment.reviewStatus=1` 的订单数量（影响行数）
+- [ ] 影响行数 < 100：直接迁移；> 100：分批 + Sentry 监控
+
+### 阶段 3.2 ── 核心服务层改造（1.5 天）
+
+#### 3.2.1 `finance-payment.service.ts`
+- [ ] `createOfflinePayment` 提交凭证后追加 `tx.order.update(status: 5)`
+- [ ] `handleWechatNotify` 回调成功：
+  - Payment.status: 0→10（不变）
+  - Payment.**reviewStatus: 0→1**（新增）
+  - Order.status: 0→**5**（不再到 10）
+  - 课时生成调用：保留（generateClassHoursForOrder 幂等）
+- [ ] `handleAlipayNotify` 同 wechat 改造
+- [ ] `simulatePaymentSuccess`（开发用）同步改造
+- [ ] `reviewOfflinePayment(approve)`：
+  - Order.status: 5→10
+  - Payment.reviewStatus: 1→2（不变）
+  - 写 OrderStatusLog `reasonCode="reconcile_approve"`
+- [ ] `reviewOfflinePayment(reject)`：
+  - 仅当 `payMethod="offline"` 才能 reject 回退订单
+  - Order.status: 5→0
+  - Payment.status: 0→30 + 解绑 orderId（保留审计）
+  - Payment.reviewStatus: 1→3
+  - 写 OrderStatusLog `reasonCode="voucher_voided"`
+- [ ] **新增** `markReconcileAnomaly(paymentId)`（仅微信/支付宝路径）：
+  - Order.status 维持 5
+  - Payment.reviewStatus: 1→3
+  - 写 OrderStatusLog `reasonCode="reconcile_anomaly"`
+  - 写 Outbox `payment.reconcile_anomaly`（财务工单 + 微信通知运营）
+
+#### 3.2.2 `order-query.service.ts` cancelOrder 重构
+```ts
+// 前置守卫
+if (order.status === 30) throw "订单已取消，请勿重复操作";
+if (order.status === 10) throw "订单已对账，请走退款流程";
+if (order.status === 5) {
+  const payMethod = payment?.payMethod;
+  if (payMethod === "offline") {
+    throw "订单凭证待审核，请先在财务页将凭证作废后再取消";
+  } else {
+    throw "订单已收款（微信/支付宝），请走退款流程";
+  }
+}
+if (order.approvalStatus === 1) throw "订单待审批中";
+
+// status=0 取消：新增课时检查
+const classHours = await tx.classHour.findMany({ where: { orderId: id } });
+const hasConsumed = classHours.some(ch => ch.periodRemains < ch.period);
+if (hasConsumed) throw "该订单已开始上课，请走退款流程";
+
+// 回收课时（含 Ledger）
+await tx.classHourLedger.deleteMany({ where: { classHourId: { in: chIds } } });
+await tx.classHour.deleteMany({ where: { orderId: id, periodRemains: { equals: prisma.classHour.fields.period } } });
+
+// 关闭三方支付通道（best-effort）
+const wxPayments = paymentsToClose.filter(p => p.payMethod === "wechat");
+for (const p of wxPayments) try { await closeWechatOrder(p.no); } catch (e) { console.warn(...); }
+const aliPayments = paymentsToClose.filter(p => p.payMethod === "alipay");
+for (const p of aliPayments) try { await closeAlipayOrder(p.no); } catch (e) { console.warn(...); }
+```
+
+#### 3.2.3 回调防御（修复"已取消订单复活"竞态）
+- [ ] `handleWechatNotify` 在 update 前先查 Order.status：
+  ```ts
+  if (payment.orderId) {
+    const order = await tx.order.findUnique({ where: { id: payment.orderId } });
+    if (order?.status === 30) {
+      // 取消后晚到的回调
+      await tx.payment.update({ where: { id: payment.id }, data: { status: 20 } });
+      await tx.orderStatusLog.create({
+        data: {
+          orderId: payment.orderId,
+          fromStatus: 30,
+          toStatus: 30,
+          reasonCode: "delayed_callback_after_cancel",
+          metadata: { paymentId: payment.id, channelOrderNo: transaction_id },
+        },
+      });
+      await tx.outboxEvent.create({
+        data: { topic: "payment.callback_after_cancel", payload: {...} },
+      });
+      return; // 不复活订单
+    }
+  }
+  // 正常路径：Order.status 推到 5（不再是 10）
+  await tx.order.update({ where: { id: payment.orderId }, data: { status: 5 } });
+  ```
+- [ ] `handleAlipayNotify` 同步改造
+- [ ] `simulatePaymentSuccess` 同步改造
+
+#### 3.2.4 supportLib `lib/alipay.ts` 新增 `closeOrder`
+- [ ] 调支付宝 `alipay.trade.close` API
+- [ ] 失败仅 warn 不阻塞（与微信对齐）
+
+#### 3.2.5 cron `expire-payments.ts` 适配
+- [ ] 任务 1（过期支付单）保留 reviewStatus !== 1 的过滤（避免误关待对账微信单）
+- [ ] 任务 2（24h 整单取消）新增过滤：`status: 0`（不动 5/10）+ 加上 ClassHour 未消耗校验
+- [ ] 自动取消时若 ClassHour 已被消耗 → 跳过 + warn"建议人工走退款"
+
+### 阶段 3.3 ── UI 改造（1 天）
+
+#### 3.3.1 订单列表 `orders/page.tsx`
+- [ ] STATUS_MAP 增加 `5: { label: "已支付待对账", variant: "secondary" }`（黄/蓝色标识）
+- [ ] 状态筛选器增加 `<SelectItem value="5">已支付待对账</SelectItem>`
+- [ ] 副 Badge 逻辑：
+  - `payment?.reviewStatus === 1` → "待对账"（替换原"凭证待审核"，更通用）
+  - `payment?.reviewStatus === 3 && payMethod === "offline"` → "凭证被拒"
+  - `payment?.reviewStatus === 3 && payMethod !== "offline"` → "对账异常"
+
+#### 3.3.2 订单详情 `orders/[id]/page.tsx`
+- [ ] STATUS_MAP 同步
+- [ ] 顶部说明卡：`status=5` 时显示"客户已支付，等待财务核对到账（T+1 结算）"
+- [ ] 取消按钮逻辑：
+  - `status=0` 且无消耗课时：可点 + 弹原对话框
+  - `status=5`：disable + tooltip "凭证待对账，无法直接取消"，旁边显示"前往财务对账"链接
+
+#### 3.3.3 取消订单弹窗 `cancel-order-dialog.tsx`
+- [ ] description 加红色提示框，提交前后端会做：
+  - "释放优惠券/优惠码/定金"（不变）
+  - "回收未消耗课时"（新增）
+  - "关闭微信/支付宝支付通道"（新增）
+
+#### 3.3.4 财务页 `finance/page.tsx` 待审核 Tab
+- [ ] 列表 where 条件：`reviewStatus === 1`（不再限定 payMethod=offline）
+- [ ] 列新增：支付方式（offline/wechat/alipay）+ 渠道流水号（channelOrderNo）
+- [ ] offline 行：保留"通过 / 拒绝"按钮
+- [ ] 微信/支付宝行：
+  - "通过"按钮 → 调 reviewOfflinePayment(approve)（复用，因为后端逻辑一致）
+  - "标记异常"按钮 → 调新增的 markReconcileAnomaly API
+  - 点击"渠道流水号"复制到剪贴板（财务在微信/支付宝商户后台核对用）
+
+#### 3.3.5 财务月报口径调整 `finance-payment.service.ts queryPayments`
+- [ ] 营收（已落账）：`Order.status=10`
+- [ ] 在途资金：`Order.status=5`（新增看板，按 payMethod 分组显示金额）
+- [ ] 不影响 status=30 不进统计的现有规则
+
+### 阶段 3.4 ── 灰度 + 监控（半天）
+
+#### 3.4.1 复用 `isPhase2EnabledForCampus` 灰度开关
+- [ ] 默认 false（关闭新行为）→ 微信/支付宝回调维持老路径（直接到 status=10）
+- [ ] 白名单一个校区先开 7 天观察
+- [ ] 注意：feature flag 关闭时，offline 路径也维持旧行为（status=0 + reviewStatus=1）以确保完整回滚
+
+#### 3.4.2 监控指标
+- [ ] Sentry tag `order_status_5_count`（应该有合理停留时间，正常 < 24 小时）
+- [ ] Outbox `payment.callback_after_cancel` 监控告警（异常事件）
+- [ ] 财务对账 SLA：status=5 停留 > 72 小时 → 自动 Outbox 通知运维
+
+### 阶段 3.5 ── 测试矩阵（半天）
+
+#### 3.5.1 单元测试 (Vitest)
+- [ ] `cancelOrder` 各种 status 入口（0/5/10/30）
+- [ ] `cancelOrder status=0` + ClassHour 已消耗 → 抛错
+- [ ] `cancelOrder status=0` + ClassHour 未消耗 → 回收成功
+- [ ] `handleWechatNotify` Order.status=30 → 不复活 + Payment.status=20
+- [ ] `markReconcileAnomaly` 仅 wechat/alipay 可用，offline 报错
+- [ ] `reviewOfflinePayment(reject)` 仅 offline 可用，wechat/alipay 报错
+
+#### 3.5.2 E2E 测试 (Playwright，开发环境，dev tunnel)
+- [ ] 场景 A：offline 凭证提交 → status=5 → 财务通过 → status=10
+- [ ] 场景 B：微信扫码模拟支付 → status=5 → 财务对账通过 → status=10
+- [ ] 场景 C：状态 5 时点取消 → 按钮 disabled + tooltip
+- [ ] 场景 D：建订单未支付 → 取消 → 课时被回收
+- [ ] 场景 E：建订单已扣 1 课时 → 取消 → 报错"已开始上课"
+- [ ] 场景 F（高优先级）：模拟取消 + 微信回调晚到 → Payment.status=20 + 订单仍 30
+
+#### 3.5.3 生产 Playwright 验证（注意 lessons #88：不能走破坏性 UI）
+- [ ] 仅查询新 status=5 在生产数据中的存在情况（GET-only）
+- [ ] 创建测试订单（前缀 `__E2E_`）走完 5→10 全流程后软删（含 lessons #101 清理验证）
+
+### 阶段 3.6 ── 文档 + lessons.md 沉淀（0.5 天）
+
+- [ ] `docs/deploy-guide.md` 新增"取消订单与对账流程 SOP（v2.0）"章节
+- [ ] `tasks/lessons.md` 追加新条目：
+  - "微信/支付宝也走两步制（回调=已扣款，财务对账=已落账）"
+  - "取消订单需检查课时消耗，未消耗回收，已消耗禁止"
+  - "回调防御：handleXxxNotify 必须先查 Order.status 防复活"
+- [ ] `MEMORY.md` 索引更新
+
+---
+
+### 总工时预估
+| 阶段 | 工时 | 风险 |
+|---|---|---|
+| 3.1 Schema + 迁移 | 0.5 天 | 低（迁移幂等） |
+| 3.2 服务层 | 1.5 天 | 中（涉及核心状态机） |
+| 3.3 UI 改造 | 1 天 | 低 |
+| 3.4 灰度 + 监控 | 0.5 天 | 低（复用现有 flag） |
+| 3.5 测试矩阵 | 0.5 天 | 低 |
+| 3.6 文档 + lessons | 0.5 天 | 低 |
+| **总计** | **4.5 天** | - |
+
+### 验收标准（Definition of Done）
+1. ✅ Schema migration 应用成功 + 迁移脚本幂等可重跑
+2. ✅ 三种支付路径走完都进入 status=5（除非 feature flag 关闭）
+3. ✅ status=5 时取消按钮 disabled + 后端 API 守卫
+4. ✅ status=0 取消时课时正确回收（未消耗）/ 报错（已消耗）
+5. ✅ 微信/支付宝晚到回调不能复活已取消订单
+6. ✅ 财务对账页统一显示三种支付方式的 reviewStatus=1
+7. ✅ 所有单元测试 + E2E 测试通过
+8. ✅ 生产部署 + Playwright 验证（≥1 个真实订单走完 5→10 全流程）
+9. ✅ lessons.md 记录新经验
+
+### 回滚预案
+- **L1**：feature flag `PHASE2_ENABLED_CAMPUSES=` 清空 → 新代码全部回到老路径
+- **L2**：迁移脚本回滚 SQL（`UPDATE orders SET status = 0 WHERE status = 5`）
+- **L3**：deploy.sh prod ssh-deploy 部署上一个 git tag
+
+### 风险点与缓解
+| 风险 | 概率 | 影响 | 缓解 |
+|---|---|---|---|
+| 历史数据迁移错位 | 低 | 高 | 先 dry-run + 影响行数统计 |
+| 微信回调晚到导致 status=10→5 倒退 | 低 | 中 | 回调里加 status>=5 跳过守卫 |
+| 财务页性能下降（Tab 范围扩大） | 低 | 低 | 加 reviewStatus 索引 |
+| 课时回收破坏 Ledger 历史 | 中 | 高 | 仅 periodRemains==period 才删，加 audit log |
+| feature flag 关闭时状态混乱 | 低 | 中 | E2E 验证两种 flag 状态都能跑通 |
+| 财务对账人工跟不上 → status=5 堆积 | 中 | 中 | 监控告警 + 按月对账 SOP

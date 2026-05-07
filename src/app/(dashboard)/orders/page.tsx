@@ -30,8 +30,11 @@ interface OrderRow {
 }
 
 const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
-  0: { label: "待支付", variant: "outline" }, 10: { label: "已支付", variant: "default" },
-  20: { label: "已完成", variant: "secondary" }, 30: { label: "已取消", variant: "destructive" },
+  0: { label: "待支付", variant: "outline" },
+  5: { label: "已支付待对账", variant: "secondary" },
+  10: { label: "已对账", variant: "default" },
+  20: { label: "已完成", variant: "secondary" },
+  30: { label: "已取消", variant: "destructive" },
 };
 
 const PAGE_KEY = "/orders";
@@ -98,7 +101,8 @@ export default function OrdersPage() {
           <SelectContent>
             <SelectItem value="all">全部状态</SelectItem>
             <SelectItem value="0">待支付</SelectItem>
-            <SelectItem value="10">已支付</SelectItem>
+            <SelectItem value="5">已支付待对账</SelectItem>
+            <SelectItem value="10">已对账</SelectItem>
             <SelectItem value="20">已完成</SelectItem>
             <SelectItem value="30">已取消</SelectItem>
           </SelectContent>
@@ -154,8 +158,16 @@ export default function OrdersPage() {
                         {order.approvalStatus === 1 && <Badge variant="outline" className="text-amber-600 border-amber-300 text-[10px]">待审批</Badge>}
                         {order.approvalStatus === 2 && <Badge variant="default" className="text-[10px]">已通过</Badge>}
                         {order.approvalStatus === 3 && <Badge variant="destructive" className="text-[10px]">审批拒绝</Badge>}
-                        {order.payment?.reviewStatus === 1 && <Badge variant="outline" className="text-amber-600 border-amber-300 text-[10px]">凭证待审核</Badge>}
-                        {order.payment?.reviewStatus === 3 && <Badge variant="destructive" className="text-[10px]">凭证被拒</Badge>}
+                        {order.payment?.reviewStatus === 1 && (
+                          <Badge variant="outline" className="text-amber-600 border-amber-300 text-[10px]">
+                            {order.payment.payMethod === "offline" ? "凭证待审核" : "待对账"}
+                          </Badge>
+                        )}
+                        {order.payment?.reviewStatus === 3 && (
+                          <Badge variant="destructive" className="text-[10px]">
+                            {order.payment.payMethod === "offline" ? "凭证被拒" : "对账异常"}
+                          </Badge>
+                        )}
                       </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">

@@ -99,11 +99,12 @@ export async function queryPayments(input: PaymentQueryInput) {
 
 // ========== 线下支付 ==========
 
-/** 提交线下支付凭证 */
+/** 提交线下支付凭证（Order.status 0→5） */
 export async function createOfflinePayment(input: OfflinePaymentInput) {
   return prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId } });
     if (!order) throw new Error("订单不存在");
+    // 仅"待支付"或"凭证被拒后回到 0"的订单允许重新提交凭证
     if (order.status !== 0) throw new Error("订单状态不允许支付");
 
     // 如果已有待审核支付单，删除后重建（允许重新提交凭证）
@@ -115,7 +116,7 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
       await tx.payment.delete({ where: { id: existing.id } });
     }
 
-    return tx.payment.create({
+    const payment = await tx.payment.create({
       data: {
         no: generatePaymentNo(),
         orderId: input.orderId,
@@ -129,6 +130,24 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
         reviewStatus: 1, // 待审核
       },
     });
+
+    // Order.status: 0 → 5（已支付待对账：客户已付款，财务待对账）
+    await tx.order.update({
+      where: { id: input.orderId },
+      data: { status: 5 },
+    });
+    await tx.orderStatusLog.create({
+      data: {
+        orderId: input.orderId,
+        fromStatus: 0,
+        toStatus: 5,
+        reasonCode: "voucher_submitted",
+        reason: `提交线下凭证（${input.subChannel}）`,
+        metadata: { paymentId: payment.id, payMethod: "offline", subChannel: input.subChannel },
+      },
+    });
+
+    return payment;
   });
 }
 
@@ -166,7 +185,17 @@ export async function createOfflineDepositPayment(input: OfflineDepositPaymentIn
   });
 }
 
-/** 财务审核线下支付 */
+/**
+ * 财务对账（offline 凭证 / wechat / alipay 都走这个入口）
+ *
+ * - approve（通过）：所有 payMethod 通用
+ *   - offline: Payment.status 0→10 + reviewStatus 1→2；Order.status 5→10
+ *   - wechat/alipay: Payment.status 维持 10 + reviewStatus 1→2；Order.status 5→10
+ * - reject（拒绝）：仅 offline 可用
+ *   - Payment.status 0→30 + reviewStatus 1→3 + 解绑 orderId（保留审计）
+ *   - Order.status 5→0（销售可重新提交凭证）
+ *   - 微信/支付宝路径请改用 markReconcileAnomaly（不能反悔渠道方已确认的收款）
+ */
 export async function reviewOfflinePayment(
   paymentId: string,
   input: ReviewPaymentInput,
@@ -175,50 +204,181 @@ export async function reviewOfflinePayment(
   return prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
-    if (payment.payMethod !== "offline") throw new Error("非线下支付单，无法审核");
     if (payment.reviewStatus !== 1) throw new Error("当前状态不允许审核");
 
+    const isOffline = payment.payMethod === "offline";
+
     if (input.reviewStatus === 2) {
-      // 财务审核通过 → 更新支付单状态
-      await tx.payment.update({
-        where: { id: paymentId },
-        data: {
-          status: 10,
-          reviewStatus: 2,
-          reviewerId: reviewerUserId,
-          reviewComment: input.reviewComment,
-          reviewTime: new Date(),
-          successTime: new Date(),
-          channelCode: `offline_${payment.subChannel}`,
-        },
-      });
+      // ===== 通过：三种支付方式通用 =====
+      const updateData: Record<string, unknown> = {
+        reviewStatus: 2,
+        reviewerId: reviewerUserId,
+        reviewComment: input.reviewComment,
+        reviewTime: new Date(),
+      };
+      if (isOffline) {
+        // offline 还需把 status=0 推到 10 + 补 successTime/channelCode
+        updateData.status = 10;
+        updateData.successTime = new Date();
+        updateData.channelCode = `offline_${payment.subChannel}`;
+      }
+      await tx.payment.update({ where: { id: paymentId }, data: updateData });
 
       if (payment.bizType === "deposit" && payment.depositId) {
-        // 定金支付审核通过 → 定金变为"可用"
-        await tx.deposit.update({
-          where: { id: payment.depositId },
-          data: { status: 1 },
-        });
+        // 定金对账通过 → 定金变为"可用"（offline 路径），微信/支付宝定金在回调时已置 status=1
+        if (isOffline) {
+          await tx.deposit.update({
+            where: { id: payment.depositId },
+            data: { status: 1 },
+          });
+        }
       } else if (payment.orderId) {
-        // 订单支付审核通过 → 双通过检查
+        // 订单对账通过 → 5→10（已对账），双通过检查
         const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
-        if (order.approvalStatus === 0 || order.approvalStatus === 2) {
+        if (
+          (order.status === 5 || order.status === 0) &&
+          (order.approvalStatus === 0 || order.approvalStatus === 2)
+        ) {
+          const fromStatus = order.status;
           await tx.order.update({
             where: { id: payment.orderId },
-            data: { status: 10, payTime: new Date() },
+            data: {
+              status: 10,
+              payTime: order.payTime ?? new Date(),
+            },
           });
+          await tx.orderStatusLog.create({
+            data: {
+              orderId: payment.orderId,
+              fromStatus,
+              toStatus: 10,
+              reasonCode: "reconcile_approve",
+              reason: `财务对账通过（${payment.payMethod ?? "unknown"}）`,
+              operatorId: reviewerUserId,
+              metadata: {
+                paymentId,
+                payMethod: payment.payMethod,
+                reviewComment: input.reviewComment,
+              },
+            },
+          });
+          // 课时生成幂等：订单创建时已生成，这里二次调用会因 existing>0 跳过
           await generateClassHoursForOrder(tx, payment.orderId, "payment", paymentId);
         }
       }
     } else {
-      // 审核拒绝 → 仅更新审核状态，销售可重新提交凭证
-      await tx.payment.update({
-        where: { id: paymentId },
+      // ===== 拒绝 =====
+      // 仅 offline 路径才能"作废凭证 + 退回订单到待支付"
+      // 微信/支付宝路径必须用 markReconcileAnomaly（渠道方已确认收款，不能反悔）
+      if (!isOffline) {
+        throw new Error(
+          "微信/支付宝支付不能拒绝（渠道方已确认收款），请改用「标记对账异常」"
+        );
+      }
+
+      const updateData: Record<string, unknown> = {
+        status: 30, // 凭证作废 = Payment 关闭
+        reviewStatus: 3,
+        reviewerId: reviewerUserId,
+        reviewComment: input.reviewComment,
+        reviewTime: new Date(),
+      };
+      // 订单类支付：解绑 orderId 释放 unique，允许销售重建支付单
+      if (payment.bizType === "order" && payment.orderId) {
+        updateData.orderId = null;
+      }
+      await tx.payment.update({ where: { id: paymentId }, data: updateData });
+
+      if (payment.orderId && payment.bizType === "order") {
+        // Order.status: 5→0（凭证作废，回到待支付）
+        const order = await tx.order.findUnique({ where: { id: payment.orderId } });
+        if (order && order.status === 5) {
+          await tx.order.update({
+            where: { id: payment.orderId },
+            data: { status: 0, payTime: null },
+          });
+          await tx.orderStatusLog.create({
+            data: {
+              orderId: payment.orderId,
+              fromStatus: 5,
+              toStatus: 0,
+              reasonCode: "voucher_voided",
+              reason: `财务作废线下凭证：${input.reviewComment ?? "（无说明）"}`,
+              operatorId: reviewerUserId,
+              metadata: { paymentId, payMethod: "offline", reviewComment: input.reviewComment },
+            },
+          });
+        }
+      }
+    }
+
+    return { success: true };
+  });
+}
+
+/**
+ * 标记对账异常（仅微信/支付宝路径用）
+ *
+ * 场景：渠道方说"收款成功"，但财务对账时发现公司银行账户没收到（极罕见）
+ * 行为：
+ *   - Payment.reviewStatus: 1→3（对账异常）
+ *   - Order.status: 维持 5（不回退；钱在渠道方手里，需人工去和微信/支付宝平台撕）
+ *   - 写 OrderStatusLog reasonCode="reconcile_anomaly"
+ *   - 写 Outbox payment.reconcile_anomaly（财务工单 + 通知运营介入）
+ */
+export async function markReconcileAnomaly(
+  paymentId: string,
+  reviewerUserId: string,
+  reviewComment: string
+) {
+  return prisma.$transaction(async (tx) => {
+    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    if (!payment) throw new Error("支付单不存在");
+    if (payment.payMethod === "offline") {
+      throw new Error("offline 凭证请改用「拒绝」按钮（会作废凭证并退回订单到待支付）");
+    }
+    if (payment.reviewStatus !== 1) throw new Error("当前状态不允许标记异常");
+
+    await tx.payment.update({
+      where: { id: paymentId },
+      data: {
+        reviewStatus: 3,
+        reviewerId: reviewerUserId,
+        reviewComment,
+        reviewTime: new Date(),
+      },
+    });
+
+    if (payment.orderId) {
+      await tx.orderStatusLog.create({
         data: {
-          reviewStatus: 3,
-          reviewerId: reviewerUserId,
-          reviewComment: input.reviewComment,
-          reviewTime: new Date(),
+          orderId: payment.orderId,
+          fromStatus: 5, // Order 维持 5
+          toStatus: 5,
+          reasonCode: "reconcile_anomaly",
+          reason: `财务标记对账异常（${payment.payMethod}）：${reviewComment}`,
+          operatorId: reviewerUserId,
+          metadata: {
+            paymentId,
+            payMethod: payment.payMethod,
+            channelOrderNo: payment.channelOrderNo,
+            reviewComment,
+          },
+        },
+      });
+      await tx.outboxEvent.create({
+        data: {
+          topic: "payment.reconcile_anomaly",
+          payload: {
+            orderId: payment.orderId,
+            paymentId,
+            payMethod: payment.payMethod,
+            channelOrderNo: payment.channelOrderNo,
+            amount: payment.price,
+            reviewerUserId,
+            reviewComment,
+            occurredAt: new Date().toISOString(),
+          },
         },
       });
     }
@@ -475,7 +635,7 @@ export async function createAlipayDepositPayment(depositId: string) {
   });
 }
 
-/** 处理支付宝异步通知回调（幂等） */
+/** 处理支付宝异步通知回调（幂等 + 已取消订单防复活） */
 export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
   const { out_trade_no, trade_no, trade_status, gmt_payment } = notifyData;
 
@@ -491,34 +651,88 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
       throw new Error("支付单不存在");
     }
 
-    // 幂等
+    // 幂等：已支付则跳过
     if (payment.status === 10) {
       console.log(`[支付宝回调] 支付单已处理，跳过: ${out_trade_no}`);
       return;
     }
 
+    // 防御：取消后晚到的回调（订单已 status=30），不复活订单
+    if (payment.orderId) {
+      const order = await tx.order.findUnique({ where: { id: payment.orderId } });
+      if (order?.status === 30) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            status: 20, // 已退款（待财务介入）
+            channelCode: "alipay_precreate",
+            channelOrderNo: trade_no,
+            successTime: gmt_payment ? new Date(gmt_payment) : new Date(),
+          },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId: payment.orderId,
+            fromStatus: 30,
+            toStatus: 30,
+            reasonCode: "delayed_callback_after_cancel",
+            reason: `支付宝回调到达但订单已取消（trade_no=${trade_no}），需财务介入退款`,
+            metadata: { paymentId: payment.id, payMethod: "alipay", channelOrderNo: trade_no },
+          },
+        });
+        await tx.outboxEvent.create({
+          data: {
+            topic: "payment.callback_after_cancel",
+            payload: {
+              orderId: payment.orderId,
+              paymentId: payment.id,
+              payMethod: "alipay",
+              channelOrderNo: trade_no,
+              amount: payment.price,
+              occurredAt: new Date().toISOString(),
+            },
+          },
+        });
+        console.warn(`[支付宝回调] 订单已取消，标记 Payment.status=20 + 通知财务: ${out_trade_no}`);
+        return;
+      }
+    }
+
+    // 正常路径：Payment.status=10 + reviewStatus=1（待对账）
     await tx.payment.update({
       where: { id: payment.id },
       data: {
         status: 10,
+        reviewStatus: 1, // 已收款，财务对账中（T+1 结算到银行）
         channelCode: "alipay_precreate",
         channelOrderNo: trade_no,
         successTime: gmt_payment ? new Date(gmt_payment) : new Date(),
       },
     });
 
-    // 根据 bizType 分支处理（与微信支付回调逻辑一致）
     if (payment.bizType === "deposit" && payment.depositId) {
+      // 定金不走 Order 状态机，直接置为可用
       await tx.deposit.update({
         where: { id: payment.depositId },
         data: { status: 1 },
       });
     } else if (payment.orderId) {
+      // 订单：双通过检查（审批 OK） + Order.status: 0 → 5（待对账，不再直接到 10）
       const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
-      if (order.approvalStatus === 0 || order.approvalStatus === 2) {
+      if (order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2)) {
         await tx.order.update({
           where: { id: payment.orderId },
-          data: { status: 10, payTime: new Date() },
+          data: { status: 5, payTime: new Date() },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId: payment.orderId,
+            fromStatus: 0,
+            toStatus: 5,
+            reasonCode: "alipay_paid",
+            reason: `支付宝扫码支付成功（trade_no=${trade_no}）`,
+            metadata: { paymentId: payment.id, payMethod: "alipay", channelOrderNo: trade_no },
+          },
         });
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
       }
@@ -528,7 +742,7 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
   });
 }
 
-/** 处理微信支付回调（幂等） */
+/** 处理微信支付回调（幂等 + 已取消订单防复活） */
 export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
   const { out_trade_no, transaction_id, trade_state, success_time } = notifyData;
 
@@ -554,31 +768,82 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
       return;
     }
 
-    // 更新支付单
+    // 防御：取消后晚到的回调（订单已 status=30），不复活订单
+    if (payment.orderId) {
+      const order = await tx.order.findUnique({ where: { id: payment.orderId } });
+      if (order?.status === 30) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            status: 20, // 已退款（待财务介入）
+            channelCode: "wechat_native",
+            channelOrderNo: transaction_id,
+            successTime: success_time ? new Date(success_time) : new Date(),
+          },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId: payment.orderId,
+            fromStatus: 30,
+            toStatus: 30,
+            reasonCode: "delayed_callback_after_cancel",
+            reason: `微信回调到达但订单已取消（transaction_id=${transaction_id}），需财务介入退款`,
+            metadata: { paymentId: payment.id, payMethod: "wechat", channelOrderNo: transaction_id },
+          },
+        });
+        await tx.outboxEvent.create({
+          data: {
+            topic: "payment.callback_after_cancel",
+            payload: {
+              orderId: payment.orderId,
+              paymentId: payment.id,
+              payMethod: "wechat",
+              channelOrderNo: transaction_id,
+              amount: payment.price,
+              occurredAt: new Date().toISOString(),
+            },
+          },
+        });
+        console.warn(`[微信支付回调] 订单已取消，标记 Payment.status=20 + 通知财务: ${out_trade_no}`);
+        return;
+      }
+    }
+
+    // 正常路径：Payment.status=10 + reviewStatus=1（待对账）
     await tx.payment.update({
       where: { id: payment.id },
       data: {
         status: 10,
+        reviewStatus: 1, // 已收款，财务对账中（T+1 结算到银行）
         channelCode: "wechat_native",
         channelOrderNo: transaction_id,
         successTime: success_time ? new Date(success_time) : new Date(),
       },
     });
 
-    // 根据 bizType 分支处理
     if (payment.bizType === "deposit" && payment.depositId) {
-      // 定金微信支付成功 → 定金变为"可用"
+      // 定金不走 Order 状态机，直接置为可用
       await tx.deposit.update({
         where: { id: payment.depositId },
         data: { status: 1 },
       });
     } else if (payment.orderId) {
-      // 订单微信支付 → 双通过检查
+      // 订单：双通过检查（审批 OK） + Order.status: 0 → 5（待对账，不再直接到 10）
       const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
-      if (order.approvalStatus === 0 || order.approvalStatus === 2) {
+      if (order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2)) {
         await tx.order.update({
           where: { id: payment.orderId },
-          data: { status: 10, payTime: new Date() },
+          data: { status: 5, payTime: new Date() },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId: payment.orderId,
+            fromStatus: 0,
+            toStatus: 5,
+            reasonCode: "wechat_paid",
+            reason: `微信扫码支付成功（transaction_id=${transaction_id}）`,
+            metadata: { paymentId: payment.id, payMethod: "wechat", channelOrderNo: transaction_id },
+          },
         });
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
       }
@@ -600,25 +865,54 @@ export async function getPaymentStatus(paymentId: string) {
 
 // ========== 模拟支付 ==========
 
-/** 模拟支付成功回调（开发用） */
+/** 模拟支付成功回调（开发用，对齐微信/支付宝路径：→ status=5） */
 export async function simulatePaymentSuccess(paymentId: string) {
   return prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     if (payment.status !== 0) throw new Error("支付单状态不允许");
 
-    // 更新支付单
+    const mockTradeNo = `MOCK_${Date.now()}`;
+
+    // 防御：取消后晚到回调
+    if (payment.orderId) {
+      const order = await tx.order.findUnique({ where: { id: payment.orderId } });
+      if (order?.status === 30) {
+        await tx.payment.update({
+          where: { id: paymentId },
+          data: {
+            status: 20,
+            successTime: new Date(),
+            channelCode: "mock",
+            channelOrderNo: mockTradeNo,
+          },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId: payment.orderId,
+            fromStatus: 30,
+            toStatus: 30,
+            reasonCode: "delayed_callback_after_cancel",
+            reason: `模拟支付到达但订单已取消（${mockTradeNo}）`,
+            metadata: { paymentId: payment.id, payMethod: "mock", channelOrderNo: mockTradeNo },
+          },
+        });
+        return { success: true };
+      }
+    }
+
+    // 正常：Payment.status=10 + reviewStatus=1
     await tx.payment.update({
       where: { id: paymentId },
       data: {
         status: 10,
+        reviewStatus: 1,
         successTime: new Date(),
         channelCode: "mock",
-        channelOrderNo: `MOCK_${Date.now()}`,
+        channelOrderNo: mockTradeNo,
       },
     });
 
-    // 根据 bizType 分支处理
     if (payment.bizType === "deposit" && payment.depositId) {
       await tx.deposit.update({
         where: { id: payment.depositId },
@@ -626,10 +920,20 @@ export async function simulatePaymentSuccess(paymentId: string) {
       });
     } else if (payment.orderId) {
       const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
-      if (order.approvalStatus === 0 || order.approvalStatus === 2) {
+      if (order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2)) {
         await tx.order.update({
           where: { id: payment.orderId },
-          data: { status: 10, payTime: new Date() },
+          data: { status: 5, payTime: new Date() },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId: payment.orderId,
+            fromStatus: 0,
+            toStatus: 5,
+            reasonCode: "mock_paid",
+            reason: `模拟支付成功（${mockTradeNo}）`,
+            metadata: { paymentId: payment.id, payMethod: "mock", channelOrderNo: mockTradeNo },
+          },
         });
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
       }

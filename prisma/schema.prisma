@@ -761,7 +761,7 @@ model Deposit {
 model Order {
   id     String @id @default(cuid())
   no     String @unique @db.VarChar(50) // 订单号 o + 时间戳序列
-  status Int    @default(0) // 0=待支付 10=已支付 20=已完成 30=已取消
+  status Int    @default(0) // 0=待支付 5=已支付待对账 10=已对账（已支付） 20=已完成 30=已取消
 
   studentId String
   student   Student @relation(fields: [studentId], references: [id])

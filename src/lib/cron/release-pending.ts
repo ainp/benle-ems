@@ -12,7 +12,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
-import { UNDO_CANCEL_WINDOW_MINUTES } from "@/services/order-query.service";
+import { UNDO_CANCEL_WINDOW_MINUTES } from "@/lib/cancel-window";
 
 export async function releasePending(): Promise<void> {
   const cutoff = new Date(Date.now() - UNDO_CANCEL_WINDOW_MINUTES * 60 * 1000);

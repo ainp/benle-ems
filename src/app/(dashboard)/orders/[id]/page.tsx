@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { ArrowLeft, CheckCircle, XCircle, RefreshCw } from "lucide-react";
+import { ArrowLeft, CheckCircle, XCircle, RefreshCw, Hourglass, Wallet } from "lucide-react";
 import { formatMoney } from "@/lib/money";
 import { type OrderDetail, STATUS_MAP, APPROVAL_STATUS_MAP, REVIEW_STATUS_MAP, PAY_METHOD_MAP, SUB_CHANNEL_MAP } from "./order-detail-types";
 import { OrderItemsCard } from "./order-items-card";
@@ -77,10 +77,14 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             return <Badge variant={as.variant} className="ml-1">{as.label}</Badge>;
           })()}
           {order.payment && order.payment.reviewStatus === 1 && (
-            <Badge variant="outline" className="ml-1 text-amber-600 border-amber-300">凭证待审核</Badge>
+            <Badge variant="outline" className="ml-1 text-amber-600 border-amber-300">
+              {order.payment.payMethod === "offline" ? "凭证待审核" : "待对账"}
+            </Badge>
           )}
           {order.payment && order.payment.reviewStatus === 3 && (
-            <Badge variant="destructive" className="ml-1">凭证被拒</Badge>
+            <Badge variant="destructive" className="ml-1">
+              {order.payment.payMethod === "offline" ? "凭证被拒" : "对账异常"}
+            </Badge>
           )}
         </div>
         {order.status === 0 && (
@@ -88,14 +92,10 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             <Button variant="outline" onClick={handleCancel}>
               <XCircle className="mr-2 h-4 w-4" />取消订单
             </Button>
-            {order.payment?.reviewStatus === 1 ? (
-              <Badge variant="outline" className="text-amber-600 border-amber-300 px-3 py-1.5">凭证待财务审核</Badge>
-            ) : (
-              <Button onClick={() => setPaymentOpen(true)}>
-                <CheckCircle className="mr-2 h-4 w-4" />
-                {order.payment?.reviewStatus === 3 ? "重新提交凭证" : "去支付"}
-              </Button>
-            )}
+            <Button onClick={() => setPaymentOpen(true)}>
+              <CheckCircle className="mr-2 h-4 w-4" />
+              {order.payment?.reviewStatus === 3 ? "重新提交凭证" : "去支付"}
+            </Button>
             {order.approvalStatus === 3 && (
               <Button variant="outline" size="sm" onClick={() => setResubmitOpen(true)}>
                 <RefreshCw className="mr-2 h-4 w-4" />编辑重提交
@@ -103,7 +103,41 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             )}
           </div>
         )}
+        {order.status === 5 && (
+          <div className="flex gap-2 items-center">
+            <Button
+              variant="outline"
+              disabled
+              title={
+                order.payment?.payMethod === "offline"
+                  ? "凭证待对账中，请到财务页将凭证「拒绝（作废）」后再取消"
+                  : "已通过渠道方收款，无法直接取消，请走退款流程"
+              }
+            >
+              <XCircle className="mr-2 h-4 w-4" />取消订单
+            </Button>
+            <Button variant="default" onClick={() => router.push("/finance")}>
+              <Wallet className="mr-2 h-4 w-4" />前往财务对账
+            </Button>
+          </div>
+        )}
       </div>
+
+      {/* status=5 顶部 banner — 提示 T+1 结算延迟 + 引导对账路径 */}
+      {order.status === 5 && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 flex items-start gap-2 text-sm">
+          <Hourglass className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-medium text-amber-900">已支付待对账（{PAY_METHOD_MAP[order.payment?.payMethod || ""] || "支付方式未知"}）</p>
+            <p className="text-amber-800">
+              客户已完成支付，等待财务核对到账（{order.payment?.payMethod === "offline" ? "凭证审核 + " : ""}T+1 结算到公司银行账户）。
+              {order.payment?.payMethod === "offline"
+                ? "如需作废，请到财务页将凭证「拒绝」后订单会回退到「待支付」。"
+                : "如需退款，请待财务对账通过后走退款流程；不可直接取消订单（钱已在渠道方）。"}
+            </p>
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-4 md:grid-cols-3">
         {/* 基础信息 */}

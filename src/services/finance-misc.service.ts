@@ -6,6 +6,61 @@ import type {
   ReconciliationQueryInput,
 } from "@/schemas/finance";
 
+// ========== 在途资金（Order.status=5）==========
+
+/**
+ * 查询在途资金看板数据
+ * - 客户已支付但财务尚未完成对账（offline 凭证待审核 / 微信支付宝 T+1 结算中）
+ * - 按支付方式分组：offline / wechat / alipay
+ */
+export async function queryInFlightSummary(campusId?: string) {
+  const where: Record<string, unknown> = {
+    status: 5,
+    deletedAt: null,
+  };
+  if (campusId) where.campusId = campusId;
+
+  const orders = await prisma.order.findMany({
+    where,
+    select: {
+      id: true,
+      payPrice: true,
+      createdAt: true,
+      payTime: true,
+      payment: { select: { payMethod: true, reviewStatus: true } },
+    },
+    orderBy: { payTime: "asc" },
+  });
+
+  // 按 payMethod 分组
+  type MethodGroup = { count: number; amount: number; oldestPayTime: string | null };
+  const byMethod: Record<string, MethodGroup> = {
+    offline: { count: 0, amount: 0, oldestPayTime: null },
+    wechat: { count: 0, amount: 0, oldestPayTime: null },
+    alipay: { count: 0, amount: 0, oldestPayTime: null },
+    unknown: { count: 0, amount: 0, oldestPayTime: null },
+  };
+
+  for (const o of orders) {
+    const pm = o.payment?.payMethod ?? "unknown";
+    const bucket = byMethod[pm] ?? byMethod.unknown;
+    bucket.count++;
+    bucket.amount += o.payPrice;
+    const ts = (o.payTime ?? o.createdAt).toISOString();
+    if (!bucket.oldestPayTime || ts < bucket.oldestPayTime) {
+      bucket.oldestPayTime = ts;
+    }
+  }
+
+  return {
+    total: {
+      count: orders.length,
+      amount: orders.reduce((s, o) => s + o.payPrice, 0),
+    },
+    byMethod,
+  };
+}
+
 // ========== 支付应用 ==========
 
 /** 查询支付应用列表 */
