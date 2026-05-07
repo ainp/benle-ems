@@ -1155,3 +1155,102 @@ for (const p of aliPayments) try { await closeAlipayOrder(p.no); } catch (e) { c
 | 课时回收破坏 Ledger 历史 | 中 | 高 | 仅 periodRemains==period 才删，加 audit log |
 | feature flag 关闭时状态混乱 | 低 | 中 | E2E 验证两种 flag 状态都能跑通 |
 | 财务对账人工跟不上 → status=5 堆积 | 中 | 中 | 监控告警 + 按月对账 SOP
+
+---
+
+## 整单退费（多期 seasonal SKU 一键退）— Phase 4 ⏳ 待用户最终确认
+
+### 业务背景（用户 2026-05-07 确认）
+- 旧课程体系（30 课时分季节多期）一次报名生成多个 OrderItemPeriod，每期独立显示"退费"按钮
+- 单期退费在多期场景下要点 N 次按钮，财务效率低 + 容易漏期
+- 真实退款金额是销售/家长**谈判结果**，不是系统理论值（教培行业常态）
+- 系统应：① 提供理论计算作"谈判依据" ② 允许编辑实际金额 ③ 留下差额审计
+
+### 触发条件
+- `order.status === 10`（已对账，能退款的状态）
+- `order.items.some(i => i.periods.length >= 2)`（多期；rolling/单期不显示）
+- `!hasPendingOrderRefund`（不存在进行中或已通过的整单退）
+
+### 核心算法
+- **未消耗**：理论退款 = Σ各期(tuitionRemains + textbookPaid where !textbookRevenueRecognized) ≈ payPrice
+- **部分消耗**：每期理论退 = ClassHour.tuitionRemains + (未确认收入教材)
+- **实际退款** = 销售/财务输入（默认 = 理论值，可改）
+- 差额规则：
+  - actual === theoretical → reason 选填
+  - actual < theoretical → reason ≥10 字必填
+  - actual > theoretical → 危险确认输 `OVER` + 仅 super_admin/campus_admin 可提交
+
+### 阶段 4.1 ── 后端 service + API（1 天）
+
+#### 4.1.1 finance-refund.service.ts 新增
+- `previewOrderRefund(orderId)` → 返回每期 theoretical + 总额
+- `createOrderRefundRequest({orderId, actualAmount, differenceReason, comment}, ctx)`
+  - 重算 theoretical 防客户端篡改
+  - actual > theoretical → 仅 super_admin/campus_admin 否则 throw FORBIDDEN
+  - 校验 order.status === 10 + items.some(periods.length >= 2)
+  - 校验不存在 plan.mode="order" 的 pending refund
+  - 创建 1 张 Refund (refundType=1, plan.mode="order", plan 完整存 perPeriod/theoretical/actual/diff/reason)
+
+#### 4.1.2 approveClassHourRefund 加 mode="order" 分支
+- 各期 ClassHour.periodRemains/tuitionRemains 全清零
+- 各期 OrderItemPeriod.textbookRevenueRecognized = true（防重退）
+- 写 ClassHourLedger
+- Order.status 维持 10
+- 写 OrderStatusLog `reasonCode="order_full_refund"` + metadata
+
+#### 4.1.3 新 API route
+- `GET /api/refunds/order/preview?orderId=xxx`
+- `POST /api/refunds/order`
+- 行级权限：canAccessCampus(order.campusId)
+
+#### 4.1.4 Schema
+- src/schemas/finance.ts 加 createOrderRefundSchema
+
+### 阶段 4.2 ── 前端 OrderRefundDialog（0.5 天）
+
+#### 4.2.1 新组件 `orders/[id]/order-refund-dialog.tsx`
+- 表格：期号 / 季节-学年 / 已消耗/总 / 剩余 / 退学费 / 教材
+- 实际金额输入 + 「使用理论值」按钮
+- 差额说明 Textarea（条件必填）
+- actual > theoretical 时显示危险 banner + OVER 确认 Input
+- 提交校验 + Toast 反馈
+
+#### 4.2.2 详情页按钮入口
+- "订单项目"卡片上方加按钮
+- 显示条件：order.status===10 + items.some(periods.length>=2) + !hasPendingOrderRefund
+
+#### 4.2.3 期级按钮联动
+- hasPendingOrderRefund=true → 期级"退费"按钮隐藏
+- order-items-card 接 prop hasPendingOrderRefund
+
+### 阶段 4.3 ── 财务退款审批 tab（0.5 天）
+- 列表行 Badge：「整单退费」/「按期退费」
+- 详情弹窗 mode="order" 时显示 perPeriod + theoretical/actual/diff
+
+### 阶段 4.4 ── 测试 + 部署（0.5 天）
+
+dev Playwright 8 场景：
+- rolling SKU / seasonal 单期 → 按钮不显示
+- seasonal 多期 → 按钮显示
+- 情况 A 未消耗 → theoretical = payPrice → 审批通过 → 课时清零
+- 情况 B 消耗后 → theoretical 排除已确认教材 → 审批通过
+- 谈判差额 actual < theoretical → reason 校验
+- 越权多退 actual > theoretical：sales 403 / super_admin OVER 通过
+- 期级按钮联动：pending 时隐藏 / 拒绝后恢复
+- OrderStatusLog + Refund.plan 完整性
+
+prod ssh-deploy + 只读验证 + docs/order-operations-guide.md 加"整单退费 SOP"小节
+
+### 总工时：2.5 天
+
+### Schema 不动 ✅
+所有信息存进现有 Refund.plan JSON。无 migration。
+
+### 风险点
+| 风险 | 概率 | 影响 | 缓解 |
+|---|---|---|---|
+| theoretical 与期级退费口径不一致 | 中 | 中 | 复用 ClassHour.tuitionRemains（已按比例预算）|
+| 教材误重退 | 低 | 中 | textbookRevenueRecognized=true 锁定 |
+| 期级 + 整单并发 | 低 | 中 | createOrderRefundRequest 校验互斥 |
+| 谈判差额滥用 | 中 | 高 | actual > theoretical 强制 super_admin + OVER |
+| seasonal 单期误触发 | 低 | 低 | periods.length >= 2 严格判断 |

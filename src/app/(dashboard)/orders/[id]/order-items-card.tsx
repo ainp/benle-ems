@@ -24,6 +24,11 @@ interface Props {
   items: OrderDetail["items"];
   discountLogs: OrderDetail["discountLogs"];
   onChanged?: () => void;
+  /** 整单退费已申请（待审批 / 已通过）→ 隐藏所有期级"退费"按钮 */
+  hasPendingOrderRefund?: boolean;
+  /** 是否显示"整单退费"按钮（多期 + status=10 + 无 pending 整单退）+ 触发回调 */
+  showOrderRefundButton?: boolean;
+  onRequestOrderRefund?: () => void;
 }
 
 interface PickerState {
@@ -41,7 +46,7 @@ interface TransferTarget {
   courseId: string | null;
 }
 
-export function OrderItemsCard({ items, discountLogs, onChanged }: Props) {
+export function OrderItemsCard({ items, discountLogs, onChanged, hasPendingOrderRefund, showOrderRefundButton, onRequestOrderRefund }: Props) {
   const [picker, setPicker] = useState<PickerState | null>(null);
   const [refundTarget, setRefundTarget] = useState<{ orderItemId: string; seqNo: number } | null>(null);
   const [transferTarget, setTransferTarget] = useState<TransferTarget | null>(null);
@@ -49,7 +54,24 @@ export function OrderItemsCard({ items, discountLogs, onChanged }: Props) {
   return (
     <>
       <Card>
-        <CardHeader><CardTitle className="text-base">订单项目</CardTitle></CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="text-base">订单项目</CardTitle>
+          {showOrderRefundButton && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-destructive border-destructive/40 hover:bg-destructive/5"
+              onClick={onRequestOrderRefund}
+            >
+              整单退费
+            </Button>
+          )}
+          {hasPendingOrderRefund && (
+            <Badge variant="outline" className="text-amber-700 border-amber-300">
+              整单退费审批中
+            </Badge>
+          )}
+        </CardHeader>
         <CardContent>
           <div className="space-y-3">
             {items.map((item) => (
@@ -128,15 +150,17 @@ export function OrderItemsCard({ items, discountLogs, onChanged }: Props) {
                           >
                             转期
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 px-2 text-[11px] text-destructive hover:text-destructive"
-                            disabled={p.consumedHours > 0}
-                            onClick={() => setRefundTarget({ orderItemId: item.id, seqNo: p.seqNo })}
-                          >
-                            退费
-                          </Button>
+                          {!hasPendingOrderRefund && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-2 text-[11px] text-destructive hover:text-destructive"
+                              disabled={p.consumedHours > 0}
+                              onClick={() => setRefundTarget({ orderItemId: item.id, seqNo: p.seqNo })}
+                            >
+                              退费
+                            </Button>
+                          )}
                         </div>
                       </div>
                     ))}

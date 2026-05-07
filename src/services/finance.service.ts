@@ -11,5 +11,8 @@ export {
   approveClassHourRefund,
   rejectClassHourRefund,
   queryClassHourRefunds,
+  previewOrderRefund,
+  createOrderRefundRequest,
+  approveOrderRefund,
 } from "./finance-refund.service";
 export { queryPaymentApps, createPaymentApp, querySupervisePays, reviewSupervisePay, queryReconciliations, queryInFlightSummary } from "./finance-misc.service";

@@ -122,6 +122,9 @@ export interface OrderDetail {
     amountInOrder: number;
   }[];
 
+  // 整单退费 pending/approved 标记（详情页用来联动期级按钮 + 控制"整单退费"入口）
+  hasPendingOrderRefund?: boolean;
+
   // 取消审计（status=30 时填充）
   cancelledAt: string | null;
   cancelReasonCode: string | null;

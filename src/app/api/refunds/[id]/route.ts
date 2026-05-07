@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { confirmRefund, approveClassHourRefund, rejectClassHourRefund } from "@/services/finance.service";
+import { confirmRefund, approveClassHourRefund, rejectClassHourRefund, approveOrderRefund } from "@/services/finance.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
 import { canAccessCampus } from "@/lib/campus-scope";
@@ -60,10 +60,19 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     }
 
     if (action === "approve") {
-      const result = await approveClassHourRefund(id, ctx.userId, comment);
+      // 按 refundType 分发：1=按课时退、3=整单退；2=按期退暂用其他入口
+      const refund = await prisma.refund.findUnique({
+        where: { id },
+        select: { refundType: true },
+      });
+      if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
+      const result = refund.refundType === 3
+        ? await approveOrderRefund(id, ctx.userId, comment)
+        : await approveClassHourRefund(id, ctx.userId, comment);
       return success(result);
     }
     if (action === "reject") {
+      // reject 不动 ClassHour，所有 refundType 通用此入口
       const result = await rejectClassHourRefund(id, ctx.userId, comment);
       return success(result);
     }

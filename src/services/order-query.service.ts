@@ -212,7 +212,19 @@ export async function getOrderById(id: string) {
       })
     : null;
 
-  return { ...order, refunds: orderRefunds, cancelLog };
+  // 检查是否有进行中或已通过的整单退（mode=order）→ 详情页用来隐藏期级"退费"按钮 + "整单退费"按钮
+  const orderRefundCandidates = order.studentId
+    ? await prisma.refund.findMany({
+        where: { studentId: order.studentId, refundType: 3, approvalStatus: { in: [0, 1] } },
+        select: { id: true, plan: true, approvalStatus: true },
+      })
+    : [];
+  const hasPendingOrderRefund = orderRefundCandidates.some((r) => {
+    const plan = r.plan as unknown as { mode?: string; orderId?: string } | null;
+    return plan?.mode === "order" && plan?.orderId === id;
+  });
+
+  return { ...order, refunds: orderRefunds, cancelLog, hasPendingOrderRefund };
 }
 
 // ========== 订单更新 ==========

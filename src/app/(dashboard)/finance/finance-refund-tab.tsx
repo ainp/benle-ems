@@ -19,11 +19,38 @@ import { usePaginatedFetch } from "@/hooks/use-fetch";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 
-type PlanItem = {
+type ClassHourPlanItem = {
   classHourId: string;
   periods: number;
   unitPrice: number;
   amount: number;
+};
+
+type OrderRefundPerPeriod = {
+  orderItemPeriodId: string;
+  seqNo: number;
+  season: string | null;
+  seasonYear: number | null;
+  periodHours: number;
+  consumedHours: number;
+  remainsHours: number;
+  textbookRevenueRecognized: boolean;
+  theoreticalTuition: number;
+  theoreticalTextbook: number;
+  theoreticalSubtotal: number;
+};
+
+type OrderRefundPlan = {
+  mode: "order";
+  orderId: string;
+  orderNo: string;
+  perPeriod: OrderRefundPerPeriod[];
+  totalRemainsHours: number;
+  theoreticalTotal: number;
+  actualTotal: number;
+  difference: number;
+  differenceReason?: string;
+  comment?: string;
 };
 
 type ClassHourRefundRow = {
@@ -37,13 +64,21 @@ type ClassHourRefundRow = {
   approveComment: string | null;
   createdAt: string;
   approvedAt: string | null;
-  plan: PlanItem[] | null;
+  plan: ClassHourPlanItem[] | OrderRefundPlan | null;
   student: { id: string; name: string } | null;
   course: { id: string; name: string } | null;
   campus: { id: string; name: string } | null;
   operator: { id: string; nickname: string } | null;
   approver: { id: string; nickname: string } | null;
 };
+
+const SEASON_LABELS: Record<string, string> = {
+  spring: "春", summer: "暑", autumn: "秋", winter: "寒",
+};
+
+function isOrderPlan(plan: ClassHourRefundRow["plan"]): plan is OrderRefundPlan {
+  return !!plan && !Array.isArray(plan) && (plan as OrderRefundPlan).mode === "order";
+}
 
 const APPROVAL_STATUS: Record<number, { label: string; variant: "outline" | "default" | "secondary" | "destructive" }> = {
   0: { label: "待审批", variant: "secondary" },
@@ -137,7 +172,16 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                 const st = APPROVAL_STATUS[r.approvalStatus] || { label: "-", variant: "outline" as const };
                 return (
                   <TableRow key={r.id}>
-                    <TableCell className="font-mono text-xs">{r.no}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      <div className="flex items-center gap-1">
+                        {r.no}
+                        {isOrderPlan(r.plan) ? (
+                          <Badge variant="outline" className="text-[10px] border-destructive/40 text-destructive">整单退</Badge>
+                        ) : (
+                          <Badge variant="outline" className="text-[10px]">按课时</Badge>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell>{r.student?.name || "-"}</TableCell>
                     <TableCell>{r.course?.name || "-"}</TableCell>
                     <TableCell className="text-right">{r.refundPeriods ?? "-"} 节</TableCell>
@@ -198,7 +242,67 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                 </div>
               )}
 
-              {target.plan && target.plan.length > 0 && (
+              {/* 整单退：显示每期明细 + 理论值/实际值/差额 */}
+              {isOrderPlan(target.plan) ? (
+                <div className="rounded-md border bg-muted/20 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground font-medium">整单退费明细（{target.plan.perPeriod.length} 期）</span>
+                    <span className="text-muted-foreground">订单 {target.plan.orderNo}</span>
+                  </div>
+                  <Separator />
+                  <table className="w-full">
+                    <thead className="text-muted-foreground">
+                      <tr>
+                        <th className="text-left py-1">期</th>
+                        <th className="text-left">课时</th>
+                        <th className="text-right">退学费</th>
+                        <th className="text-right">退教材</th>
+                        <th className="text-right">小计</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {target.plan.perPeriod.map((p) => (
+                        <tr key={p.orderItemPeriodId} className="border-t">
+                          <td className="py-1">
+                            #{p.seqNo}
+                            {p.season && (
+                              <span className="ml-1">{p.seasonYear ?? ""}{SEASON_LABELS[p.season] ?? p.season}</span>
+                            )}
+                          </td>
+                          <td>
+                            {p.consumedHours > 0
+                              ? `已消耗 ${p.consumedHours}/${p.periodHours}`
+                              : `未消耗 0/${p.periodHours}`}
+                          </td>
+                          <td className="text-right">{formatMoney(p.theoreticalTuition)}</td>
+                          <td className="text-right">
+                            {p.textbookRevenueRecognized ? "—" : formatMoney(p.theoreticalTextbook)}
+                          </td>
+                          <td className="text-right font-medium">{formatMoney(p.theoreticalSubtotal)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <Separator />
+                  <div className="grid grid-cols-2 gap-1">
+                    <div>理论合计：<span className="font-medium">{formatMoney(target.plan.theoreticalTotal)}</span></div>
+                    <div>实际退款：<span className="font-medium text-destructive">{formatMoney(target.plan.actualTotal)}</span></div>
+                    {target.plan.difference !== 0 && (
+                      <div className="col-span-2">
+                        差额：<span className={target.plan.difference > 0 ? "font-medium text-destructive" : "font-medium text-amber-700"}>
+                          {target.plan.difference > 0 ? "多退 +" : "少退 "}{formatMoney(Math.abs(target.plan.difference))}
+                        </span>
+                      </div>
+                    )}
+                    {target.plan.differenceReason && (
+                      <div className="col-span-2 mt-1 rounded bg-amber-50 border border-amber-200 p-2">
+                        <span className="text-muted-foreground">差额说明：</span>
+                        <span className="whitespace-pre-wrap">{target.plan.differenceReason}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : Array.isArray(target.plan) && target.plan.length > 0 ? (
                 <div className="rounded-md border bg-muted/20 p-3 space-y-1">
                   <div className="text-xs text-muted-foreground">FIFO 扣减计划（先买先退）</div>
                   <Separator />
@@ -209,7 +313,7 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                     </div>
                   ))}
                 </div>
-              )}
+              ) : null}
 
               {target.approvalStatus === 0 ? (
                 <div>

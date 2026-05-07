@@ -51,6 +51,17 @@ export const periodRefundRequestSchema = z.object({
   reason: z.string().max(500).optional(),
 });
 
+// 整单退费（Phase 4 — 多期 SKU 一键退）
+export const createOrderRefundSchema = z.object({
+  orderId: z.string().min(1, "请选择订单"),
+  actualAmount: z.number().int().min(0, "退款金额必须 ≥ 0"),
+  differenceReason: z.string().max(500).optional(), // actual !== theoretical 时由后端校验 ≥10 字
+  comment: z.string().max(500).optional(),
+  confirmText: z.string().optional(), // actual > theoretical 时必须 = "OVER"
+});
+
+export type CreateOrderRefundInput = z.infer<typeof createOrderRefundSchema>;
+
 // ========== 支付应用 ==========
 
 export const createPaymentAppSchema = z.object({

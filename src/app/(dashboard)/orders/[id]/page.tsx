@@ -16,6 +16,7 @@ import { PaymentDialog } from "@/components/payment-dialog";
 import { DepartedUserCell } from "@/components/departed-user-cell";
 import { CancelOrderDialog } from "../cancel-order-dialog";
 import { CancelLogCard } from "./cancel-log-card";
+import { OrderRefundDialog } from "./order-refund-dialog";
 import { useAuth } from "@/hooks/use-auth";
 
 export default function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -29,6 +30,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const [resubmitOpen, setResubmitOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [orderRefundOpen, setOrderRefundOpen] = useState(false);
 
   function refreshOrder() {
     fetch(`/api/orders/${id}`)
@@ -353,7 +355,18 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         )}
       </div>
 
-      <OrderItemsCard items={order.items} discountLogs={order.discountLogs} onChanged={refreshOrder} />
+      <OrderItemsCard
+        items={order.items}
+        discountLogs={order.discountLogs}
+        onChanged={refreshOrder}
+        hasPendingOrderRefund={order.hasPendingOrderRefund}
+        showOrderRefundButton={
+          order.status === 10 &&
+          !order.hasPendingOrderRefund &&
+          order.items.some((it) => (it.periods?.length ?? 0) >= 2)
+        }
+        onRequestOrderRefund={() => setOrderRefundOpen(true)}
+      />
 
       {order.refunds && order.refunds.length > 0 && (
         <Card>
@@ -432,6 +445,14 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
       <CancelOrderDialog
         open={cancelOpen}
         onOpenChange={setCancelOpen}
+        orderId={order.id}
+        orderNo={order.no}
+        onSuccess={refreshOrder}
+      />
+
+      <OrderRefundDialog
+        open={orderRefundOpen}
+        onOpenChange={setOrderRefundOpen}
         orderId={order.id}
         orderNo={order.no}
         onSuccess={refreshOrder}
