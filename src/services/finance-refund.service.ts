@@ -274,6 +274,17 @@ export async function queryClassHourRefunds(params: {
 
 /** 预览按期退费（只读）— 返回每期明细 + 合计金额 */
 export async function previewPeriodRefund(input: PeriodRefundInput) {
+  // 深度防御：仅 Order.status=10（已对账）允许退款
+  // status=5（已扣款待对账）应走"凭证作废 + 取消订单"路径
+  const orderItem = await prisma.orderItem.findUnique({
+    where: { id: input.orderItemId },
+    select: { order: { select: { status: true } } },
+  });
+  if (!orderItem) throw new Error("订单项不存在");
+  if (orderItem.order.status !== 10) {
+    throw new Error("订单凭证待对账，请联系财务先完成对账（或作废凭证后取消订单）");
+  }
+
   const periods = await prisma.orderItemPeriod.findMany({
     where: { orderItemId: input.orderItemId, seqNo: { in: input.seqNos } },
     orderBy: { seqNo: "asc" },
@@ -305,6 +316,16 @@ export async function previewPeriodRefund(input: PeriodRefundInput) {
 /** 创建按期退费申请（事务）— 生成 Refund(refundType=2) */
 export async function createPeriodRefundRequest(input: PeriodRefundInput, operatorId?: string) {
   return prisma.$transaction(async (tx) => {
+    // 守卫：仅 Order.status=10 允许（与整单退费一致；防 UI 绕过）
+    const guardItem = await tx.orderItem.findUnique({
+      where: { id: input.orderItemId },
+      select: { order: { select: { status: true } } },
+    });
+    if (!guardItem) throw new Error("订单项不存在");
+    if (guardItem.order.status !== 10) {
+      throw new Error("订单凭证待对账，请联系财务先完成对账（或作废凭证后取消订单）");
+    }
+
     // 查 periods + 校验
     const periods = await tx.orderItemPeriod.findMany({
       where: { orderItemId: input.orderItemId, seqNo: { in: input.seqNos } },

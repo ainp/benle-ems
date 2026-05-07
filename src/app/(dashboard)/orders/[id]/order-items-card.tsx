@@ -24,6 +24,8 @@ interface Props {
   items: OrderDetail["items"];
   discountLogs: OrderDetail["discountLogs"];
   onChanged?: () => void;
+  /** 订单状态（用于退费按钮守卫：仅 status=10 允许）*/
+  orderStatus?: number;
   /** 整单退费已申请（待审批 / 已通过）→ 隐藏所有期级"退费"按钮 */
   hasPendingOrderRefund?: boolean;
   /** 是否显示"整单退费"按钮（多期 + status=10 + 无 pending 整单退）+ 触发回调 */
@@ -46,7 +48,9 @@ interface TransferTarget {
   courseId: string | null;
 }
 
-export function OrderItemsCard({ items, discountLogs, onChanged, hasPendingOrderRefund, showOrderRefundButton, onRequestOrderRefund }: Props) {
+export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, hasPendingOrderRefund, showOrderRefundButton, onRequestOrderRefund }: Props) {
+  // 期级"退费"按钮启用条件：订单已对账（status=10）+ 无 pending 整单退
+  const refundAllowedByStatus = orderStatus === 10;
   const [picker, setPicker] = useState<PickerState | null>(null);
   const [refundTarget, setRefundTarget] = useState<{ orderItemId: string; seqNo: number } | null>(null);
   const [transferTarget, setTransferTarget] = useState<TransferTarget | null>(null);
@@ -155,7 +159,14 @@ export function OrderItemsCard({ items, discountLogs, onChanged, hasPendingOrder
                               variant="ghost"
                               size="sm"
                               className="h-6 px-2 text-[11px] text-destructive hover:text-destructive"
-                              disabled={p.consumedHours > 0}
+                              disabled={p.consumedHours > 0 || !refundAllowedByStatus}
+                              title={
+                                p.consumedHours > 0
+                                  ? "已消耗课时，不能整期退费"
+                                  : !refundAllowedByStatus
+                                    ? "订单凭证待对账，请联系财务先完成对账（或作废凭证后取消订单）"
+                                    : ""
+                              }
                               onClick={() => setRefundTarget({ orderItemId: item.id, seqNo: p.seqNo })}
                             >
                               退费

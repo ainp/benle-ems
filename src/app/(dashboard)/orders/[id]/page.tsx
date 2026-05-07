@@ -359,6 +359,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         items={order.items}
         discountLogs={order.discountLogs}
         onChanged={refreshOrder}
+        orderStatus={order.status}
         hasPendingOrderRefund={order.hasPendingOrderRefund}
         showOrderRefundButton={
           order.status === 10 &&
