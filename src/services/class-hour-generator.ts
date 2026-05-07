@@ -1,7 +1,7 @@
 /**
  * 课时生成共享模块
  * 支付确认后为订单中的课程项创建 ClassHour + ClassHourLedger
- * 被 confirmPayment / simulatePaymentSuccess / reviewOfflinePayment / handleWechatNotify 共用
+ * 被 createOrder / simulatePaymentSuccess / reviewOfflinePayment / handleWechatNotify / handleAlipayNotify 共用
  */
 
 import type { PrismaClient } from "@prisma/client";

@@ -11,8 +11,8 @@ import {
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { Plus, Search, Eye, ShoppingCart, XCircle, CheckCircle } from "lucide-react";
-import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
+import { Plus, Search, Eye, ShoppingCart, XCircle } from "lucide-react";
+import { usePaginatedFetch } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
@@ -42,7 +42,6 @@ const PAGE_KEY = "/orders";
 export default function OrdersPage() {
   const router = useRouter();
   const { data: orders, total, loading, fetchData } = usePaginatedFetch<OrderRow>();
-  const { mutate } = useMutation();
   const { campusId } = useCampusStore();
   const [page, setPage] = useState(() => getPageState(PAGE_KEY, "page", 1));
   const [keyword, setKeyword] = useState(() => getPageState(PAGE_KEY, "keyword", ""));
@@ -65,13 +64,6 @@ export default function OrdersPage() {
   }, [campusId, page, keyword, statusFilter, fetchData]);
 
   useEffect(() => { loadOrders(); }, [loadOrders]);
-
-  async function handleConfirmPayment(order: OrderRow) {
-    if (!confirm(`确认订单「${order.no}」已支付？将自动生成课时记录。`)) return;
-    const result = await mutate(`/api/orders/${order.id}/confirm-payment`, "POST");
-    if (!result) return;
-    toast.success("支付确认成功，课时已生成"); loadOrders();
-  }
 
   function handleCancelOrder(order: OrderRow) {
     setCancelTarget(order);
@@ -181,16 +173,10 @@ export default function OrdersPage() {
                           <Eye className="h-3.5 w-3.5" />
                         </Button>
                         {order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2) && (
-                          <>
-                            <Button variant="ghost" size="icon" className="h-7 w-7 text-green-600"
-                              onClick={() => handleConfirmPayment(order)} title="确认支付">
-                              <CheckCircle className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive"
-                              onClick={() => handleCancelOrder(order)} title="取消订单">
-                              <XCircle className="h-3.5 w-3.5" />
-                            </Button>
-                          </>
+                          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive"
+                            onClick={() => handleCancelOrder(order)} title="取消订单">
+                            <XCircle className="h-3.5 w-3.5" />
+                          </Button>
                         )}
                       </div>
                     </TableCell>
