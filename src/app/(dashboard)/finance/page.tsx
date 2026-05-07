@@ -14,7 +14,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { CreditCard, CheckCircle, Eye, ChevronDown } from "lucide-react";
+import { CreditCard, ChevronDown } from "lucide-react";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
 import { formatMoney } from "@/lib/money";
@@ -241,7 +241,6 @@ export default function FinancePage() {
                           {p.reviewStatus > 0 && (
                             <Button variant="ghost" size="sm" className="h-7 text-xs"
                               onClick={() => openReview(p)}>
-                              <Eye className="mr-1 h-3 w-3" />
                               {p.reviewStatus === 1
                                 ? (p.payMethod === "offline" ? "审核" : "对账")
                                 : "详情"}
@@ -251,7 +250,7 @@ export default function FinancePage() {
                           {p.status === 0 && !p.payMethod && (
                             <Button variant="ghost" size="sm" className="h-7 text-xs"
                               onClick={() => handleSimulatePay(p)}>
-                              <CheckCircle className="mr-1 h-3 w-3" />模拟支付
+                              模拟支付
                             </Button>
                           )}
                         </TableCell>
