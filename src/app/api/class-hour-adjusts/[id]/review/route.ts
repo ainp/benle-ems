@@ -4,6 +4,7 @@ import { reviewAdjustSchema } from "@/schemas/class-hour";
 import { reviewAdjust } from "@/services/class-hour.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 import { prisma } from "@/lib/prisma";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -21,7 +22,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
         select: { campusId: true },
       });
       if (!adjust) return error("NOT_FOUND", "调整记录不存在", 404);
-      if (adjust.campusId !== ctx.campusIds[0]) {
+      if (!canAccessCampus(ctx, adjust.campusId)) {
         return error("FORBIDDEN", "无权审核其他校区的课时调整", 403);
       }
     }

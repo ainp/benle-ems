@@ -3,6 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { getOrderById, undoCancelOrder } from "@/services/order.service";
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -15,7 +16,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext, { params }: Route
     // 行级权限：sales 仅能撤销自己的订单；campus_admin 仅本校区；super_admin 全部
     const scope = getDataScope(ctx);
     if (scope === "teacher") return error("FORBIDDEN", "教师角色无权操作", 403);
-    if (scope === "campus" && order.campusId !== ctx.campusIds[0]) {
+    if (scope === "campus" && !canAccessCampus(ctx, order.campusId)) {
       return error("FORBIDDEN", "无权操作其他校区的订单", 403);
     }
     if (scope === "sales" && order.sellerId !== ctx.userId) {

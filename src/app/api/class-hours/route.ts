@@ -4,6 +4,7 @@ import { classHourQuerySchema } from "@/schemas/class-hour";
 import { queryClassHours } from "@/services/class-hour.service";
 import { paginated, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 /** GET /api/class-hours — 查询课时余额列表 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
@@ -12,13 +13,17 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     // 数据权限过滤：
     // - super_admin: 无过滤
-    // - campus_admin/finance/receptionist: 强制 campusId
-    // - sales: 只看自己名下学生的课时
-    // - teacher: 只看自己任教班级学生的课时
+    // - campus_admin/finance/receptionist: 多校区按前端选的（在授权列表内），越权 → 403
+    // - sales: 只看自己名下学生的课时（行级过滤）
+    // - teacher: 只看自己任教班级学生的课时（行级过滤，不依赖 campusId）
     const scope = getDataScope(ctx);
-    const campusId = scope === "campus"
-      ? ctx.campusIds[0]
-      : (sp.get("campusId") || undefined);
+    let campusId: string | undefined;
+    try {
+      campusId = resolveCampusFilter(ctx, sp.get("campusId"));
+    } catch (e) {
+      if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
+      throw e;
+    }
     const salesUserId = scope === "sales" ? ctx.userId : undefined;
     const teacherUserId = scope === "teacher" ? ctx.userId : undefined;
 

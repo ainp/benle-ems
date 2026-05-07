@@ -4,6 +4,7 @@ import { createOrderSchema, orderQuerySchema } from "@/schemas/order";
 import { createOrder, queryOrders } from "@/services/order.service";
 import { success, paginated, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 /** GET /api/orders — 查询订单列表 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
@@ -21,10 +22,14 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     }
 
     const sellerId = scope === "sales" ? ctx.userId : undefined;
-    // 校区级角色强制使用所属校区过滤，忽略前端传参
-    const campusId = scope === "campus"
-      ? ctx.campusIds[0]
-      : (sp.get("campusId") || undefined);
+    // 多校区适配：前端传 campusId 且在 ctx.campusIds 里 → 用前端选的；越权 → 403
+    let campusId: string | undefined;
+    try {
+      campusId = resolveCampusFilter(ctx, sp.get("campusId"));
+    } catch (e) {
+      if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
+      throw e;
+    }
 
     const parsed = orderQuerySchema.safeParse({
       campusId,

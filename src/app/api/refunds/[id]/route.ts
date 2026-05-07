@@ -3,6 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { confirmRefund, approveClassHourRefund, rejectClassHourRefund } from "@/services/finance.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 import { prisma } from "@/lib/prisma";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -21,7 +22,7 @@ async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: R
       });
       if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
       const refundCampusId = refund.payment?.order?.campusId || refund.payment?.deposit?.campusId || refund.campusId;
-      if (refundCampusId && refundCampusId !== ctx.campusIds[0]) {
+      if (refundCampusId && !canAccessCampus(ctx, refundCampusId)) {
         return error("FORBIDDEN", "无权操作其他校区的退款", 403);
       }
     }
@@ -53,7 +54,7 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
         select: { campusId: true },
       });
       if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
-      if (refund.campusId && refund.campusId !== ctx.campusIds[0]) {
+      if (refund.campusId && !canAccessCampus(ctx, refund.campusId)) {
         return error("FORBIDDEN", "无权审批其他校区的退款", 403);
       }
     }

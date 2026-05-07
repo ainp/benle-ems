@@ -3,6 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { getClassHourById } from "@/services/class-hour.service";
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 import { prisma } from "@/lib/prisma";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -14,7 +15,7 @@ async function checkClassHourAccess(
 ): Promise<string | null> {
   const scope = getDataScope(ctx);
   if (scope === "all") return null;
-  if (scope === "campus" && classHour.campusId !== ctx.campusIds[0]) {
+  if (scope === "campus" && !canAccessCampus(ctx, classHour.campusId)) {
     return "无权访问其他校区的课时记录";
   }
   if (scope === "sales") {

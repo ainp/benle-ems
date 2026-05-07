@@ -3,6 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { simulatePaymentSuccess } from "@/services/finance.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 import { prisma } from "@/lib/prisma";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -24,7 +25,7 @@ async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: R
       });
       if (!payment) return error("NOT_FOUND", "支付单不存在", 404);
       const paymentCampusId = payment.order?.campusId || payment.deposit?.campusId;
-      if (paymentCampusId && paymentCampusId !== ctx.campusIds[0]) {
+      if (paymentCampusId && !canAccessCampus(ctx, paymentCampusId)) {
         return error("FORBIDDEN", "无权操作其他校区的支付单", 403);
       }
     }

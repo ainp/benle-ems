@@ -3,17 +3,20 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { createRefundSchema, refundQuerySchema } from "@/schemas/finance";
 import { createRefund, queryRefunds } from "@/services/finance.service";
 import { success, paginated, error } from "@/lib/api-response";
-import { getDataScope } from "@/lib/data-scope";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
 
-    // 校区级角色强制 campusId 过滤
-    const scope = getDataScope(ctx);
-    const campusId = scope === "campus"
-      ? ctx.campusIds[0]
-      : (sp.get("campusId") || undefined);
+    // 多校区适配
+    let campusId: string | undefined;
+    try {
+      campusId = resolveCampusFilter(ctx, sp.get("campusId"));
+    } catch (e) {
+      if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
+      throw e;
+    }
 
     const parsed = refundQuerySchema.safeParse({
       paymentId: sp.get("paymentId") || undefined,

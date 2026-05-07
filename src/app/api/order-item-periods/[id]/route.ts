@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -40,7 +41,7 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     // 行级权限校验（与订单详情路由一致）
     const scope = getDataScope(ctx);
     if (scope === "teacher") return error("FORBIDDEN", "教师无权修改订单", 403);
-    if (scope === "campus" && period.orderItem.order.campusId !== ctx.campusIds[0]) {
+    if (scope === "campus" && !canAccessCampus(ctx, period.orderItem.order.campusId)) {
       return error("FORBIDDEN", "无权访问其他校区的订单", 403);
     }
     if (scope === "sales" && period.orderItem.order.sellerId !== ctx.userId) {

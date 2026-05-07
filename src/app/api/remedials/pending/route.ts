@@ -3,7 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { pendingRemedialQuerySchema } from "@/schemas/class";
 import { listPendingAttendances, countPendingAttendances } from "@/services/remedial.service";
 import { success, paginated, error } from "@/lib/api-response";
-import { getDataScope } from "@/lib/data-scope";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 /**
  * GET /api/remedials/pending
@@ -24,9 +24,14 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     });
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    // 校区级角色强制限定自己校区
-    const scope = getDataScope(ctx);
-    const campusId = scope === "campus" ? ctx.campusIds[0] : parsed.data.campusId;
+    // 多校区适配
+    let campusId: string | undefined;
+    try {
+      campusId = resolveCampusFilter(ctx, parsed.data.campusId);
+    } catch (e) {
+      if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
+      throw e;
+    }
 
     if (parsed.data.countOnly) {
       const count = await countPendingAttendances(campusId);

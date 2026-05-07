@@ -4,6 +4,7 @@ import { reviewSuperviseSchema } from "@/schemas/finance";
 import { reviewSupervisePay } from "@/services/finance.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 import { prisma } from "@/lib/prisma";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -21,7 +22,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
         select: { campusId: true },
       });
       if (!sp) return error("NOT_FOUND", "监管支付记录不存在", 404);
-      if (sp.campusId !== ctx.campusIds[0]) {
+      if (!canAccessCampus(ctx, sp.campusId)) {
         return error("FORBIDDEN", "无权审核其他校区的监管支付", 403);
       }
     }

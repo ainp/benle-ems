@@ -4,6 +4,7 @@ import { ledgerQuerySchema } from "@/schemas/class-hour";
 import { queryLedger, getClassHourById } from "@/services/class-hour.service";
 import { paginated, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 import { prisma } from "@/lib/prisma";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -18,7 +19,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext, { params }: Rou
     if (!classHour) return notFound("课时记录不存在");
 
     const scope = getDataScope(ctx);
-    if (scope === "campus" && classHour.campusId !== ctx.campusIds[0]) {
+    if (scope === "campus" && !canAccessCampus(ctx, classHour.campusId)) {
       return error("FORBIDDEN", "无权访问其他校区的课时日志", 403);
     }
     if (scope === "sales") {

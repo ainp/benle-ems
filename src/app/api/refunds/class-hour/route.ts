@@ -7,7 +7,7 @@ import {
   queryClassHourRefunds,
 } from "@/services/finance.service";
 import { success, paginated, error } from "@/lib/api-response";
-import { getDataScope } from "@/lib/data-scope";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 /**
  * 按课时退款（FIFO createdAt asc，教材不退）
@@ -21,8 +21,13 @@ import { getDataScope } from "@/lib/data-scope";
 async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
-    const scope = getDataScope(ctx);
-    const campusId = scope === "campus" ? ctx.campusIds[0] : (sp.get("campusId") || undefined);
+    let campusId: string | undefined;
+    try {
+      campusId = resolveCampusFilter(ctx, sp.get("campusId"));
+    } catch (e) {
+      if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
+      throw e;
+    }
     const result = await queryClassHourRefunds({
       campusId,
       studentId: sp.get("studentId") || undefined,

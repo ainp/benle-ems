@@ -10,6 +10,7 @@ import {
 } from "@/services/order.service";
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
+import { canAccessCampus } from "@/lib/campus-scope";
 import { isReasonAllowedForRoles } from "@/lib/order-cancel-reasons";
 import { closePaymentChannels } from "@/lib/payment-channels";
 
@@ -20,7 +21,7 @@ function checkOrderAccess(order: { campusId: string; sellerId: string | null }, 
   const scope = getDataScope(ctx);
   if (scope === "all") return null;
   if (scope === "teacher") return "教师角色无权访问订单";
-  if (scope === "campus" && order.campusId !== ctx.campusIds[0]) {
+  if (scope === "campus" && !canAccessCampus(ctx, order.campusId)) {
     return "无权访问其他校区的订单";
   }
   if (scope === "sales" && order.sellerId !== ctx.userId) {
