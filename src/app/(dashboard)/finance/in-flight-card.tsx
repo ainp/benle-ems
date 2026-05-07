@@ -22,7 +22,10 @@ interface InFlightSummary {
   byMethod: Record<string, MethodGroup>;
 }
 
-export function InFlightCard({ campusId }: { campusId: string | null | undefined }) {
+/**
+ * @param refreshKey 父组件递增此值触发重新拉取（财务对账完成后立即刷新）
+ */
+export function InFlightCard({ campusId, refreshKey = 0 }: { campusId: string | null | undefined; refreshKey?: number }) {
   const [data, setData] = useState<InFlightSummary | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -38,7 +41,7 @@ export function InFlightCard({ campusId }: { campusId: string | null | undefined
     }
   }, [campusId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, refreshKey]);
 
   if (loading) return <p className="text-sm text-muted-foreground">加载在途资金...</p>;
   if (!data) return null;

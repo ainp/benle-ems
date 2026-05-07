@@ -50,6 +50,8 @@ export default function FinancePage() {
   // 审核弹窗
   const [reviewPayment, setReviewPayment] = useState<PaymentRow | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  // 在途资金看板刷新触发器（财务对账成功后递增 → InFlightCard 重新拉取）
+  const [inFlightKey, setInFlightKey] = useState(0);
 
   const loadPayments = useCallback(() => {
     if (!campusId) return;
@@ -60,6 +62,12 @@ export default function FinancePage() {
     if (filterReview !== "all") url += `&reviewStatus=${filterReview}`;
     fetchPayments(url);
   }, [campusId, payPage, filterBizType, filterMethod, filterSubChannel, filterReview, fetchPayments]);
+
+  // 财务对账成功后同步刷新列表 + 在途资金看板
+  const onReviewSuccess = useCallback(() => {
+    loadPayments();
+    setInFlightKey((k) => k + 1);
+  }, [loadPayments]);
 
   useEffect(() => {
     if (tab === "payments") loadPayments();
@@ -106,7 +114,7 @@ export default function FinancePage() {
           <TabsTrigger value="supervise">监管核对</TabsTrigger>
         </TabsList>
         <TabsContent value="payments" className="space-y-4">
-          <InFlightCard campusId={campusId} />
+          <InFlightCard campusId={campusId} refreshKey={inFlightKey} />
           {/* 筛选栏 */}
           <div className="flex gap-3 items-center">
             <Select value={filterBizType} onValueChange={setFilterBizType}>
@@ -229,12 +237,14 @@ export default function FinancePage() {
                             : new Date(p.createdAt).toLocaleString("zh-CN")}
                         </TableCell>
                         <TableCell className="text-right space-x-1">
-                          {/* 待对账的支付单 → 对账按钮（offline/wechat/alipay 都可以）*/}
-                          {p.reviewStatus === 1 && (
+                          {/* reviewStatus > 0 都允许查看（=1 可对账操作；=2/=3 只读历史） */}
+                          {p.reviewStatus > 0 && (
                             <Button variant="ghost" size="sm" className="h-7 text-xs"
                               onClick={() => openReview(p)}>
                               <Eye className="mr-1 h-3 w-3" />
-                              {p.payMethod === "offline" ? "审核" : "对账"}
+                              {p.reviewStatus === 1
+                                ? (p.payMethod === "offline" ? "审核" : "对账")
+                                : "详情"}
                             </Button>
                           )}
                           {/* 无渠道的待支付单 → 模拟支付（开发用） */}
@@ -275,7 +285,7 @@ export default function FinancePage() {
         open={reviewOpen}
         onOpenChange={setReviewOpen}
         payment={reviewPayment}
-        onSuccess={loadPayments}
+        onSuccess={onReviewSuccess}
       />
     </div>
   );

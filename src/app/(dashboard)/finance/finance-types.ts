@@ -15,6 +15,7 @@ export interface PaymentRow {
   reviewStatus: number;
   reviewComment: string | null;
   reviewTime: string | null;
+  reviewer: { id: string; nickname: string } | null;
   successTime: string | null;
   createdAt: string;
   order: {

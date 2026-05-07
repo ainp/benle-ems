@@ -88,6 +88,7 @@ export async function queryPayments(input: PaymentQueryInput) {
           },
         },
         app: { select: { id: true, name: true } },
+        reviewer: { select: { id: true, nickname: true } },
         _count: { select: { refunds: true } },
       },
     }),
