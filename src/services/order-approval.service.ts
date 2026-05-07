@@ -85,14 +85,26 @@ export async function approveOrder(
       data: { approvalStatus: 2 }, // 已通过
     });
 
-    // 双通过检查：财务已审核通过时，触发订单完成
+    // v3 状态机：审批通过时根据 Payment 当前状态推 Order
+    //   - 财务对账通过（reviewStatus=2 + Payment.status=10）→ Order 推到 10（双通过）
+    //   - 已扣款待对账（reviewStatus=1）→ Order 推到 5
+    //   - Payment 还未创建 / 已被拒绝 → Order 维持原状态（一般 0）
     const payment = await tx.payment.findUnique({ where: { orderId } });
-    if (payment && payment.status === 10 && payment.reviewStatus === 2) {
-      await tx.order.update({
-        where: { id: orderId },
-        data: { status: 10, payTime: new Date() },
-      });
-      await generateClassHoursForOrder(tx, orderId, "payment", payment.id);
+    if (payment) {
+      const isReconciled = payment.status === 10 && payment.reviewStatus === 2;
+      const isPendingReconcile = payment.reviewStatus === 1;
+      if (isReconciled) {
+        await tx.order.update({
+          where: { id: orderId },
+          data: { status: 10, payTime: new Date() },
+        });
+        await generateClassHoursForOrder(tx, orderId, "payment", payment.id);
+      } else if (isPendingReconcile) {
+        await tx.order.update({
+          where: { id: orderId },
+          data: { status: 5, payTime: payment.successTime ?? new Date() },
+        });
+      }
     }
   });
 

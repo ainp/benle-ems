@@ -115,17 +115,17 @@ async function recalcLeadAchievement(payload: Record<string, unknown>) {
   const leadId = payload.leadId as string | null | undefined;
   if (!leadId) return;
 
-  // 检查该 lead 是否仍有"已支付/已完成"的订单
+  // 检查该 lead 是否仍有"客户已付款"的订单（v3：status=5 已扣款待对账 + 10 已对账 + 20 已完成）
   const stillHasPaidOrder = await prisma.order.findFirst({
     where: {
       leadId,
-      status: { in: [10, 20] },
+      status: { in: [5, 10, 20] },
       deletedAt: null,
     },
     select: { id: true },
   });
 
-  // 没有任何已支付/已完成订单 → 把 achievementStatus 置 null（回到"未成交"）
+  // 没有任何已付款订单 → 把 achievementStatus 置 null（回到"未成交"）
   // 业务上等价于：销售看到该 lead 重新出现在"跟进中"列表
   if (!stillHasPaidOrder) {
     await prisma.lead.update({

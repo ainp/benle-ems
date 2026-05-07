@@ -592,7 +592,9 @@ export async function undoCancelOrder(
 export async function deleteOrder(id: string) {
   const order = await prisma.order.findUnique({ where: { id } });
   if (!order) throw new Error("订单不存在");
-  if (order.status === 10) throw new Error("已支付订单不允许删除");
+  if (order.status === 5 || order.status === 10) {
+    throw new Error("已付款订单不允许删除（status=5 待对账或 10 已对账）");
+  }
 
   return prisma.order.update({
     where: { id },

@@ -9,8 +9,12 @@ import { useCampusStore } from "@/hooks/use-campus";
 import { formatMoney } from "@/lib/money";
 
 interface DashboardStats {
-  leadCount: number; studentCount: number; orderCount: number; paidOrderCount: number;
-  totalRevenue: number; classCount: number; scheduleCount: number; attendanceCount: number;
+  leadCount: number; studentCount: number; orderCount: number;
+  paidOrderCount: number; // v3 客户视角：已付款（含 status=5/10/20）
+  inFlightOrderCount: number; inFlightAmount: number; // v3 在途资金（status=5）
+  reconciledOrderCount: number; // v3 已对账订单数
+  totalRevenue: number; // v3 已对账营收（status=10/20）
+  classCount: number; scheduleCount: number; attendanceCount: number;
   totalPeriod: number; periodRemains: number; totalTuition: number; tuitionRemains: number;
   refundCount: number; refundAmount: number;
   depositRevenueCount: number; depositRevenue: number;
@@ -68,12 +72,20 @@ export default function ReportsPage() {
         <p className="mt-1 text-sm text-muted-foreground">销售、教务和财务数据概览</p>
       </div>
 
-      {/* 核心指标卡片 */}
+      {/* 核心指标卡片（v3：已付款=客户视角含在途，已对账=财务视角）*/}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard title="线索总数" value={d.leadCount} />
         <StatCard title="学生总数" value={d.studentCount} />
-        <StatCard title="订单总数" value={d.orderCount} sub={`已支付 ${d.paidOrderCount} 单`} />
-        <StatCard title="转化率" value={`${conversionRate}%`} sub="已支付订单 / 线索" />
+        <StatCard
+          title="订单总数"
+          value={d.orderCount}
+          sub={
+            d.inFlightOrderCount > 0
+              ? `已付款 ${d.paidOrderCount}（含 ${d.inFlightOrderCount} 在途）`
+              : `已付款 ${d.paidOrderCount} 单`
+          }
+        />
+        <StatCard title="成交转化率" value={`${conversionRate}%`} sub="已付款订单 / 线索" />
       </div>
 
       {/* 收入构成（按会计口径） */}
@@ -88,7 +100,18 @@ export default function ReportsPage() {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard title="累计收款" value={`¥${formatMoney(d.totalRevenue)}`} sub="订单实付汇总" />
+        <StatCard
+          title="已对账营收"
+          value={`¥${formatMoney(d.totalRevenue)}`}
+          sub={`${d.reconciledOrderCount} 单（已落银行账户）`}
+        />
+        {d.inFlightOrderCount > 0 && (
+          <StatCard
+            title="在途资金"
+            value={`¥${formatMoney(d.inFlightAmount)}`}
+            sub={`${d.inFlightOrderCount} 单 · T+1 结算中`}
+          />
+        )}
         <StatCard title="定金收入" value={`¥${formatMoney(d.depositRevenue)}`} sub={`${d.depositRevenueCount} 笔`} />
         <StatCard title="退款金额" value={`¥${formatMoney(d.refundAmount)}`} sub={`${d.refundCount} 笔`} />
       </div>

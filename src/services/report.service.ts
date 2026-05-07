@@ -10,6 +10,8 @@ export async function getDashboardStats(campusId?: string) {
     studentCount,
     orderCount,
     paidOrderStats,
+    inFlightOrderStats,
+    reconciledOrderStats,
     classCount,
     scheduleCount,
     attendanceCount,
@@ -23,7 +25,19 @@ export async function getDashboardStats(campusId?: string) {
     prisma.student.count({ where: { ...campusFilter, deletedAt: null } }),
     // 订单总数
     prisma.order.count({ where: { ...campusFilter, deletedAt: null } }),
-    // 已支付订单统计（金额汇总）
+    // v3 客户视角"已付款订单"统计（含 5 在途 + 10 已对账 + 20 已完成）
+    prisma.order.aggregate({
+      where: { ...campusFilter, deletedAt: null, status: { in: [5, 10, 20] } },
+      _sum: { payPrice: true },
+      _count: true,
+    }),
+    // v3 在途资金（status=5 已扣款待对账，T+1 结算中）
+    prisma.order.aggregate({
+      where: { ...campusFilter, deletedAt: null, status: 5 },
+      _sum: { payPrice: true },
+      _count: true,
+    }),
+    // v3 财务视角"已对账营收"（仅 10 + 20，钱已落银行账户）
     prisma.order.aggregate({
       where: { ...campusFilter, deletedAt: null, status: { in: [10, 20] } },
       _sum: { payPrice: true },
@@ -66,12 +80,20 @@ export async function getDashboardStats(campusId?: string) {
   ]);
 
   return {
-    // 销售
+    // 销售（v3 拆分客户视角与财务视角）
     leadCount,
     studentCount,
     orderCount,
+    /** v3 客户已付款订单数（含 status=5 在途 + 10 已对账 + 20 已完成）*/
     paidOrderCount: paidOrderStats._count,
-    totalRevenue: paidOrderStats._sum.payPrice ?? 0,
+    /** v3 在途资金订单数（status=5，T+1 结算中）*/
+    inFlightOrderCount: inFlightOrderStats._count,
+    /** v3 在途资金金额 */
+    inFlightAmount: inFlightOrderStats._sum.payPrice ?? 0,
+    /** v3 已对账营收（财务口径，钱已到公司账户）*/
+    totalRevenue: reconciledOrderStats._sum.payPrice ?? 0,
+    /** v3 已对账订单数 */
+    reconciledOrderCount: reconciledOrderStats._count,
     // 教务
     classCount,
     scheduleCount,
