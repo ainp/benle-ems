@@ -1,8 +1,14 @@
 # 订单操作与维护手册
 
-> **版本：** v2.0（对应代码 Phase 3 全量上线，2026-05-07）
+> **版本：** v2.1（对应代码 Phase 3 + Phase 4 全量上线，2026-05-07）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
-> **特别强调：** 取消订单对**钱**和**各类实体**的具体走向、对各角色的影响、Phase 2/3 灰度运维 SOP
+> **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v2.1 新增（Phase 4 整单退费 + 退费规则统一）**
+> - **整单退费**：旧课程体系（30 课时分季节多期）订单一键退多期，理论值 + 销售/家长谈判后实际值，差额需说明 + 多退需 OVER 确认 + 仅超管/校管可批
+> - **退款唯一入口 = `Order.status=10`（已对账）**：单期/整单退费都加 status 守卫；status=5 客户要退请走"凭证作废 + 取消订单"路径
+> - **退款发起权限统一**：销售/校管/前台/超管 在订单详情页发起，财务审批（与取消订单一致）
+> - **教材精细处理**：按 `textbookRevenueRecognized` 字段判断 — 已确认收入（首次消耗那期）不退、未确认（未开课的期）全退
 
 > **v2.0 关键变化（Phase 3，必读）**
 > - 引入 `Order.status=5`「已支付待对账」中间态：**第三方/微信/支付宝三种支付方式都有 T+1 结算延迟**，客户端"扫码成功"≠ 公司银行账户已到账。新模型下三种支付方式回调成功后**统一推到 status=5**，财务对账通过后才到 status=10
@@ -45,6 +51,13 @@
   - [9.2 三种支付方式统一对账 SOP](#92-三种支付方式统一对账-sop)
   - [9.3 在途资金看板](#93-在途资金看板)
   - [9.4 异常事件处理（延迟回调 / 对账异常）](#94-异常事件处理延迟回调--对账异常)
+- [十、退费操作完整指南（Phase 4，2026-05-07）](#十退费操作完整指南phase-42026-05-07)
+  - [10.1 退费触发条件矩阵](#101-退费触发条件矩阵)
+  - [10.2 单期退费 SOP](#102-单期退费-sop)
+  - [10.3 整单退费 SOP](#103-整单退费-sop)
+  - [10.4 教材退还规则](#104-教材退还规则)
+  - [10.5 谈判型退款（实际值 vs 理论值）](#105-谈判型退款实际值-vs-理论值)
+  - [10.6 退费 SQL 速查](#106-退费-sql-速查)
 
 ---
 
@@ -52,14 +65,19 @@
 
 ### 1.1 订单状态机
 
-`Order.status` 取值表（v2.0 引入 status=5 后）：
-| 值 | 中文 | 业务含义 | 可执行动作 |
+`Order.status` 取值表（v2.0 引入 status=5；v2.1 退费规则收紧）：
+| 值 | 中文 | 业务含义 | 可执行动作（v2.1）|
 |---|---|---|---|
-| **0** | 待支付 | 订单已创建，未尝试付款 / 凭证被拒后回退 | 取消、提交凭证、扫码支付 |
-| **5** | **已支付待对账（v2.0 新）** | 客户已扣款（凭证已上传 / 微信回调 / 支付宝回调），财务对账中 | **禁止直接取消**；财务"通过"→ 10；offline 财务"拒绝"→ 0 |
-| **10** | 已对账（=已支付） | 财务核对资金已到公司银行账户 | **不能直接取消**（走退款）|
+| **0** | 待支付 | 订单已创建，未尝试付款 / 凭证被拒后回退 | 取消（回收课时）、提交凭证、扫码支付。**不能退费** |
+| **5** | **已支付待对账（v2.0 新）** | 客户已扣款（凭证已上传 / 微信回调 / 支付宝回调），财务对账中 | **禁止取消**（按 payMethod 引导）；**禁止退费（v2.1 新加守卫）**；财务"通过"→ 10；offline 财务"拒绝"→ 0 |
+| **10** | 已对账（=已支付） | 财务核对资金已到公司银行账户 | **不能取消**（走退款）；**单期退费 / 整单退费**唯一入口（v2.1）|
 | **20** | 已完成 | 订单履约完毕（消课用尽 / 业务关闭）| 仅查看 |
 | **30** | 已取消 | 订单作废，副作用已释放，未消耗课时已回收 | 仅查看（Phase 2 灰度内支持 15 分钟内撤销）|
+
+**核心规则（v2.1）**：
+- **取消订单**唯一入口 = `status=0`（客户从未扣款，无资金往来）
+- **退费**唯一入口 = `status=10`（已对账，资金已到公司账户）
+- `status=5` 是过渡态，不允许任何破坏性操作（取消 / 退费），必须先经财务对账（→10）或凭证作废（→0）
 
 `Order.approvalStatus`（审批状态，独立维度）：
 | 值 | 中文 | 含义 |
@@ -399,14 +417,17 @@
 
 | 维度 | 取消订单（Cancel） | 退款（Refund） |
 |---|---|---|
-| 触发条件 | `status=0` 待支付（无客户扣款 + 课时未消耗）| `status=10` 已对账 / `status=5` 走对账后再退款 |
+| 触发条件 | **`status=0` 唯一**（无客户扣款 + 课时未消耗）| **`status=10` 唯一**（v2.1 严格守卫）|
 | 是否动真钱 | ❌ 完全不动（客户从未扣款）| ✅ 涉及真实资金退还 |
-| 审批流 | 不需审批 | 需要审批（除快速退款外）|
+| 审批流 | 不需审批 | 需要审批（finance:write）|
 | 是否可逆 | Phase 2 灰度内 15 分钟内可撤销 | 走资金路径，不可逆 |
-| 涉及实体 | Coupon/PromotionCode/Deposit/Payment **+ 课时回收**（v2.0） | Refund 表 + Ledger 课时扣减 + Payment.status=20 |
-| 操作入口 | 订单列表/详情页"取消订单"按钮（status=5 时 disable）| 学生详情页课时/定金 tab "申请退款" |
-| status=5 的处理（v2.0） | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再退款 | 同左 |
-| 完成时间 | 立即 | 审批 + 第三方退款 API（Phase 2） |
+| 涉及实体 | Coupon/PromotionCode/Deposit/Payment **+ 课时回收**（v2.0） | Refund 表 + Ledger 课时扣减 + OrderItemPeriod.refundedAt |
+| 操作入口 | 订单详情页"取消订单"按钮（status=5 时 disable）| 订单详情页"订单项目"区域：**单期退费**（每期）或 **整单退费**（顶部，多期才显示，v2.1）|
+| 发起权限 | orders:write（销售/校管/前台/超管）| orders:write（同左，v2.1 统一）|
+| 审批权限 | 无需审批 | finance:write（财务/超管）|
+| status=5 的处理 | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再走退款 | **v2.1 都禁止**（必须先到 status=10）|
+| status=10 + 已消耗课时的处理 | ❌ 不能取消（强制走退款）| ✅ 退款是唯一选择 |
+| 完成时间 | 立即 | 审批 + 财务线下打款（接 SDK 后自动）|
 
 **最容易混淆的两个口径**：
 
@@ -452,6 +473,14 @@
 - ❌ 不要选"运营作废"原因（系统会拒绝，因为权限不够）
 - ❌ "其他"原因下不要敷衍写"取消"两字（强制 ≥10 字，写不够提交不了）
 - ❌ 不要试图"删除"订单（订单永远不删除，只能取消）
+
+**退费 SOP（v2.1 新）**：
+
+详见 § 十「退费操作完整指南」。简要：
+1. **前提**：`order.status === 10`（已对账）；status=5 退费按钮被 disable
+2. **单期退费**（每期独立按钮）：仅未消耗的期可退；已消耗 disabled
+3. **整单退费**（"订单项目"卡片顶部按钮，多期 + status=10 才显示）：一键退多期，可输入与家长谈判后的实际金额；多退（actual > theoretical）需 OVER 确认 + 仅超管/校管可批
+4. 提交后 → 财务审批 → 通过/拒绝 → 通过则课时清零、Ledger 写入、Order.status 维持 10
 
 ### 4.2 校区管理员（campus_admin）
 
@@ -1187,6 +1216,163 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 
 ---
 
+## 十、退费操作完整指南（Phase 4，2026-05-07）
+
+> **状态**：全量上线（不灰度）。退费规则收紧到唯一入口 `Order.status=10`。
+
+### 10.1 退费触发条件矩阵
+
+| 场景 | 单期退费 | 整单退费 |
+|---|---|---|
+| `Order.status = 0` | ❌ 客户从未扣款，没钱可退（走"取消订单"）| ❌ 同左 |
+| `Order.status = 5` | ❌ 凭证待对账（v2.1 新加守卫）| ❌ 同左 |
+| `Order.status = 10` + rolling SKU | ✅ 仅 1 期，单期按钮可点 | ❌ 不显示（rolling 永远只有 1 期）|
+| `Order.status = 10` + seasonal 单期 | ✅ 单期按钮可点 | ❌ 不显示（仅 1 期，没必要）|
+| `Order.status = 10` + seasonal 多期 | ✅ 每期可独立退（仅未消耗的期）| ✅ 顶部"整单退费"按钮可点 |
+| `Order.status = 10` + 已发起整单退（待审批/已通过）| ❌ 期级按钮全部隐藏 | ❌ 顶部按钮隐藏，显示"整单退费审批中"Badge |
+| `Order.status = 30` | ❌ 已取消订单不存在退费（取消时已经处理过 Coupon/Deposit/Payment）| ❌ 同左 |
+
+**期级按钮额外约束**：仅当 `OrderItemPeriod.consumedHours === 0` 时按钮可点，否则 disabled（已消耗课时不能整期退）。
+
+### 10.2 单期退费 SOP
+
+**适用场景**：seasonal 多期订单中，某期客户没参加（未消耗），想单独退该期。
+
+**操作步骤**：
+1. 销售在订单详情页"订单项目"区域 → 找到目标期 → 点"退费"按钮
+2. 弹窗显示该期的学费 + 教材金额 → 输入退费原因
+3. 提交 → 待财务审批
+4. 财务在"财务管理 → 退款审批"tab 查看 → 通过/拒绝
+5. 通过后：OrderItemPeriod.refundedAt 标记 + ClassHour 余额减相应学费/课时 + Ledger 写 REFUND 条目
+
+**禁忌**：
+- ❌ 该期已消耗课时（`consumedHours > 0`）→ 按钮 disabled，必须走"整单退费"或"按课时退费"
+- ❌ status=5 时按钮 disabled，提示"订单凭证待对账..."
+
+### 10.3 整单退费 SOP
+
+**适用场景**：seasonal **多期** 订单（≥ 2 期）+ status=10 + 客户要退整个剩余订单（含已部分消耗的期）。
+
+**操作步骤**：
+1. 销售/校管/前台/超管 在订单详情页 → "订单项目"卡片右上角 → 点"整单退费"按钮
+2. 弹窗显示：
+   - **每期明细**：期号 / 季节-学年 / 已消耗/总课时 / 退学费 / 退教材
+   - **理论退款合计**（系统自动算）= Σ 各期未消耗学费 + 未确认收入教材
+   - **实际金额输入框**（默认 = 理论值）
+3. **输入实际金额**（与家长谈判后的最终值）：
+   - `actual === theoretical`：备注选填
+   - `actual < theoretical`（少退）：差额说明 ≥ 10 字必填，如"客户同意承担违约金 ¥500"
+   - `actual > theoretical`（多退）：**仅超管/校管可提**，需输入 `OVER` 确认 + 差额说明
+4. 提交 → 待财务审批
+5. 财务在"财务管理 → 退款审批"tab 看到 mode=`整单退` Badge → 弹窗显示 perPeriod 明细 + theoretical/actual/diff → 通过/拒绝
+6. 通过后：
+   - 各期 OrderItemPeriod.refundedAt + refundAmount（按理论占比分摊 actualAmount）
+   - 各期 OrderItemPeriod.textbookRevenueRecognized = true（防教材重退）
+   - ClassHour.periodRemains/tuitionRemains 全部减为 0
+   - 写 ClassHourLedger REFUND 条目
+   - 写 OrderStatusLog `reasonCode="order_full_refund"` + metadata 含 actualTotal/theoreticalTotal/difference/differenceReason
+   - **Order.status 维持 10**（不改 30，因为是退款不是取消）
+
+### 10.4 教材退还规则
+
+按 `OrderItemPeriod.textbookRevenueRecognized` 字段精细判断（首次消耗该期课时时一次性确认教材收入）：
+
+| 该期教材状态 | 退费规则 |
+|---|---|
+| `textbookRevenueRecognized = false`（未开课，教材未发） | **全退**（理论值 = `textbookPaid`）|
+| `textbookRevenueRecognized = true`（已开过课，教材已发实物或视同已发）| **不退**（理论值 = 0）|
+
+**业务理由**：教材作为实物商品，一旦学生开课就视同发出（不可逆），不能退还。
+
+**例**：6 期订单，第 1 期已开课 5 节，第 2-6 期未开课：
+- 第 1 期：教材已确认收入 → 教材 0；学费按比例退（剩余 25/30）
+- 第 2-6 期：教材未确认 → 全退教材 + 全退学费
+
+### 10.5 谈判型退款（实际值 vs 理论值）
+
+**业务事实**：教培行业退款金额是销售/家长谈判结果，不是系统计算的理论值。
+
+**系统支持**：
+- 系统提供"理论值"作为谈判**起点**和**审计基准**
+- 销售可输入"实际金额"作为谈判**终值**
+- 差额 + 说明被完整保存到 `Refund.plan` JSON：`{ theoreticalTotal, actualTotal, difference, differenceReason }`
+- 财务审批时能看到完整谈判过程
+
+**安全护栏**：
+| 差额方向 | 限制 |
+|---|---|
+| `actual === theoretical` | 备注选填 |
+| `actual < theoretical`（少退）| 差额说明 ≥ 10 字必填 |
+| `actual > theoretical`（多退，公司多付钱给客户）| 危险确认输 `OVER` + 仅 super_admin / campus_admin 可提，财务也需 super_admin / campus_admin 复核 |
+
+**审计追溯**（财务月报对账用）：
+```sql
+-- 找出所有"多退"情况
+SELECT o.no AS 订单号, s.name AS 学生,
+       (r.plan->>'theoreticalTotal')::int / 100.0 AS 理论值元,
+       r.refundPrice / 100.0 AS 实际值元,
+       (r.plan->>'difference')::int / 100.0 AS 差额元,
+       r.plan->>'differenceReason' AS 差额说明,
+       u.nickname AS 操作人, u2.nickname AS 审批人
+FROM refunds r
+JOIN students s ON s.id = r."studentId"
+LEFT JOIN order_status_logs osl ON osl."metadata"->>'refundId' = r.id AND osl."reasonCode"='order_full_refund'
+LEFT JOIN orders o ON o.id = osl."orderId"
+LEFT JOIN users u ON u.id = r."operatorId"
+LEFT JOIN users u2 ON u2.id = r."approverId"
+WHERE r."refundType" = 3
+  AND (r.plan->>'difference')::int > 0  -- 多退
+  AND r."approvalStatus" = 1
+ORDER BY r."createdAt" DESC;
+```
+
+### 10.6 退费 SQL 速查
+
+```sql
+-- 1. 整单退费完整列表（v2.1 新增 mode）
+SELECT
+  r.no, s.name AS 学生, c.name AS 校区,
+  r."refundPeriods" AS 退课时, r."refundPrice" / 100.0 AS 实退元,
+  (r.plan->>'theoreticalTotal')::int / 100.0 AS 理论元,
+  CASE
+    WHEN r."approvalStatus" = 0 THEN '待审批'
+    WHEN r."approvalStatus" = 1 THEN '已通过'
+    WHEN r."approvalStatus" = 2 THEN '已拒绝'
+  END AS 状态,
+  r."createdAt", u.nickname AS 申请人
+FROM refunds r
+LEFT JOIN students s ON s.id = r."studentId"
+LEFT JOIN campuses c ON c.id = r."campusId"
+LEFT JOIN users u ON u.id = r."operatorId"
+WHERE r."refundType" = 3
+ORDER BY r."createdAt" DESC;
+
+-- 2. 教材退还统计（按是否已发出区分）
+SELECT
+  COUNT(*) FILTER (WHERE p."textbookRevenueRecognized" = true AND p."refundedAt" IS NOT NULL) AS 已确认教材_已退,
+  COUNT(*) FILTER (WHERE p."textbookRevenueRecognized" = false AND p."refundedAt" IS NOT NULL) AS 未确认教材_已退,
+  SUM(p."refundAmount") FILTER (WHERE p."refundedAt" IS NOT NULL) / 100.0 AS 退款总额元
+FROM order_item_periods p;
+
+-- 3. 谈判差额异常监控（多退 > ¥500 需关注）
+SELECT
+  r.no, s.name AS 学生, r."refundPrice"/100.0 AS 实退,
+  (r.plan->>'theoreticalTotal')::int/100.0 AS 理论,
+  (r.plan->>'difference')::int/100.0 AS 多退元,
+  r.plan->>'differenceReason' AS 说明,
+  u.nickname AS 申请人, u2.nickname AS 审批人
+FROM refunds r
+LEFT JOIN students s ON s.id = r."studentId"
+LEFT JOIN users u ON u.id = r."operatorId"
+LEFT JOIN users u2 ON u2.id = r."approverId"
+WHERE r."refundType" = 3
+  AND (r.plan->>'difference')::int > 50000  -- 多退超 ¥500
+  AND r."approvalStatus" = 1  -- 已通过
+ORDER BY (r.plan->>'difference')::int DESC;
+```
+
+---
+
 ## 文档维护
 
 - **更新触发**：当 cancelOrder service / 状态机 / 角色权限矩阵 / 财务对账流程 变更时必须同步本文档
@@ -1197,6 +1383,7 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
   - `docs/user-manual.md` —— 全功能用户手册（订单模块为本手册的子集）
   - `docs/deploy-guide.md` —— 部署/Cron/迁移操作指南
 - **Changelog**：
+  - **v2.1（2026-05-07）** Phase 4 整单退费 — 多期 SKU 一键退 + 谈判型退款（实际值 vs 理论值）+ 多退 OVER 确认 + 教材精细处理；退款唯一入口收紧到 status=10（v2.1 守卫）
   - **v2.0（2026-05-07）** Phase 3 全量上线 — 引入 status=5 + 三种支付统一两步制 + 课时回收 + 回调防复活 + 在途资金看板
   - **v1.1（2026-05-06）** Phase 2 灰度 — 软冻结 + 撤销窗口 + Outbox + 24h 自动取消
   - **v1.0（2026-05-04）** Phase 1 — 取消订单基础能力 + 审计 + 8 项原因码
