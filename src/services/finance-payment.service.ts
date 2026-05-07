@@ -107,13 +107,19 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
     // 仅"待支付"或"凭证被拒后回到 0"的订单允许重新提交凭证
     if (order.status !== 0) throw new Error("订单状态不允许支付");
 
-    // 如果已有待审核支付单，删除后重建（允许重新提交凭证）
+    // 已有 Payment 处理：
+    //   - status=10：已支付 → 拒绝
+    //   - reviewStatus=1：待审核中 → 拒绝
+    //   - 其他（status=30 已被拒 / status=0 待支付未提交凭证）→ 解绑 orderId 保留作审计孤儿
+    //     不再 delete（保留历史凭证图与拒绝记录，便于财务追溯）
     const existing = await tx.payment.findUnique({ where: { orderId: input.orderId } });
     if (existing) {
       if (existing.status === 10) throw new Error("订单已支付");
-      // 只允许替换 待支付/审核被拒 的支付单
       if (existing.reviewStatus === 1) throw new Error("已有待审核支付单，请等待审核");
-      await tx.payment.delete({ where: { id: existing.id } });
+      await tx.payment.update({
+        where: { id: existing.id },
+        data: { orderId: null },
+      });
     }
 
     const payment = await tx.payment.create({
@@ -158,13 +164,15 @@ export async function createOfflineDepositPayment(input: OfflineDepositPaymentIn
     if (!deposit) throw new Error("定金记录不存在");
     if (deposit.status !== 0) throw new Error("该定金已支付或已使用");
 
-    // 如果已有支付记录，检查状态
+    // 已有 Payment 处理：解绑 depositId 保留作审计孤儿（与 createOfflinePayment 一致）
     const existing = await tx.payment.findUnique({ where: { depositId: input.depositId } });
     if (existing) {
       if (existing.status === 10) throw new Error("该定金已支付");
       if (existing.reviewStatus === 1) throw new Error("已有待审核支付单，请等待审核");
-      // 允许替换被拒绝或待支付的支付单
-      await tx.payment.delete({ where: { id: existing.id } });
+      await tx.payment.update({
+        where: { id: existing.id },
+        data: { depositId: null },
+      });
     }
 
     return tx.payment.create({
@@ -192,8 +200,9 @@ export async function createOfflineDepositPayment(input: OfflineDepositPaymentIn
  *   - offline: Payment.status 0→10 + reviewStatus 1→2；Order.status 5→10
  *   - wechat/alipay: Payment.status 维持 10 + reviewStatus 1→2；Order.status 5→10
  * - reject（拒绝）：仅 offline 可用
- *   - Payment.status 0→30 + reviewStatus 1→3 + 解绑 orderId（保留审计）
+ *   - Payment.status 0→30 + reviewStatus 1→3（**保留 orderId**，让财务列表仍能看到该被拒凭证）
  *   - Order.status 5→0（销售可重新提交凭证）
+ *   - 销售下次提交新凭证时，由 createOfflinePayment 把旧 Payment 的 orderId 解绑（保留作审计孤儿）
  *   - 微信/支付宝路径请改用 markReconcileAnomaly（不能反悔渠道方已确认的收款）
  */
 export async function reviewOfflinePayment(
@@ -276,18 +285,18 @@ export async function reviewOfflinePayment(
         );
       }
 
-      const updateData: Record<string, unknown> = {
-        status: 30, // 凭证作废 = Payment 关闭
-        reviewStatus: 3,
-        reviewerId: reviewerUserId,
-        reviewComment: input.reviewComment,
-        reviewTime: new Date(),
-      };
-      // 订单类支付：解绑 orderId 释放 unique，允许销售重建支付单
-      if (payment.bizType === "order" && payment.orderId) {
-        updateData.orderId = null;
-      }
-      await tx.payment.update({ where: { id: paymentId }, data: updateData });
+      // 拒绝时保留 orderId：财务列表能看到这条"已关闭+对账异常"的 Payment
+      // unique 冲突由下次销售提交新凭证时（createOfflinePayment 内）将旧 Payment 解绑解决
+      await tx.payment.update({
+        where: { id: paymentId },
+        data: {
+          status: 30, // 凭证作废 = Payment 关闭
+          reviewStatus: 3,
+          reviewerId: reviewerUserId,
+          reviewComment: input.reviewComment,
+          reviewTime: new Date(),
+        },
+      });
 
       if (payment.orderId && payment.bizType === "order") {
         // Order.status: 5→0（凭证作废，回到待支付）
