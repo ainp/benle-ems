@@ -31,7 +31,7 @@ const leadStageMap: Record<number, string> = {
   0: "未跟进", 1: "初次沟通", 2: "需求确认", 3: "方案报价",
   4: "协商谈判", 5: "到访体验", 6: "已转化", 7: "已流失",
 };
-const orderStatusMap: Record<number, string> = { 0: "待支付", 10: "已支付", 20: "已完成", 30: "已取消" };
+const orderStatusMap: Record<number, string> = { 0: "待支付", 5: "已支付待对账", 10: "已对账", 20: "已完成", 30: "已取消" };
 const attendanceStatusMap: Record<number, string> = { 1: "到课", 2: "迟到", 3: "请假", 4: "缺课" };
 
 // ========== 主页面 ==========

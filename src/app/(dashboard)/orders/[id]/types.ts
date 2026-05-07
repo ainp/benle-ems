@@ -46,10 +46,11 @@ export interface OrderDetail {
   }[];
 }
 
-// 订单状态映射
+// 订单状态映射（v2.1 与 order-detail-types.ts 保持同步）
 export const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
   0: { label: "待支付", variant: "outline" },
-  10: { label: "已支付", variant: "default" },
+  5: { label: "已支付待对账", variant: "secondary" },
+  10: { label: "已对账", variant: "default" },
   20: { label: "已完成", variant: "secondary" },
   30: { label: "已取消", variant: "destructive" },
 };
