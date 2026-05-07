@@ -1,8 +1,15 @@
 # 订单操作与维护手册
 
-> **版本：** v1.1（对应代码 Phase 2 灰度上线，2026-05-06）
+> **版本：** v2.0（对应代码 Phase 3 全量上线，2026-05-07）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
-> **特别强调：** 取消订单对**钱**和**各类实体**的具体走向、对各角色的影响、Phase 2 灰度运维 SOP
+> **特别强调：** 取消订单对**钱**和**各类实体**的具体走向、对各角色的影响、Phase 2/3 灰度运维 SOP
+
+> **v2.0 关键变化（Phase 3，必读）**
+> - 引入 `Order.status=5`「已支付待对账」中间态：**第三方/微信/支付宝三种支付方式都有 T+1 结算延迟**，客户端"扫码成功"≠ 公司银行账户已到账。新模型下三种支付方式回调成功后**统一推到 status=5**，财务对账通过后才到 status=10
+> - **status=5 严禁直接取消订单**（钱已扣款），按 payMethod 引导：offline → 财务"作废凭证" / 微信支付宝 → 走退款流程
+> - 取消订单时**未消耗课时自动回收**（ClassHour + Ledger 删除）；任一课时已消耗 → 拒绝取消，必须走退款
+> - **微信/支付宝晚到回调防御**：取消后晚到的支付回调不会"复活"已取消订单，会触发财务工单
+> - **新增"在途资金"看板**：财务页可一眼看到三种支付方式各自待对账的金额
 
 ---
 
@@ -33,6 +40,11 @@
   - [8.3 三层回滚预案](#83-三层回滚预案)
   - [8.4 Cron worker 异常排查](#84-cron-worker-异常排查)
   - [8.5 微信通知模板配置维护](#85-微信通知模板配置维护)
+- [九、Phase 3「已支付待对账」升级摘要（2026-05-07）](#九phase-3已支付待对账升级摘要2026-05-07)
+  - [9.1 新状态机 + 财务对账闭环](#91-新状态机--财务对账闭环)
+  - [9.2 三种支付方式统一对账 SOP](#92-三种支付方式统一对账-sop)
+  - [9.3 在途资金看板](#93-在途资金看板)
+  - [9.4 异常事件处理（延迟回调 / 对账异常）](#94-异常事件处理延迟回调--对账异常)
 
 ---
 
@@ -40,13 +52,14 @@
 
 ### 1.1 订单状态机
 
-`Order.status` 取值表：
+`Order.status` 取值表（v2.0 引入 status=5 后）：
 | 值 | 中文 | 业务含义 | 可执行动作 |
 |---|---|---|---|
-| **0** | 待支付 | 订单已创建，等待客户付款 | 取消、确认支付、编辑、提交凭证 |
-| **10** | 已支付 | 客户付款成功，资金已到账，课时已生成 | **不能直接取消**（必须走退款）|
+| **0** | 待支付 | 订单已创建，未尝试付款 / 凭证被拒后回退 | 取消、提交凭证、扫码支付 |
+| **5** | **已支付待对账（v2.0 新）** | 客户已扣款（凭证已上传 / 微信回调 / 支付宝回调），财务对账中 | **禁止直接取消**；财务"通过"→ 10；offline 财务"拒绝"→ 0 |
+| **10** | 已对账（=已支付） | 财务核对资金已到公司银行账户 | **不能直接取消**（走退款）|
 | **20** | 已完成 | 订单履约完毕（消课用尽 / 业务关闭）| 仅查看 |
-| **30** | 已取消 | 订单作废，副作用已释放 | 仅查看（Phase 2 后支持 15 分钟内撤销）|
+| **30** | 已取消 | 订单作废，副作用已释放，未消耗课时已回收 | 仅查看（Phase 2 灰度内支持 15 分钟内撤销）|
 
 `Order.approvalStatus`（审批状态，独立维度）：
 | 值 | 中文 | 含义 |
@@ -56,21 +69,37 @@
 | 2 | 已通过 | 可正常进入支付/取消流程 |
 | 3 | 审批拒绝 | 销售可"编辑重提交"或"取消订单" |
 
-状态扭转图：
+状态扭转图（v2.0）：
 ```
-        创建订单
+        创建订单（即生成课时）
           ↓
-     status=0 (待支付)
-          ├──→ 付款成功 ──→ status=10 (已支付) ──→ 履约完毕 ──→ status=20 (已完成)
-          │                       │
-          │                       └──→ 申请退款 ──→ Refund 流程（不改 status，独立审计）
-          │
-          ├──→ 用户/销售取消 ──→ status=30 (已取消)
-          │       含原因码 + 备注 + 操作人 + 副作用快照
-          │
-          └──→ 24h 未支付 ──→ 系统自动取消（Phase 2）→ status=30
-                              cancelReasonCode=payment_timeout
+     status=0 (待支付) ────────────────────── 取消（无副作用 + 回收课时）─→ [30]
+       │ │ │
+       │ │ └── 微信/支付宝扫码回调 ─┐
+       │ └──── 提交线下凭证         │
+       │           ↓                ↓
+       │      status=5 (已支付待对账)──── ❌ 禁止直接取消（守卫）
+       │           │
+       │     ┌─────┴─────┐
+       │     │           │
+       │   财务通过      财务拒绝（仅 offline）
+       │     ↓           ↓
+       │  status=10   status=0（凭证作废，可重新提交）
+       │     │
+       │     └── 申请退款 ─→ Refund 流程
+       │
+       └── 24h 未支付 ─→ 系统自动取消（Phase 2）→ status=30
+                          cancelReasonCode=payment_timeout
+                          （仅 status=0 才扫，status=5 不动）
 ```
+
+**Payment.reviewStatus**（对账状态，三种支付方式统一）：
+| 值 | 含义（v2.0 起统一） |
+|---|---|
+| 0 | 不适用（如未提交凭证 / 未生成 payment）|
+| 1 | **待对账**（offline=凭证待审核 / wechat/alipay=回调到达待财务核对到账）|
+| 2 | 对账通过（财务确认已到银行账户）|
+| 3 | 对账失败（offline=凭证被拒 / wechat/alipay=对账异常需运营介入）|
 
 ### 1.2 涉及的核心实体
 
@@ -85,9 +114,10 @@
 | **Deposit**（定金）| `deposits` | 1:N | ⚠️ **仅还原状态，钱不退** |
 | **OrderApproval**（审批单）| `order_approvals` | 1:1 | ❌ 不动（待审批中禁止取消）|
 | **Agreement**（合同）| `agreements` | 1:N | ❌ 不动（已签合同保留作存档）|
-| **ClassHour**（课时账户）| `class_hours` | 1:N | ❌ 不动（仅已支付订单才有课时）|
+| **ClassHour**（课时账户）| `class_hours` | 1:N | ✅ **v2.0 新规则**：未消耗的全删；已消耗则禁止取消 |
+| **ClassHourLedger**（课时流水）| `class_hour_ledgers` | 1:N via ClassHour | ✅ 与 ClassHour 一起删（同事务）|
 | **Refund**（退款单）| `refunds` | N:1 via Payment | ❌ 不动（独立流程）|
-| **OrderStatusLog**（审计日志）| `order_status_logs` | 1:N | ✅ 必写一条（含 metadata 快照）|
+| **OrderStatusLog**（审计日志）| `order_status_logs` | 1:N | ✅ 必写一条（含 metadata 快照 + recycledClassHourCount）|
 
 ### 1.3 角色权限矩阵
 
@@ -98,7 +128,8 @@
 | 编辑订单 | ✅ | ✅ 本校区 | ✅ 自己的 | ✅ 本校区 | ❌ | ❌ |
 | **取消订单** | ✅ 全部 | ✅ 本校区 | ✅ 自己的 | ✅ 本校区 | ❌ | ❌ |
 | 审批订单 | ✅ | ✅ 本校区 | ❌ | ❌ | ❌ | ❌ |
-| 凭证审核 | ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
+| **财务对账**（含 offline 凭证 + wechat/alipay 银行流水核对）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
+| **标记对账异常**（仅微信/支付宝）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
 | 退款审批 | ✅ | ✅ 本校区 | ❌ | ❌ | ✅ 本校区 | ❌ |
 | **使用「运营作废」原因** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 
@@ -108,18 +139,25 @@
 
 ### 2.1 何时能取消
 
-✅ **能取消的情况**：
-- `order.status === 0`（待支付）
+✅ **能取消的情况**（v2.0 新增了 2 类守卫）：
+- `order.status === 0`（待支付，客户未扣款）
 - 且 `order.approvalStatus !== 1`（不是"待审批中"）
+- 且 **所有 ClassHour 都未消耗**（`periodRemains === period`）
 - 角色拥有 `orders:write` 权限
 
 ❌ **不能取消的情况**：
 | 拦截条件 | 错误提示 | 解决路径 |
 |---|---|---|
-| `order.status === 10`（已支付）| "已支付订单不能直接取消，请走退款流程" | 走退款审批流（详见 §3）|
+| `order.status === 5` 且 `payMethod="offline"`（v2.0）| "订单凭证待对账，请到财务页将凭证「拒绝（作废）」后再取消" | 财务页"拒绝凭证" → 订单回到 status=0 → 再取消 |
+| `order.status === 5` 且 `payMethod="wechat"`（v2.0）| "订单已通过微信收款，无法直接取消，请走退款流程" | 财务对账通过 5→10 后 → 走退款流程 |
+| `order.status === 5` 且 `payMethod="alipay"`（v2.0）| "订单已通过支付宝收款，无法直接取消，请走退款流程" | 同上 |
+| `order.status === 10`（已对账）| "已对账订单不能直接取消，请走退款流程" | 走退款审批流（详见 §3）|
 | `order.status === 20`（已完成）| 同上（属于"已支付"链路）| 同上 |
 | `order.status === 30`（已取消）| "订单已取消，请勿重复操作" | 无需再操作 |
 | `order.approvalStatus === 1`（待审批）| "订单待审批中，请等待审批完成后再操作" | 等审批 → 再取消或编辑重提交 |
+| **任一 ClassHour 已消耗**（v2.0）| "该订单已开始上课（X 节课时已消耗），请走退款流程而非取消" | 走课时退款（学生详情页 → 课时 tab）|
+
+> 💡 v2.0 之后，订单详情页 status=5 时取消按钮直接 disabled + tooltip 提示，并旁边显示"前往财务对账"按钮引导用户去对的地方。
 
 ### 2.2 取消原因 8 项及其约束
 
@@ -197,8 +235,19 @@
   cancelledById=（操作员 userId；系统自动取消时为 null）
 ```
 
-#### ⚪ OrderItem / OrderItemPeriod / Agreement / ClassHour
+#### ⚪ OrderItem / OrderItemPeriod / Agreement
 **完全不动** — 保留作历史快照。已取消订单的合同 PDF 仍可下载查看。
+
+#### 🟢 ClassHour / ClassHourLedger（v2.0 新规则）
+```
+取消前：N 个 ClassHour 记录 + 对应 Ledger
+   ↓ 守卫：任一 periodRemains < period → 报错"已开始上课"，禁止取消
+   ↓ 全部未消耗 →
+取消后：ClassHour 全删 + Ledger 全删（同事务）
+```
+- **学生体验**：课时账户**完全消失**（理论上学生从未上过课，应当如此）
+- 之所以不软删而是真删：避免被错当成"可消课"账户进入排课列表
+- audit log metadata 记录 `recycledClassHourIds` + `recycledClassHourCount`，必要时可重建
 
 #### ⚪ OrderApproval（审批单）
 **Phase 1 不动** —— 实际上 cancelOrder 入口已拦住"待审批中"的订单，所以走到这里 OrderApproval 要么不存在，要么 status 已经是 2/3。
@@ -223,6 +272,10 @@
     releasedPromotionCodeAmount: 0,
     releasedDepositAmount: 100000,     -- ¥1000.00
     closedPaymentAmount: 358000,       -- ¥3580.00
+    -- v2.0 新增
+    recycledClassHourIds: ['ch_xxx', 'ch_yyy'],
+    recycledClassHourCount: 2,         -- 回收的课时账户数
+    mode: 'soft_freeze' | 'hard_release', -- Phase 2 软冻结 / Phase 1 硬释放
   },
   createdAt: now()
 }
@@ -257,15 +310,15 @@
 - 学生**银行卡视角**：**没收到任何退款**
 - 业务/客服**必须明确告知**：要退现金需要走"申请定金退款" → 财务审批 → 走 Refund 流程
 
-#### 场景 C：已支付订单（取消按钮被拦死）
-学生已付 ¥5000 → 想取消：
+#### 场景 C：已对账订单（取消按钮被拦死）
+学生已付 ¥5000 + 财务对账通过 → 想取消：
 
 ```
 点击"取消订单"
   ↓
 后端校验：order.status === 10
   ↓
-返回错误：「已支付订单不能直接取消，请走退款流程」
+返回错误：「已对账订单不能直接取消，请走退款流程」
   ↓
 正确路径：
   ① 销售/前台 → 学生详情页 → 课时账户 / 定金 → 申请退款
@@ -274,9 +327,44 @@
   ④ Payment.status: 10 → 20=已退款
 ```
 
-#### 场景 D：当前项目特殊说明 ⚠️
+#### 场景 D：⭐ status=5「已支付待对账」 — v2.0 新增
+
+学生扫了码或上传了凭证，钱在渠道方手上但还没结算到公司银行账户：
+
+| 支付方式 | 客户端视角 | 系统状态 | 公司银行账户 |
+|---|---|---|---|
+| 第三方（offline） | 已扫码扣款 / 已刷卡 | Order.status=5, Payment.reviewStatus=1, payMethod=offline | T+1 才到账 |
+| 微信支付 | 已扫码完成 | Order.status=5, Payment.status=10 + reviewStatus=1, payMethod=wechat | T+1 才结算 |
+| 支付宝 | 已扫码完成 | Order.status=5, Payment.status=10 + reviewStatus=1, payMethod=alipay | T+1 才结算 |
+
+**点"取消订单"** → 后端按 payMethod 给不同提示：
+- offline → 引导到财务页"作废凭证"（reviewOfflinePayment reject → 5→0）→ 再走 status=0 的取消流程
+- wechat/alipay → 引导走退款流程（钱已被渠道方收走，不能反悔，必须等 5→10 后真退）
+
+**为什么不能直接 5→30**？
+- 钱实际可能在 T+1 到账，cancelOrder 让 Payment.status=30 后财务月报不统计 → 银行流水多 ¥3198 但系统这笔钱凭空消失 → 账实不符
+- 即便钱当天没到账（如客户撤销支付），也应该走"凭证作废"路径让财务知情，不能销售单方面 30
+
+#### 场景 E：⚠️ 微信/支付宝 "对账异常" 标记（v2.0 新增）
+
+罕见情况：渠道方说收款成功，但财务对账时发现公司银行账户没收到。
+
+```
+财务页 → 该 Payment 行 → 点"标记对账异常"按钮
+  ↓
+后端：Payment.reviewStatus = 1 → 3（对账异常）
+  Order.status 维持 5（不回退）
+  写 OrderStatusLog reasonCode="reconcile_anomaly"
+  写 Outbox payment.reconcile_anomaly → 触发财务工单（运营介入）
+```
+
+- **不回退 Order.status** 因为渠道方已确认收款，业务上必须人工和微信/支付宝平台对峙，而不是简单回退订单
+- 与 offline 路径的"拒绝（作废凭证）"不同：作废 → Order 5→0；标记异常 → Order 维持 5
+
+#### 场景 F：当前项目特殊说明 ⚠️
 - **walletPrice 字段**：Order 表上有这个字段，但**全仓没有任何 wallet 创建/扣减/还原代码**，是占位的 dead code。当前 walletPrice 永远是 0。
 - **Refund 真打款未接入**：审批通过后 Refund.status=0（仅记账），**钱并未真退到客户银行卡**。需要财务**手动**线下打款给客户后，再到系统里把 Refund.status 标记为 10。详见 `tasks/todo.md` "TODO：线上退款接入"。
+- **Phase 3 后微信/支付宝实际没有真实订单**（生产环境零订单），新逻辑首次产生真实订单后建议对账阶段**全程录屏 + 人工核对**一次。
 
 ### 2.5 审计记录解读
 
@@ -311,12 +399,13 @@
 
 | 维度 | 取消订单（Cancel） | 退款（Refund） |
 |---|---|---|
-| 触发条件 | `status=0` 待支付 | `status=10` 已支付 |
-| 是否动真钱 | ❌ 完全不动 | ✅ 涉及真实资金退还 |
+| 触发条件 | `status=0` 待支付（无客户扣款 + 课时未消耗）| `status=10` 已对账 / `status=5` 走对账后再退款 |
+| 是否动真钱 | ❌ 完全不动（客户从未扣款）| ✅ 涉及真实资金退还 |
 | 审批流 | 不需审批 | 需要审批（除快速退款外）|
-| 是否可逆 | Phase 2 后 15 分钟内可撤销 | 走资金路径，不可逆 |
-| 涉及实体 | Coupon/PromotionCode/Deposit/Payment | Refund 表 + Ledger 课时扣减 + Payment.status=20 |
-| 操作入口 | 订单列表/详情页"取消订单"按钮 | 学生详情页课时/定金 tab "申请退款" |
+| 是否可逆 | Phase 2 灰度内 15 分钟内可撤销 | 走资金路径，不可逆 |
+| 涉及实体 | Coupon/PromotionCode/Deposit/Payment **+ 课时回收**（v2.0） | Refund 表 + Ledger 课时扣减 + Payment.status=20 |
+| 操作入口 | 订单列表/详情页"取消订单"按钮（status=5 时 disable）| 学生详情页课时/定金 tab "申请退款" |
+| status=5 的处理（v2.0） | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再退款 | 同左 |
 | 完成时间 | 立即 | 审批 + 第三方退款 API（Phase 2） |
 
 **最容易混淆的两个口径**：
@@ -394,23 +483,45 @@
 
 ### 4.3 财务（finance）
 
-**核心职责**：
-- 凭证审核（线下支付提交的 proofImages）
+**核心职责（v2.0 升级版）**：
+- **三种支付方式统一对账**（不再仅 offline 凭证）：
+  - offline → 看凭证图片 + 校验金额 → 通过 / 拒绝（拒绝 = 凭证作废 + 订单退回 status=0）
+  - wechat → 看渠道流水号（transaction_id）→ 到微信商户后台核对到账 → 通过 / 标记异常
+  - alipay → 看渠道流水号（trade_no）→ 到支付宝商户后台核对到账 → 通过 / 标记异常
 - 退款审批（Refund 单）
-- 财务报表对账
+- 财务报表对账（v2.0 引入"在途资金"看板，见 §9.3）
 
-**关键报表口径** ⭐：
+**财务页操作入口**：
+1. 财务管理 → 支付管理 Tab
+2. 顶部"在途资金"看板：实时显示三种支付方式的待对账总数 + 金额（按校区）
+3. 列表 → 看 reviewStatus=1 的支付单 → 点"对账"按钮
+4. 弹出对账弹窗：
+   - offline 行 → 看凭证图 → 通过 / 拒绝（输入审核意见）
+   - wechat/alipay 行 → 复制渠道流水号去对方商户后台核对 → 通过 / 标记异常（输入说明）
+
+**关键报表口径** ⭐（v2.0 修正）：
 
 ```sql
--- 月度收入（已支付订单总额）
+-- 月度营收（已对账完成的订单总额）
 SELECT SUM(payPrice) FROM orders WHERE status = 10
   AND payTime BETWEEN '月初' AND '月末';
+
+-- 月度在途资金（v2.0 新增 — 已收款待对账）
+SELECT
+  COALESCE(p."payMethod", 'unknown') AS 支付方式,
+  COUNT(*) AS 订单数,
+  SUM(o."payPrice") / 100.0 AS 金额元,
+  MIN(o."payTime") AS 最早进入待对账时间
+FROM orders o
+LEFT JOIN payments p ON p."orderId" = o.id
+WHERE o.status = 5 AND o."deletedAt" IS NULL
+GROUP BY p."payMethod";
 
 -- 月度退款（曾收过钱后退的）
 SELECT SUM(refundPrice) FROM refunds WHERE status = 10  -- 已打款
   AND approvedAt BETWEEN '月初' AND '月末';
 
--- 月度取消单（无资金往来）
+-- 月度取消单（无资金往来 — 取消时客户从未扣款）
 SELECT COUNT(*) FROM orders WHERE status = 30
   AND cancelledAt BETWEEN '月初' AND '月末';
 
@@ -418,21 +529,25 @@ SELECT COUNT(*) FROM orders WHERE status = 30
 SELECT
   SUM((metadata->>'closedPaymentAmount')::int)        AS 关闭支付单总额,
   SUM((metadata->>'releasedDepositAmount')::int)      AS 释放定金总额,
-  SUM((metadata->>'releasedCouponAmount')::int)       AS 释放优惠券总额
+  SUM((metadata->>'releasedCouponAmount')::int)       AS 释放优惠券总额,
+  SUM((metadata->>'recycledClassHourCount')::int)     AS 回收课时账户总数
 FROM order_status_logs
-WHERE toStatus = 30
-  AND createdAt BETWEEN '月初' AND '月末';
+WHERE "toStatus" = 30
+  AND "createdAt" BETWEEN '月初' AND '月末';
 ```
 
 ⚠️ **绝对不能混淆的口径**：
+- `Order.status = 5` = **在途资金**（客户已扣款，公司账户未到账，T+1 对账中）→ **不进营收口径**，单独"在途资金"看板
+- `Order.status = 10` = 已对账营收
 - `Payment.status = 20`（已退款）= 真退款金额
 - `Payment.status = 30`（已关闭）= **不是退款**，是订单取消时关闭的支付单，**不进退款统计**
+- v2.0 后 `Payment.status = 20` 还可能是"取消订单后晚到回调"的兜底（极罕见 — 见 §9.4）
 - 历史脏数据检查：
   ```sql
   -- 检查是否有"已关闭但被误算成已退款"的支付单
   SELECT count(*) FROM payments
    WHERE status = 20
-     AND id NOT IN (SELECT paymentId FROM refunds WHERE paymentId IS NOT NULL);
+     AND id NOT IN (SELECT "paymentId" FROM refunds WHERE "paymentId" IS NOT NULL);
   -- 结果应该 = 0（Phase 1 部署后立即查一次）
   ```
 
@@ -535,6 +650,54 @@ SELECT * FROM coupons
    - 编辑重提交（修正问题后再走审批）
    - 取消订单（彻底放弃）
 
+### 🔥 Q7（v2.0）：客户说"我已经付款了，订单为什么显示 '已支付待对账'？"
+**正确解释**：
+> "您的支付已经成功扣款，目前钱在 [微信/支付宝/银行] 平台，按结算规则会在 T+1 个工作日转到我们公司账户。我们的财务核对到账后，订单状态会变成「已对账」。这期间课时账户已经生成，您可以正常预约和上课，不影响任何业务。"
+
+**操作要点**：
+- offline 路径：销售可在订单详情页看到"凭证待审核" Badge，财务页可以看到对账列表
+- 微信/支付宝路径：财务每天 T+1 后到对方商户后台核对到账后点"通过"
+
+### 🔥 Q8（v2.0）：客户说"我刚扫码付了钱，怎么订单还是不能取消？"
+**业务原因**：
+- 扫码成功 = 钱已经在渠道方手上 = Order.status=5
+- v2.0 严禁 status=5 直接取消（避免账实不符）
+
+**正确路径**：
+- offline → 销售联系财务，让财务在对账页"拒绝（作废凭证）"该 Payment（含说明客户实际未支付/凭证错误）→ 订单回到 status=0 → 销售再点取消
+- 微信/支付宝 → 钱已被渠道方收走，必须等财务对账通过到 status=10，然后走退款流程（不可"取消"）
+
+### 🔥 Q9（v2.0）：取消订单后客户说"我课时账户怎么没了？"
+**正确解释**：
+> "您的订单已取消，对应的课时账户已自动回收。如果您想重新报名，请联系销售重新下单。"
+
+**业务正确性**：
+- v2.0 取消未支付订单时未消耗课时**全删**是正确行为（订单不存在了，课时账户也不应该挂在学生名下）
+- 如果学生已经消耗过课时 → 系统会拒绝取消（要求走退款）
+- 误回收应急方案：从 OrderStatusLog.metadata.recycledClassHourIds 找回 ID，按金额/期数重建（极罕见情况，见 §6 业务数据回滚）
+
+### 🔥 Q10（v2.0）：取消已支付订单的微信/支付宝回调晚到怎么办？
+**业务情景**：
+- 极罕见：销售刚取消订单 → 客户同一秒扫码付款成功 → 微信回调晚 30 秒到达
+- 系统行为：
+  - 不"复活"订单（Order.status 维持 30）
+  - Payment.status 标 20（已退款待财务介入）
+  - 写 OrderStatusLog `reasonCode="delayed_callback_after_cancel"`
+  - Outbox 触发 `payment.callback_after_cancel` → 控制台 ALERT 日志（Sentry 接入后会发告警）
+
+**财务必须做**：
+- 收到工单后到对应渠道方商户后台**主动发起退款**（钱已被渠道方收走）
+- 退款完成后系统记录 Refund 单（status=10）
+
+**查询晚到回调事件**：
+```sql
+SELECT o.no, osl."metadata", osl."createdAt"
+FROM order_status_logs osl
+JOIN orders o ON o.id = osl."orderId"
+WHERE osl."reasonCode" = 'delayed_callback_after_cancel'
+  AND osl."createdAt" > NOW() - INTERVAL '30 days';
+```
+
 ### 🔥 Q6：取消量突然异常增高，怎么排查？
 **查询 SQL**：
 ```sql
@@ -619,7 +782,62 @@ ORDER BY status;
 
 -- 5. 数据完整性检查：是否有"待审批中"的取消单（正常应为 0）
 SELECT COUNT(*) FROM orders
-WHERE status = 30 AND approvalStatus = 1;
+WHERE status = 30 AND "approvalStatus" = 1;
+
+-- 6. v2.0 在途资金看板（按校区 + 支付方式）
+SELECT
+  c.name AS 校区,
+  COALESCE(p."payMethod", 'unknown') AS 支付方式,
+  COUNT(*) AS 订单数,
+  SUM(o."payPrice") / 100.0 AS 在途金额元,
+  MIN(o."payTime") AS 最早进入待对账时间,
+  EXTRACT(EPOCH FROM (NOW() - MIN(o."payTime"))) / 3600 AS 最长待对账小时
+FROM orders o
+LEFT JOIN payments p ON p."orderId" = o.id
+JOIN campuses c ON c.id = o."campusId"
+WHERE o.status = 5 AND o."deletedAt" IS NULL
+GROUP BY c.name, p."payMethod"
+ORDER BY c.name, 在途金额元 DESC;
+
+-- 7. v2.0 找出"晚到回调"事件（异常监控，应当极罕见）
+SELECT o.no AS 订单号, osl."metadata"->>'payMethod' AS 渠道,
+       osl."metadata"->>'channelOrderNo' AS 流水号,
+       osl."createdAt" AS 回调到达时间
+FROM order_status_logs osl
+JOIN orders o ON o.id = osl."orderId"
+WHERE osl."reasonCode" = 'delayed_callback_after_cancel'
+ORDER BY osl."createdAt" DESC LIMIT 50;
+
+-- 8. v2.0 找出"对账异常"事件（财务标记的渠道方异常）
+SELECT o.no AS 订单号, osl."metadata"->>'payMethod' AS 渠道,
+       osl."metadata"->>'channelOrderNo' AS 流水号,
+       osl."metadata"->>'reviewComment' AS 财务说明,
+       u.nickname AS 财务,
+       osl."createdAt"
+FROM order_status_logs osl
+JOIN orders o ON o.id = osl."orderId"
+LEFT JOIN users u ON u.id = osl."operatorId"
+WHERE osl."reasonCode" = 'reconcile_anomaly'
+ORDER BY osl."createdAt" DESC LIMIT 50;
+
+-- 9. v2.0 找出"凭证作废"事件（offline 财务拒绝凭证后退到 status=0）
+SELECT o.no AS 订单号, osl."metadata"->>'reviewComment' AS 拒绝原因,
+       u.nickname AS 财务, osl."createdAt"
+FROM order_status_logs osl
+JOIN orders o ON o.id = osl."orderId"
+LEFT JOIN users u ON u.id = osl."operatorId"
+WHERE osl."reasonCode" = 'voucher_voided'
+ORDER BY osl."createdAt" DESC LIMIT 50;
+
+-- 10. v2.0 status=5 长时间未对账告警（>72h 视为 SLA 超时）
+SELECT o.no, c.name AS 校区, p."payMethod", o."payTime",
+       EXTRACT(EPOCH FROM (NOW() - o."payTime")) / 3600 AS 待对账小时
+FROM orders o
+LEFT JOIN payments p ON p."orderId" = o.id
+JOIN campuses c ON c.id = o."campusId"
+WHERE o.status = 5 AND o."deletedAt" IS NULL
+  AND o."payTime" < NOW() - INTERVAL '72 hours'
+ORDER BY o."payTime";
 ```
 
 ### 业务数据回滚（应急用）
@@ -877,12 +1095,108 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 
 ---
 
+## 九、Phase 3「已支付待对账」升级摘要（2026-05-07）
+
+> **状态**：全量上线（不灰度）。Phase 3 是状态机本身的升级，按业务正确性必须全量生效。
+> Phase 2 的灰度（软冻结/撤销窗口）继续保留，复用 `FF_ORDER_CANCEL_PHASE2_CAMPUSES` 控制。
+
+### 9.1 新状态机 + 财务对账闭环
+
+| 旧（Phase 1/2）| 新（Phase 3） |
+|---|---|
+| offline 走"两步制"，wechat/alipay 走"一步制" | **三种支付方式统一两步制** |
+| Order.status: 0 → 10（直接） | Order.status: 0 → 5 → 10 |
+| reviewStatus 仅 offline 用 | reviewStatus 三种方式都用（1=待对账, 2=通过, 3=异常）|
+| 取消后晚到回调会"复活"订单 | 防御逻辑兜底，Payment→20 + 财务工单 |
+| 取消时课时账户"漏挂"在学生名下 | 未消耗课时全删；已消耗禁止取消 |
+| 财务无法看微信/支付宝在途 | 财务页"在途资金"看板按支付方式分组 |
+
+### 9.2 三种支付方式统一对账 SOP
+
+**财务每个工作日早上**（约 10:00 钱通常已 T+1 结算到账）：
+
+1. 进财务管理 → 支付管理 Tab
+2. 顶部"在途资金"看板看总量
+3. 筛选 `审核状态=待审核`，逐个处理：
+   - **offline 行**：点"审核" → 看凭证图 → 核对金额 → 通过 / 拒绝
+     - 通过 → Payment.status: 0→10 + reviewStatus: 1→2 + Order.status: 5→10
+     - 拒绝 → Payment.status: 0→30 + reviewStatus: 1→3 + Order.status: 5→0（凭证作废，销售可重新提交）
+   - **wechat 行**：复制 channelOrderNo → 到微信支付商户后台搜索 → 核对到账
+     - 通过 → Payment.reviewStatus: 1→2 + Order.status: 5→10
+     - 标记异常 → Payment.reviewStatus: 1→3 + Order.status 维持 5（不回退）+ 工单
+   - **alipay 行**：同 wechat（用支付宝商户后台核对 trade_no）
+
+> 💡 微信/支付宝路径**不能"拒绝"**（API 会报错），渠道方已确认收款不能反悔，必须用"标记异常"+ 人工跟进。
+
+### 9.3 在途资金看板
+
+财务管理 → 支付管理 Tab 顶部黄色卡片：
+
+```
+🟡 在途资金（已支付待对账）           合计 N 单 / ¥X.XX
+
+┌──────────────┬──────────────┬──────────────┐
+│ 第三方         │ 微信         │ 支付宝       │
+│ ¥56,200.00   │ 无            │ 无           │
+│ 4 单 · 最早    │              │              │
+│ 2026-05-04   │              │              │
+└──────────────┴──────────────┴──────────────┘
+```
+
+- 数据源：`/api/finance/in-flight?campusId=...`
+- 当前校区有 status=5 订单时显示，无则隐藏整个卡片
+- "最早" 字段提示该方式最久没对账的订单时间，超 72h 应跟进
+
+### 9.4 异常事件处理（延迟回调 / 对账异常）
+
+#### 事件 1：`payment.callback_after_cancel` —— 取消后晚到的支付回调
+
+**触发条件**：
+- 销售取消订单 → 客户在数秒内扫码完成（极罕见）→ 微信/支付宝回调晚到达
+- 系统已写 `OrderStatusLog reasonCode="delayed_callback_after_cancel"` + Outbox 事件
+
+**财务必须做**：
+1. 收到 console.warn 日志（Sentry 接入后会发告警）
+2. 查 §6 SQL #7 拿到该 Payment 的 channelOrderNo
+3. 到对应渠道方商户后台**主动发起退款**（钱已被收走）
+4. 退款完成后系统记录 Refund 单 status=10
+
+#### 事件 2：`payment.reconcile_anomaly` —— 财务标记的对账异常
+
+**触发条件**：
+- 微信/支付宝回调说收款，但公司银行账户没收到
+- 财务在对账页点"标记对账异常"
+
+**运营必须做**：
+1. 联系微信支付/支付宝平台客服，提供 channelOrderNo + 金额 + 时间
+2. 平台核查后给结论：
+   - 确认平台错回 → 让平台撤销该笔订单 → Order.status 5→0（人工 SQL 操作）
+   - 平台说已结算到账 → 财务排查公司账户对账明细
+3. 处理完成后人工在系统标记 Payment.reviewStatus=2（对账通过）+ Order.status: 5→10
+
+### 9.5 v2.0 数据迁移结果
+
+| 环境 | status=5 历史单数 | 备注 |
+|---|---|---|
+| dev | 50 单 | 印象城 33 + 斗门 17 |
+| prod | 4 单 | 全部斗门校区，¥56,200 |
+
+迁移条件：`Order.status=0 AND Payment.payMethod="offline" AND Payment.status=0 AND Payment.reviewStatus=1` → status 0→5。
+
+幂等可重跑（再跑一次 0 行受影响）。
+
+---
+
 ## 文档维护
 
-- **更新触发**：当 cancelOrder service / 状态机 / 角色权限矩阵变更时必须同步本文档
+- **更新触发**：当 cancelOrder service / 状态机 / 角色权限矩阵 / 财务对账流程 变更时必须同步本文档
 - **维护人**：负责订单模块的工程师
 - **关联文档**：
-  - `tasks/lessons.md` —— 历史踩坑沉淀（Phase 1 关键条目 #106/#107/#108）
-  - `tasks/todo.md` —— Phase 2 详细任务清单
+  - `tasks/lessons.md` —— 历史踩坑沉淀（Phase 3 关键条目 #112-118）
+  - `tasks/todo.md` —— Phase 2/3 详细任务清单
   - `docs/user-manual.md` —— 全功能用户手册（订单模块为本手册的子集）
   - `docs/deploy-guide.md` —— 部署/Cron/迁移操作指南
+- **Changelog**：
+  - **v2.0（2026-05-07）** Phase 3 全量上线 — 引入 status=5 + 三种支付统一两步制 + 课时回收 + 回调防复活 + 在途资金看板
+  - **v1.1（2026-05-06）** Phase 2 灰度 — 软冻结 + 撤销窗口 + Outbox + 24h 自动取消
+  - **v1.0（2026-05-04）** Phase 1 — 取消订单基础能力 + 审计 + 8 项原因码
