@@ -290,6 +290,11 @@ cmd_ssh_deploy() {
   ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml exec app-claude node /app/prisma/seed-prod.cjs"
   log "种子同步完成"
 
+  # 清理旧版 dangling 镜像（每次 docker load 都会让上一版 ems-app:latest 失去 tag，
+  # 长期不清会塞满系统盘——曾经堆到 91GB / 97% 触发告警）
+  log "清理 dangling 镜像..."
+  ssh_cmd "docker image prune -f" || warn "dangling 清理失败（不影响部署，可手动 ssh 后 docker image prune -f）"
+
   echo ""
   log "🎉 部署完成！"
   info "访问地址: https://ems.ben-le.cn"

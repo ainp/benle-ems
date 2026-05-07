@@ -113,6 +113,7 @@ echo "MEILI_MASTER_KEY=${MEILI_KEY}"
 6. `docker compose up -d` 重启服务 + 等待健康检查
 7. `prisma migrate deploy` 执行数据库迁移
 8. `node /app/prisma/seed-prod.cjs` 幂等同步种子数据（角色 / admin / 课程级别字典 / 优惠政策；已存在不覆盖）
+9. `docker image prune -f` 自动清理 dangling 镜像（防止系统盘膨胀，详见 §4.7）
 
 **加速原理**: Next.js standalone 产物是纯 JS，跨平台兼容。本地 Mac 用 native ARM 速度编译，Docker 只在 amd64 下安装 Prisma native binding + COPY 产物。避免了 QEMU 模拟编译（之前 ~25 分钟）。
 
@@ -211,6 +212,53 @@ ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.y
 ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml exec -e ADMIN_INITIAL_PASSWORD=你的密码 app-claude npx tsx prisma/seed-prod.ts"
 ```
 
+### 4.7 Docker 镜像清理（防止系统盘膨胀）★
+
+**背景**：`./deploy.sh prod ssh-deploy` 每次执行 `docker load` 都会让上一版 `ems-app:latest` 失去 tag，变成 `<none>:<none>` dangling 镜像（约 1.7GB/次）。**长期不清会塞满 100GB 系统盘**——曾发生过 2026-05-06 飙到 95GB / 97% 占用、115 个 dangling 累计 96.92GB 的事故。
+
+**自 2026-05-06 起，`ssh-deploy` 已自动在尾部执行清理**（详见 `deploy.sh:cmd_ssh_deploy` 步骤 9），无需手动维护。下面命令仅作为应急/排查手段。
+
+#### 诊断：检查是否堆积
+```bash
+# 1. 查看系统盘
+ssh deploy@ems.ben-le.cn "df -h /"
+
+# 2. 一眼看穿镜像占用 —— 关注 RECLAIMABLE 列
+ssh deploy@ems.ben-le.cn "docker system df"
+# 健康状态: Images TOTAL=5 ACTIVE=4 RECLAIMABLE 接近 0
+# 不健康:   Images TOTAL>=20 ACTIVE=4 RECLAIMABLE 数十 GB
+
+# 3. 数 dangling 数量
+ssh deploy@ems.ben-le.cn "docker images -f dangling=true -q | wc -l"
+# 健康状态: 0；自动清理生效后每次部署完都应回到 0
+```
+
+#### 手动清理（一键，安全）
+```bash
+# 只删 dangling（无 tag、无引用），不动正在运行的镜像
+ssh deploy@ems.ben-le.cn "docker image prune -f"
+```
+- **完全安全**：`prune -f` 拒绝删除任何被运行容器引用的镜像
+- 实测一次性回收 88GB（115 个 dangling）
+- 容器无中断，业务无感知
+
+#### 深度清理（仅在自动清理失效时使用）
+```bash
+# 危险：会删 stopped 容器、未使用网络、所有未引用镜像、build 缓存
+# 仅在确认无回滚需求时使用
+ssh deploy@ems.ben-le.cn "docker system prune -a -f"
+```
+
+#### 排查路径（系统盘异常占用时按顺序执行）
+```bash
+df -h /                                                     # 整体
+ssh deploy@ems.ben-le.cn "sudo du -sh /var/* 2>/dev/null"   # /var 通常最大
+ssh deploy@ems.ben-le.cn "sudo du -sh /var/lib/* 2>/dev/null" # 定位到 containerd
+ssh deploy@ems.ben-le.cn "docker system df"                 # 镜像占用一览
+```
+
+> 注：`/var/lib/containerd` 包含 docker 的实际镜像层（moby namespace），不是单独的 k8s/containerd 部署。它和 `/var/lib/docker` 是同一份数据的两个视角。
+
 ---
 
 ## 5. 自动运维
@@ -274,3 +322,4 @@ ssh deploy@ems.ben-le.cn "crontab -l"
 | 微信回调 URL 不支持非标端口 | 微信服务号只允许 80/443 | Caddy 反代 80 端口 → app:3000 |
 | WECHAT_TOKEN 未传入容器 | docker-compose.prod.yml 遗漏 | 补充环境变量映射 |
 | CSP 阻止七牛图片 | 302 重定向到 CDN 域名被 CSP 拦截 | 改为内容代理（/api/file 返回文件内容） |
+| 系统盘静默膨胀至 97% | `docker load` 替换同名 tag 导致旧 `ems-app:latest` 不断变成 dangling，部署流程未清理 | `ssh-deploy` 末尾自动 `docker image prune -f`（2026-05-06 一次性回收 88GB，详见 §4.7） |
