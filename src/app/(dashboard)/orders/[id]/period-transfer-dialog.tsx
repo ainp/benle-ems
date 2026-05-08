@@ -28,6 +28,8 @@ interface ClassOption { id: string; no: string; name: string }
 interface PreviewResp {
   kind: "same" | "downgrade" | "upgrade";
   priceDeltaCents: number;
+  tuitionDeltaCents: number;
+  textbookDeltaCents: number;
   needsUpgradeOrder: boolean;
   needsDowngradeRefund: boolean;
   period: {
@@ -107,7 +109,7 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
         toast.success(`补差订单 ${r.upgradeOrder.no} 已创建，¥${((r.priceDeltaCents ?? 0) / 100).toFixed(2)}`);
         onOpenChange(false);
         onDone();
-        router.push(`/orders/${r.upgradeOrder.id}`);
+        router.push(`/orders/${r.upgradeOrder.id}?pay=1`); // pay=1 自动弹支付方式选择
       } else if (r.status === "pending" && r.kind === "downgrade") {
         toast.success(`降档退差 ${formatMoney(r.priceDeltaCents ? -r.priceDeltaCents : 0)} 已提交财务审批`);
         onOpenChange(false);
@@ -136,10 +138,14 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
     downgrade: { text: "降档（退差价）", color: "bg-blue-100 text-blue-700" },
   }[preview.kind] : null;
 
-  const fromUnitCents = preview && preview.period.periodHours > 0
-    ? Math.round(preview.period.tuition / preview.period.periodHours)
-    : 0;
-  const toUnitCents = preview ? fromUnitCents + Math.round((preview.priceDeltaCents) / Math.max(preview.period.periodHours, 1)) : 0;
+  const periodHours = preview?.period.periodHours ?? 0;
+  const fromTuitionCents = preview?.period.tuition ?? 0;
+  const tuitionDelta = preview?.tuitionDeltaCents ?? 0;
+  const textbookDelta = preview?.textbookDeltaCents ?? 0;
+  const toTuitionCents = fromTuitionCents + tuitionDelta;
+  const fromUnitCents = periodHours > 0 ? Math.round(fromTuitionCents / periodHours) : 0;
+  const toUnitCents = periodHours > 0 ? Math.round(toTuitionCents / periodHours) : 0;
+  const unitDeltaCents = toUnitCents - fromUnitCents;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -193,23 +199,41 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
               <div className={`rounded-md px-3 py-2 text-xs ${kindBadge.color} space-y-1.5`}>
                 <div className="font-medium">{kindBadge.text}</div>
                 {preview.kind !== "same" && (
-                  <div className="space-y-0.5 text-[11px] opacity-90">
-                    <div>原期：{preview.period.periodHours} 节 · {formatMoney(fromUnitCents)} / 节</div>
-                    <div>新期：{preview.period.periodHours} 节 · {formatMoney(toUnitCents)} / 节</div>
-                    <div className="font-medium pt-1">
+                  <div className="space-y-1 text-[11px] opacity-90">
+                    <div className="opacity-70">📐 学费差价计算（订单实付派）</div>
+                    <div className="font-mono">
+                      原期单价 = {formatMoney(fromTuitionCents)} ÷ {periodHours} 节 = <span className="font-medium">{formatMoney(fromUnitCents)} / 节</span>
+                    </div>
+                    <div className="font-mono">
+                      新期单价 = {formatMoney(toTuitionCents)} ÷ {periodHours} 节 = <span className="font-medium">{formatMoney(toUnitCents)} / 节</span>
+                    </div>
+                    <div className="font-mono">
+                      单价差 = {formatMoney(toUnitCents)} − {formatMoney(fromUnitCents)} = <span className="font-medium">{unitDeltaCents >= 0 ? "+" : ""}{formatMoney(unitDeltaCents)} / 节</span>
+                    </div>
+                    <div className="font-mono">
+                      学费差价 = {formatMoney(unitDeltaCents)} × {periodHours} 节 = <span className="font-medium">{tuitionDelta >= 0 ? "+" : ""}{formatMoney(tuitionDelta)}</span>
+                    </div>
+                    {textbookDelta !== 0 && (
+                      <div className="font-mono pt-1">
+                        📚 教材差价 = <span className="font-medium">{textbookDelta >= 0 ? "+" : ""}{formatMoney(textbookDelta)}</span>
+                      </div>
+                    )}
+                    <div className="font-medium pt-1.5 mt-1 border-t border-current/20">
                       {preview.priceDeltaCents > 0
-                        ? `需补差：${formatMoney(preview.priceDeltaCents)}`
-                        : `可退差：${formatMoney(-preview.priceDeltaCents)}`}
+                        ? `共需补差：${formatMoney(preview.priceDeltaCents)}`
+                        : `共可退差：${formatMoney(-preview.priceDeltaCents)}`}
                     </div>
                   </div>
                 )}
                 {preview.needsUpgradeOrder && (
-                  <div className="text-[11px] mt-1">提交后系统自动创建金额锁定的补差订单（¥{(preview.priceDeltaCents / 100).toFixed(2)}），跳转该订单详情等待客户付款</div>
+                  <div className="text-[11px] mt-1">提交后自动创建金额锁定的补差订单，跳转订单详情并自动弹出支付方式</div>
                 )}
                 {preview.needsDowngradeRefund && (
                   <div className="text-[11px] mt-1">提交后生成退款单，需财务审批通过后才会到账并改期</div>
                 )}
-                <div className="text-[10px] opacity-70 mt-1">提示：教材费沿用，未变动</div>
+                {textbookDelta === 0 && preview.kind !== "same" && (
+                  <div className="text-[10px] opacity-70 mt-1">提示：教材费沿用，未变动</div>
+                )}
               </div>
             )}
           </div>

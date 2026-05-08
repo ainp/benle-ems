@@ -415,8 +415,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         <CancelLogCard order={order} onUndone={refreshOrder} />
       )}
 
-      {/* 合同区域 — 任何已提交订单都可签署/查看合同（排除已取消） */}
-      {order.status !== 30 && (
+      {/* 合同区域 — 任何已提交订单都可签署/查看合同（排除已取消 + 仅含真实课程项的订单；转期补差订单为零课时项，无需合同） */}
+      {order.status !== 30 && order.items.some((i) => i.courseId) && (
         <AgreementListCard orderId={order.id} agreements={order.agreements ?? []} onRefresh={refreshOrder} />
       )}
 
