@@ -518,7 +518,25 @@
     - 这次踩到：`export { UNDO_CANCEL_WINDOW_MINUTES } from "@/lib/cancel-window"` 让外部能从本文件 import，但本文件函数体内用 `UNDO_CANCEL_WINDOW_MINUTES` 会报 `Cannot find name`
     - 修复：先 `import { UNDO_CANCEL_WINDOW_MINUTES } from "..."` 再 `export { UNDO_CANCEL_WINDOW_MINUTES }`
 
-118. **Zod `z.string().optional()` 不接 null**——脚本/前端传 null 会触发 `Expected string, received null`
+119. **转期 v2.0 差价口径用"订单实付派"，refundType=4 区分**
+    - 历史 bug：v1 转期 downgrade（春秋→寒暑）注释写"免费"但实际多收的钱不退 → 资金漏
+    - 修复：service `calcPriceDeltaCents` 用 OrderItemPeriod.tuition / periodHours 算单价（已含订单优惠分摊），(toUnit-fromUnit)×periodHours 即差价
+    - **不要查 SKU 模板**：模板可能后期改价，OrderItemPeriod 是订单时间点的快照，更稳
+    - **必须有同 OrderItem 的 toSeason 参考期**：findFirst by orderItemId+season（不限 seasonYear）；找不到抛错（仅含完整四季 SKU 订单支持自动差价）
+    - downgrade 走 `Refund.refundType=4`（与 0/1/2/3 区分），审批通过后 service 同步：OrderItemPeriod.tuition += delta + ClassHour.tuition += delta + Ledger 记一条（PURCHASE/REFUND，delta=0 不动课时数）
+    - upgrade 走 `Order.transferIds` + activatePendingTransfers（已有机制）
+    - 守卫：同期已 pending transfer 拒绝再发（service 内 findFirst pending 校验）
+
+120. **PeriodTransfer.refundId 单边声明 + Refund.periodTransfer 反向（不双向 update）**
+    - Prisma schema 双向 1:1 必须两边都声明 @relation；
+    - 但只在 PeriodTransfer 持有 fields/references（fk），Refund 仅声明 `periodTransfer PeriodTransfer? @relation("PeriodTransferRefund")` 不带 fields
+    - 这样 fk 只挂在一张表，避免循环删除规则（Refund 删除时 SET NULL）
+
+121. **生产 Playwright 验证用"只读 smoke"模式（lessons #88 应用）**
+    - dev 用完整集成测试（建数据 + 改 status=10 + 转期三分支 + cleanup）
+    - prod 只跑 preview API（POST /transfer 带 preview:true 是只读）+ cancel 伪造 ID（必失败）
+    - 不实际转期不创建测试数据，避免对真实业务数据产生副作用
+    - 拆成 dev + prod-smoke 两个脚本，关键字 `__E2E_` 前缀方便兜底搜索（lessons #101）
     - 这次踩到：自动化测试给 createOrder 传 `promotionCode: null`，schema 是 `z.string().optional()`（即 `string | undefined`），收到 null 直接 reject
     - 规则：optional 字段在调用方应**省略**而不是显式传 null；除非 schema 明确写了 `.nullable()`
     - 验证：`safeParse` 报 "Expected string, received null" 几乎都是这个错
