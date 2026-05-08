@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { confirmRefund, approveClassHourRefund, rejectClassHourRefund, approveOrderRefund } from "@/services/finance.service";
+import { completeDowngradeTransfer } from "@/services/period-transfer.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
 import { canAccessCampus } from "@/lib/campus-scope";
@@ -60,12 +61,24 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     }
 
     if (action === "approve") {
-      // 按 refundType 分发：1=按课时退、3=整单退；2=按期退暂用其他入口
+      // 按 refundType 分发：1=按课时退、3=整单退、4=转期差价退款；2=按期退用 /approve-period 入口
       const refund = await prisma.refund.findUnique({
         where: { id },
         select: { refundType: true },
       });
       if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
+      if (refund.refundType === 4) {
+        // 转期差价：settle period + 同步 ClassHour + 作废/重签合同 + 标记 Refund 通过
+        await completeDowngradeTransfer(id, ctx.userId);
+        await prisma.refund.update({
+          where: { id },
+          data: {
+            approvalStatus: 1, approverId: ctx.userId,
+            approvedAt: new Date(), approveComment: comment, status: 10,
+          },
+        });
+        return success({ refundId: id, refundType: 4, status: "approved" });
+      }
       const result = refund.refundType === 3
         ? await approveOrderRefund(id, ctx.userId, comment)
         : await approveClassHourRefund(id, ctx.userId, comment);
@@ -74,6 +87,11 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     if (action === "reject") {
       // reject 不动 ClassHour，所有 refundType 通用此入口
       const result = await rejectClassHourRefund(id, ctx.userId, comment);
+      // 拒绝 refundType=4 时同步把关联转期标记 cancelled
+      await prisma.periodTransfer.updateMany({
+        where: { refundId: id, status: "pending" },
+        data: { status: "cancelled" },
+      });
       return success(result);
     }
     return error("VALIDATION_ERROR", "缺少 action 参数（approve/reject）");

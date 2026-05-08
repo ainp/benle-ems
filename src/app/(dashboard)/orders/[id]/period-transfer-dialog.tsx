@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useMutation } from "@/hooks/use-fetch";
+import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
@@ -24,6 +25,19 @@ interface Props {
 
 interface ClassOption { id: string; no: string; name: string }
 
+interface PreviewResp {
+  kind: "same" | "downgrade" | "upgrade";
+  priceDeltaCents: number;
+  needsUpgradeOrder: boolean;
+  needsDowngradeRefund: boolean;
+  period: {
+    id: string;
+    classId: string | null;
+    tuition: number;
+    periodHours: number;
+  };
+}
+
 export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeason, currentSeasonYear, courseId, onDone }: Props) {
   const [toSeason, setToSeason] = useState<Season>(currentSeason);
   const [toSeasonYear, setToSeasonYear] = useState<string>(String(currentSeasonYear));
@@ -31,7 +45,9 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [previewResult, setPreviewResult] = useState<{ kind: string; needsUpgradeOrder: boolean } | null>(null);
+  const [preview, setPreview] = useState<PreviewResp | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [confirmStep, setConfirmStep] = useState(false);
   const { mutate } = useMutation();
   const router = useRouter();
 
@@ -39,10 +55,11 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
     if (!open) return;
     setToSeason(currentSeason);
     setToSeasonYear(String(currentSeasonYear));
-    setToClassId("none"); setNote(""); setPreviewResult(null);
+    setToClassId("none"); setNote(""); setPreview(null);
+    setPreviewError(null); setConfirmStep(false);
   }, [open, currentSeason, currentSeasonYear]);
 
-  // 拉候选班级（按目标季节 + 学年 + courseId）
+  // 拉候选班级
   useEffect(() => {
     if (!open || !courseId) return;
     const y = parseInt(toSeasonYear, 10);
@@ -55,13 +72,13 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
     }).catch(() => setClasses([]));
   }, [open, courseId, toSeason, toSeasonYear]);
 
-  // 预览转期类型（每次 toSeason 变化自动刷新）
+  // preview：差价 + kind
   useEffect(() => {
     if (!open) return;
     const y = parseInt(toSeasonYear, 10);
     if (Number.isNaN(y)) return;
     if (toSeason === currentSeason && y === currentSeasonYear) {
-      setPreviewResult(null);
+      setPreview(null); setPreviewError(null);
       return;
     }
     fetch(`/api/order-item-periods/${periodId}/transfer`, {
@@ -69,11 +86,12 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ toSeason, toSeasonYear: y, preview: true }),
     }).then((r) => r.json()).then((j) => {
-      if (j.success) setPreviewResult(j.data);
-    }).catch(() => setPreviewResult(null));
+      if (j.success) { setPreview(j.data); setPreviewError(null); }
+      else { setPreview(null); setPreviewError(j.error?.message ?? "预览失败"); }
+    }).catch(() => setPreview(null));
   }, [open, periodId, toSeason, toSeasonYear, currentSeason, currentSeasonYear]);
 
-  async function handleSubmit() {
+  async function performSubmit() {
     const y = parseInt(toSeasonYear, 10);
     if (Number.isNaN(y)) { toast.error("学年格式错误"); return; }
     setSubmitting(true);
@@ -83,14 +101,17 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
         toClassId: toClassId === "none" ? null : toClassId,
         note: note.trim() || undefined,
       });
-      if (!result) { toast.error("转期失败"); return; }
-      const r = result as { kind: string; status: string; transfer: { id: string } };
+      if (!result) return;
+      const r = result as { kind: string; status: string; transfer: { id: string }; priceDeltaCents?: number };
       if (r.status === "pending" && r.kind === "upgrade") {
-        toast.info("升档转期需创建补差订单");
+        toast.info(`升档需补差 ${formatMoney(r.priceDeltaCents ?? 0)}，请创建补差订单`);
         onOpenChange(false);
         onDone();
-        // 跳转到订单创建页，携带 transferId（创建订单时要选 kind=transfer_upgrade 的 SKU）
         router.push(`/orders/create?transferId=${r.transfer.id}`);
+      } else if (r.status === "pending" && r.kind === "downgrade") {
+        toast.success(`降档退差 ${formatMoney(r.priceDeltaCents ? -r.priceDeltaCents : 0)} 已提交财务审批`);
+        onOpenChange(false);
+        onDone();
       } else {
         toast.success("转期已生效");
         onOpenChange(false);
@@ -99,64 +120,138 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
     } finally { setSubmitting(false); }
   }
 
-  const kindLabel = previewResult
-    ? { same: "同档互转（免费）", downgrade: "春秋→暑寒（免费）", upgrade: "暑寒→春秋（需补差订单）" }[previewResult.kind] ?? ""
-    : "";
+  function handleSubmit() {
+    if (!preview) { toast.error("请等待预览加载"); return; }
+    // 已选班 + 未消课 → 弹二次确认
+    if (preview.period.classId && !confirmStep) {
+      setConfirmStep(true);
+      return;
+    }
+    performSubmit();
+  }
+
+  const kindBadge = preview ? {
+    same: { text: "同档互转（免费）", color: "bg-muted text-foreground" },
+    upgrade: { text: "升档（需补差）", color: "bg-orange-100 text-orange-700" },
+    downgrade: { text: "降档（退差价）", color: "bg-blue-100 text-blue-700" },
+  }[preview.kind] : null;
+
+  const fromUnitCents = preview && preview.period.periodHours > 0
+    ? Math.round(preview.period.tuition / preview.period.periodHours)
+    : 0;
+  const toUnitCents = preview ? fromUnitCents + Math.round((preview.priceDeltaCents) / Math.max(preview.period.periodHours, 1)) : 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogHeader><DialogTitle>转期 — 从 {currentSeasonYear}{SEASON_LABELS[currentSeason]}</DialogTitle></DialogHeader>
-        <div className="space-y-3 py-2 text-sm">
-          <div className="grid grid-cols-2 gap-3">
+        <DialogHeader>
+          <DialogTitle>
+            转期 — 从 {currentSeasonYear}{SEASON_LABELS[currentSeason]}
+          </DialogTitle>
+        </DialogHeader>
+        {!confirmStep ? (
+          <div className="space-y-3 py-2 text-sm">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground">目标季节</label>
+                <Select value={toSeason} onValueChange={(v) => setToSeason(v as Season)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {(["spring", "summer", "autumn", "winter"] as Season[]).map((s) => (
+                      <SelectItem key={s} value={s}>{SEASON_LABELS[s]}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground">目标学年</label>
+                <Input type="number" value={toSeasonYear} onChange={(e) => setToSeasonYear(e.target.value)} />
+              </div>
+            </div>
             <div className="space-y-1.5">
-              <label className="text-xs text-muted-foreground">目标季节</label>
-              <Select value={toSeason} onValueChange={(v) => setToSeason(v as Season)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+              <label className="text-xs text-muted-foreground">目标班级</label>
+              <Select value={toClassId} onValueChange={setToClassId}>
+                <SelectTrigger><SelectValue placeholder="暂不排班" /></SelectTrigger>
                 <SelectContent>
-                  {(["spring", "summer", "autumn", "winter"] as Season[]).map((s) => (
-                    <SelectItem key={s} value={s}>{SEASON_LABELS[s]}</SelectItem>
+                  <SelectItem value="none">暂不排班</SelectItem>
+                  {classes.length === 0 ? (
+                    <div className="px-2 py-1.5 text-xs text-muted-foreground">该季节暂无匹配班级</div>
+                  ) : classes.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>{c.no} · {c.name}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs text-muted-foreground">目标学年</label>
-              <Input type="number" value={toSeasonYear} onChange={(e) => setToSeasonYear(e.target.value)} />
+              <label className="text-xs text-muted-foreground">备注</label>
+              <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="如 家长申请" />
             </div>
+            {previewError && (
+              <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{previewError}</div>
+            )}
+            {preview && kindBadge && (
+              <div className={`rounded-md px-3 py-2 text-xs ${kindBadge.color} space-y-1.5`}>
+                <div className="font-medium">{kindBadge.text}</div>
+                {preview.kind !== "same" && (
+                  <div className="space-y-0.5 text-[11px] opacity-90">
+                    <div>原期：{preview.period.periodHours} 节 · {formatMoney(fromUnitCents)} / 节</div>
+                    <div>新期：{preview.period.periodHours} 节 · {formatMoney(toUnitCents)} / 节</div>
+                    <div className="font-medium pt-1">
+                      {preview.priceDeltaCents > 0
+                        ? `需补差：${formatMoney(preview.priceDeltaCents)}`
+                        : `可退差：${formatMoney(-preview.priceDeltaCents)}`}
+                    </div>
+                  </div>
+                )}
+                {preview.needsUpgradeOrder && (
+                  <div className="text-[11px] mt-1">提交后跳转新建订单页，金额建议 {formatMoney(preview.priceDeltaCents)}</div>
+                )}
+                {preview.needsDowngradeRefund && (
+                  <div className="text-[11px] mt-1">提交后生成退款单，需财务审批通过后才会到账并改期</div>
+                )}
+                <div className="text-[10px] opacity-70 mt-1">提示：教材费沿用，未变动</div>
+              </div>
+            )}
           </div>
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">目标班级</label>
-            <Select value={toClassId} onValueChange={setToClassId}>
-              <SelectTrigger><SelectValue placeholder="暂不排班" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">暂不排班</SelectItem>
-                {classes.length === 0 ? (
-                  <div className="px-2 py-1.5 text-xs text-muted-foreground">该季节暂无匹配班级</div>
-                ) : classes.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>{c.no} · {c.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-xs text-muted-foreground">备注</label>
-            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="如 家长申请" />
-          </div>
-          {kindLabel && (
-            <div className={`rounded-md px-3 py-2 text-xs ${previewResult?.needsUpgradeOrder ? "bg-orange-50 text-orange-700" : "bg-muted"}`}>
-              {kindLabel}
-              {previewResult?.needsUpgradeOrder && (
-                <div className="mt-1">提交后系统会跳转到「新建订单」页面，请选择「暑寒转春秋」类型的 SKU 补差。</div>
-              )}
+        ) : (
+          <div className="space-y-3 py-2 text-sm">
+            <div className="rounded-md bg-amber-50 px-4 py-3 text-amber-800 text-sm">
+              <div className="font-medium mb-1">⚠️ 该期已选班，二次确认</div>
+              <div className="text-xs">转期后将自动退出原班，需要重新选择新季节的班级（提交后可在订单详情页继续选班）。</div>
             </div>
-          )}
-        </div>
+            {preview && preview.kind !== "same" && (
+              <div className="rounded-md bg-muted px-3 py-2 text-xs">
+                <div>{preview.kind === "upgrade" ? "补差金额" : "退差金额"}：
+                  <span className="font-medium ml-1">
+                    {formatMoney(Math.abs(preview.priceDeltaCents))}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button onClick={handleSubmit} disabled={submitting}>
-            {submitting ? "提交中..." : (previewResult?.needsUpgradeOrder ? "创建补差订单" : "确认转期")}
-          </Button>
+          {confirmStep ? (
+            <>
+              <Button variant="outline" onClick={() => setConfirmStep(false)}>返回修改</Button>
+              <Button onClick={performSubmit} disabled={submitting}>
+                {submitting ? "提交中..." : "确认转期"}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
+              <Button onClick={handleSubmit} disabled={submitting || !preview || !!previewError}>
+                {submitting
+                  ? "提交中..."
+                  : preview?.needsUpgradeOrder
+                    ? "下一步：补差订单"
+                    : preview?.needsDowngradeRefund
+                      ? "提交退差审批"
+                      : "确认转期"}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -942,8 +942,9 @@ model OrderItemPeriod {
 }
 
 /// 学员转期记录（Phase 6）
-/// - transferKind: same (春↔秋 / 暑↔寒) / downgrade (春秋→暑寒) / upgrade (暑寒→春秋，需付费)
-/// - status: pending (仅限 upgrade，等待补差订单生效) / active (已生效) / cancelled
+/// - transferKind: same (春↔秋 / 暑↔寒，免费) / downgrade (春秋→暑寒，退差价) / upgrade (暑寒→春秋，补差价)
+/// - status: pending (等待补差付款 / 退差审批) / active (已生效) / cancelled (已撤销)
+/// - 差价口径：(toUnit - fromUnit) × periodHours，单价 = OrderItemPeriod.tuition / periodHours（订单实付派）
 model PeriodTransfer {
   id String @id @default(cuid())
 
@@ -968,10 +969,29 @@ model PeriodTransfer {
   status       String @default("active") @db.VarChar(20)
 
   /**
-   * 升档时关联的补差订单
+   * 差价（分）：>0 需补 / <0 需退 / 0 免费
+   * settle 时同步写到 OrderItemPeriod.tuition、ClassHour.tuition
+   */
+  priceDeltaCents Int? @default(0)
+
+  /**
+   * 升档时关联的补差订单（金额 = priceDeltaCents，order-crud 锁定不可改）
    */
   upgradeOrderId String?
   upgradeOrder   Order?  @relation("PeriodTransferUpgradeOrder", fields: [upgradeOrderId], references: [id])
+
+  /**
+   * 降档时关联的退差 Refund（refundType=4，金额 = -priceDeltaCents）
+   */
+  refundId String? @unique
+  refund   Refund? @relation("PeriodTransferRefund", fields: [refundId], references: [id])
+
+  /**
+   * 合同处理：作废旧合同 + 生成新合同（家长重签）
+   * settle 时填充，撤销 transfer 时可凭此恢复
+   */
+  voidedAgreementIds Json?
+  newAgreementIds    Json?
 
   operatorId String?
   operator   User?   @relation("PeriodTransferOperator", fields: [operatorId], references: [id])
@@ -1129,8 +1149,11 @@ model Refund {
   paymentId String?
   payment   Payment? @relation(fields: [paymentId], references: [id])
 
-  // 退款类型：0=金额直退（旧，按 paymentId） 1=课时退款（FIFO 跨多 ClassHour）
+  // 退款类型：0=金额直退 1=按课时 FIFO 2=按期退（整期）3=整单退 4=转期差价退款
   refundType Int @default(0)
+
+  // 转期差价退款（refundType=4）反向关联
+  periodTransfer PeriodTransfer? @relation("PeriodTransferRefund")
 
   // 课时退款字段（refundType=1 时使用）
   studentId     String?
