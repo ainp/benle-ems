@@ -532,6 +532,27 @@
     - 但只在 PeriodTransfer 持有 fields/references（fk），Refund 仅声明 `periodTransfer PeriodTransfer? @relation("PeriodTransferRefund")` 不带 fields
     - 这样 fk 只挂在一张表，避免循环删除规则（Refund 删除时 SET NULL）
 
+122. **fake OrderItem 模式：建只有 courseName + payPrice 的"零课时项"，不污染 ClassHour**
+    - 转期 v2.1 升档自动补差订单需要"金额订单"但不增加课时
+    - 解法：OrderItem 三个外键（courseId/skuId/goodsId）都为 null，仅 courseName="转期补差: ..." + period=0 + payPrice=delta
+    - generateClassHoursForOrder 在 `!item.courseId` 时直接跳过 → 自然不生成 ClassHour
+    - 撤销时 cancelOrder 把这个订单 status=30，不影响其他业务
+    - 不要走 calculatePrice / 不创建 OrderItemPeriod / 不走合同生成 — 这是"裸订单"
+
+123. **教材换季差价：仅 textbookGoodsId 不同时计算，相同视为沿用**
+    - 转期 v2.1：calcTransferDelta 加教材差价分支
+    - 同教材 SKU（春秋/寒暑配同教材）→ 差价为 0，refTextbook=null（不动 textbook 字段）
+    - 不同教材 SKU → 差价 = ref.textbookPaid - period.textbookPaid，settle 时换 textbookGoodsId
+    - 守卫：textbookRevenueRecognized=true（已确认收入）→ 抛错"请联系运营走教材退换流程"
+    - 总差价 = 学费差 + 教材差，统一进 PeriodTransfer.priceDeltaCents
+
+124. **新合同复用旧合同 signatureUrl + status=1，PDF 异步生成（lessons #105 模式）**
+    - 转期 v2.1：voidAndReplaceAgreementsForPeriod 改进版
+    - 旧合同 status=1 + signatureUrl 非空且非 "pending://"占位 → 新合同 status=1 + 沿用 signatureUrl/signedAt（家长不需重签）
+    - 否则 → 新合同 status=0 待签
+    - PDF 生成：transferPeriod / activatePendingTransfers / completeDowngradeTransfer 在事务结束后调 triggerAgreementPdfGenerationAsync — 1.5s 延迟 + 串行（PDFKit CPU 密集，并发饿死）
+    - 法律层面：家长信息不变 + 已有签名 = 沿用即可（中国教培业实际做法）
+
 121. **生产 Playwright 验证用"只读 smoke"模式（lessons #88 应用）**
     - dev 用完整集成测试（建数据 + 改 status=10 + 转期三分支 + cleanup）
     - prod 只跑 preview API（POST /transfer 带 preview:true 是只读）+ cancel 伪造 ID（必失败）
