@@ -102,12 +102,12 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
         note: note.trim() || undefined,
       });
       if (!result) return;
-      const r = result as { kind: string; status: string; transfer: { id: string }; priceDeltaCents?: number };
-      if (r.status === "pending" && r.kind === "upgrade") {
-        toast.info(`升档需补差 ${formatMoney(r.priceDeltaCents ?? 0)}，请创建补差订单`);
+      const r = result as { kind: string; status: string; transfer: { id: string }; priceDeltaCents?: number; upgradeOrder?: { id: string; no: string } };
+      if (r.status === "pending" && r.kind === "upgrade" && r.upgradeOrder) {
+        toast.success(`补差订单 ${r.upgradeOrder.no} 已创建，¥${((r.priceDeltaCents ?? 0) / 100).toFixed(2)}`);
         onOpenChange(false);
         onDone();
-        router.push(`/orders/create?transferId=${r.transfer.id}`);
+        router.push(`/orders/${r.upgradeOrder.id}`);
       } else if (r.status === "pending" && r.kind === "downgrade") {
         toast.success(`降档退差 ${formatMoney(r.priceDeltaCents ? -r.priceDeltaCents : 0)} 已提交财务审批`);
         onOpenChange(false);
@@ -204,7 +204,7 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
                   </div>
                 )}
                 {preview.needsUpgradeOrder && (
-                  <div className="text-[11px] mt-1">提交后跳转新建订单页，金额建议 {formatMoney(preview.priceDeltaCents)}</div>
+                  <div className="text-[11px] mt-1">提交后系统自动创建金额锁定的补差订单（¥{(preview.priceDeltaCents / 100).toFixed(2)}），跳转该订单详情等待客户付款</div>
                 )}
                 {preview.needsDowngradeRefund && (
                   <div className="text-[11px] mt-1">提交后生成退款单，需财务审批通过后才会到账并改期</div>

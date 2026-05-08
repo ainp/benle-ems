@@ -10,6 +10,7 @@ import { DISCOUNT_TYPE_MAP } from "./order-detail-types";
 import { PeriodClassPickerDialog } from "./period-class-picker-dialog";
 import { PeriodRefundDialog } from "./period-refund-dialog";
 import { PeriodTransferDialog } from "./period-transfer-dialog";
+import { PeriodTransferHistory } from "./period-transfer-history";
 
 type Season = "spring" | "summer" | "autumn" | "winter";
 
@@ -99,7 +100,8 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                 {item.periods && item.periods.length > 0 && (
                   <div className="mt-2 space-y-1 border-t pt-2">
                     {item.periods.map((p) => (
-                      <div key={p.id} className="flex items-center justify-between text-xs">
+                      <div key={p.id}>
+                      <div className="flex items-center justify-between text-xs">
                         <div className="flex items-center gap-2 flex-wrap">
                           <Badge variant="outline" className="text-[10px] px-1.5">#{p.seqNo}</Badge>
                           <span>{p.seasonYear}{SEASON_LABELS[p.season] ?? p.season}</span>
@@ -173,6 +175,8 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                             </Button>
                           )}
                         </div>
+                      </div>
+                      <PeriodTransferHistory periodId={p.id} onChanged={onChanged} />
                       </div>
                     ))}
                   </div>

@@ -1,0 +1,121 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { formatMoney } from "@/lib/money";
+import { useMutation } from "@/hooks/use-fetch";
+import { toast } from "sonner";
+
+interface TransferRecord {
+  id: string;
+  fromSeason: string;
+  fromSeasonYear: number;
+  toSeason: string;
+  toSeasonYear: number;
+  transferKind: string;
+  status: string;
+  priceDeltaCents: number | null;
+  createdAt: string;
+  operator: { id: string; nickname: string } | null;
+  upgradeOrder: { id: string; no: string; status: number } | null;
+  refund: { id: string; no: string; approvalStatus: number } | null;
+  note: string | null;
+}
+
+const SEASON: Record<string, string> = { spring: "春", summer: "暑", autumn: "秋", winter: "寒" };
+const KIND_LABEL: Record<string, string> = { same: "同档", upgrade: "升档（补差）", downgrade: "降档（退差）" };
+const STATUS_LABEL: Record<string, { text: string; tone: "default" | "secondary" | "outline" | "destructive" }> = {
+  active: { text: "已生效", tone: "default" },
+  pending: { text: "待处理", tone: "outline" },
+  cancelled: { text: "已撤销", tone: "secondary" },
+};
+
+interface Props {
+  periodId: string;
+  /** 主期当前班级 ID（用于"撤销后"刷新） */
+  onChanged?: () => void;
+}
+
+export function PeriodTransferHistory({ periodId, onChanged }: Props) {
+  const [records, setRecords] = useState<TransferRecord[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const { mutate } = useMutation();
+
+  const load = () => {
+    fetch(`/api/order-item-periods/${periodId}/transfer`)
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.success) setRecords(j.data ?? []);
+      })
+      .catch(() => setRecords([]));
+  };
+
+  useEffect(() => {
+    if (open && records === null) load();
+  }, [open, periodId]);
+
+  async function handleCancel(transferId: string) {
+    if (!confirm("确定撤销此转期？补差订单将被取消 / 退差申请将被拒绝")) return;
+    const result = await mutate(`/api/order-item-periods/${periodId}/transfer/cancel`, "POST", { transferId });
+    if (result) {
+      toast.success("已撤销");
+      load();
+      onChanged?.();
+    }
+  }
+
+  return (
+    <div className="mt-1">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+      >
+        {open ? "▼" : "▶"} 转期历史
+      </button>
+      {open && (
+        <div className="mt-1 space-y-1 pl-3 border-l-2 border-muted">
+          {records === null && <div className="text-[10px] text-muted-foreground">加载中...</div>}
+          {records?.length === 0 && <div className="text-[10px] text-muted-foreground">无转期记录</div>}
+          {records?.map((t) => {
+            const status = STATUS_LABEL[t.status] ?? { text: t.status, tone: "outline" as const };
+            const date = new Date(t.createdAt).toLocaleString("zh-CN", { hour12: false });
+            return (
+              <div key={t.id} className="text-[10px] flex flex-wrap items-center gap-1.5 py-0.5">
+                <span className="text-muted-foreground">{date.slice(5, 16)}</span>
+                <Badge variant={status.tone} className="text-[9px] px-1">{status.text}</Badge>
+                <Badge variant="outline" className="text-[9px] px-1">{KIND_LABEL[t.transferKind] ?? t.transferKind}</Badge>
+                <span>{t.fromSeasonYear}{SEASON[t.fromSeason]} → {t.toSeasonYear}{SEASON[t.toSeason]}</span>
+                {t.priceDeltaCents != null && t.priceDeltaCents !== 0 && (
+                  <span className={t.priceDeltaCents > 0 ? "text-orange-600" : "text-blue-600"}>
+                    {t.priceDeltaCents > 0 ? `补 ${formatMoney(t.priceDeltaCents)}` : `退 ${formatMoney(-t.priceDeltaCents)}`}
+                  </span>
+                )}
+                {t.upgradeOrder && (
+                  <a href={`/orders/${t.upgradeOrder.id}`} className="text-blue-600 hover:underline">
+                    补差单 {t.upgradeOrder.no}
+                  </a>
+                )}
+                {t.refund && (
+                  <span className="text-muted-foreground">退款单 {t.refund.no}</span>
+                )}
+                {t.operator && <span className="text-muted-foreground">· {t.operator.nickname}</span>}
+                {t.note && <span className="text-muted-foreground">· {t.note}</span>}
+                {t.status === "pending" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-5 px-1.5 text-[9px] text-destructive hover:text-destructive"
+                    onClick={() => handleCancel(t.id)}
+                  >
+                    撤销
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

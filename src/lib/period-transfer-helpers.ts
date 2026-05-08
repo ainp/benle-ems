@@ -1,15 +1,15 @@
 /**
- * 转期辅助：差价计算 + 合同作废/占位
+ * 转期辅助：差价计算（学费+教材）+ 合同作废重签 + ClassHour 同步
  *
- * 差价口径（用户决策）：订单实付派
- *   fromUnit = OrderItemPeriod.tuition / periodHours
- *   toUnit   = 同 OrderItem 内同 toSeason 期的 unitPrice（订单已分摊优惠后）
- *   priceDelta = (toUnit - fromUnit) × period.periodHours，单位：分
+ * 差价口径（用户决策 2026-05-07）：订单实付派
+ *   学费差 = (toTuition/toHours - fromTuition/fromHours) × period.periodHours
+ *   教材差 = ref.textbookPaid - period.textbookPaid（仅 textbookGoodsId 不同时才计；相同时 0）
+ *   总差价 = 学费差 + 教材差
  *
- * 同档转期（春↔秋 / 寒↔暑）：fromUnit = toUnit，差价 = 0
- * 跨档转期（升档/降档）：必须能从同 OrderItem 找到 toSeason 期作参考；找不到则抛错
+ * 守卫：textbookRevenueRecognized=true 的期不可改教材（已确认收入）
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
 import type { SeasonCode } from "./season";
 
 type Tx = Prisma.TransactionClient | PrismaClient;
@@ -28,23 +28,38 @@ export function classifyTransfer(from: SeasonCode, to: SeasonCode): TransferKind
   const toTier = SEASON_TIER[to];
   if (fromTier === toTier) return "same";
   if (fromTier === "standard" && toTier === "intensive") return "downgrade";
-  return "upgrade"; // intensive -> standard
+  return "upgrade";
+}
+
+export interface TransferDelta {
+  tuitionDeltaCents: number;
+  textbookDeltaCents: number;
+  totalDeltaCents: number;
+  refTextbook: {
+    goodsId: string | null;
+    paid: number;
+    originalPrice: number;
+  } | null; // settle 时用于更新 period 的教材字段；null 表示沿用
 }
 
 /**
- * 计算转期差价（单位：分，正补/负退/0免费）
- * 找参考期顺序：
- *  1. 同 orderItemId + season=toSeason 的任一非自身期（取最早 seqNo）
- *  2. 找不到 → 抛错（提示销售订单 SKU 不含该季节）
+ * 计算转期差价（学费 + 教材）
+ * - 同档（春↔秋 / 寒↔暑）：tuition 差为 0，教材按 ref 期判断
+ * - 跨档：必须找到同 OrderItem 内的 toSeason 期作 ref
  */
-export async function calcPriceDeltaCents(
+export async function calcTransferDelta(
   tx: Tx,
-  fromPeriod: { id: string; orderItemId: string; tuition: number; periodHours: number },
+  fromPeriod: {
+    id: string; orderItemId: string;
+    tuition: number; periodHours: number;
+    textbookGoodsId: string | null; textbookPaid: number;
+    textbookRevenueRecognized: boolean;
+  },
   toSeason: SeasonCode,
-): Promise<number> {
-  if (fromPeriod.periodHours <= 0) return 0;
-  const fromUnitX100 = Math.round((fromPeriod.tuition * 100) / fromPeriod.periodHours);
-
+): Promise<TransferDelta> {
+  if (fromPeriod.periodHours <= 0) {
+    return { tuitionDeltaCents: 0, textbookDeltaCents: 0, totalDeltaCents: 0, refTextbook: null };
+  }
   const refPeriod = await tx.orderItemPeriod.findFirst({
     where: {
       orderItemId: fromPeriod.orderItemId,
@@ -52,17 +67,42 @@ export async function calcPriceDeltaCents(
       id: { not: fromPeriod.id },
     },
     orderBy: { seqNo: "asc" },
-    select: { tuition: true, periodHours: true },
+    select: {
+      tuition: true, periodHours: true,
+      textbookGoodsId: true, textbookPaid: true, textbookOriginalPrice: true,
+    },
   });
-
   if (!refPeriod || refPeriod.periodHours <= 0) {
-    throw new Error(
-      `订单内未找到 ${toSeason} 期作差价参考。仅含完整四季 SKU 的订单支持自动差价。`,
-    );
+    throw new Error(`订单内未找到 ${toSeason} 期作差价参考。仅含完整四季 SKU 的订单支持自动差价。`);
   }
+
+  // 学费差价（×100 防精度丢失）
+  const fromUnitX100 = Math.round((fromPeriod.tuition * 100) / fromPeriod.periodHours);
   const toUnitX100 = Math.round((refPeriod.tuition * 100) / refPeriod.periodHours);
-  // (toUnitX100 - fromUnitX100) × periodHours / 100
-  return Math.round(((toUnitX100 - fromUnitX100) * fromPeriod.periodHours) / 100);
+  const tuitionDeltaCents = Math.round(((toUnitX100 - fromUnitX100) * fromPeriod.periodHours) / 100);
+
+  // 教材差价：仅 textbookGoodsId 不同时计；相同则视为沿用（差价 0，refTextbook=null）
+  const textbookChanged = (fromPeriod.textbookGoodsId ?? null) !== (refPeriod.textbookGoodsId ?? null);
+  let textbookDeltaCents = 0;
+  let refTextbook: TransferDelta["refTextbook"] = null;
+  if (textbookChanged) {
+    if (fromPeriod.textbookRevenueRecognized) {
+      throw new Error("该期教材已确认收入，无法换季（请联系运营走教材退换流程）");
+    }
+    textbookDeltaCents = refPeriod.textbookPaid - fromPeriod.textbookPaid;
+    refTextbook = {
+      goodsId: refPeriod.textbookGoodsId,
+      paid: refPeriod.textbookPaid,
+      originalPrice: refPeriod.textbookOriginalPrice,
+    };
+  }
+
+  return {
+    tuitionDeltaCents,
+    textbookDeltaCents,
+    totalDeltaCents: tuitionDeltaCents + textbookDeltaCents,
+    refTextbook,
+  };
 }
 
 /** 生成新合同编号（与 agreement-generator.ts 同规则） */
@@ -76,23 +116,21 @@ export function generateAgreementNo(): string {
   return `AG${date}${String(Math.floor(Math.random() * 999999)).padStart(6, "0")}`;
 }
 
-/** 季节中文标签（与 lib/season.ts 一致，避免循环依赖） */
 const SEASON_TAG: Record<SeasonCode, string> = {
   spring: "春", summer: "暑", autumn: "秋", winter: "寒",
 };
 
 /**
- * 作废旧合同 + 创建新合同占位（status=0 待签署）
- * - 旧合同：status=2（已作废，与 0=待签署 / 1=已签署 区分）
- * - 新合同：复制学员/监护人快照，金额按当前 OrderItemPeriod.tuition + textbookPaid
- * - PDF 生成：留待家长重新签字时由现有 signAndGenerateAgreements 处理
- *
- * 返回 { voidedIds, newId }
+ * 作废旧合同 + 创建新合同
+ * 复用规则：
+ *  - 旧合同已签（status=1 + signatureUrl 非空）→ 新合同 status=1，沿用 signatureUrl/signedAt（家长不需重签）
+ *  - 旧合同未签或无签名 → 新合同 status=0（待签署）
+ * - PDF 生成：交给上层在事务外 fire-and-forget
  */
 export async function voidAndReplaceAgreementsForPeriod(
   tx: Tx,
   periodId: string,
-): Promise<{ voidedIds: string[]; newId: string | null }> {
+): Promise<{ voidedIds: string[]; newId: string | null; pdfPending: boolean }> {
   const period = await tx.orderItemPeriod.findUnique({
     where: { id: periodId },
     include: {
@@ -109,12 +147,12 @@ export async function voidAndReplaceAgreementsForPeriod(
       },
     },
   });
-  if (!period) return { voidedIds: [], newId: null };
+  if (!period) return { voidedIds: [], newId: null, pdfPending: false };
 
   const oldAgreements = await tx.agreement.findMany({
     where: { orderItemPeriodId: periodId, status: { in: [0, 1] } },
     select: {
-      id: true, sequenceNo: true,
+      id: true, sequenceNo: true, status: true, signatureUrl: true, signedAt: true,
       studentName: true, studentGender: true, studentBirthday: true,
       studentGrade: true, studentSchool: true,
       parentName: true, parentIdNo: true, parentMobile: true,
@@ -135,9 +173,14 @@ export async function voidAndReplaceAgreementsForPeriod(
   const seasonTag = period.seasonYear && seasonLabel ? `${period.seasonYear}${seasonLabel}` : null;
   const totalAmount = period.tuition + period.textbookPaid;
 
-  // 复用第一份旧合同的家长快照（如有），保证家长信息一致
   const snapshot = oldAgreements[0];
   const maxSeq = oldAgreements.reduce((m, a) => Math.max(m, a.sequenceNo), 0);
+
+  // 复用签字：仅当旧合同已签（status=1）且 signatureUrl 有效（非空且非占位）
+  const reuseSignature = snapshot?.status === 1
+    && snapshot.signatureUrl != null
+    && snapshot.signatureUrl !== ""
+    && !snapshot.signatureUrl.startsWith("pending://");
 
   const newAg = await tx.agreement.create({
     data: {
@@ -146,7 +189,7 @@ export async function voidAndReplaceAgreementsForPeriod(
       orderItemPeriodId: period.id,
       agreementNo: generateAgreementNo(),
       sequenceNo: maxSeq + 1,
-      status: 0, // 待签署（家长需重新签字）
+      status: reuseSignature ? 1 : 0,
       studentName: snapshot?.studentName ?? period.orderItem.order.student.name,
       studentGender: snapshot?.studentGender ?? null,
       studentBirthday: snapshot?.studentBirthday ?? null,
@@ -162,19 +205,17 @@ export async function voidAndReplaceAgreementsForPeriod(
       totalPeriod: period.periodHours,
       totalAmount,
       materialFee: 0,
+      signatureUrl: reuseSignature ? snapshot.signatureUrl : null,
+      signedAt: reuseSignature ? snapshot.signedAt : null,
     },
     select: { id: true },
   });
 
-  return { voidedIds, newId: newAg.id };
+  return { voidedIds, newId: newAg.id, pdfPending: reuseSignature };
 }
 
 /**
  * 同步 OrderItem 对应的 ClassHour 余额
- * - tuition += deltaCents（正补/负退）
- * - tuitionRemains += deltaCents（同步可消耗余额）
- * - 课时数（period / periodRemains）不变
- * - 写一条 Ledger 记录（PURCHASE 或 REFUND）
  */
 export async function syncClassHourForTransfer(
   tx: Tx,
@@ -187,7 +228,7 @@ export async function syncClassHourForTransfer(
   if (deltaCents === 0) return;
   const ch = await tx.classHour.findFirst({
     where: { orderItemId, deprecated: false },
-    select: { id: true, tuition: true, tuitionRemains: true, periodRemains: true },
+    select: { id: true, periodRemains: true },
   });
   if (!ch) return;
   await tx.classHour.update({
@@ -201,7 +242,7 @@ export async function syncClassHourForTransfer(
     data: {
       classHourId: ch.id,
       entryType: deltaCents > 0 ? "PURCHASE" : "REFUND",
-      delta: 0, // 不动课时数
+      delta: 0,
       balanceAfter: ch.periodRemains,
       sourceType: "period_transfer",
       sourceId: transferId,
@@ -209,4 +250,41 @@ export async function syncClassHourForTransfer(
       operatorId,
     },
   });
+}
+
+/**
+ * fire-and-forget 生成新合同 PDF（lessons #105：串行 + 延迟启动）
+ * - 1.5s 延迟：让前端管理端有时间轮询命中并关闭弹窗
+ * - 串行：避免 PDFKit 并发饿死单线程 event loop
+ * - 每份失败不影响下一份
+ */
+export function triggerAgreementPdfGenerationAsync(agreementIds: string[]): void {
+  if (agreementIds.length === 0) return;
+  void (async () => {
+    await new Promise<void>((r) => setTimeout(r, 1500));
+    const { generateAgreementPdf } = await import("@/services/agreement-pdf.service");
+    for (const id of agreementIds) {
+      try {
+        await generateAgreementPdf(id);
+      } catch (err) {
+        console.error(`[转期合同 PDF] 生成失败 ${id}`, err);
+      }
+    }
+  })();
+}
+
+/** 防御：从外部入口（如生产 cron）触发指定 transferIds 关联新合同的 PDF 生成 */
+export async function regenerateTransferAgreementPdfs(transferIds: string[]): Promise<number> {
+  const transfers = await prisma.periodTransfer.findMany({
+    where: { id: { in: transferIds } },
+    select: { newAgreementIds: true },
+  });
+  const ids: string[] = [];
+  for (const t of transfers) {
+    if (Array.isArray(t.newAgreementIds)) {
+      for (const x of t.newAgreementIds) if (typeof x === "string") ids.push(x);
+    }
+  }
+  triggerAgreementPdfGenerationAsync(ids);
+  return ids.length;
 }

@@ -112,8 +112,17 @@ function sql(q) {
   });
   if (rc.body?.data?.status !== "pending") failures.push(`C1. status=${rc.body?.data?.status}`);
   if (rc.body?.data?.priceDeltaCents !== 14000) failures.push(`C2. response delta=${rc.body?.data?.priceDeltaCents}`);
+  // C3: 验证补差订单已自动创建（v2.1 改进）
+  if (!rc.body?.data?.upgradeOrder?.id) failures.push(`C3. 缺 upgradeOrder.id（应自动创建补差订单）`);
+  else {
+    const diffOrderRow = sql(`SELECT status, "payPrice" FROM orders WHERE id='${rc.body.data.upgradeOrder.id}'`);
+    if (diffOrderRow[0]?.[0] !== "0") failures.push(`C4. 补差订单 status=${diffOrderRow[0]?.[0]}, expected 0（待支付）`);
+    if (diffOrderRow[0]?.[1] !== "14000") failures.push(`C5. 补差订单 payPrice=${diffOrderRow[0]?.[1]}, expected 14000`);
+    log(`  ✅ 补差订单 ${rc.body.data.upgradeOrder.no} 自动创建（status=0, payPrice=14000）`);
+  }
   if (!failures.some(f => f.startsWith("C"))) log("✅ C 通过");
   const upgradeTransferId = rc.body?.data?.transfer?.id;
+  const upgradeOrderId = rc.body?.data?.upgradeOrder?.id;
 
   // ===== B) downgrade: 秋→寒，需退差价 =====
   log("\n--- B) downgrade: 秋→寒（应退差价） ---");
@@ -163,7 +172,7 @@ function sql(q) {
   if (psA?.season !== "autumn") failures.push(`A2. period.season=${psA?.season}, expected autumn`);
   if (!failures.some(f => f.startsWith("A"))) log("✅ A 通过");
 
-  // ===== D) 撤销 upgrade pending =====
+  // ===== D) 撤销 upgrade pending：transfer + 补差订单都应 cancelled =====
   log("\n--- D) 撤销 upgrade pending ---");
   const cancel = await api(`/api/order-item-periods/${period2Id}/transfer/cancel`, {
     method: "POST", body: JSON.stringify({ transferId: upgradeTransferId }),
@@ -171,6 +180,11 @@ function sql(q) {
   if (!cancel.body?.success) failures.push(`D1. 撤销失败: ${JSON.stringify(cancel.body)}`);
   const cancelStatus = sql(`SELECT status FROM period_transfers WHERE id='${upgradeTransferId}'`);
   if (cancelStatus[0]?.[0] !== "cancelled") failures.push(`D2. transfer.status=${cancelStatus[0]?.[0]}, expected cancelled`);
+  // D3: 补差订单同步取消
+  if (upgradeOrderId) {
+    const orderStatus = sql(`SELECT status FROM orders WHERE id='${upgradeOrderId}'`);
+    if (orderStatus[0]?.[0] !== "30") failures.push(`D3. 补差订单 status=${orderStatus[0]?.[0]}, expected 30（取消）`);
+  }
   if (!failures.some(f => f.startsWith("D"))) log("✅ D 通过");
 
   // ===== E) 守卫：双 pending 拒绝（用 period2 已撤销后再发新 pending） =====
@@ -205,7 +219,10 @@ function sql(q) {
 
   // ===== 清理 =====
   log("\n--- 清理 ---");
-  // 顺序：agreements → period_transfers → refunds → ledger → class_hours → periods → items → order
+  // 收集所有 upgrade 补差订单 ID（含已撤销 + 仍 pending 的 E 段）
+  const diffOrderRows = sql(`SELECT DISTINCT "upgradeOrderId" FROM period_transfers WHERE "upgradeOrderId" IS NOT NULL AND "fromPeriodId" IN (SELECT id FROM order_item_periods WHERE "orderItemId" IN (SELECT id FROM order_items WHERE "orderId"='${orderId}'))`);
+  const diffOrderIds = diffOrderRows.map((r) => r[0]).filter(Boolean);
+
   sql(`DELETE FROM agreements WHERE "orderId"='${orderId}'`);
   sql(`DELETE FROM period_transfers WHERE "fromPeriodId" IN (SELECT id FROM order_item_periods WHERE "orderItemId" IN (SELECT id FROM order_items WHERE "orderId"='${orderId}'))`);
   sql(`DELETE FROM refunds WHERE id='${refundId}'`);
@@ -214,6 +231,11 @@ function sql(q) {
   sql(`DELETE FROM order_item_periods WHERE "orderItemId" IN (SELECT id FROM order_items WHERE "orderId"='${orderId}')`);
   sql(`DELETE FROM order_items WHERE "orderId"='${orderId}'`);
   sql(`DELETE FROM orders WHERE id='${orderId}'`);
+  // 清理自动创建的补差订单
+  for (const oid of diffOrderIds) {
+    sql(`DELETE FROM order_items WHERE "orderId"='${oid}'`);
+    sql(`DELETE FROM orders WHERE id='${oid}'`);
+  }
   await api(`/api/skus/${sku.id}`, { method: "DELETE" });
   await api(`/api/courses/${courseId}`, { method: "DELETE" });
   await api(`/api/students/${studentId}`, { method: "DELETE" });
