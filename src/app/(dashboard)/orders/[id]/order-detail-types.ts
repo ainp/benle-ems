@@ -149,6 +149,21 @@ export interface OrderDetail {
     createdAt: string;
     operator: { id: string; nickname: string; username: string } | null;
   } | null;
+
+  // 转期补差订单：反查关联的源转期 + 原订单
+  sourceTransfer: {
+    id: string;
+    status: string;
+    fromSeason: string;
+    fromSeasonYear: number;
+    toSeason: string;
+    toSeasonYear: number;
+    priceDeltaCents: number | null;
+    sourcePeriodId: string;
+    sourcePeriodSeqNo: number;
+    sourceOrderId: string;
+    sourceOrderNo: string;
+  } | null;
 }
 
 export const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {

@@ -420,6 +420,45 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         <AgreementListCard orderId={order.id} agreements={order.agreements ?? []} onRefresh={refreshOrder} />
       )}
 
+      {/* 转期补差订单：合同引导信息卡（不在此签合同，引导回原订单） */}
+      {order.sourceTransfer && (() => {
+        const SEASON: Record<string, string> = { spring: "春", summer: "暑", autumn: "秋", winter: "寒" };
+        const t = order.sourceTransfer;
+        const delta = t.priceDeltaCents ?? 0;
+        return (
+          <Card className="border-blue-200 bg-blue-50/40">
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2">
+                🔄 关于合同
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="text-sm space-y-2.5">
+              <p>这是 <strong>转期补差订单</strong>，无独立合同。</p>
+              <div className="rounded-md bg-background border px-3 py-2 text-xs space-y-1">
+                <div>关联原订单：
+                  <Button variant="link" className="px-1 h-auto py-0 text-xs" onClick={() => router.push(`/orders/${t.sourceOrderId}`)}>
+                    {t.sourceOrderNo}
+                  </Button>
+                </div>
+                <div>转期方向：第 {t.sourcePeriodSeqNo} 期 {t.fromSeasonYear}{SEASON[t.fromSeason]} → {t.toSeasonYear}{SEASON[t.toSeason]}</div>
+                <div>差价金额：{delta >= 0 ? "+" : ""}{formatMoney(delta)}</div>
+                <div>当前转期状态：<Badge variant="outline" className="text-[10px]">{t.status === "pending" ? "待生效（等支付+对账）" : t.status === "active" ? "已生效" : "已撤销"}</Badge></div>
+              </div>
+              <div className="text-xs text-muted-foreground space-y-1">
+                <p className="font-medium text-foreground">合同流程说明：</p>
+                <ol className="list-decimal pl-5 space-y-0.5">
+                  <li>客户支付补差金额 {formatMoney(delta)} → 财务对账通过</li>
+                  <li>系统自动激活转期，原订单第 {t.sourcePeriodSeqNo} 期变为 {t.toSeasonYear}{SEASON[t.toSeason]}</li>
+                  <li>原合同作废，新合同生成（金额 = 原期实付 + 差价）</li>
+                  <li>家长已签过原合同 → 新合同自动复用签字（无需重签）</li>
+                  <li>家长未签过原合同 → 在原订单完成签字</li>
+                </ol>
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {/* 审批拒绝后编辑重提交对话框 */}
       {order.approvalStatus === 3 && (
         <ResubmitDialog

@@ -224,7 +224,44 @@ export async function getOrderById(id: string) {
     return plan?.mode === "order" && plan?.orderId === id;
   });
 
-  return { ...order, refunds: orderRefunds, cancelLog, hasPendingOrderRefund };
+  // 转期补差订单：fake item（无 courseId/skuId/goodsId）→ 反查关联 PeriodTransfer 找原订单
+  const isTransferDiff = order.items.length > 0 && order.items.every((i) => !i.courseId && !i.skuId && !i.goodsId);
+  let sourceTransfer: {
+    id: string; status: string;
+    fromSeason: string; fromSeasonYear: number;
+    toSeason: string; toSeasonYear: number;
+    priceDeltaCents: number | null;
+    sourcePeriodId: string; sourcePeriodSeqNo: number;
+    sourceOrderId: string; sourceOrderNo: string;
+  } | null = null;
+  if (isTransferDiff) {
+    const t = await prisma.periodTransfer.findFirst({
+      where: { upgradeOrderId: id },
+      select: {
+        id: true, status: true, fromSeason: true, fromSeasonYear: true,
+        toSeason: true, toSeasonYear: true, priceDeltaCents: true,
+        fromPeriod: {
+          select: {
+            id: true, seqNo: true,
+            orderItem: { select: { order: { select: { id: true, no: true } } } },
+          },
+        },
+      },
+    });
+    if (t) {
+      sourceTransfer = {
+        id: t.id, status: t.status,
+        fromSeason: t.fromSeason, fromSeasonYear: t.fromSeasonYear,
+        toSeason: t.toSeason, toSeasonYear: t.toSeasonYear,
+        priceDeltaCents: t.priceDeltaCents,
+        sourcePeriodId: t.fromPeriod.id, sourcePeriodSeqNo: t.fromPeriod.seqNo,
+        sourceOrderId: t.fromPeriod.orderItem.order.id,
+        sourceOrderNo: t.fromPeriod.orderItem.order.no,
+      };
+    }
+  }
+
+  return { ...order, refunds: orderRefunds, cancelLog, hasPendingOrderRefund, sourceTransfer };
 }
 
 // ========== 订单更新 ==========
