@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import type { PaymentQueryInput, OfflinePaymentInput, OfflineDepositPaymentInput, ReviewPaymentInput } from "@/schemas/finance";
 import { generateClassHoursForOrder } from "./class-hour-generator";
+import { activatePendingTransfers } from "./period-transfer.service";
+import { triggerAgreementPdfGenerationAsync } from "@/lib/period-transfer-helpers";
 import { createNativeOrder, closeOrder as closeWechatOrder } from "@/lib/wechat-pay";
 import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
@@ -211,7 +213,8 @@ export async function reviewOfflinePayment(
   input: ReviewPaymentInput,
   reviewerUserId: string
 ) {
-  return prisma.$transaction(async (tx) => {
+  const transferActivationPdfIds: string[] = [];
+  const result = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     if (payment.reviewStatus !== 1) throw new Error("当前状态不允许审核");
@@ -274,6 +277,17 @@ export async function reviewOfflinePayment(
           });
           // 课时生成幂等：订单创建时已生成，这里二次调用会因 existing>0 跳过
           await generateClassHoursForOrder(tx, payment.orderId, "payment", paymentId);
+          // 转期补差订单对账通过 → 激活关联 PeriodTransfer（settle period + 合同作废重签）
+          const pendingTransfers = await tx.periodTransfer.findMany({
+            where: { upgradeOrderId: payment.orderId, status: "pending" },
+            select: { id: true },
+          });
+          if (pendingTransfers.length > 0) {
+            const r = await activatePendingTransfers(
+              tx, pendingTransfers.map((t) => t.id), payment.orderId,
+            );
+            transferActivationPdfIds.push(...r.newAgreementIds);
+          }
         }
       }
     } else {
@@ -324,6 +338,12 @@ export async function reviewOfflinePayment(
 
     return { success: true };
   });
+
+  // 事务外：fire-and-forget 触发新合同 PDF 生成（lessons #105：串行 + 1.5s 延迟）
+  if (transferActivationPdfIds.length > 0) {
+    triggerAgreementPdfGenerationAsync(transferActivationPdfIds);
+  }
+  return result;
 }
 
 /**

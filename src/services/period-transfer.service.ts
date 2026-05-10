@@ -358,6 +358,51 @@ export async function completeDowngradeTransfer(refundId: string, approverId: st
   return { transferId: result.transferId, status: result.status };
 }
 
+/**
+ * 一次性修复孤儿 pending：补差订单已对账（status=10）但 PeriodTransfer 仍 pending 的数据
+ * 场景：v2.1 早期 reviewOfflinePayment 缺少激活 hook，导致这部分数据卡住
+ * - 找 status=pending + transferKind=upgrade + upgradeOrder.status=10 的转期
+ * - 按 orderId 分组调 activatePendingTransfers
+ * - 事务外触发 PDF 生成
+ */
+export async function repairOrphanPendingTransfers(operatorId: string) {
+  const orphans = await prisma.periodTransfer.findMany({
+    where: {
+      status: "pending",
+      transferKind: "upgrade",
+      upgradeOrderId: { not: null },
+      upgradeOrder: { status: 10 },
+    },
+    select: { id: true, upgradeOrderId: true },
+  });
+  if (orphans.length === 0) return { repaired: 0, orphanIds: [] };
+
+  const byOrder = new Map<string, string[]>();
+  for (const o of orphans) {
+    if (!o.upgradeOrderId) continue;
+    const list = byOrder.get(o.upgradeOrderId) ?? [];
+    list.push(o.id);
+    byOrder.set(o.upgradeOrderId, list);
+  }
+
+  let repaired = 0;
+  const allPdfIds: string[] = [];
+  const repairedIds: string[] = [];
+  for (const [orderId, transferIds] of byOrder) {
+    const r = await prisma.$transaction(async (tx) => {
+      return activatePendingTransfers(tx, transferIds, orderId);
+    });
+    repaired += r.activated;
+    allPdfIds.push(...r.newAgreementIds);
+    repairedIds.push(...transferIds);
+    void operatorId; // 仅审计标记，service 内 settle 时已用 transfer.operatorId
+  }
+  if (allPdfIds.length > 0) {
+    triggerAgreementPdfGenerationAsync(allPdfIds);
+  }
+  return { repaired, orphanIds: repairedIds, pdfsTriggered: allPdfIds.length };
+}
+
 /** 查 period 的转期历史 */
 export async function getTransferHistory(periodId: string) {
   return prisma.periodTransfer.findMany({
