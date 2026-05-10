@@ -253,6 +253,49 @@ export async function syncClassHourForTransfer(
 }
 
 /**
+ * 转期 settle 后，按时间线重排 OrderItemPeriod.seqNo
+ * - 排序规则：sortPeriodsByTimeline（[年份 ASC, 春暑秋寒 ASC]）
+ * - 处理唯一约束 @@unique([orderItemId, seqNo])：先把所有期 seqNo 临时设为负数，再逐个设新值
+ * - 调用方：transferPeriod(same) / activatePendingTransfers / completeDowngradeTransfer 三个 settle 路径末尾
+ *
+ * 不动 Agreement.sequenceNo（保留与 PDF 一致性）；UI 展示通过 periodId → period.seqNo 映射保证一致。
+ */
+export async function reseqOrderItemPeriods(
+  tx: Tx,
+  orderItemId: string,
+): Promise<{ reseqCount: number }> {
+  const { sortPeriodsByTimeline } = await import("@/lib/season");
+  const periods = await tx.orderItemPeriod.findMany({
+    where: { orderItemId },
+    select: { id: true, season: true, seasonYear: true, seqNo: true },
+  });
+  if (periods.length <= 1) return { reseqCount: 0 };
+
+  const sorted = sortPeriodsByTimeline(periods);
+  // 已经对齐：无需重排
+  let aligned = true;
+  for (let i = 0; i < sorted.length; i++) {
+    if (sorted[i].seqNo !== i + 1) { aligned = false; break; }
+  }
+  if (aligned) return { reseqCount: 0 };
+
+  // 步骤 1：所有期 seqNo 临时设为 -原seqNo - 1（避免与新值冲突，唯一性自动保留）
+  await (tx as PrismaClient).$executeRaw`
+    UPDATE order_item_periods
+    SET "seqNo" = -"seqNo" - 1
+    WHERE "orderItemId" = ${orderItemId}
+  `;
+  // 步骤 2：按新排序逐个设最终值
+  for (let i = 0; i < sorted.length; i++) {
+    await tx.orderItemPeriod.update({
+      where: { id: sorted[i].id },
+      data: { seqNo: i + 1 },
+    });
+  }
+  return { reseqCount: sorted.length };
+}
+
+/**
  * fire-and-forget 生成新合同 PDF（lessons #105：串行 + 延迟启动）
  * - 1.5s 延迟：让前端管理端有时间轮询命中并关闭弹窗
  * - 串行：避免 PDFKit 并发饿死单线程 event loop

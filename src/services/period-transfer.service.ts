@@ -18,6 +18,7 @@ import {
   voidAndReplaceAgreementsForPeriod,
   syncClassHourForTransfer,
   triggerAgreementPdfGenerationAsync,
+  reseqOrderItemPeriods,
   type TransferKind,
   type TransferDelta,
 } from "@/lib/period-transfer-helpers";
@@ -266,6 +267,8 @@ async function settleTransferInTx(
     await syncClassHourForTransfer(tx, ctx.period.orderItemId, priceDeltaCents, ctx.period.id, operatorId, description);
   }
   const ag = await voidAndReplaceAgreementsForPeriod(tx, ctx.period.id);
+  // settle 后按时间线重排 DB seqNo（使 DB 与业务序号完全一致，消耗课时/未来报表自然对齐）
+  await reseqOrderItemPeriods(tx, ctx.period.orderItemId);
   return {
     voidedAgreementIds: ag.voidedIds as unknown as Prisma.InputJsonValue,
     newAgreementIds: (ag.newId ? [ag.newId] : []) as unknown as Prisma.InputJsonValue,
@@ -356,6 +359,39 @@ export async function completeDowngradeTransfer(refundId: string, approverId: st
     triggerAgreementPdfGenerationAsync([result.newAgreementId]);
   }
   return { transferId: result.transferId, status: result.status };
+}
+
+/**
+ * 一次性数据迁移：把所有有转期记录（status=active）的 OrderItem 全部按时间线重排 seqNo
+ * - 找出所有 OrderItemPeriod 关联有 active PeriodTransfer 的 OrderItem
+ * - 每个 OrderItem 调用 reseqOrderItemPeriods
+ * - 返回 { reseqOrderItems, totalPeriodsReseq }
+ */
+export async function reseqAllTransferredOrderItems() {
+  // 找所有 active 转期对应的 OrderItem（去重）
+  const transferredPeriods = await prisma.periodTransfer.findMany({
+    where: { status: "active" },
+    select: { fromPeriod: { select: { orderItemId: true } } },
+  });
+  const orderItemIds = new Set<string>();
+  for (const t of transferredPeriods) {
+    if (t.fromPeriod?.orderItemId) orderItemIds.add(t.fromPeriod.orderItemId);
+  }
+  if (orderItemIds.size === 0) {
+    return { reseqOrderItems: 0, totalPeriodsReseq: 0 };
+  }
+  let totalPeriodsReseq = 0;
+  let reseqOrderItems = 0;
+  for (const orderItemId of orderItemIds) {
+    const r = await prisma.$transaction(async (tx) => {
+      return reseqOrderItemPeriods(tx, orderItemId);
+    });
+    if (r.reseqCount > 0) {
+      reseqOrderItems++;
+      totalPeriodsReseq += r.reseqCount;
+    }
+  }
+  return { reseqOrderItems, totalPeriodsReseq, scannedOrderItems: orderItemIds.size };
 }
 
 /**
