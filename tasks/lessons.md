@@ -546,6 +546,26 @@
     - 守卫：textbookRevenueRecognized=true（已确认收入）→ 抛错"请联系运营走教材退换流程"
     - 总差价 = 学费差 + 教材差，统一进 PeriodTransfer.priceDeltaCents
 
+125. **转期后期/合同展示按"时间线"重排，DB seqNo 保留作 audit**
+    - 转期后 OrderItemPeriod.seqNo（DB 入单顺序）不再反映实际时间，例如原 #1 = 2026暑转 2029秋
+    - 设计：**纯前端展示层**重排，DB 字段不动（避免影响退费/课时/外部引用）
+    - 排序规则：`[seasonYear ASC, 春=1/暑=2/秋=3/寒=4]`
+    - 实现：`sortPeriodsByTimeline()` in lib/season.ts；page.tsx 计算 `periodId → displaySeqNo` 跨多 item 累加；agreement-list 接收 prop 映射
+    - 后端只读字段：service 退费/转期接口仍用 OrderItemPeriod.seqNo + Agreement.sequenceNo 定位（业务键不变）
+
+126. **作废合同（status=2）前端 filter 不显示，DB 保留作 audit**
+    - 转期会让旧 Agreement status 0/1 → 2，但 DB 不删
+    - 前端 `agreements.filter((a) => a.status !== 2)` 隐藏；标题计数用 visibleAgreements
+    - 之前 STATUS_LABEL 漏了 status=2 → UI 显示"未知" — 已修：根本不渲染
+    - 转期历史时间线里可见"作废 + 新签"的轨迹，所以信息不丢
+
+127. **转期 + 财务对账激活的 hook 链路**：reviewOfflinePayment 末尾必加
+    - v2.1 早期遗漏：service 自动建补差订单后，财务对账通过路径**未调** activatePendingTransfers
+    - 症状：PeriodTransfer 永远 pending、合同永远不作废、期 season 永远不变
+    - 修复：`reviewOfflinePayment` 订单对账分支末尾查 PeriodTransfer where upgradeOrderId=order.id AND status=pending → 调 activatePendingTransfers + 事务外 fire PDF
+    - 一次性修复孤儿：`repairOrphanPendingTransfers` service 函数 + `/api/admin/repair-orphan-period-transfers`
+    - 关联：lessons #110（Outbox 串行处理） + #105（PDF fire-and-forget 1.5s 延迟 + 串行）
+
 124. **新合同复用旧合同 signatureUrl + status=1，PDF 异步生成（lessons #105 模式）**
     - 转期 v2.1：voidAndReplaceAgreementsForPeriod 改进版
     - 旧合同 status=1 + signatureUrl 非空且非 "pending://"占位 → 新合同 status=1 + 沿用 signatureUrl/signedAt（家长不需重签）
