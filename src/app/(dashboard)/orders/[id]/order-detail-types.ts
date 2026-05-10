@@ -105,6 +105,7 @@ export interface OrderDetail {
     totalAmount: number | null;
     signedAt: string | null;
     pdfUrl: string | null;
+    orderItemPeriodId: string | null;
   }[];
   refunds?: {
     id: string;

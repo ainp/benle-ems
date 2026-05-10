@@ -11,6 +11,7 @@ import { PeriodClassPickerDialog } from "./period-class-picker-dialog";
 import { PeriodRefundDialog } from "./period-refund-dialog";
 import { PeriodTransferDialog } from "./period-transfer-dialog";
 import { PeriodTransferHistory } from "./period-transfer-history";
+import { sortPeriodsByTimeline } from "@/lib/season";
 
 type Season = "spring" | "summer" | "autumn" | "winter";
 
@@ -99,11 +100,13 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                 </div>
                 {item.periods && item.periods.length > 0 && (
                   <div className="mt-2 space-y-1 border-t pt-2">
-                    {item.periods.map((p) => (
+                    {sortPeriodsByTimeline(item.periods).map((p, idx) => {
+                      const displaySeqNo = idx + 1;
+                      return (
                       <div key={p.id}>
                       <div className="flex items-center justify-between text-xs">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <Badge variant="outline" className="text-[10px] px-1.5">#{p.seqNo}</Badge>
+                          <Badge variant="outline" className="text-[10px] px-1.5">#{displaySeqNo}</Badge>
                           <span>{p.seasonYear}{SEASON_LABELS[p.season] ?? p.season}</span>
                           <span className="text-muted-foreground">{p.periodHours}节</span>
                           {p.class ? (
@@ -178,7 +181,8 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                       </div>
                       <PeriodTransferHistory periodId={p.id} onChanged={onChanged} />
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

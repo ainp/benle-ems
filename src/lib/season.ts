@@ -11,6 +11,28 @@ export const SEASON_LABELS: Record<SeasonCode, string> = {
 
 export const SEASON_ORDER: SeasonCode[] = ["spring", "summer", "autumn", "winter"];
 
+/** 时间线排序索引：春=1 暑=2 秋=3 寒=4（用于跨年期次的自然时序排序） */
+const SEASON_TIMELINE_INDEX: Record<SeasonCode, number> = {
+  spring: 1, summer: 2, autumn: 3, winter: 4,
+};
+
+/**
+ * 按"实际时间线"排序期：[seasonYear ASC, 春暑秋寒 ASC]
+ * 用于转期后期次显示重排，rolling 期（season=null）排到最后
+ */
+export function sortPeriodsByTimeline<T extends { season?: string | null; seasonYear?: number | null }>(
+  periods: T[],
+): T[] {
+  return [...periods].sort((a, b) => {
+    const ya = a.seasonYear ?? Number.MAX_SAFE_INTEGER;
+    const yb = b.seasonYear ?? Number.MAX_SAFE_INTEGER;
+    if (ya !== yb) return ya - yb;
+    const sa = SEASON_TIMELINE_INDEX[a.season as SeasonCode] ?? 99;
+    const sb = SEASON_TIMELINE_INDEX[b.season as SeasonCode] ?? 99;
+    return sa - sb;
+  });
+}
+
 /**
  * 2:1 拆分用的季节权重：春/秋 各 2 份，暑/寒 各 1 份
  * 用于按 DiscountPolicy (applyTo=tuition, type=1) 分摊减免到各期

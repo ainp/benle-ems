@@ -19,6 +19,7 @@ interface AgreementItem {
   totalAmount: number | null;
   signedAt: string | null;
   pdfUrl: string | null;
+  orderItemPeriodId: string | null;
 }
 
 const STATUS_LABEL: Record<number, { label: string; variant: "default" | "secondary" | "outline" }> = {
@@ -109,10 +110,13 @@ function SignQrCodeDialog({
 export function AgreementListCard({
   orderId,
   agreements,
+  periodIdToDisplaySeq,
   onRefresh,
 }: {
   orderId: string;
   agreements: AgreementItem[];
+  /** 期 id → 时间线排序后的展示序号（订单详情页传入） */
+  periodIdToDisplaySeq?: Record<string, number>;
   onRefresh?: () => void;
 }) {
   const [qrOpen, setQrOpen] = useState(false);
@@ -121,12 +125,30 @@ export function AgreementListCard({
     onRefresh?.();
   }, [onRefresh]);
 
-  // onRefresh 引用稳定化（page.tsx 的 refreshOrder 不是 useCallback）
   const onRefreshRef = useRef(onRefresh);
   useEffect(() => { onRefreshRef.current = onRefresh; }, [onRefresh]);
 
-  // 自动后台刷新：只要有合同还没生成 PDF，每 2s 拉一次订单数据，最长 60s 保险
-  const hasPendingPdf = agreements.some((a) => a.status === 1 && !a.pdfUrl);
+  // 过滤已作废 (status=2)
+  const visibleAgreements = agreements.filter((a) => a.status !== 2);
+
+  // 重排：按 periodIdToDisplaySeq 把每份合同的"展示序号"映射出来；
+  // 无映射（如 1 课时单期、商品订单或旧数据）→ 按原 sequenceNo 排尾部
+  const sortedAgreements = [...visibleAgreements]
+    .map((a) => {
+      const displaySeq = a.orderItemPeriodId && periodIdToDisplaySeq
+        ? periodIdToDisplaySeq[a.orderItemPeriodId] ?? null
+        : null;
+      return { ...a, displaySeq };
+    })
+    .sort((a, b) => {
+      // 有 displaySeq 的优先按 displaySeq；无映射的按原 sequenceNo
+      if (a.displaySeq != null && b.displaySeq != null) return a.displaySeq - b.displaySeq;
+      if (a.displaySeq != null) return -1;
+      if (b.displaySeq != null) return 1;
+      return a.sequenceNo - b.sequenceNo;
+    });
+
+  const hasPendingPdf = sortedAgreements.some((a) => a.status === 1 && !a.pdfUrl);
   useEffect(() => {
     if (!hasPendingPdf) return;
     const start = Date.now();
@@ -140,7 +162,7 @@ export function AgreementListCard({
     return () => clearInterval(timer);
   }, [hasPendingPdf]);
 
-  const notSigned = agreements.length === 0;
+  const notSigned = sortedAgreements.length === 0;
 
   return (
     <>
@@ -148,7 +170,7 @@ export function AgreementListCard({
         <CardHeader>
           <div className="flex items-center justify-between">
             <CardTitle className="text-base">
-              合同 {agreements.length > 0 ? `(${agreements.length} 份)` : ""}
+              合同 {sortedAgreements.length > 0 ? `(${sortedAgreements.length} 份)` : ""}
             </CardTitle>
             {notSigned && (
               <Button size="sm" variant="outline" onClick={() => setQrOpen(true)}>
@@ -165,8 +187,9 @@ export function AgreementListCard({
             </p>
           ) : (
             <div className="space-y-3">
-              {agreements.map((ag) => {
+              {sortedAgreements.map((ag) => {
                 const st = STATUS_LABEL[ag.status] || { label: "未知", variant: "outline" as const };
+                const labelSeq = ag.displaySeq ?? ag.sequenceNo;
                 return (
                   <div
                     key={ag.id}
@@ -175,7 +198,7 @@ export function AgreementListCard({
                     <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium truncate">
-                          {ag.courseName} (第{ag.sequenceNo}份)
+                          {ag.courseName} (第{labelSeq}份)
                         </span>
                         <Badge variant={st.variant} className="text-xs shrink-0">{st.label}</Badge>
                       </div>

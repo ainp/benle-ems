@@ -18,6 +18,7 @@ import { CancelOrderDialog } from "../cancel-order-dialog";
 import { CancelLogCard } from "./cancel-log-card";
 import { OrderRefundDialog } from "./order-refund-dialog";
 import { useAuth } from "@/hooks/use-auth";
+import { sortPeriodsByTimeline } from "@/lib/season";
 
 export default function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -416,9 +417,24 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
       )}
 
       {/* 合同区域 — 任何已提交订单都可签署/查看合同（排除已取消 + 仅含真实课程项的订单；转期补差订单为零课时项，无需合同） */}
-      {order.status !== 30 && order.items.some((i) => i.courseId) && (
-        <AgreementListCard orderId={order.id} agreements={order.agreements ?? []} onRefresh={refreshOrder} />
-      )}
+      {order.status !== 30 && order.items.some((i) => i.courseId) && (() => {
+        // 计算订单内 period.id → 时间线排序后的展示序号（与 order-items-card 一致）
+        const periodIdToDisplaySeq: Record<string, number> = {};
+        let next = 1;
+        for (const it of order.items) {
+          for (const p of sortPeriodsByTimeline(it.periods ?? [])) {
+            periodIdToDisplaySeq[p.id] = next++;
+          }
+        }
+        return (
+          <AgreementListCard
+            orderId={order.id}
+            agreements={order.agreements ?? []}
+            periodIdToDisplaySeq={periodIdToDisplaySeq}
+            onRefresh={refreshOrder}
+          />
+        );
+      })()}
 
       {/* 转期补差订单：合同引导信息卡（不在此签合同，引导回原订单） */}
       {order.sourceTransfer && (() => {
