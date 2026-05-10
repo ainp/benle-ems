@@ -546,6 +546,17 @@
     - 守卫：textbookRevenueRecognized=true（已确认收入）→ 抛错"请联系运营走教材退换流程"
     - 总差价 = 学费差 + 教材差，统一进 PeriodTransfer.priceDeltaCents
 
+128. **转期 settle 时 DB 层重排 OrderItemPeriod.seqNo（彻底方案，取代前端展示重排）**
+    - 之前 v2.2 仅前端 sortPeriodsByTimeline，但 class-hour-balance.consumePeriodsForOrderItem 按 DB seqNo 升序消耗 → 转期后扣到错的期
+    - 彻底方案：转期 settle 末尾调 reseqOrderItemPeriods(tx, orderItemId)
+    - 处理 @@unique([orderItemId, seqNo]) 约束：两步 UPDATE
+      1. raw SQL：`SET "seqNo" = -"seqNo" - 1 WHERE "orderItemId" = ?` 临时全设负数避免冲突
+      2. 按 sortPeriodsByTimeline 后顺序逐个 UPDATE 为最终值
+    - 幂等：函数内先检查是否已对齐，对齐则直接 return
+    - Agreement.sequenceNo **不动**（保留与已发 PDF 一致性）；UI 展示通过 orderItemPeriodId → period.seqNo 反查
+    - 历史数据迁移：admin API `/api/admin/reseq-transferred-periods` 遍历所有 active 转期对应 OrderItem
+    - 前端 sortPeriodsByTimeline 保留作防御性兜底（已 migrate 后为 noop）
+
 125. **转期后期/合同展示按"时间线"重排，DB seqNo 保留作 audit**
     - 转期后 OrderItemPeriod.seqNo（DB 入单顺序）不再反映实际时间，例如原 #1 = 2026暑转 2029秋
     - 设计：**纯前端展示层**重排，DB 字段不动（避免影响退费/课时/外部引用）
