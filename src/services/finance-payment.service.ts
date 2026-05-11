@@ -747,9 +747,10 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
         data: { status: 1 },
       });
     } else if (payment.orderId) {
-      // 订单：双通过检查（审批 OK） + Order.status: 0 → 5（待对账，不再直接到 10）
+      // 三路径统一（lesson #112）：钱已到渠道方 → Order 0→5，不查 approvalStatus
+      // 待审批中订单也允许推到 5；审批通过后由 approveOrder 推 5→10；审批被拒走 rejectOrder「已收款」分支
       const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
-      if (order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2)) {
+      if (order.status === 0) {
         await tx.order.update({
           where: { id: payment.orderId },
           data: { status: 5, payTime: new Date() },
@@ -858,9 +859,10 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
         data: { status: 1 },
       });
     } else if (payment.orderId) {
-      // 订单：双通过检查（审批 OK） + Order.status: 0 → 5（待对账，不再直接到 10）
+      // 三路径统一（lesson #112）：钱已到渠道方 → Order 0→5，不查 approvalStatus
+      // 待审批中订单也允许推到 5；审批通过后由 approveOrder 推 5→10；审批被拒走 rejectOrder「已收款」分支
       const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
-      if (order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2)) {
+      if (order.status === 0) {
         await tx.order.update({
           where: { id: payment.orderId },
           data: { status: 5, payTime: new Date() },
@@ -949,8 +951,9 @@ export async function simulatePaymentSuccess(paymentId: string) {
         data: { status: 1 },
       });
     } else if (payment.orderId) {
+      // 三路径统一（lesson #112）：钱已到渠道方 → Order 0→5，不查 approvalStatus
       const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
-      if (order.status === 0 && (order.approvalStatus === 0 || order.approvalStatus === 2)) {
+      if (order.status === 0) {
         await tx.order.update({
           where: { id: payment.orderId },
           data: { status: 5, payTime: new Date() },

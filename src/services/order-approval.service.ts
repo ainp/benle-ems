@@ -134,10 +134,50 @@ export async function rejectOrder(
       data: { approvalStatus: 3 }, // 已拒绝
     });
 
-    // 审批拒绝 → 自动撤销关联的支付单（凭证作废，需重新提交）
     const payment = await tx.payment.findUnique({ where: { orderId } });
-    if (payment && payment.status !== 10) {
-      await tx.payment.delete({ where: { id: payment.id } });
+    if (payment) {
+      if (payment.status === 10) {
+        // 已扣款（wechat/alipay 回调或 offline 通过审核）→ 不可删，标对账异常 + 通知财务退款
+        // Order.status 维持原值（一般 5），UI 通过 approvalStatus=3 + reviewStatus=3 自然显示"审批被拒+对账异常"
+        const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            reviewStatus: 3,
+            reviewerId: approverUserId,
+            reviewComment: `订单审批被拒：${comment}`,
+            reviewTime: new Date(),
+          },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId,
+            fromStatus: order.status,
+            toStatus: order.status,
+            reasonCode: "approval_rejected_after_paid",
+            reason: `订单审批被拒但客户已付款（${payment.payMethod ?? "unknown"}）：${comment}`,
+            operatorId: approverUserId,
+            metadata: { paymentId: payment.id, payMethod: payment.payMethod, reviewComment: comment },
+          },
+        });
+        await tx.outboxEvent.create({
+          data: {
+            topic: "approval.rejected_after_paid",
+            payload: {
+              orderId,
+              paymentId: payment.id,
+              payMethod: payment.payMethod,
+              amount: payment.price,
+              approverUserId,
+              comment,
+              occurredAt: new Date().toISOString(),
+            },
+          },
+        });
+      } else {
+        // 未到账（凭证待审 / 已取消的孤儿）→ 直接删（保留旧逻辑）
+        await tx.payment.delete({ where: { id: payment.id } });
+      }
     }
   });
 

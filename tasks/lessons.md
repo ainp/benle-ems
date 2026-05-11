@@ -612,3 +612,17 @@
       - 其他 → 显示具体错误（toast / 错误条），最好带 status code 与 error.message
     - page.tsx 增加 `loadError` state，UI 三态：loading / loadError / cls=null
     - 检查范围：`grep -rn "if (j.success) set" src/app/(dashboard)` 找出所有同款一刀切并整改（举一反三）
+
+124. **wechat/alipay/mock 回调里禁止再查 approvalStatus（lesson #112 的实施细节）**
+    - 历史 bug：handleWechatNotify / handleAlipayNotify / simulatePaymentSuccess 三处 0→5 转换里都加了 `(order.approvalStatus === 0 || === 2)` 守卫
+    - 后果：大额优惠订单（approvalStatus=1 待审批）→ 客户扫码付款 → 回调到达 → Payment.status=10 但 Order.status 卡在 0，UI 显示「待支付/待审批/待对账」三个标签 + 「去支付」按钮还在；而 offline 路径 createOfflinePayment 完全不查 approvalStatus，直接 0→5 → 三路径行为不一致，破坏 lesson #112 的"统一 0→5→10"铁律
+    - 关键认知：审批与对账是**两道独立闸口**，分别守 5→10 的两条边：
+      - 审批通过（approvalStatus=2）由 approveOrder 推进，已有兜底逻辑：Payment.reviewStatus=1 时把 Order 推到 5；Payment 已对账则推到 10
+      - 对账通过（reviewStatus=2）由 reviewOfflinePayment(approve) 推进，且仍带 approvalStatus 双通过检查（这层守卫保留）
+    - 修复：三处回调 0→5 守卫只保留 `order.status === 0`，让钱到账就 0→5；审批未过的订单走"已支付待对账+待审批"中间态由 UI 自然显示
+    - 配套：rejectOrder 在 Payment.status=10（已扣款）时不再 delete Payment，改为标 reviewStatus=3 + 写 OrderStatusLog + Outbox（topic=approval.rejected_after_paid），由财务介入退款
+    - 检查口诀：触碰 0→5 路径时只检查 `order.status === 0`；触碰 5→10 路径时才检查"双通过"（approvalStatus + reviewStatus）
+
+125. **Node 脚本里禁用 `process.env.USER` 作业务变量名**
+    - 这次踩到：verify 脚本里 `const USER = process.env.USER ?? "admin"`，调试时发现实际取到的是 shell 用户名 `lvjinjian`（macOS/Linux 默认导出 USER 环境变量），导致登录始终失败但日志只显示"登录"通过
+    - 规则：所有自定义环境变量必须用专用前缀名，避免与 shell 内置环境变量冲突。推荐 `ADMIN_USER` / `ADMIN_PASS`，或直接 `EMS_USER` / `EMS_PASS`

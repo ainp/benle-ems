@@ -1254,3 +1254,18 @@ prod ssh-deploy + 只读验证 + docs/order-operations-guide.md 加"整单退费
 | 期级 + 整单并发 | 低 | 中 | createOrderRefundRequest 校验互斥 |
 | 谈判差额滥用 | 中 | 高 | actual > theoretical 强制 super_admin + OVER |
 | seasonal 单期误触发 | 低 | 低 | periods.length >= 2 严格判断 |
+
+---
+
+## 2026-05-11 三路径支付 0→5 统一修复
+
+- [x] 排查 wechat/alipay 支付成功后 Order.status 卡在 0 的根因（多余的 approvalStatus 守卫）
+- [x] handleWechatNotify / handleAlipayNotify / simulatePaymentSuccess 三处去掉 0→5 的 approvalStatus 守卫（保留 status===0）
+- [x] rejectOrder 改造：Payment.status=10（已扣款）时不删，标 reviewStatus=3 + OrderStatusLog + Outbox
+- [x] tsc --noEmit 通过
+- [x] ./deploy.sh prod ssh-deploy 完成（容器 Healthy）
+- [x] Playwright 生产验证：scripts/verify-no-approval-gate-on-pay.mjs 全部通过（修复证据 + 三标签共存 + 审批通过后 5→10）
+- [x] lessons.md 沉淀（#124 三路径统一守卫 / #125 process.env.USER 陷阱）
+- [ ] 存量卡住订单 020260511933648（微信）/ 020260511824660（支付宝）：等审批人在小程序通过审批后由 approveOrder 兜底自动 0→5（无需 DB 干预）
+- [ ] 后续清理生产测试单 NOGATE_mp1pyvrl
+
