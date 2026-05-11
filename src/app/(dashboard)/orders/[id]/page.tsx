@@ -117,12 +117,15 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             <Button variant="outline" onClick={handleCancel}>
               <XCircle className="mr-2 h-4 w-4" />取消订单
             </Button>
-            <Button onClick={() => setPaymentOpen(true)}>
-              <CheckCircle className="mr-2 h-4 w-4" />
-              {order.payment?.reviewStatus === 3 ? "重新提交凭证" : "去支付"}
-            </Button>
+            {/* 审批被拒（approvalStatus=3）→ 必须先「编辑重提交」或「取消订单」，禁止直接付款 */}
+            {order.approvalStatus !== 3 && (
+              <Button onClick={() => setPaymentOpen(true)}>
+                <CheckCircle className="mr-2 h-4 w-4" />
+                {order.payment?.reviewStatus === 3 ? "重新提交凭证" : "去支付"}
+              </Button>
+            )}
             {order.approvalStatus === 3 && (
-              <Button variant="outline" size="sm" onClick={() => setResubmitOpen(true)}>
+              <Button onClick={() => setResubmitOpen(true)}>
                 <RefreshCw className="mr-2 h-4 w-4" />编辑重提交
               </Button>
             )}

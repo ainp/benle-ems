@@ -166,10 +166,25 @@ async function alertReconcileAnomaly(payload: Record<string, unknown>) {
   // TODO(Sentry 接入后): Sentry.captureMessage(..., "warning")
 }
 
+// === handler 5：审批被拒但客户已扣款（需财务介入退款） ===
+async function alertApprovalRejectedAfterPaid(payload: Record<string, unknown>) {
+  console.warn("[ALERT][outbox] approval.rejected_after_paid — 已扣款审批被拒需财务退款:", {
+    orderId: payload.orderId,
+    paymentId: payload.paymentId,
+    payMethod: payload.payMethod,
+    amount: payload.amount,
+    approverUserId: payload.approverUserId,
+    comment: payload.comment,
+    occurredAt: payload.occurredAt,
+  });
+  // TODO(Sentry 接入后): Sentry.captureMessage(..., "warning")
+}
+
 // === 路由表 ===
 export const HANDLERS: Record<string, OutboxHandler[]> = {
   "order.cancelled": [notifyOrderCancelled, recalcLeadAchievement],
   "order.cancel.undone": [recalcLeadAchievement],
   "payment.callback_after_cancel": [alertPaymentCallbackAfterCancel],
   "payment.reconcile_anomaly": [alertReconcileAnomaly],
+  "approval.rejected_after_paid": [alertApprovalRejectedAfterPaid],
 };

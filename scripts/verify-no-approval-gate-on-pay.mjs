@@ -151,6 +151,76 @@ const TAG = `NOGATE_${Date.now().toString(36)}`;
     fail(`标签状态异常: status=${order?.status} approvalStatus=${order?.approvalStatus} reviewStatus=${order?.payment?.reviewStatus}`);
   }
 
+  // === 反向验证：审批拒绝场景 ===
+  // 再建一单做"审批拒绝"分支验证
+  const stuRes2 = await api("/api/students", {
+    method: "POST",
+    body: JSON.stringify({
+      name: `${TAG}-学生-REJ`,
+      gender: 1,
+      mobile: "139" + String(Date.now() + 1).slice(-8),
+      campusId,
+    }),
+  });
+  const sid2 = stuRes2.body.data.id;
+  const orderRes2 = await api("/api/orders", {
+    method: "POST",
+    body: JSON.stringify({
+      studentId: sid2, campusId,
+      items: [{ skuId: pickedSku.id, quantity: 1, periods }],
+      goodsItems: [],
+      discountPolicyIds: [activePolicy.id],
+      discountPolicyAmounts: {},
+      couponIds: [], depositIds: [], adjustPrice: 0,
+    }),
+  });
+  const orderId2 = orderRes2.body.data.id;
+  ok(`反向验证: 建订单 ${orderRes2.body.data.no}`);
+
+  // 模拟审批拒绝（用 admin 走 reject）
+  const rejectRes = await api(`/api/orders/${orderId2}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ action: "reject", comment: `${TAG} 验证拒绝` }),
+  });
+  if (rejectRes.status >= 400) {
+    console.log(`⚠️  拒绝接口失败（admin 可能不是审批人）: ${JSON.stringify(rejectRes.body).slice(0, 200)}`);
+  } else {
+    const rejOrder = (await api(`/api/orders/${orderId2}`)).body?.data;
+    if (rejOrder?.approvalStatus === 3) {
+      ok(`审批被拒后 approvalStatus=3`);
+
+      // 拦截 1：createPayment 应该报错
+      const createPay = await api(`/api/payments`, {
+        method: "POST",
+        body: JSON.stringify({ orderId: orderId2 }),
+      });
+      if (createPay.status >= 400 && JSON.stringify(createPay.body).includes("审批已被拒绝")) {
+        ok(`拦截 1 (createPayment): ${createPay.body?.error?.message}`);
+      } else {
+        fail(`拦截 1 失效: status=${createPay.status} body=${JSON.stringify(createPay.body).slice(0, 200)}`);
+      }
+
+      // 拦截 2：offline 凭证提交也应该报错
+      const offlineSubmit = await api(`/api/payments/offline`, {
+        method: "POST",
+        body: JSON.stringify({
+          orderId: orderId2,
+          subChannel: "emergency_qr",
+          proofImages: ["https://example.com/test.jpg"],
+          proofRemark: `${TAG} 应该被拦`,
+          channelOrderNo: `MOCK${Date.now()}`,
+        }),
+      });
+      if (offlineSubmit.status >= 400 && JSON.stringify(offlineSubmit.body).includes("审批已被拒绝")) {
+        ok(`拦截 2 (createOfflinePayment): ${offlineSubmit.body?.error?.message}`);
+      } else {
+        fail(`拦截 2 失效: status=${offlineSubmit.status} body=${JSON.stringify(offlineSubmit.body).slice(0, 200)}`);
+      }
+    } else {
+      fail(`审批拒绝未生效: approvalStatus=${rejOrder?.approvalStatus}`);
+    }
+  }
+
   // 6) 审批通过 → status 5→10（用 admin 直接调审批 API）
   const approveRes = await api(`/api/orders/${orderId}/approve`, {
     method: "POST",

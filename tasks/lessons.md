@@ -626,3 +626,13 @@
 125. **Node 脚本里禁用 `process.env.USER` 作业务变量名**
     - 这次踩到：verify 脚本里 `const USER = process.env.USER ?? "admin"`，调试时发现实际取到的是 shell 用户名 `lvjinjian`（macOS/Linux 默认导出 USER 环境变量），导致登录始终失败但日志只显示"登录"通过
     - 规则：所有自定义环境变量必须用专用前缀名，避免与 shell 内置环境变量冲突。推荐 `ADMIN_USER` / `ADMIN_PASS`，或直接 `EMS_USER` / `EMS_PASS`
+
+126. **审批被拒（approvalStatus=3）必须从支付链路上"截死"**
+    - 历史漏洞：`createPaymentForOrder` 注释写"审批不阻塞支付（审批与支付并行）"，确实——但**只针对 approvalStatus=1（待审批）**。approvalStatus=3（已被拒绝）是死单，仍允许付款会形成"已扣款 + 审批被拒"复合状态，破坏对账闭环
+    - 规则：抽 `assertOrderPayable(order)` 守卫，把"销售主动发起支付"的所有入口（createPaymentForOrder / createOfflinePayment / createWechatPayment / createAlipayPayment / simulatePaymentSuccess）都接进来；回调路径（handleWechatNotify / handleAlipayNotify）**不拦**，钱已经到了渠道方再拦就是装鸵鸟
+    - UI 配套：订单详情页 `status===0 && approvalStatus===3` 时**隐藏「去支付」按钮**，只露「取消订单」+「编辑重提交」；分支 B（已付款被拒）按设计不露 resubmit，必须走退款流程
+    - Outbox：`approval.rejected_after_paid` topic 必须有 handler 路由，否则财务收不到提醒（这次顺手补齐 `alertApprovalRejectedAfterPaid`）
+    - 守卫的"两道闸口"模型：
+      - **0→5（客户付款）**：只查 `order.status===0`，不查 approvalStatus（钱到账就推）—— lesson #112 + #124
+      - **支付入口（销售主动发起）**：拦 `approvalStatus===3`（死单不许付）—— 本条
+      - **5→10（对账通过）**：双通过检查 `approvalStatus===0||===2`（finance-payment.service.ts:253）—— 保留

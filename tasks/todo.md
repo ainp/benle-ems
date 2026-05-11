@@ -1269,3 +1269,14 @@ prod ssh-deploy + 只读验证 + docs/order-operations-guide.md 加"整单退费
 - [ ] 存量卡住订单 020260511933648（微信）/ 020260511824660（支付宝）：等审批人在小程序通过审批后由 approveOrder 兜底自动 0→5（无需 DB 干预）
 - [ ] 后续清理生产测试单 NOGATE_mp1pyvrl
 
+
+## 2026-05-11 审批拒绝 闭环补全（用户追加需求）
+
+- [x] outbox-handlers.ts 补 `approval.rejected_after_paid` 路由 + alert handler（财务可在 docker logs 看到告警）
+- [x] finance-payment.service.ts 抽 `assertOrderPayable` 守卫，接入 createPaymentForOrder / createOfflinePayment / createWechatPayment / createAlipayPayment / simulatePaymentSuccess 五处入口
+- [x] 订单详情页 status=0+approvalStatus=3 时隐藏「去支付」，主按钮变「编辑重提交」
+- [x] tsc + prod deploy + Playwright 5/5 通过（含拦截 1/2）
+- [x] lessons.md #126 沉淀
+- [ ] （已确认放弃）分支 B（已付款被拒）不增加 resubmit 入口，必须走退款流程
+- [ ] 后续清理生产测试单 NOGATE_mp1qt25k
+

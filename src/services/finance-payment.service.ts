@@ -16,14 +16,23 @@ function generatePaymentNo(prefix = "P"): string {
   return `${prefix}${date}${String(Math.floor(Math.random() * 999999)).padStart(6, "0")}`;
 }
 
+// 销售主动发起支付前的守卫：审批与支付并行（approvalStatus=1 允许付款），
+// 但审批已明确拒绝（approvalStatus=3）的死单必须先「编辑重提交」或「取消订单」，不许再发起支付
+function assertOrderPayable(order: { status: number; approvalStatus: number }) {
+  if (order.status !== 0) throw new Error("订单状态不允许支付");
+  if (order.approvalStatus === 3) {
+    throw new Error("订单审批已被拒绝，请通过「编辑重提交」修改优惠后再支付，或直接取消订单");
+  }
+}
+
 // ========== 支付单 ==========
 
 /** 为订单创建支付单 */
 export async function createPaymentForOrder(orderId: string) {
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (!order) throw new Error("订单不存在");
-  if (order.status !== 0) throw new Error("订单状态不允许创建支付");
-  // 审批不阻塞支付创建（审批与支付并行）
+  assertOrderPayable(order);
+  // 审批中（approvalStatus=1）允许并行创建支付；仅审批已拒绝（=3）会被 assertOrderPayable 拦截
 
   // 检查是否已有支付单
   const existing = await prisma.payment.findUnique({ where: { orderId } });
@@ -107,8 +116,8 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
   return prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId } });
     if (!order) throw new Error("订单不存在");
-    // 仅"待支付"或"凭证被拒后回到 0"的订单允许重新提交凭证
-    if (order.status !== 0) throw new Error("订单状态不允许支付");
+    // 仅"待支付"或"凭证被拒后回到 0"的订单允许重新提交凭证；审批已拒绝的订单不许付款
+    assertOrderPayable(order);
 
     // 已有 Payment 处理：
     //   - status=10：已支付 → 拒绝
@@ -427,7 +436,7 @@ export async function createWechatPayment(orderId: string) {
       include: { student: { select: { name: true } } },
     });
     if (!order) throw new Error("订单不存在");
-    if (order.status !== 0) throw new Error("订单状态不允许支付");
+    assertOrderPayable(order);
 
     // 检查是否已有支付单
     const existing = await tx.payment.findUnique({ where: { orderId } });
@@ -566,7 +575,7 @@ export async function createAlipayPayment(orderId: string) {
       include: { student: { select: { name: true } } },
     });
     if (!order) throw new Error("订单不存在");
-    if (order.status !== 0) throw new Error("订单状态不允许支付");
+    assertOrderPayable(order);
 
     // 检查已有支付单
     const existing = await tx.payment.findUnique({ where: { orderId } });
@@ -903,6 +912,17 @@ export async function simulatePaymentSuccess(paymentId: string) {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     if (payment.status !== 0) throw new Error("支付单状态不允许");
+
+    // 用户主动触发的"模拟支付"——审批已拒绝的订单不允许（与 createXxxPayment 入口一致）
+    if (payment.orderId) {
+      const order = await tx.order.findUnique({
+        where: { id: payment.orderId },
+        select: { status: true, approvalStatus: true },
+      });
+      if (order && order.approvalStatus === 3) {
+        throw new Error("订单审批已被拒绝，请通过「编辑重提交」修改优惠后再支付，或直接取消订单");
+      }
+    }
 
     const mockTradeNo = `MOCK_${Date.now()}`;
 
