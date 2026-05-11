@@ -53,19 +53,37 @@ export default function LeadDetailPage({ params }: { params: Promise<{ id: strin
   const salesRoleName = useRoleName("sales");
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     async function load() {
-      const res = await fetch(`/api/leads/${id}`);
-      const json = await res.json();
-      if (json.success) setLead(json.data);
-      setLoading(false);
+      try {
+        const res = await fetch(`/api/leads/${id}`);
+        const json = await res.json();
+        if (res.status === 200 && json.success) {
+          setLead(json.data);
+          setLoadError(null);
+        } else if (res.status === 404) {
+          setLead(null);
+          setLoadError(null);
+        } else {
+          setLoadError(json.error?.message || `加载失败 (HTTP ${res.status})`);
+        }
+      } catch (e) {
+        setLoadError(e instanceof Error ? e.message : "网络错误");
+      } finally {
+        setLoading(false);
+      }
     }
     load();
   }, [id]);
 
   if (loading) {
     return <div className="flex h-[50vh] items-center justify-center text-muted-foreground">加载中...</div>;
+  }
+
+  if (loadError) {
+    return <div className="flex h-[50vh] items-center justify-center text-destructive">加载失败：{loadError}</div>;
   }
 
   if (!lead) {

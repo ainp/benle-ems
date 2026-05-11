@@ -28,6 +28,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const canAccessFinance = can("finance:read");
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [resubmitOpen, setResubmitOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -35,24 +36,41 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
 
   function refreshOrder() {
     fetch(`/api/orders/${id}`)
-      .then((r) => r.json())
-      .then((j) => { if (j.success) setOrder(j.data); });
+      .then(async (r) => ({ status: r.status, json: await r.json() }))
+      .then(({ status, json }) => {
+        if (status === 200 && json.success) {
+          setOrder(json.data);
+          setLoadError(null);
+        } else if (status === 404) {
+          setOrder(null);
+          setLoadError(null);
+        } else {
+          setLoadError(json.error?.message || `加载失败 (HTTP ${status})`);
+        }
+      });
   }
 
   useEffect(() => {
     fetch(`/api/orders/${id}`)
-      .then((r) => r.json())
-      .then((j) => {
-        if (j.success) {
-          setOrder(j.data);
+      .then(async (r) => ({ status: r.status, json: await r.json() }))
+      .then(({ status, json }) => {
+        if (status === 200 && json.success) {
+          setOrder(json.data);
+          setLoadError(null);
           // 新建订单后自动弹出支付弹窗
-          if (searchParams.get("pay") === "1" && j.data.status === 0 && !j.data.payment) {
+          if (searchParams.get("pay") === "1" && json.data.status === 0 && !json.data.payment) {
             setPaymentOpen(true);
             // 清除 URL 参数，避免刷新后重复弹出
             router.replace(`/orders/${id}`, { scroll: false });
           }
+        } else if (status === 404) {
+          setOrder(null);
+          setLoadError(null);
+        } else {
+          setLoadError(json.error?.message || `加载失败 (HTTP ${status})`);
         }
       })
+      .catch((e) => setLoadError(e instanceof Error ? e.message : "网络错误"))
       .finally(() => setLoading(false));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -62,6 +80,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   }
 
   if (loading) return <p className="text-center py-8 text-muted-foreground">加载中...</p>;
+  if (loadError) return <p className="text-center py-8 text-destructive">加载失败：{loadError}</p>;
   if (!order) return <p className="text-center py-8 text-muted-foreground">订单不存在</p>;
 
   const st = STATUS_MAP[order.status] || { label: "未知", variant: "outline" as const };

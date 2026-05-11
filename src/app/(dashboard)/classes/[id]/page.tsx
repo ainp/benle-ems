@@ -29,6 +29,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
   const { mutate } = useMutation();
   const [cls, setCls] = useState<ClassDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const { data: schedules, total: scheduleTotal, fetchData: fetchSchedules } = usePaginatedFetch<ScheduleRow>();
   const [schedulePage, setSchedulePage] = useState(1);
@@ -71,14 +72,35 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
 
   function refreshClass() {
     fetch(`/api/classes/${id}`)
-      .then((r) => r.json())
-      .then((j) => { if (j.success) setCls(j.data); });
+      .then(async (r) => ({ status: r.status, json: await r.json() }))
+      .then(({ status, json }) => {
+        if (status === 200 && json.success) {
+          setCls(json.data);
+          setLoadError(null);
+        } else if (status === 404) {
+          setCls(null);
+          setLoadError(null);
+        } else {
+          setLoadError(json.error?.message || `加载失败 (HTTP ${status})`);
+        }
+      });
   }
 
   useEffect(() => {
     fetch(`/api/classes/${id}`)
-      .then((r) => r.json())
-      .then((j) => { if (j.success) setCls(j.data); })
+      .then(async (r) => ({ status: r.status, json: await r.json() }))
+      .then(({ status, json }) => {
+        if (status === 200 && json.success) {
+          setCls(json.data);
+          setLoadError(null);
+        } else if (status === 404) {
+          setCls(null);
+          setLoadError(null);
+        } else {
+          setLoadError(json.error?.message || `加载失败 (HTTP ${status})`);
+        }
+      })
+      .catch((e) => setLoadError(e instanceof Error ? e.message : "网络错误"))
       .finally(() => setLoading(false));
   }, [id]);
 
@@ -104,6 +126,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
   }
 
   if (loading) return <p className="text-center py-8 text-muted-foreground">加载中...</p>;
+  if (loadError) return <p className="text-center py-8 text-destructive">加载失败：{loadError}</p>;
   if (!cls) return <p className="text-center py-8 text-muted-foreground">班级不存在</p>;
   const scheduleTotalPages = Math.ceil(scheduleTotal / 20);
   const st = CLASS_STATUS[cls.status] || { label: "未知", variant: "outline" as const };

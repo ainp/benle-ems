@@ -592,3 +592,23 @@
     - 这次踩到：自动化测试给 createOrder 传 `promotionCode: null`，schema 是 `z.string().optional()`（即 `string | undefined`），收到 null 直接 reject
     - 规则：optional 字段在调用方应**省略**而不是显式传 null；除非 schema 明确写了 `.nullable()`
     - 验证：`safeParse` 报 "Expected string, received null" 几乎都是这个错
+
+122. **prisma db push 在 dev 引发 prod schema drift —— 凡是 schema 变更必须用 migrate dev 产出迁移**
+    - 现象：prod 班级详情页显示"班级不存在"，dev 完全正常
+    - 根因：`getClassById` 调 `_count.homeworks: { where: { deletedAt: null } }`，prod homeworks 表压根没有 `deletedAt` 列，findUnique 抛 `column "homeworks.deletedAt" does not exist` → API 500
+    - 为什么 prod 缺列：Homework 模型在 init 之后扩了 7 个字段（deletedAt / creatorId / contentFormat / 4 个 require 布尔），dev 用 `prisma db push` 同步进库但**没产出 migration 文件**，prod 走 `migrate deploy` 自然漏掉
+    - 修复：手写 `20260511000000_add_homework_missing_fields/migration.sql`，dev 用 `prisma migrate resolve --applied` 标记已应用，prod 通过 ssh-deploy 自动 migrate deploy 补齐
+    - 规则：
+      1. **绝不在 dev 用 `prisma db push`**（除非 reset 后从空库重建），改用 `prisma migrate dev --name xxx` 产出迁移文件
+      2. 定期跑 `docker exec app-claude npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma` 检查 schema 与迁移漂移
+      3. prod 部署前 `docker exec app-claude npx prisma migrate status` 必须显示 "Database schema is up to date!"
+    - 还有副作用：dev 的 `homeworks.status` 默认 1，prod 默认 0（init 迁移里写的 0，schema 里改成 1 没出迁移）——本次顺手在迁移里 `ALTER COLUMN "status" SET DEFAULT 1` 一并修了
+
+123. **前端不要用 `if (j.success)` 一刀切判断详情接口**
+    - 这次：API 因 prod 缺列报 500，前端 `if (j.success) setCls(j.data)`，非 success 一律落到"班级不存在"分支 —— **真实错误被完全掩盖**，排查时差点以为是数据库数据问题
+    - 规则：详情类接口前端必须**用 HTTP status 区分**：
+      - `status === 200 && j.success` → 渲染
+      - `status === 404` → 显示"不存在"
+      - 其他 → 显示具体错误（toast / 错误条），最好带 status code 与 error.message
+    - page.tsx 增加 `loadError` state，UI 三态：loading / loadError / cls=null
+    - 检查范围：`grep -rn "if (j.success) set" src/app/(dashboard)` 找出所有同款一刀切并整改（举一反三）

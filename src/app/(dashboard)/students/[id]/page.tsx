@@ -36,6 +36,7 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
   const [transferOpen, setTransferOpen] = useState(false);
   const [student, setStudent] = useState<StudentDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   // 家长微信绑定（服务号）
   const [parentQrOpen, setParentQrOpen] = useState(false);
   const [parentQrUrl, setParentQrUrl] = useState<string | null>(null);
@@ -94,10 +95,23 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
   }
 
   const loadStudent = useCallback(async () => {
-    const res = await fetch(`/api/students/${id}`);
-    const json = await res.json();
-    if (json.success) setStudent(json.data);
-    setLoading(false);
+    try {
+      const res = await fetch(`/api/students/${id}`);
+      const json = await res.json();
+      if (res.status === 200 && json.success) {
+        setStudent(json.data);
+        setLoadError(null);
+      } else if (res.status === 404) {
+        setStudent(null);
+        setLoadError(null);
+      } else {
+        setLoadError(json.error?.message || `加载失败 (HTTP ${res.status})`);
+      }
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : "网络错误");
+    } finally {
+      setLoading(false);
+    }
   }, [id]);
 
   useEffect(() => {
@@ -185,6 +199,7 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
   }
 
   if (loading) return <div className="flex h-[50vh] items-center justify-center text-muted-foreground">加载中...</div>;
+  if (loadError) return <div className="flex h-[50vh] items-center justify-center text-destructive">加载失败：{loadError}</div>;
   if (!student) return <div className="flex h-[50vh] items-center justify-center text-muted-foreground">学生不存在</div>;
 
   return (
