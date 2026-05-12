@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -30,7 +31,13 @@ const PAGE_KEY = "/finance";
 
 export default function FinancePage() {
   const { mutate } = useMutation();
-  const [tab, setTab] = useState(() => getPageState(PAGE_KEY, "tab", "payments"));
+  const searchParams = useSearchParams();
+  // 优先级：URL ?tab= > 持久化状态 > 默认 "payments"（让外部链接 /finance?tab=refunds 能直接定位）
+  const [tab, setTab] = useState(() => {
+    const urlTab = searchParams.get("tab");
+    if (urlTab === "payments" || urlTab === "refunds" || urlTab === "supervise") return urlTab;
+    return getPageState(PAGE_KEY, "tab", "payments");
+  });
   const { data: payments, total: payTotal, loading: payLoading, fetchData: fetchPayments } = usePaginatedFetch<PaymentRow>();
   const [payPage, setPayPage] = useState(() => getPageState(PAGE_KEY, "payPage", 1));
   const { campusId } = useCampusStore();

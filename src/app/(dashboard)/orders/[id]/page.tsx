@@ -138,25 +138,58 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               disabled
               title={
                 canAccessFinance
-                  ? (order.payment?.payMethod === "offline"
-                      ? "凭证待对账中，请到财务页将凭证「拒绝（作废）」后再取消"
-                      : "已通过渠道方收款，无法直接取消，请走退款流程")
+                  ? (order.approvalStatus === 3
+                      ? "审批被拒+客户已扣款，请到「财务管理 / 退款审批」处理退款工单"
+                      : order.payment?.payMethod === "offline"
+                        ? "凭证待对账中，请到财务页将凭证「拒绝（作废）」后再取消"
+                        : "已通过渠道方收款，无法直接取消，请走退款流程")
                   : "订单凭证待财务对账，如需作废请联系校区管理员/财务"
               }
             >
               <XCircle className="mr-2 h-4 w-4" />取消订单
             </Button>
             {canAccessFinance && (
-              <Button variant="default" onClick={() => router.push("/finance")}>
-                <Wallet className="mr-2 h-4 w-4" />前往财务对账
+              <Button
+                variant="default"
+                onClick={() =>
+                  router.push(order.approvalStatus === 3 ? "/finance?tab=refunds" : "/finance")
+                }
+              >
+                <Wallet className="mr-2 h-4 w-4" />
+                {order.approvalStatus === 3 ? "前往退款审批" : "前往财务对账"}
               </Button>
             )}
           </div>
         )}
       </div>
 
-      {/* status=5 顶部 banner — 提示 T+1 结算延迟 + 引导对账路径（按角色分支文案） */}
-      {order.status === 5 && (
+      {/* status=5 顶部 banner — 区分「正常待对账」与「审批被拒死锁」 */}
+      {order.status === 5 && order.approvalStatus === 3 && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 flex items-start gap-2 text-sm">
+          <XCircle className="h-4 w-4 text-destructive mt-0.5 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-medium text-destructive">审批被拒 + 客户已扣款（{PAY_METHOD_MAP[order.payment?.payMethod || ""] || "支付方式未知"}）</p>
+            <p className="text-destructive/90">
+              销售提交的优惠政策被审批人拒绝，但客户已完成扫码支付（钱在渠道方）。系统已自动生成「审批拒退」退款工单。
+              {canAccessFinance
+                ? "请财务到「财务管理 / 退款审批」处理：先到商户后台原路退款，再点「通过」让订单自动作废。"
+                : "请联系财务到「财务管理 / 退款审批」处理。"}
+            </p>
+          </div>
+        </div>
+      )}
+      {order.status === 5 && order.approvalStatus !== 3 && order.payment?.reviewStatus === 3 && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 flex items-start gap-2 text-sm">
+          <XCircle className="h-4 w-4 text-destructive mt-0.5 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-medium text-destructive">对账异常（{PAY_METHOD_MAP[order.payment?.payMethod || ""] || "支付方式未知"}）</p>
+            <p className="text-destructive/90">
+              财务核对发现渠道方与公司银行账户金额不一致或未到账（罕见的「丢钱」场景）。需运营/财务到{order.payment?.payMethod === "wechat" ? "微信" : order.payment?.payMethod === "alipay" ? "支付宝" : "渠道方"}商户后台跟进；订单维持「待对账」直到处理完毕。
+            </p>
+          </div>
+        </div>
+      )}
+      {order.status === 5 && order.approvalStatus !== 3 && order.payment?.reviewStatus !== 3 && (
         <div className="rounded-md border border-amber-300 bg-amber-50 p-3 flex items-start gap-2 text-sm">
           <Hourglass className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
           <div className="space-y-1">

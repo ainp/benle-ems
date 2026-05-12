@@ -627,6 +627,27 @@
     - 这次踩到：verify 脚本里 `const USER = process.env.USER ?? "admin"`，调试时发现实际取到的是 shell 用户名 `lvjinjian`（macOS/Linux 默认导出 USER 环境变量），导致登录始终失败但日志只显示"登录"通过
     - 规则：所有自定义环境变量必须用专用前缀名，避免与 shell 内置环境变量冲突。推荐 `ADMIN_USER` / `ADMIN_PASS`，或直接 `EMS_USER` / `EMS_PASS`
 
+127. **"reviewStatus=3 + outbox 告警"不是闭环 — 必须落到可操作的 Refund 工单**
+    - 历史漏洞：cd2ae74 在 `rejectOrder` 已扣款分支里只标 `Payment.reviewStatus=3` + 写 outbox（topic=approval.rejected_after_paid，handler 仅 `console.warn`）就收手。表象"对账异常+审批被拒"双标签都有了，但**财务实际上无法操作任何按钮**：
+      - 财务对账页：`finance-payment.service.ts:229` 守卫 `if (payment.reviewStatus !== 1)` 拒绝，已经是 3 进不去
+      - 整单退费：`finance-refund.service.ts:557,605` 守卫 `Order.status===10`，当前 status=5 进不去
+      - → 死锁，订单永远卡住，渠道方收着钱也没法退
+    - 修复（refundType=5「审批拒退」）：在 `rejectOrder` 已扣款分支里**自动生成 Refund(refundType=5)** 工单 + plan.mode="approval_rejected"；财务在退款审批列表能看到、可"通过"——通过后 service `approveApprovalRejectedRefund` 执行 Payment 10→20 + Order 5→30 + ClassHour 回收 + 释放优惠券/线索/定金（与 cancelOrder Phase 1 一致的硬释放），cancelReasonCode="approval_rejected_refunded"
+    - 配套 UI：`status===5 && approvalStatus===3` 是独立死锁态，必须有专属红 banner + 按钮指向 `/finance?tab=refunds`（旧分支文案"待财务对账通过后走退款"是误导，永远等不到）；财务页 `?tab=` URL 参数支持，让外部链接能精准定位
+    - 举一反三：`status===5 && approvalStatus≠3 && reviewStatus===3` 是另一种死锁（markReconcileAnomaly 找钱场景），banner 也要单独分支提示运营介入；不能跟"待对账"混为一谈
+    - 通用原则：**任何"标 reviewStatus=3 + outbox 告警就完事"的兜底分支都是隐藏死锁**。outbox/告警是异步提醒通道，不是用户操作入口。系统必须为每个非终态生成至少一条**财务/运营能点击处理的工单**，否则就是把脏活留给运维去 SQL，时间长了就成历史包袱。
+
+128. **新增 refundType 枚举必须全仓同步 6 处**
+    - 这次新增 refundType=5「审批拒退」，要改 6 处：
+      1) `prisma/schema.prisma:1153` 注释枚举行（提醒下次读 schema 的人）
+      2) `finance-refund.service.ts:queryClassHourRefunds` 的 `refundType: { in: [1, 3] }` → `[1, 3, 5]`（财务列表过滤）
+      3) `api/refunds/[id]/route.ts` action=approve 的 dispatch 分支
+      4) `finance.service.ts` barrel export
+      5) `finance-refund-tab.tsx` 表格徽章 + 弹窗明细分支 + 通过提示文案（按 plan.mode 而非 refundType 判断，因为前端 plan 类型已经携带 mode）
+      6) 新增 service function（如本次的 `approveApprovalRejectedRefund`），必须自检守卫：refundType + approvalStatus + Order.status + Payment.status 四道闸
+    - 漏一处就会有静默 bug：少了 #2 财务列表看不到、少了 #3 审批接口走错 service、少了 #5 弹窗显示空白
+    - 检查口诀：grep `refundType` 全仓，逐处过——这是 lesson #128 总结的"枚举扩展清单"
+
 126. **审批被拒（approvalStatus=3）必须从支付链路上"截死"**
     - 历史漏洞：`createPaymentForOrder` 注释写"审批不阻塞支付（审批与支付并行）"，确实——但**只针对 approvalStatus=1（待审批）**。approvalStatus=3（已被拒绝）是死单，仍允许付款会形成"已扣款 + 审批被拒"复合状态，破坏对账闭环
     - 规则：抽 `assertOrderPayable(order)` 守卫，把"销售主动发起支付"的所有入口（createPaymentForOrder / createOfflinePayment / createWechatPayment / createAlipayPayment / simulatePaymentSuccess）都接进来；回调路径（handleWechatNotify / handleAlipayNotify）**不拦**，钱已经到了渠道方再拦就是装鸵鸟

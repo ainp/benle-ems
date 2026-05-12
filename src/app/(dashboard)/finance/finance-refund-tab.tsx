@@ -53,6 +53,16 @@ type OrderRefundPlan = {
   comment?: string;
 };
 
+type ApprovalRejectedRefundPlan = {
+  mode: "approval_rejected";
+  orderId: string;
+  orderNo: string;
+  paymentId: string;
+  payMethod: string;
+  channelOrderNo: string | null;
+  approverComment: string;
+};
+
 type ClassHourRefundRow = {
   id: string;
   no: string;
@@ -64,7 +74,7 @@ type ClassHourRefundRow = {
   approveComment: string | null;
   createdAt: string;
   approvedAt: string | null;
-  plan: ClassHourPlanItem[] | OrderRefundPlan | null;
+  plan: ClassHourPlanItem[] | OrderRefundPlan | ApprovalRejectedRefundPlan | null;
   student: { id: string; name: string } | null;
   course: { id: string; name: string } | null;
   campus: { id: string; name: string } | null;
@@ -77,8 +87,20 @@ const SEASON_LABELS: Record<string, string> = {
 };
 
 function isOrderPlan(plan: ClassHourRefundRow["plan"]): plan is OrderRefundPlan {
-  return !!plan && !Array.isArray(plan) && (plan as OrderRefundPlan).mode === "order";
+  return !!plan && !Array.isArray(plan) && (plan as { mode?: string }).mode === "order";
 }
+
+function isApprovalRejectedPlan(
+  plan: ClassHourRefundRow["plan"],
+): plan is ApprovalRejectedRefundPlan {
+  return !!plan && !Array.isArray(plan) && (plan as { mode?: string }).mode === "approval_rejected";
+}
+
+const PAY_METHOD_LABELS: Record<string, string> = {
+  wechat: "微信支付",
+  alipay: "支付宝",
+  offline: "第三方/线下",
+};
 
 const APPROVAL_STATUS: Record<number, { label: string; variant: "outline" | "default" | "secondary" | "destructive" }> = {
   0: { label: "待审批", variant: "secondary" },
@@ -175,7 +197,9 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                     <TableCell className="font-mono text-xs">
                       <div className="flex items-center gap-1">
                         {r.no}
-                        {isOrderPlan(r.plan) ? (
+                        {isApprovalRejectedPlan(r.plan) ? (
+                          <Badge variant="outline" className="text-[10px] border-destructive/60 text-destructive bg-destructive/10">审批拒退</Badge>
+                        ) : isOrderPlan(r.plan) ? (
                           <Badge variant="outline" className="text-[10px] border-destructive/40 text-destructive">整单退</Badge>
                         ) : (
                           <Badge variant="outline" className="text-[10px]">按课时</Badge>
@@ -242,8 +266,28 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                 </div>
               )}
 
-              {/* 整单退：显示每期明细 + 理论值/实际值/差额 */}
-              {isOrderPlan(target.plan) ? (
+              {/* 审批拒退：显示原订单 + 支付方式 + 审批拒绝理由 */}
+              {isApprovalRejectedPlan(target.plan) ? (
+                <div className="rounded-md border bg-destructive/5 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-destructive font-medium">审批被拒+客户已扣款 退款工单</span>
+                    <span className="text-muted-foreground font-mono">订单 {target.plan.orderNo}</span>
+                  </div>
+                  <Separator />
+                  <div className="grid grid-cols-2 gap-1">
+                    <div>支付方式：<span className="font-medium">{PAY_METHOD_LABELS[target.plan.payMethod] || target.plan.payMethod}</span></div>
+                    <div>退款金额：<span className="font-medium text-destructive">{formatMoney(target.refundPrice)}</span></div>
+                    {target.plan.channelOrderNo && (
+                      <div className="col-span-2">渠道单号：<span className="font-mono text-[11px]">{target.plan.channelOrderNo}</span></div>
+                    )}
+                    <div className="col-span-2 mt-1 rounded bg-amber-50 border border-amber-200 p-2">
+                      <span className="text-muted-foreground">审批拒绝理由：</span>
+                      <span className="whitespace-pre-wrap">{target.plan.approverComment}</span>
+                    </div>
+                  </div>
+                </div>
+              ) : /* 整单退：显示每期明细 + 理论值/实际值/差额 */
+              isOrderPlan(target.plan) ? (
                 <div className="rounded-md border bg-muted/20 p-3 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground font-medium">整单退费明细（{target.plan.perPeriod.length} 期）</span>
@@ -324,9 +368,15 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                     placeholder="可选"
                     rows={2}
                   />
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    通过后将按 FIFO 冻结计划执行课时扣减并记账（仅记账，暂不联动线上退款）。
-                  </p>
+                  {isApprovalRejectedPlan(target.plan) ? (
+                    <p className="mt-2 text-xs text-destructive">
+                      通过后将订单标记为「已取消」+ 课时全额回收 + 释放优惠券/线索/定金 + 支付单标「已退款」。请先到{PAY_METHOD_LABELS[target.plan.payMethod] || "渠道方"}商户后台完成原路退款再点通过；系统仅记账不调用渠道 SDK。
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      通过后将按 FIFO 冻结计划执行课时扣减并记账（仅记账，暂不联动线上退款）。
+                    </p>
+                  )}
                 </div>
               ) : target.approveComment ? (
                 <div className="rounded-md bg-muted/40 p-2 text-xs">

@@ -14,5 +14,6 @@ export {
   previewOrderRefund,
   createOrderRefundRequest,
   approveOrderRefund,
+  approveApprovalRejectedRefund,
 } from "./finance-refund.service";
 export { queryPaymentApps, createPaymentApp, querySupervisePays, reviewSupervisePay, queryReconciliations, queryInFlightSummary } from "./finance-misc.service";

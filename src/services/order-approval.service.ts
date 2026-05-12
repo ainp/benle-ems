@@ -1,6 +1,17 @@
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import { sendApprovalResultNotification } from "./wechat-notification.service";
 import { generateClassHoursForOrder } from "./class-hour-generator";
+
+function genRefundNo(): string {
+  const d = new Date();
+  const date = [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, "0"),
+    String(d.getDate()).padStart(2, "0"),
+  ].join("");
+  return `R${date}${String(Math.floor(Math.random() * 999999)).padStart(6, "0")}`;
+}
 
 // ========== 创建审批 ==========
 
@@ -137,9 +148,21 @@ export async function rejectOrder(
     const payment = await tx.payment.findUnique({ where: { orderId } });
     if (payment) {
       if (payment.status === 10) {
-        // 已扣款（wechat/alipay 回调或 offline 通过审核）→ 不可删，标对账异常 + 通知财务退款
-        // Order.status 维持原值（一般 5），UI 通过 approvalStatus=3 + reviewStatus=3 自然显示"审批被拒+对账异常"
-        const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+        // 已扣款（wechat/alipay 回调或 offline 通过审核）→ 不可删
+        // 1) Payment.reviewStatus=3「对账异常」（详情页徽章已配合渲染）
+        // 2) 自动生成 Refund(refundType=5)「审批拒退」工单 → 进入「财务管理 / 退款审批」列表
+        //    财务通过该工单时回收 ClassHour + 释放副作用 + Order 5→30 + Payment 10→20
+        // 3) Outbox + OrderStatusLog 保留，作为告警 + 审计冗余
+        const order = await tx.order.findUniqueOrThrow({
+          where: { id: orderId },
+          select: {
+            status: true,
+            no: true,
+            studentId: true,
+            campusId: true,
+            items: { select: { courseId: true }, take: 1 },
+          },
+        });
         await tx.payment.update({
           where: { id: payment.id },
           data: {
@@ -149,6 +172,39 @@ export async function rejectOrder(
             reviewTime: new Date(),
           },
         });
+
+        // 幂等：同一 paymentId 已有 refundType=5 工单则不重复建（防止审批被多次操作）
+        const existingRefund = await tx.refund.findFirst({
+          where: { paymentId: payment.id, refundType: 5, approvalStatus: { in: [0, 1] } },
+          select: { id: true },
+        });
+        if (!existingRefund) {
+          await tx.refund.create({
+            data: {
+              no: genRefundNo(),
+              refundType: 5,
+              paymentId: payment.id,
+              studentId: order.studentId,
+              courseId: order.items[0]?.courseId ?? null,
+              campusId: order.campusId,
+              refundPrice: payment.price,
+              reason: `订单审批被拒，需退还客户已付款：${comment}`,
+              approvalStatus: 0,
+              operatorId: approverUserId,
+              status: 0,
+              plan: {
+                mode: "approval_rejected",
+                orderId,
+                orderNo: order.no,
+                paymentId: payment.id,
+                payMethod: payment.payMethod ?? "unknown",
+                channelOrderNo: payment.channelOrderNo,
+                approverComment: comment,
+              } as Prisma.InputJsonValue,
+            },
+          });
+        }
+
         await tx.orderStatusLog.create({
           data: {
             orderId,

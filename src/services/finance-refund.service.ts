@@ -210,6 +210,211 @@ export async function approveClassHourRefund(refundId: string, approverId: strin
   });
 }
 
+/**
+ * 审批通过「审批拒退」退款工单 (refundType=5)
+ *
+ * 触发条件：Order.status=5 + approvalStatus=3 + Payment.status=10 + 全部 ClassHour 未消耗
+ * 副作用：
+ *   - Payment.status: 10→20（已退款；reviewStatus 保持 3）
+ *   - Order.status: 5→30（已取消）+ cancelReasonCode="approval_rejected_refunded"
+ *   - ClassHour 全回收（删 + Ledger 清理）
+ *   - 释放优惠券/线索/定金（与 cancelOrder Phase 1 硬释放路径一致）
+ *   - Refund.approvalStatus: 0→1 + status: 0→10
+ *   - 写 OrderStatusLog + Outbox order.cancelled
+ *
+ * 实际渠道方退款（微信/支付宝原路退）由财务到商户后台手工操作，系统仅记账。
+ */
+export async function approveApprovalRejectedRefund(
+  refundId: string,
+  approverId: string,
+  comment?: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const refund = await tx.refund.findUnique({
+      where: { id: refundId },
+      include: {
+        payment: {
+          select: { id: true, status: true, orderId: true, price: true, payMethod: true },
+        },
+      },
+    });
+    if (!refund) throw new Error("退款记录不存在");
+    if (refund.refundType !== 5) throw new Error("仅「审批拒退」(refundType=5) 可通过此接口审批");
+    if (refund.approvalStatus !== 0) throw new Error("仅待审批状态可操作");
+    if (!refund.payment) throw new Error("退款关联的支付单不存在");
+    if (!refund.payment.orderId) throw new Error("退款关联的订单不存在");
+
+    const orderId = refund.payment.orderId;
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      include: {
+        student: { select: { name: true } },
+        items: { select: { courseName: true }, take: 1 },
+      },
+    });
+    if (!order) throw new Error("订单不存在");
+    if (order.status !== 5) {
+      throw new Error(`订单状态不是「已支付待对账」(当前 ${order.status})，不允许执行审批拒退`);
+    }
+    if (order.approvalStatus !== 3) {
+      throw new Error("订单审批状态不是「已拒绝」，不允许走审批拒退流程");
+    }
+    if (refund.payment.status !== 10) {
+      throw new Error("支付单未在「已收款」状态，无法退款");
+    }
+
+    // ClassHour 守卫：必须全部未消耗（与 cancelOrder 一致）
+    const classHours = await tx.classHour.findMany({
+      where: { orderId },
+      select: { id: true, period: true, periodRemains: true },
+    });
+    const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
+    if (consumed.length > 0) {
+      throw new Error(
+        `订单已开始上课（${consumed.length} 笔课时已消耗），请先按课时退款冲销后再处理`,
+      );
+    }
+    const recyclableClassHourIds = classHours.map((ch) => ch.id);
+
+    const now = new Date();
+
+    // 副作用快照（用于审计 metadata）
+    const couponsToRelease = await tx.coupon.findMany({
+      where: { orderId },
+      select: { id: true, discountPrice: true },
+    });
+    const promotionCodesToRelease = await tx.promotionCode.findMany({
+      where: { orderId },
+      select: { id: true, discountPrice: true },
+    });
+    const depositsToRelease = await tx.deposit.findMany({
+      where: { appliedOrderId: orderId, status: 2 },
+      select: { id: true, amount: true },
+    });
+
+    // 释放副作用（硬释放）
+    await tx.coupon.updateMany({
+      where: { orderId },
+      data: { status: 1, orderId: null, dealTime: null },
+    });
+    await tx.promotionCode.updateMany({
+      where: { orderId },
+      data: { status: 1, orderId: null, studentId: null, dealTime: null },
+    });
+    await tx.deposit.updateMany({
+      where: { appliedOrderId: orderId, status: 2 },
+      data: { status: 1, appliedOrderId: null, appliedAt: null },
+    });
+
+    // ClassHour 回收
+    let recycledCount = 0;
+    if (recyclableClassHourIds.length > 0) {
+      await tx.classHourLedger.deleteMany({
+        where: { classHourId: { in: recyclableClassHourIds } },
+      });
+      const del = await tx.classHour.deleteMany({
+        where: { id: { in: recyclableClassHourIds } },
+      });
+      recycledCount = del.count;
+    }
+
+    // Payment 10→20（已退款；reviewStatus=3 保持）
+    await tx.payment.update({
+      where: { id: refund.payment.id },
+      data: { status: 20 },
+    });
+
+    // Order 5→30 + 取消审计
+    await tx.order.update({
+      where: { id: orderId },
+      data: {
+        status: 30,
+        cancelledAt: now,
+        cancelReasonCode: "approval_rejected_refunded",
+        cancelReason: `审批被拒+渠道方原路退款（${refund.payment.payMethod ?? "unknown"}）`,
+        cancelledById: approverId,
+      },
+    });
+
+    // Refund 0→1（已通过）+ status 0→10（已打款记账）
+    await tx.refund.update({
+      where: { id: refundId },
+      data: {
+        approvalStatus: 1,
+        approverId,
+        approvedAt: now,
+        approveComment: comment,
+        status: 10,
+        successTime: now,
+      },
+    });
+
+    const releasedCouponAmount = couponsToRelease.reduce(
+      (s, c) => s + (c.discountPrice ?? 0),
+      0,
+    );
+    const releasedPromotionCodeAmount = promotionCodesToRelease.reduce(
+      (s, p) => s + (p.discountPrice ?? 0),
+      0,
+    );
+    const releasedDepositAmount = depositsToRelease.reduce((s, d) => s + d.amount, 0);
+
+    await tx.orderStatusLog.create({
+      data: {
+        orderId,
+        fromStatus: 5,
+        toStatus: 30,
+        reasonCode: "approval_rejected_refunded",
+        reason: `审批被拒退款审批通过（财务）${comment ? `：${comment}` : ""}`,
+        operatorId: approverId,
+        metadata: {
+          refundId: refund.id,
+          paymentId: refund.payment.id,
+          payMethod: refund.payment.payMethod,
+          refundPrice: refund.refundPrice,
+          releasedCouponIds: couponsToRelease.map((c) => c.id),
+          releasedPromotionCodeIds: promotionCodesToRelease.map((p) => p.id),
+          releasedDepositIds: depositsToRelease.map((d) => d.id),
+          releasedCouponAmount,
+          releasedPromotionCodeAmount,
+          releasedDepositAmount,
+          recycledClassHourIds: recyclableClassHourIds,
+          recycledClassHourCount: recycledCount,
+        },
+      },
+    });
+
+    await tx.outboxEvent.create({
+      data: {
+        topic: "order.cancelled",
+        payload: {
+          orderId,
+          orderNo: order.no,
+          studentId: order.studentId,
+          studentName: order.student.name,
+          firstCourseName: order.items[0]?.courseName ?? "课程",
+          payPrice: order.payPrice,
+          campusId: order.campusId,
+          leadId: order.leadId,
+          fromStatus: 5,
+          cancelledById: approverId,
+          reasonCode: "approval_rejected_refunded",
+          reason: `审批被拒退款审批通过`,
+          recycledClassHourCount: recycledCount,
+          occurredAt: now.toISOString(),
+        },
+      },
+    });
+
+    return {
+      refundId,
+      orderId,
+      refundPrice: refund.refundPrice,
+      recycledClassHourCount: recycledCount,
+    };
+  });
+}
+
 /** 审批拒绝：仅更新状态，不动 ClassHour */
 export async function rejectClassHourRefund(refundId: string, approverId: string, comment?: string) {
   const refund = await prisma.refund.findUnique({ where: { id: refundId } });
@@ -238,8 +443,8 @@ export async function queryClassHourRefunds(params: {
   const { campusId, studentId, approvalStatus, page, pageSize } = params;
   const skip = (page - 1) * pageSize;
 
-  // refundType 1=按课时、3=整单退（共用同一财务审批列表）；2=按期退用其他入口
-  const where: Record<string, unknown> = { refundType: { in: [1, 3] } };
+  // refundType 1=按课时、3=整单退、5=审批拒退（共用同一财务审批列表）；2=按期退用其他入口
+  const where: Record<string, unknown> = { refundType: { in: [1, 3, 5] } };
   if (campusId) where.campusId = campusId;
   if (studentId) where.studentId = studentId;
   if (approvalStatus !== undefined) where.approvalStatus = approvalStatus;

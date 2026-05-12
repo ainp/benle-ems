@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { confirmRefund, approveClassHourRefund, rejectClassHourRefund, approveOrderRefund } from "@/services/finance.service";
+import { confirmRefund, approveClassHourRefund, rejectClassHourRefund, approveOrderRefund, approveApprovalRejectedRefund } from "@/services/finance.service";
 import { completeDowngradeTransfer } from "@/services/period-transfer.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
@@ -61,7 +61,7 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     }
 
     if (action === "approve") {
-      // 按 refundType 分发：1=按课时退、3=整单退、4=转期差价退款；2=按期退用 /approve-period 入口
+      // 按 refundType 分发：1=按课时退、3=整单退、4=转期差价退款、5=审批拒退；2=按期退用 /approve-period 入口
       const refund = await prisma.refund.findUnique({
         where: { id },
         select: { refundType: true },
@@ -78,6 +78,11 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
           },
         });
         return success({ refundId: id, refundType: 4, status: "approved" });
+      }
+      if (refund.refundType === 5) {
+        // 审批拒退：Payment 10→20 + Order 5→30 + ClassHour 回收 + 释放优惠券/线索/定金
+        const result = await approveApprovalRejectedRefund(id, ctx.userId, comment);
+        return success(result);
       }
       const result = refund.refundType === 3
         ? await approveOrderRefund(id, ctx.userId, comment)
