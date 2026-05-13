@@ -169,6 +169,9 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
       },
     });
 
+    // 课时入账（lessons #135）：钱已到客户口袋（凭证已提交）→ 生成 ClassHour
+    await generateClassHoursForOrder(tx, input.orderId, "payment", payment.id);
+
     return payment;
   });
 }
@@ -346,6 +349,28 @@ export async function reviewOfflinePayment(
               metadata: { paymentId, payMethod: "offline", reviewComment: input.reviewComment },
             },
           });
+
+          // 课时回收（lessons #135）：钱退回客户口袋（凭证作废）→ 回收未消耗的 ClassHour
+          // 守卫：status=5 时课时理论上未消耗（status=10 之后才能选班/排课），但仍加防御
+          const classHours = await tx.classHour.findMany({
+            where: { orderId: payment.orderId },
+            select: { id: true, period: true, periodRemains: true },
+          });
+          const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
+          if (consumed.length > 0) {
+            throw new Error(
+              `订单已消耗课时（${consumed.length} 节），无法作废凭证；请走退款流程`
+            );
+          }
+          const recyclableIds = classHours.map((ch) => ch.id);
+          if (recyclableIds.length > 0) {
+            await tx.classHourLedger.deleteMany({
+              where: { classHourId: { in: recyclableIds } },
+            });
+            await tx.classHour.deleteMany({
+              where: { id: { in: recyclableIds } },
+            });
+          }
         }
       }
     }

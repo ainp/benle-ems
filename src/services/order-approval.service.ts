@@ -115,6 +115,8 @@ export async function approveOrder(
           where: { id: orderId },
           data: { status: 5, payTime: payment.successTime ?? new Date() },
         });
+        // 课时入账（lessons #135）：审批通过 + 钱已到客户口袋 → 生成 ClassHour
+        await generateClassHoursForOrder(tx, orderId, "payment", payment.id);
       }
     }
   });

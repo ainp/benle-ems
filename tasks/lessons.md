@@ -667,6 +667,35 @@
     - 自检 SQL：`SELECT name, applyTo, type, value FROM discount_policies WHERE type=1 AND value=0 AND applyTo='tuition'`，结果应为空（type=1 + 自定义金额必须 applyTo=all 或 textbook）
     - prod 验证脚本：`scripts/verify-discount-policy-applyto-all.mjs`（动态适配 priceTier，自动找含教材费的 SKU 跨学费教材验证 + 期级一致性断言）
 
+135. **ClassHour 入账时机 — 钱已到客户口袋后才入账（v3.5）**
+    - 触发：用户新建订单后**关闭支付弹窗（未付款、未提交凭证）**，订单详情页「课时账户」却显示 1/1（已到账）。订单状态 status=0「待支付」与课时账户「1/1」自相矛盾
+    - 根因：`order-crud.service.ts:188-189` 注释「立即生成课时（无需等待支付确认）」是早期的"乐观入账"设计——为让销售在录入订单后立即能选班排班，权衡时选择了「先入账、取消时回滚」。但代价是状态语义不一致 + 报表口径失真潜在风险
+    - 设计语义对齐：课时入账 = 钱已离开客户口袋
+      - status=0「待支付」= 客户钱还在自己口袋 → **不应入账**
+      - status=5「已扣款待对账」= 客户钱已出（凭证已提交 / 微信支付宝成功）→ **应入账**
+      - status=10「已对账」= 财务已核对到账 → 入账（已是 status=5 时入账的状态延续）
+    - 修复（5 处改动）：
+      1) **删入口**：`order-crud.service.ts:188-189` 删除 createOrder 中的 `generateClassHoursForOrder` 调用 + import
+      2) **补 offline 入账**：`finance-payment.service.ts createOfflinePayment` 推 0→5 后补 `generateClassHoursForOrder`（之前依赖 createOrder 提前生成，现需自给自足）
+      3) **补 approveOrder 入账**：`order-approval.service.ts` isPendingReconcile 分支（Payment.reviewStatus=1 时推 0→5）补 `generateClassHoursForOrder`
+      4) **补 reject 回收**：`finance-payment.service.ts reviewOfflinePayment` reject 分支（status 5→0）回收 ClassHour + Ledger，守卫"已消耗课时不许回退"throw 友好错
+      5) **存量清理 admin API**：`/api/admin/cleanup-pending-order-classhours` 扫 status=0 + 未消耗 ClassHour 全量回收，dev 库扫到 44 单清理
+    - **已有正确入账路径不动**（4 处）：handleAlipayNotify / handleWechatNotify / simulatePaymentSuccess 三条回调路径推 5 后已经在调用（lessons #112 沉淀）；reviewOfflinePayment approve 路径作为幂等兜底保留
+    - **`generateClassHoursForOrder` 防重复机制是这次能局部修改的关键**：函数自带 `count > 0 跳过` 守卫，所以多路径调用安全；但反过来——任何"推 status=5"的新路径必须主动调一次，不能依赖上游
+    - **验证脚本**：`scripts/verify-classhour-timing.mjs` 7 步端到端覆盖
+      1. admin 登录 + 清理存量
+      2. status=0 订单课时为 0
+      3. 提交线下凭证 → status=5 + 课时入账
+      4. 财务作废凭证（reviewStatus=3）→ status=0 + 课时回收
+      5. 重提凭证 → status=5 + 课时再入账
+      6. 财务对账通过（reviewStatus=2）→ status=10 + 课时保持
+      7. dev 真实跑通：O20260428784304（¥960.00 旧课程体系 30 课时）全 7 步绿灯
+    - **报表口径不变**：listOrders / paidOrderCount / reconciledOrderCount 仍按 Order.status 过滤，课时口径之前就没纳入这些统计，本次只是修正"未支付订单 ClassHour 残留"的偏差
+    - **prod 部署注意**：需要在生产环境调 `/api/admin/cleanup-pending-order-classhours` 一次性清理存量（与 lessons #133 风格一致：上线后用 admin API 兜底，避免迁移脚本污染 schema 历史）
+    - 通用反模式：**任何"乐观先记账、出错时回滚"的设计都要审视它制造的中间矛盾态**。这里 status=0+ClassHour 看似"取消时能回滚就没问题"，但 UI 显示矛盾、报表口径有失真风险、用户排班可能误操作——三个隐性代价超过了"销售提前能排班"的便利
+    - 关联：lessons #112（三路径统一推 5）+ #127（status=5 死锁三出口）+ #132（Payment.status 语义对齐）共同构成 v3.0~v3.5 的"已扣款待对账"完整状态机模型
+
+
 134. **对账异常三出口闭环 — 不留死锁（lessons #127 终极实施）**
     - 触发：财务点「标记对账异常」后 Payment.reviewStatus=3 + Order 维持 5，但**没有任何 UI 操作入口**：取消订单守卫挡 status=5+wechat/alipay；整单退费入口收紧到 status=10；财务对账弹窗 reviewStatus !== 1 即变 readonly。订单永远卡死（prod O020260513253283 ¥0.10 特殊类别减免单实测）
     - 根因：`markReconcileAnomaly` 注释里写"钱在渠道方手里，需人工去和微信/支付宝平台撕"，但**只发 outbox 告警**就收手，把脏活留给运维 SQL（lessons #127 反复强调过的"非闭环"反模式）

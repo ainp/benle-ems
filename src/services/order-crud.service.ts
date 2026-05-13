@@ -3,7 +3,6 @@ import type { CreateOrderInput, ResubmitOrderInput } from "@/schemas/order";
 import { calculatePrice } from "./order-price.service";
 import { createOrderApproval } from "./order-approval.service";
 import { sendApprovalNotification } from "./wechat-notification.service";
-import { generateClassHoursForOrder } from "./class-hour-generator";
 import { activatePendingTransfers } from "./period-transfer.service";
 
 // ========== 订单号生成 ==========
@@ -185,8 +184,14 @@ export async function createOrder(input: CreateOrderInput) {
       });
     }
 
-    // 8. 立即生成课时（无需等待支付确认）
-    await generateClassHoursForOrder(tx, order.id, "order", order.id);
+    // 8. 课时入账时机：钱已到客户口袋后才入账（lessons #135）
+    //    createOrder 阶段不再生成 ClassHour，避免「待支付订单课时已到账」的语义矛盾。
+    //    入账由以下路径触发：
+    //      - createOfflinePayment（提交线下凭证 → Order 0→5）
+    //      - handleAlipayNotify / handleWechatNotify / simulatePaymentSuccess（渠道方确认 → Order 0→5）
+    //      - approveOrder（审批通过且 Payment.reviewStatus=1 → Order 0→5）
+    //      - reviewOfflinePayment approve（兜底，幂等）
+    //    回退路径：reviewOfflinePayment reject（Order 5→0）回收未消耗的 ClassHour
 
     // 9. Phase 6：若携带 transferIds，激活对应 pending transfer（升档补差订单生效）
     if (input.transferIds && input.transferIds.length > 0) {

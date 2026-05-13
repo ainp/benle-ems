@@ -1,8 +1,44 @@
 # 订单操作与维护手册
 
-> **版本：** v3.4（对账异常三出口闭环 refundType=6，2026-05-13）
+> **版本：** v3.5（课时入账时机推迟到 status=5，2026-05-13）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
 > **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v3.5（2026-05-13）ClassHour 入账时机推迟到 status=5 — 钱已到客户口袋后才入账**
+>
+> 修复历史"乐观入账"语义矛盾：销售新建订单后直接关闭支付弹窗（**未支付、未提交凭证**），订单详情页「课时账户」却显示 1/1 已到账。订单状态 `status=0 待支付` 与课时账户「已到账」自相矛盾，UX 误导且为报表口径埋雷。
+>
+> **新语义**：课时入账 = **客户钱已离开自己口袋**
+>
+> | Order.status | 含义 | ClassHour |
+> |---|---|---|
+> | 0 「待支付」 | 钱还在客户口袋 | ❌ **未生成** |
+> | 5 「已扣款待对账」 | 凭证已提交 / 渠道方已确认 | ✅ **已生成** |
+> | 10 「已对账」 | 财务核账通过 | ✅ 保持 |
+> | 30 「已取消」 | 副作用全释放 | ❌ 已回收 |
+> | 40 「已退费」 | 钱退回客户 | 已退完 |
+>
+> **生成入口（5 处）**：
+> 1. `createOfflinePayment`（提交线下凭证 → 0→5）
+> 2. `handleAlipayNotify`（支付宝回调成功 → 0→5）
+> 3. `handleWechatNotify`（微信回调成功 → 0→5）
+> 4. `simulatePaymentSuccess`（开发模拟 → 0→5）
+> 5. `approveOrder`（审批通过且 Payment.reviewStatus=1 → 0→5）
+> 6. `reviewOfflinePayment` approve（兜底，幂等，存量兼容）
+>
+> **回收入口（3 处）**：
+> 1. `cancelOrder`（status=0 取消 → 守卫"未消耗"才回收）
+> 2. `reviewOfflinePayment` reject（凭证作废 5→0 → 回收课时）—— **v3.5 新增**
+> 3. 退费路径（refundType=1/3/5/6 在 approve 时回收）—— 既有逻辑
+>
+> **关键设计点**：
+> - `generateClassHoursForOrder` 自带 `existing > 0 跳过` 防重复机制，多路径调用是安全的
+> - 取消订单守卫不变：任一 ClassHour 已消耗 → 拒绝取消，必须走退款（status=0 时新设计下不会触发，但守卫保留作防御）
+> - 报表口径不变：listOrders / paidOrderCount / reconciledOrderCount 仍按 Order.status 过滤
+>
+> **存量数据修复**：admin API `POST /api/admin/cleanup-pending-order-classhours` 扫 `Order.status=0 + 未消耗 ClassHour` 全量回收 + 写 OrderStatusLog（reasonCode=`classhour_cleanup_pending_order`）。dev 库首跑清理 44 单；**prod 需在上线后手动调用一次**。
+>
+> **验证脚本**：`scripts/verify-classhour-timing.mjs` 端到端 7 步覆盖（登录 → 清理 → status=0 无课时 → 提交凭证 5+入账 → reject 0+回收 → 重提 5+入账 → approve 10+保持）；dev 真实跑通 O20260428784304（¥960 旧课程体系 30 课时）。
 
 > **v3.4（2026-05-13）对账异常三出口闭环 refundType=6 — 不留死锁**
 >
@@ -91,6 +127,7 @@
 > - **整单退费**（多期 SKU 一键退）：理论值 + 销售/家长谈判后实际值，差额需说明 + 多退需 OVER 确认 + 仅超管/校管可批
 > - **审批拒退**（v3.1，refundType=5）：审批被拒 + 客户已扣款场景的唯一退款入口，自动建工单 → 财务审批通过 → 订单作废 + 全副作用回收
 > - **教材精细处理**：按 `textbookRevenueRecognized` 字段判断（已确认收入不退，未确认全退）
+> - **ClassHour 入账时机**（v3.5）：钱已离开客户口袋（status=5）后才入账，待支付（status=0）不入账；凭证作废（5→0）回收课时
 > - **取消订单时未消耗课时自动回收**（ClassHour + Ledger 删除）；任一课时已消耗 → 拒绝取消，必须走退款
 > - **微信/支付宝晚到回调防御**：取消后晚到的支付回调不会"复活"已取消订单，会触发财务工单
 > - **新增"在途资金"看板**：财务页一眼看到三种支付方式各自待对账的金额
@@ -185,20 +222,20 @@
 - **必须**走 refundType=5「审批拒退」工单，由财务到「财务管理 / 退款审批」处理
 - 系统在 `rejectOrder` 已扣款分支自动生成该工单（幂等），无需销售/财务手动建
 
-状态扭转图（v3.2）：
+状态扭转图（v3.5）：
 ```
-        创建订单（即生成课时）
+        创建订单（不生成课时，v3.5 起）
           ↓
-     status=0 (待支付) ────────────────────── 取消（无副作用 + 回收课时）─→ [30]
+     status=0 (待支付) ────────────────────── 取消（无副作用）─→ [30]
        │ │ │
        │ │ └── 微信/支付宝扫码回调 ─┐
-       │ └──── 提交线下凭证         │
+       │ └──── 提交线下凭证         │  ⭐ ClassHour 在此入账（v3.5）
        │           ↓                ↓
        │      status=5 (已支付待对账)──── ❌ 禁止直接取消（守卫）
        │           │
        │     ┌─────┴─────┐
        │     │           │
-       │   财务通过      财务拒绝（仅 offline）
+       │   财务通过      财务拒绝（仅 offline，回收 ClassHour）
        │     ↓           ↓
        │  status=10   status=0（凭证作废，可重新提交）
        │     │
@@ -580,7 +617,7 @@ API：POST /api/payments/[id]/reconcile/close-lost { reviewComment }
 ```
 销售建订单（含优惠政策）
   ↓ approvalStatus=1 待审批
-客户扫码付款 → 微信/支付宝回调 → Order.status: 0→5, Payment.status=10, ClassHour 已生成
+客户扫码付款 → 微信/支付宝回调 → Order.status: 0→5, Payment.status=10, ClassHour 此时生成（v3.5）
   ↓
 审批人拒绝（rejectOrder）：
   - Order.approvalStatus: 1→3
