@@ -1,8 +1,37 @@
 # 订单操作与维护手册
 
-> **版本：** v3.3（含 Payment.status=5 第三方语义对齐，2026-05-13）
+> **版本：** v3.4（对账异常三出口闭环 refundType=6，2026-05-13）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
 > **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v3.4（2026-05-13）对账异常三出口闭环 refundType=6 — 不留死锁**
+>
+> 修复 lessons #127 末尾留下的「对账异常」死锁：财务点「标记对账异常」后 `Payment.reviewStatus=3 + Order 维持 5`，但取消订单/退费/对账三个入口全堵死，订单永远卡住（prod O20260513253283 ¥0.10 特殊类别减免单实测）。原 `markReconcileAnomaly` 只发 outbox 告警就收手，把脏活留给运维 SQL。
+>
+> **新增三条可操作出口**，每个对应一种真实业务结局（财务在对账弹窗 reviewStatus=3 时点击）：
+>
+> | # | 业务结局 | 操作按钮 | 数据动作 |
+> |---|---|---|---|
+> | A | 误判（最高频）：财务先前对错流水/T+1 没到 | **重新对账通过** | `Payment.reviewStatus 3→2` + `Order 5→10`，复用 reviewOfflinePayment approve 后半段 |
+> | B | 金额不符（少收手续费 / 多收）：钱到了但对不上订单价 | **金额不符退款**（输入实付金额）| 建 `Refund(refundType=6, refundPrice=actualAmount, plan.mode=reconcile_mismatch)` 进财务退款审批 + `Payment.reviewStatus 3→2` + `Order` 维持 5 |
+> | C | 全丢账（极罕见）：渠道方退回/拒结算，公司没收到钱 | **确认丢账并关闭** | `Payment 10→30` + `Order 5→30` + 副作用回滚（课时回收 + 优惠/线索/定金释放）。**不建 Refund**（钱没收到无款可退）|
+>
+> **B 路径的二段审批**：财务通过 refundType=6 工单后，`approveReconcileMismatchRefund` 执行 `Payment 10→20` + `Order 5→30` + 副作用回滚（与 refundType=5 高度对齐）。**少收/多收一律全额退给客户**（钱原路退 `actualAmount`）；销售如需重启交易让客户重新下单。系统不在「修正实付金额」流程里自动建补款 Payment（评估去 `Payment.orderId @unique` 1:N 升级会连锁影响 50+ 处 UI，业务上更贴近"线下让客户补差 + 财务到订单页重新发起支付"的旧解绑机制）。
+>
+> **新增 3 个 API 路由** + 1 处 refund dispatch：
+> - `POST /api/payments/[id]/reconcile/reapprove`
+> - `POST /api/payments/[id]/reconcile/mismatch-refund` （body: `{ actualAmount, reviewComment }`）
+> - `POST /api/payments/[id]/reconcile/close-lost`
+> - `PATCH /api/refunds/[id]?action=approve` 加 `refundType=6` 分发到 `approveReconcileMismatchRefund`
+>
+> **UI 配套**：
+> - 财务对账弹窗 `reviewStatus=3 && !offline && status=10` 时把 readonly 模式替换为**三按钮处理面板** + 二级确认（金额不符出现"实付金额（元）"输入框）
+> - 订单详情红 banner 三出口说明 + 顶部「前往对账异常处理」按钮
+> - finance-refund-tab 「金额不符退」橙色 Badge + 弹窗显示订单价/实到/差额明细
+>
+> **refundType=6 全仓 6 处同步**（lesson #128 清单）：schema.prisma 注释 / queryClassHourRefunds in [1,2,3,5,6] / api/refunds/[id]?action=approve dispatch / finance.service barrel / finance-refund-tab Badge + 弹窗明细分支。
+>
+> **prod 验证**：`scripts/verify-reconcile-reapprove-prod.mjs` 在真实存量订单 O20260513253283 上跑通 reapprove 5→10；3 个 dev 验证脚本（reapprove / mismatch+approve / close-lost）全程通过。
 
 > **v3.3（2026-05-13）Payment.status=5「已支付待对账」第三方语义对齐**
 >
@@ -193,7 +222,7 @@
 | 0 | 不适用（如未提交凭证 / 未生成 payment）|
 | 1 | **待对账**（offline=凭证待审核 / wechat/alipay=回调到达待财务核对到账）|
 | 2 | 对账通过（财务确认已到银行账户）|
-| 3 | 对账失败（offline=凭证被拒 / wechat/alipay=对账异常需运营介入）|
+| 3 | 对账失败（offline=凭证被拒 / wechat/alipay=对账异常）。**v3.4 后 wechat/alipay 路径不再是死状态**，财务可在对账弹窗选三出口处理（重新对账通过 / 金额不符退款 / 确认丢账关闭）|
 
 ### 1.2 涉及的核心实体
 
@@ -224,7 +253,8 @@
 | 审批订单 | ✅ | ✅ 本校区 | ❌ | ❌ | ❌ | ❌ |
 | **财务对账**（含 offline 凭证 + wechat/alipay 银行流水核对）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
 | **标记对账异常**（仅微信/支付宝）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
-| 退款审批 | ✅ | ✅ 本校区 | ❌ | ❌ | ✅ 本校区 | ❌ |
+| **对账异常三出口处理**（v3.4：重新对账通过 / 金额不符退款 / 确认丢账关闭）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
+| 退款审批（含 refundType=6 金额不符退款，v3.4）| ✅ | ✅ 本校区 | ❌ | ❌ | ✅ 本校区 | ❌ |
 | **使用「运营作废」原因** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 
 ---
@@ -443,9 +473,11 @@
 - 钱实际可能在 T+1 到账，cancelOrder 让 Payment.status=30 后财务月报不统计 → 银行流水多 ¥3198 但系统这笔钱凭空消失 → 账实不符
 - 即便钱当天没到账（如客户撤销支付），也应该走"凭证作废"路径让财务知情，不能销售单方面 30
 
-#### 场景 E：⚠️ 微信/支付宝 "对账异常" 标记（v3.0 新增）
+#### 场景 E：⚠️ 微信/支付宝 "对账异常" 标记 + 三出口处理（v3.0 标记 / v3.4 三出口）
 
-罕见情况：渠道方说收款成功，但财务对账时发现公司银行账户没收到。
+**第一步：标记异常**（v3.0）
+
+罕见情况：渠道方说收款成功，但财务对账时发现公司银行账户没收到 / 金额对不上。
 
 ```
 财务页 → 该 Payment 行 → 点"标记对账异常"按钮
@@ -453,11 +485,92 @@
 后端：Payment.reviewStatus = 1 → 3（对账异常）
   Order.status 维持 5（不回退）
   写 OrderStatusLog reasonCode="reconcile_anomaly"
-  写 Outbox payment.reconcile_anomaly → 触发财务工单（运营介入）
+  写 Outbox payment.reconcile_anomaly → 通知运营介入
 ```
 
-- **不回退 Order.status** 因为渠道方已确认收款，业务上必须人工和微信/支付宝平台对峙，而不是简单回退订单
+- **不回退 Order.status** 因为渠道方已确认收款，必须人工和渠道方平台核实，而不是简单回退订单
 - 与 offline 路径的"拒绝（作废凭证）"不同：作废 → Order 5→0；标记异常 → Order 维持 5
+
+**第二步：三出口处理**（v3.4 新）
+
+财务到对应渠道方（微信/支付宝）商户后台核实实际到账情况后，到「财务管理 / 对账」**重新打开**该支付单（reviewStatus=3 时弹窗显示三按钮处理面板），按真实情况选择：
+
+##### E1 出口「重新对账通过」— 误判（最高频）
+
+财务先前看错流水号 / T+1 还没到导致误判，钱其实已到公司账户。
+
+```
+对账弹窗 → 点「重新对账通过」→ 填说明 → 确认
+  ↓
+API：POST /api/payments/[id]/reconcile/reapprove { reviewComment }
+  ↓ service: reapproveReconcileAnomaly
+  - Payment.reviewStatus: 3→2，reviewComment="重新对账通过：xxx"
+  - Payment.status: 维持 10（已收款）
+  - Order.status: 5→10（双通过检查 + 课时生成幂等 + activatePendingTransfers）
+  - 写 OrderStatusLog reasonCode="reconcile_reapprove"
+```
+
+##### E2 出口「金额不符退款」— 少收/多收，退给客户（refundType=6）
+
+到账金额与订单价对不上（手续费扣除 / 客户付错金额 / 多收）。系统不在内部"修补"差额，统一**全额退给客户**，让销售决定后续是否重新下单。
+
+```
+对账弹窗 → 点「金额不符退款」→ 输入实付金额（元）+ 说明 → 二级确认
+  ↓
+API：POST /api/payments/[id]/reconcile/mismatch-refund
+       { actualAmount: <分>, reviewComment }
+  ↓ service: createReconcileMismatchRefund
+  - 守卫：reviewStatus=3 + !offline + status=10 + Order.status=5 + ClassHour 未消耗
+        + 同 paymentId 无 pending refundType=6 工单（幂等）
+        + actualAmount !== payment.price（等值时报错"请走重新对账通过"）
+  - Payment.reviewStatus: 3→2，reviewComment="金额不符（实到 X / 应付 Y）：..."
+  - Payment.status: 维持 10（等审批通过才 10→20）
+  - Order.status: 维持 5（等审批通过才 5→30）
+  - 建 Refund(refundType=6, refundPrice=actualAmount, approvalStatus=0,
+            plan.mode="reconcile_mismatch",
+            plan.delta=payment.price-actualAmount)
+  - 写 OrderStatusLog reasonCode="reconcile_mismatch_refund_pending"
+  - 写 Outbox payment.reconcile_mismatch_refund_created
+  ↓
+财务到「财务管理 / 退款审批」点「通过」该 refundType=6 工单
+  ↓ service: approveReconcileMismatchRefund
+  - 前置：财务到渠道方商户后台**原路退还 actualAmount** 给客户
+  - Payment.status: 10→20（已退款）
+  - Order.status: 5→30 + cancelReasonCode="reconcile_mismatch_refunded"
+  - ClassHour 全回收 + Ledger 全删
+  - 释放 Coupon / PromotionCode / Deposit（硬释放，与 cancelOrder Phase 1 一致）
+  - Refund.approvalStatus: 0→1 + status: 0→10
+  - 写 OrderStatusLog + Outbox order.cancelled
+```
+
+**plan.delta 语义**：`payment.price - actualAmount`。>0 = 少收（如订单 ¥100 实到 ¥80，delta=20），<0 = 多收（如订单 ¥100 实到 ¥120，delta=-20）。退款金额 = 实到 actualAmount（公司收到多少退多少，不是退差额）。
+
+##### E3 出口「确认丢账并关闭」— 渠道方确认未到账
+
+财务到渠道方商户后台确认渠道方退回 / 拒结算，公司根本没收到钱。
+
+```
+对账弹窗 → 点「确认丢账并关闭」→ 填说明 → 二级确认（不可撤销）
+  ↓
+API：POST /api/payments/[id]/reconcile/close-lost { reviewComment }
+  ↓ service: closeReconcileLost
+  - 守卫：同 E2（不再要求建 Refund，本路径无款可退）
+  - Payment.status: 10→30（已关闭；reviewStatus 维持 3 作审计标记）
+  - Order.status: 5→30 + cancelReasonCode="reconcile_lost"
+  - ClassHour 全回收 + 释放 Coupon/PromotionCode/Deposit（与 cancelOrder Phase 1 一致硬释放）
+  - 写 OrderStatusLog reasonCode="reconcile_lost"
+  - 写 Outbox payment.reconcile_lost
+```
+
+⚠️ **审慎使用**：操作不可撤销。若误判（其实钱已到账），后续无法回滚为 Order=10，必须人工 SQL + 重新下单。仅在已核实公司**确实未收到**款时使用。
+
+##### 三出口对照速查
+
+| 出口 | 真实情况 | Payment.status | Payment.reviewStatus | Order.status | 是否建 Refund | 钱去哪 |
+|---|---|---|---|---|---|---|
+| E1 重新对账通过 | 钱已到账（误判）| 10 | 3→2 | 5→10 | ❌ | 留公司账户 |
+| E2 金额不符退款（审批通过后）| 钱到了但金额不对 | 10→20 | 3→2 | 5→30 | ✅ refundType=6 | 原路退给客户 |
+| E3 确认丢账并关闭 | 钱根本没收到 | 10→30 | 维持 3 | 5→30 | ❌ | 钱本就不在公司账户 |
 
 #### 场景 F2：⭐ 审批被拒 + 客户已扣款 → 「审批拒退」refundType=5（v3.1 新增）
 
@@ -544,19 +657,19 @@
 
 | 维度 | 取消订单（Cancel） | 退款（Refund） |
 |---|---|---|
-| 触发条件 | **`status=0` 唯一**（无客户扣款 + 课时未消耗）| **`status=10`** 单期/整单/课时退；**`status=5 && approvalStatus=3`** 审批拒退（v3.1）|
+| 触发条件 | **`status=0` 唯一**（无客户扣款 + 课时未消耗）| **`status=10`** 单期/整单/课时退；**`status=5 && approvalStatus=3`** 审批拒退（v3.1）；**`status=5 && reviewStatus=3`** 对账金额不符（v3.4）|
 | 是否动真钱 | ❌ 完全不动（客户从未扣款）| ✅ 涉及真实资金退还 |
 | 审批流 | 不需审批 | 需要审批（finance:write）|
 | 是否可逆 | Phase 2 灰度内 15 分钟内可撤销 | 走资金路径，不可逆 |
-| 涉及实体 | Coupon/PromotionCode/Deposit/Payment **+ 课时回收**（v3.0） | Refund 表 + Ledger 课时扣减 + OrderItemPeriod.refundedAt；**refundType=5 还会 Order 5→30 + 释放 Coupon/PromotionCode/Deposit**（v3.1，与 cancel 副作用对齐）|
-| 操作入口 | 订单详情页"取消订单"按钮（status=5 时 disable）| 订单详情页"订单项目"区域：**单期退费**（每期）或 **整单退费**（顶部，多期才显示，v3.0）；**审批拒退**由 rejectOrder 自动建（v3.1，销售/审批人无需手动发起）|
-| 发起权限 | orders:write（销售/校管/前台/超管）| orders:write（同左，v3.0 统一）；refundType=5 由系统自动建 |
+| 涉及实体 | Coupon/PromotionCode/Deposit/Payment **+ 课时回收**（v3.0） | Refund 表 + Ledger 课时扣减 + OrderItemPeriod.refundedAt；**refundType=5/6 还会 Order 5→30 + 释放 Coupon/PromotionCode/Deposit**（v3.1/v3.4，与 cancel 副作用对齐）|
+| 操作入口 | 订单详情页"取消订单"按钮（status=5 时 disable）| 订单详情页"订单项目"区域：**单期退费**（每期）或 **整单退费**（顶部，多期才显示，v3.0）；**审批拒退**由 rejectOrder 自动建（v3.1）；**金额不符退款**由财务在对账弹窗「金额不符退款」按钮建（v3.4）|
+| 发起权限 | orders:write（销售/校管/前台/超管）| orders:write（同左，v3.0 统一）；refundType=5 由系统自动建；refundType=6 由财务 finance:write 建 |
 | 审批权限 | 无需审批 | finance:write（财务/超管）|
-| status=5 的处理 | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再走退款；**`approvalStatus=3` 死锁走 refundType=5**（v3.1）| `approvalStatus≠3` 禁止；`approvalStatus=3` 走审批拒退（v3.1）|
+| status=5 的处理 | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再走退款；**`approvalStatus=3` 死锁走 refundType=5**（v3.1）；**`reviewStatus=3` 走 E1/E2/E3 三出口**（v3.4，详见 §2.4 场景 E）| `approvalStatus=3` → 审批拒退（v3.1）；`reviewStatus=3` → 三出口处理（v3.4），E1 路径回到对账主流；E2/E3 路径终结订单 |
 | status=10 + 已消耗课时的处理 | ❌ 不能取消（强制走退款）| ✅ 退款是唯一选择 |
 | 完成时间 | 立即 | 审批 + 财务线下打款（接 SDK 后自动）|
 
-**refundType 全枚举（v3.1）**：
+**refundType 全枚举（v3.4）**：
 | refundType | 名称 | 触发场景 | 入口 |
 |---|---|---|---|
 | 0 | 金额直退 | 旧流程占位 | 历史数据 |
@@ -565,6 +678,7 @@
 | 3 | 整单退（多期 SKU）| 已对账 + 多期 + 未消耗或谈判退 | 订单详情页"订单项目"卡片右上角"整单退费"按钮 |
 | 4 | 转期差价退款 | 春秋→寒暑 downgrade 自动建 | 转期流程自动 |
 | 5 | **审批拒退**（v3.1）| **审批被拒 + 客户已扣款** | rejectOrder 自动建（销售/审批人/财务都无需手动发起）|
+| 6 | **对账金额不符退款**（v3.4）| **对账异常 + 金额对不上订单价** | 财务对账弹窗 reviewStatus=3 时点「金额不符退款」按钮（详见 §2.4 场景 E2）|
 
 **最容易混淆的两个口径**：
 
@@ -923,6 +1037,68 @@ WHERE r."refundType" = 5
 ORDER BY r."createdAt" DESC;
 ```
 
+### 🔥 Q12（v3.4）：订单显示「对账异常」（红 banner）怎么处理？
+
+**业务情景**：财务核对发现微信/支付宝渠道方与公司银行账户金额对不上（少收/多收/没收到钱），点了「标记对账异常」。订单卡在 `status=5 + Payment.reviewStatus=3 + approvalStatus≠3`。**v3.4 之前是死锁，v3.4 起有三出口可选**。
+
+**正确处理路径**（v3.4）：
+1. 销售/客户看到红 banner「对账异常（微信支付/支付宝）」+ 三出口说明
+2. 财务（或 super_admin）到「财务管理 / 对账」找到该 Payment 行 → 点开弹窗
+3. 弹窗显示**三按钮处理面板**（必填说明）：
+   - **E1「重新对账通过」**：财务**先到渠道方商户后台**确认钱已到公司账户（先前看错了）→ 点该按钮 → Order 5→10，订单回到正常流程
+   - **E2「金额不符退款」**：到账金额与订单价不一致（如手续费扣除导致少收 0.01 元）→ 输入**实际到账金额（元）**→ 点该按钮 → 系统建 refundType=6 工单（金额 = 实到全额）→ 同事或本人到「退款审批」点通过 → **先到渠道方商户后台原路退还实到金额给客户** → 回系统点通过 → Order 5→30 + 课时回收 + 副作用回滚。**销售如需重启交易：让客户重新下单**（不要在这条订单上做任何"修补"）
+   - **E3「确认丢账并关闭」**：到渠道方商户后台确认渠道方退回/拒结算，公司**根本没收到钱** → 点该按钮 → Order 5→30 + 课时回收 + 副作用回滚（不建 Refund，无款可退）
+
+**禁忌**：
+- ❌ 不要默认走 E3 — 它不可撤销，必须先到商户后台核实公司确未收到款
+- ❌ 不要走「取消订单」入口 — `status=5 + reviewStatus=3` 的 wechat/alipay 路径被守卫拦死
+- ❌ 不要把「金额不符」当成「重新对账通过」放过去 — 钱不对就有合规风险
+- ❌ E2 路径**不要先点退款审批通过再去渠道方退款** — 客户没收到钱但系统已记"已退款"
+- ❌ 不要尝试人工 SQL 改 Payment.reviewStatus=2 — v3.4 前的旧做法已废弃
+
+**业务结局对照**：
+
+| 实情 | 选 | 系统动作 | 钱去哪 |
+|---|---|---|---|
+| 财务先前看错流水 | E1 | Order 5→10 | 留公司账户 |
+| 少收手续费几分钱 | E2 | Order 5→30 + 全额退（含已收的几分）| 原路退给客户 |
+| 客户漏付几十块 | E2 | Order 5→30 + 全额退（公司收到多少退多少）| 原路退给客户 |
+| 客户多付了 | E2 | Order 5→30 + 全额退（含多付那部分）| 原路退给客户 |
+| 渠道方退回/没结算 | E3 | Order 5→30 + 课时回收 | 钱本就不在公司 |
+
+**销售/客户沟通话术（E2 场景）**：
+> "您支付的金额我们核对到账后发现与订单价格不一致。为避免后续对账纠纷，我们会先把您已支付的 ¥X 通过 [微信/支付宝] 原路退回到您的支付账户（1-3 个工作日），如果您仍希望报名，烦请退款到账后重新下单。给您带来不便非常抱歉。"
+
+**审计 SQL**：
+```sql
+-- 查所有 refundType=6 金额不符退款工单
+SELECT r.no AS 退款单号, o.no AS 原订单号, s.name AS 学生,
+       (r.plan->>'orderPrice')::int / 100.0 AS 应付元,
+       (r.plan->>'actualAmount')::int / 100.0 AS 实到元,
+       (r.plan->>'delta')::int / 100.0 AS 差额元,
+       r.plan->>'payMethod' AS 支付方式,
+       r.plan->>'channelOrderNo' AS 渠道单号,
+       r.plan->>'reviewComment' AS 财务说明,
+       CASE r."approvalStatus"
+         WHEN 0 THEN '待审批'
+         WHEN 1 THEN '已通过(已退款)'
+         WHEN 2 THEN '已拒绝'
+       END AS 状态
+FROM refunds r
+LEFT JOIN payments p ON p.id = r."paymentId"
+LEFT JOIN orders o ON o.id = p."orderId"
+LEFT JOIN students s ON s.id = r."studentId"
+WHERE r."refundType" = 6
+ORDER BY r."createdAt" DESC;
+
+-- 查所有 reconcile_lost 关闭单（E3 路径）
+SELECT o.no, o.status, o."cancelReasonCode", osl.reason, osl."createdAt"
+FROM orders o
+JOIN order_status_logs osl ON osl."orderId" = o.id
+WHERE osl."reasonCode" = 'reconcile_lost'
+ORDER BY osl."createdAt" DESC;
+```
+
 ### 🔥 Q6：取消量突然异常增高，怎么排查？
 **查询 SQL**：
 ```sql
@@ -1033,8 +1209,9 @@ JOIN orders o ON o.id = osl."orderId"
 WHERE osl."reasonCode" = 'delayed_callback_after_cancel'
 ORDER BY osl."createdAt" DESC LIMIT 50;
 
--- 8. v3.0 找出"对账异常"事件（财务标记的渠道方异常）
-SELECT o.no AS 订单号, osl."metadata"->>'payMethod' AS 渠道,
+-- 8. v3.0/v3.4 对账异常全生命周期（标记 + 三出口审计）
+SELECT o.no AS 订单号, osl."reasonCode" AS 事件,
+       osl."metadata"->>'payMethod' AS 渠道,
        osl."metadata"->>'channelOrderNo' AS 流水号,
        osl."metadata"->>'reviewComment' AS 财务说明,
        u.nickname AS 财务,
@@ -1042,8 +1219,14 @@ SELECT o.no AS 订单号, osl."metadata"->>'payMethod' AS 渠道,
 FROM order_status_logs osl
 JOIN orders o ON o.id = osl."orderId"
 LEFT JOIN users u ON u.id = osl."operatorId"
-WHERE osl."reasonCode" = 'reconcile_anomaly'
-ORDER BY osl."createdAt" DESC LIMIT 50;
+WHERE osl."reasonCode" IN (
+  'reconcile_anomaly',                  -- v3.0 标记异常（fromStatus=5 toStatus=5）
+  'reconcile_reapprove',                -- v3.4 E1 重新对账通过（toStatus=10）
+  'reconcile_mismatch_refund_pending',  -- v3.4 E2 建退款工单（toStatus=5 暂保留）
+  'reconcile_mismatch_refunded',        -- v3.4 E2 审批通过（toStatus=30）
+  'reconcile_lost'                      -- v3.4 E3 确认丢账（toStatus=30）
+)
+ORDER BY o.no, osl."createdAt" DESC LIMIT 100;
 
 -- 9. v3.0 找出"凭证作废"事件（offline 财务拒绝凭证后退到 status=0）
 SELECT o.no AS 订单号, osl."metadata"->>'reviewComment' AS 拒绝原因,
@@ -1426,18 +1609,26 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 3. 到对应渠道方商户后台**主动发起退款**（钱已被收走）
 4. 退款完成后系统记录 Refund 单 status=10
 
-#### 事件 2：`payment.reconcile_anomaly` —— 财务标记的对账异常
+#### 事件 2：`payment.reconcile_anomaly` —— 财务标记的对账异常（v3.4 已闭环）
 
 **触发条件**：
-- 微信/支付宝回调说收款，但公司银行账户没收到
+- 微信/支付宝回调说收款，但公司银行账户没收到 / 金额对不上 / 客户漏付
 - 财务在对账页点"标记对账异常"
+- Payment.reviewStatus = 3，Order.status 维持 5
 
-**运营必须做**：
-1. 联系微信支付/支付宝平台客服，提供 channelOrderNo + 金额 + 时间
-2. 平台核查后给结论：
-   - 确认平台错回 → 让平台撤销该笔订单 → Order.status 5→0（人工 SQL 操作）
-   - 平台说已结算到账 → 财务排查公司账户对账明细
-3. 处理完成后人工在系统标记 Payment.reviewStatus=2（对账通过）+ Order.status: 5→10
+**财务必须做**（v3.4 起 UI 已支持，无需 SQL）：
+1. 到对应渠道方（微信/支付宝）商户后台核实实际到账情况
+2. 回系统到「财务管理 / 对账」**重新打开**该支付单 → 弹窗显示三按钮处理面板
+3. 按真实情况选 E1/E2/E3 之一（详见 §2.4 场景 E）：
+   - **E1「重新对账通过」**：钱已到（财务先前误判）→ Payment 3→2 + Order 5→10
+   - **E2「金额不符退款」**：钱到了但金额不符 → 输入实付金额建 refundType=6 工单 → 自己或同事到「财务管理 / 退款审批」点通过 → 全额退给客户
+   - **E3「确认丢账并关闭」**：渠道方确认未到账 → Order 5→30 + 课时回收 + 副作用回滚
+
+**v3.4 之前的旧 SOP**（人工 SQL 改 Payment.reviewStatus + Order.status）已废弃，必走 UI 三出口确保审计日志完整。
+
+新增 outbox topics：
+- `payment.reconcile_mismatch_refund_created`（E2 建工单时）
+- `payment.reconcile_lost`（E3 关闭时）
 
 #### 事件 3：`approval.rejected_after_paid` —— 审批被拒 + 客户已扣款（v3.1）
 
@@ -1457,9 +1648,14 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 3. 先到微信/支付宝商户后台原路退款给客户
 4. 回系统点「通过」让 Order 5→30 + Payment 10→20 + 课时回收
 
-**与「对账异常」的区别**：
-- 对账异常（事件 2）：渠道方说收款，但公司银行账户没收到 → **找钱回来**（系统不退款）
-- 审批拒退（事件 3）：渠道方已确认收款 + 公司账户已收 + 但优惠政策审批不过 → **退钱给客户**（refundType=5 工单）
+**与「对账异常」的区别（v3.4 更新）**：
+- 对账异常（事件 2）：渠道方说收款但公司账户对不上 → 财务核实后走三出口 E1（误判）/ E2（金额不符全额退给客户 refundType=6）/ E3（丢账关单不退款）
+- 审批拒退（事件 3）：渠道方已确认收款 + 公司账户已收 + 但优惠政策审批不过 → 全额退给客户（refundType=5 工单）
+
+**refundType=5 vs refundType=6 区分**（业务来源不同，审计上独立追踪）：
+- refundType=5：触发自审批拒绝（管理层介入）— `rejectOrder` 自动建
+- refundType=6：触发自财务对账金额不符（财务介入）— 财务在对账弹窗主动建
+- 副作用动作高度对齐：Payment 10→20 + Order 5→30 + 副作用回滚（课时回收 + Coupon/PromotionCode/Deposit 硬释放）
 
 ### 9.5 v3.0 数据迁移结果
 
