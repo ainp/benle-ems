@@ -26,6 +26,15 @@ type ClassHourPlanItem = {
   amount: number;
 };
 
+type PeriodPlanItem = {
+  orderItemPeriodId: string;
+  seqNo: number;
+  periodHours: number;
+  tuition: number;
+  textbookPaid: number;
+  amount: number;
+};
+
 type OrderRefundPerPeriod = {
   orderItemPeriodId: string;
   seqNo: number;
@@ -63,6 +72,19 @@ type ApprovalRejectedRefundPlan = {
   approverComment: string;
 };
 
+type ReconcileMismatchRefundPlan = {
+  mode: "reconcile_mismatch";
+  orderId: string;
+  orderNo: string;
+  paymentId: string;
+  payMethod: string;
+  channelOrderNo: string | null;
+  orderPrice: number; // 订单应付金额（分）
+  actualAmount: number; // 实际到账金额（分）
+  delta: number; // 差额 = 应付 - 实到（>0 少收，<0 多收）
+  reviewComment: string;
+};
+
 type ClassHourRefundRow = {
   id: string;
   no: string;
@@ -74,7 +96,7 @@ type ClassHourRefundRow = {
   approveComment: string | null;
   createdAt: string;
   approvedAt: string | null;
-  plan: ClassHourPlanItem[] | OrderRefundPlan | ApprovalRejectedRefundPlan | null;
+  plan: ClassHourPlanItem[] | PeriodPlanItem[] | OrderRefundPlan | ApprovalRejectedRefundPlan | ReconcileMismatchRefundPlan | null;
   student: { id: string; name: string } | null;
   course: { id: string; name: string } | null;
   campus: { id: string; name: string } | null;
@@ -94,6 +116,18 @@ function isApprovalRejectedPlan(
   plan: ClassHourRefundRow["plan"],
 ): plan is ApprovalRejectedRefundPlan {
   return !!plan && !Array.isArray(plan) && (plan as { mode?: string }).mode === "approval_rejected";
+}
+
+function isReconcileMismatchPlan(
+  plan: ClassHourRefundRow["plan"],
+): plan is ReconcileMismatchRefundPlan {
+  return !!plan && !Array.isArray(plan) && (plan as { mode?: string }).mode === "reconcile_mismatch";
+}
+
+function isPeriodPlan(
+  plan: ClassHourRefundRow["plan"],
+): plan is PeriodPlanItem[] {
+  return Array.isArray(plan) && plan.length > 0 && "orderItemPeriodId" in plan[0];
 }
 
 const PAY_METHOD_LABELS: Record<string, string> = {
@@ -199,8 +233,12 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                         {r.no}
                         {isApprovalRejectedPlan(r.plan) ? (
                           <Badge variant="outline" className="text-[10px] border-destructive/60 text-destructive bg-destructive/10">审批拒退</Badge>
+                        ) : isReconcileMismatchPlan(r.plan) ? (
+                          <Badge variant="outline" className="text-[10px] border-orange-500/60 text-orange-700 bg-orange-50">金额不符退</Badge>
                         ) : isOrderPlan(r.plan) ? (
                           <Badge variant="outline" className="text-[10px] border-destructive/40 text-destructive">整单退</Badge>
+                        ) : isPeriodPlan(r.plan) ? (
+                          <Badge variant="outline" className="text-[10px] border-amber-500/60 text-amber-700">按期退</Badge>
                         ) : (
                           <Badge variant="outline" className="text-[10px]">按课时</Badge>
                         )}
@@ -266,8 +304,34 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                 </div>
               )}
 
-              {/* 审批拒退：显示原订单 + 支付方式 + 审批拒绝理由 */}
-              {isApprovalRejectedPlan(target.plan) ? (
+              {/* 金额不符退：显示订单价/实付/差额 */}
+              {isReconcileMismatchPlan(target.plan) ? (
+                <div className="rounded-md border bg-orange-50 border-orange-200 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-orange-700 font-medium">对账金额不符 退款工单</span>
+                    <span className="text-muted-foreground font-mono">订单 {target.plan.orderNo}</span>
+                  </div>
+                  <Separator />
+                  <div className="grid grid-cols-2 gap-1">
+                    <div>支付方式：<span className="font-medium">{PAY_METHOD_LABELS[target.plan.payMethod] || target.plan.payMethod}</span></div>
+                    <div>订单应付：<span className="font-medium">{formatMoney(target.plan.orderPrice)}</span></div>
+                    <div>实际到账：<span className="font-medium text-orange-700">{formatMoney(target.plan.actualAmount)}</span></div>
+                    <div>差额：<span className={`font-medium ${target.plan.delta > 0 ? "text-destructive" : "text-amber-700"}`}>
+                      {target.plan.delta > 0 ? "少收 " : "多收 +"}{formatMoney(Math.abs(target.plan.delta))}
+                    </span></div>
+                    <div className="col-span-2">退款金额：<span className="font-medium text-destructive">{formatMoney(target.refundPrice)}</span>（实到全额原路退）</div>
+                    {target.plan.channelOrderNo && (
+                      <div className="col-span-2">渠道单号：<span className="font-mono text-[11px]">{target.plan.channelOrderNo}</span></div>
+                    )}
+                    <div className="col-span-2 mt-1 rounded bg-white border border-orange-200 p-2">
+                      <span className="text-muted-foreground">财务说明：</span>
+                      <span className="whitespace-pre-wrap">{target.plan.reviewComment}</span>
+                    </div>
+                  </div>
+                </div>
+              ) :
+              /* 审批拒退：显示原订单 + 支付方式 + 审批拒绝理由 */
+              isApprovalRejectedPlan(target.plan) ? (
                 <div className="rounded-md border bg-destructive/5 p-3 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="text-destructive font-medium">审批被拒+客户已扣款 退款工单</span>
@@ -346,11 +410,38 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                     )}
                   </div>
                 </div>
+              ) : isPeriodPlan(target.plan) ? (
+                <div className="rounded-md border bg-muted/20 p-3 space-y-2 text-xs">
+                  <div className="text-muted-foreground font-medium">按期退费明细（{target.plan.length} 期）</div>
+                  <Separator />
+                  <table className="w-full">
+                    <thead className="text-muted-foreground">
+                      <tr>
+                        <th className="text-left py-1">期</th>
+                        <th className="text-right">课时</th>
+                        <th className="text-right">退学费</th>
+                        <th className="text-right">退教材</th>
+                        <th className="text-right">小计</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {target.plan.map((p) => (
+                        <tr key={p.orderItemPeriodId} className="border-t">
+                          <td className="py-1">#{p.seqNo}</td>
+                          <td className="text-right">{p.periodHours}</td>
+                          <td className="text-right">{formatMoney(p.tuition)}</td>
+                          <td className="text-right">{formatMoney(p.textbookPaid)}</td>
+                          <td className="text-right font-medium">{formatMoney(p.amount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : Array.isArray(target.plan) && target.plan.length > 0 ? (
                 <div className="rounded-md border bg-muted/20 p-3 space-y-1">
                   <div className="text-xs text-muted-foreground">FIFO 扣减计划（先买先退）</div>
                   <Separator />
-                  {target.plan.map((p, i) => (
+                  {(target.plan as ClassHourPlanItem[]).map((p, i) => (
                     <div key={p.classHourId} className="flex items-center justify-between text-xs">
                       <span>{i + 1}. 单价 {formatMoney(p.unitPrice)}</span>
                       <span className="font-medium">退 {p.periods} 节 = {formatMoney(p.amount)}</span>
@@ -368,9 +459,17 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                     placeholder="可选"
                     rows={2}
                   />
-                  {isApprovalRejectedPlan(target.plan) ? (
+                  {isReconcileMismatchPlan(target.plan) ? (
+                    <p className="mt-2 text-xs text-destructive">
+                      通过后将订单标记为「已取消」+ 课时全额回收 + 释放优惠券/线索/定金 + 支付单标「已退款」。请先到{PAY_METHOD_LABELS[target.plan.payMethod] || "渠道方"}商户后台将实到 {formatMoney(target.plan.actualAmount)} 原路退给客户再点通过；销售如需重启交易请让客户重新下单。
+                    </p>
+                  ) : isApprovalRejectedPlan(target.plan) ? (
                     <p className="mt-2 text-xs text-destructive">
                       通过后将订单标记为「已取消」+ 课时全额回收 + 释放优惠券/线索/定金 + 支付单标「已退款」。请先到{PAY_METHOD_LABELS[target.plan.payMethod] || "渠道方"}商户后台完成原路退款再点通过；系统仅记账不调用渠道 SDK。
+                    </p>
+                  ) : isPeriodPlan(target.plan) ? (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      通过后将整期退费、标记每期 refundedAt、班级课时与学费同步扣减（仅记账，暂不联动线上退款）。
                     </p>
                   ) : (
                     <p className="mt-2 text-xs text-muted-foreground">

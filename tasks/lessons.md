@@ -637,6 +637,98 @@
     - 举一反三：`status===5 && approvalStatus≠3 && reviewStatus===3` 是另一种死锁（markReconcileAnomaly 找钱场景），banner 也要单独分支提示运营介入；不能跟"待对账"混为一谈
     - 通用原则：**任何"标 reviewStatus=3 + outbox 告警就完事"的兜底分支都是隐藏死锁**。outbox/告警是异步提醒通道，不是用户操作入口。系统必须为每个非终态生成至少一条**财务/运营能点击处理的工单**，否则就是把脏活留给运维去 SQL，时间长了就成历史包袱。
 
+132. **Payment.status 三路径必须语义对齐 — 不可让"内部记账"和"客户视角"分裂**
+    - 触发：财务管理页第三方支付显示「待支付」（Payment.status=0），但订单详情显示「已支付待对账」（Order.status=5）—— 同一笔订单两个页面**自相矛盾**。微信/支付宝没问题
+    - 根因：`createOfflinePayment` 注释写「待财务审核通过后变为已支付」用 Payment.status=0；微信/支付宝回调用 Payment.status=10。同样是「客户已付款」状态，三路径用了三个不同 Payment.status 数字（0/10/10），财务管理页 `PAY_STATUS[0]=待支付` 必然显示错
+    - 历史决策回放：v3.0 引入 Order.status=5「已支付待对账」时只对齐了 Order，**Payment 这层没同步**。第三方留 status=0 是"我作为系统还没承认这笔款"，但财务/客户视角看着是矛盾
+    - 修复（状态机对齐 + 回填）：
+      1) `createOfflinePayment` / `createOfflineDepositPayment` 创建时 `status: 5`（客户已转账上传凭证）
+      2) `finance-types.ts` `PAY_STATUS` 补 `5: { label: "已支付待对账", variant: "secondary" }`
+      3) `reviewOfflinePayment` 通过分支 `updateData.status = 10` 不读旧 status 仅写，5→10 自然兼容
+      4) admin API `/api/admin/backfill-payment-status-5` 扫 `payMethod='offline' AND status=0 AND reviewStatus=1` 全量改 5 —— prod 扫到 6 条（含目标订单 O20260512087252）
+    - 影响面排查清单（**任何 Payment.status 数值变更必走**）：
+      - `payment.status === 0` 全仓 grep：finance-refund 三处 `!== 10` 不受影响（5 进不去退款入口）；order-approval `=== 10` 检查双通过不受影响；wechat/alipay 复用 `existing.status === 0` 是同一支付单未支付场景与 offline 隔离；模拟支付 `status !== 0` 是 mock 入口不走 offline
+      - cancelOrder 内 `where: { orderId, status: 0 }` 只关闭待支付 wechat/alipay，offline status=5 不会被误关闭（status=5 的 Order 本身已被 354 行拦截不允许取消）
+    - 通用反模式：**同一业务事件在多张表同步状态时，必须用同一语义编码**。Order.status=5 = 已支付待对账，Payment.status 也必须有 5，不允许"我这层叫 0 另一层叫 5"。否则跨页面/跨报表口径必然分裂
+    - 检查口诀：grep `Payment.*status:\s*\d` 全仓 + grep `PAY_STATUS\[` UI 字典 —— 数字集合必须完全对齐；新增状态值时同步加 STATUS_MAP + 回填脚本（lessons #130 已总结过类似清单，扩展为本条）
+
+133. **优惠政策固定减免「教材费逃逸」bug — 学费上限封顶**
+    - 现象：30 课时 SKU 学费 ¥3098 + 教材 ¥100 = ¥3198，「特殊类别」自定义减免 ¥3197.9 → 摘要显示 -¥3098.00 应付 ¥100（教材费"逃逸"）
+    - 根因：`order-price-helpers.ts:applyDiscountPolicies` type=1 分支 `discount = Math.min(amount, tuitionTotal, currentPrice)` — tuitionTotal 只算 `period.tuition` 不含 textbookPaid，导致教材费无论 amount 多大都不参与减免
+    - 影响范围：所有 type=1 + applyTo=tuition 的政策都受影响——总经理优惠/教师子女/大客户/公关/二胎子女/特殊类别（type=2 走 item.payPrice 没此问题，但 type=2 分摊到 period 时也只摊学费，导致期级求和 ≠ item.payPrice 的隐藏 bug）
+    - 修复（方案 C：applyTo 三态枚举）：
+      1) DB（无 migration，VARCHAR 已能容纳）：`tuition` / `textbook` / **`all`**
+      2) zod schema 同步扩展枚举 → 类型驱动 UI Select 三选项
+      3) 抽 `distributeDiscountAcrossPeriods(entries, totalDiscount, { includeTextbook })` 内部函数：先按季节权重摊 `period.tuition`、溢出按 `period.textbookPaid` 原价比例摊到教材；同步更新 `item.payPrice` 和 `item.discountPolicyPrice` 避免调用方双减
+      4) PriceCalcPeriod 加 `textbookDiscount: number` 运行时审计字段（**不持久化**到 DB——OrderItemPeriod 不加列，因 `textbookPaid` 已存"减免后"值，下游退费/转期/合同读求和语义保持一致）
+      5) type=2「员工子女」分摊统一改走新函数（includeTextbook=true），修隐藏的期级求和不一致
+      6) admin API `/api/admin/backfill-discount-policy-applyto`：扫 type=1+value=0+applyTo=tuition，prod 2 条命中（二胎子女、特殊类别）
+    - 反模式识别：**任何"摊到期"的折扣计算，封顶变量必须等于 item.payPrice（含教材）而非 tuitionTotal**——前者是订单生效价，后者是只算了学费分量的"残缺总价"
+    - 自检 SQL：`SELECT name, applyTo, type, value FROM discount_policies WHERE type=1 AND value=0 AND applyTo='tuition'`，结果应为空（type=1 + 自定义金额必须 applyTo=all 或 textbook）
+    - prod 验证脚本：`scripts/verify-discount-policy-applyto-all.mjs`（动态适配 priceTier，自动找含教材费的 SKU 跨学费教材验证 + 期级一致性断言）
+
+134. **对账异常三出口闭环 — 不留死锁（lessons #127 终极实施）**
+    - 触发：财务点「标记对账异常」后 Payment.reviewStatus=3 + Order 维持 5，但**没有任何 UI 操作入口**：取消订单守卫挡 status=5+wechat/alipay；整单退费入口收紧到 status=10；财务对账弹窗 reviewStatus !== 1 即变 readonly。订单永远卡死（prod O020260513253283 ¥0.10 特殊类别减免单实测）
+    - 根因：`markReconcileAnomaly` 注释里写"钱在渠道方手里，需人工去和微信/支付宝平台撕"，但**只发 outbox 告警**就收手，把脏活留给运维 SQL（lessons #127 反复强调过的"非闭环"反模式）
+    - 业务诊断：「对账异常」其实有 3 种真实结局，不应统一成 1 个死状态
+      - ① 误判（最高频）：财务先前看错流水/T+1 没到，钱其实已到账
+      - ② 金额不符（少收 1 分手续费、多收）：钱到了但和订单价对不上
+      - ③ 全丢账（极罕见）：渠道方退回/拒结算，公司没收到钱
+    - 设计原则：**每个结局必须有一个独立的、可操作的财务出口**；少收/多收**不在系统内修补**而是退给客户让销售决定（重新下单或作罢）
+    - 修复（三出口）：
+      1) **`reapproveReconcileAnomaly`**（误判）：Payment.reviewStatus 3→2 + Order 5→10，复用 `reviewOfflinePayment` approve 后半段（课时生成幂等 + activatePendingTransfers）
+      2) **`createReconcileMismatchRefund`**（金额不符）：建 `Refund(refundType=6, amount=actualAmount, plan.mode="reconcile_mismatch")` 进财务退款审批 + Payment.reviewStatus 3→2 + Order 维持 5；审批通过后 `approveReconcileMismatchRefund` 执行 Payment 10→20 + Order 5→30 + 副作用回滚（与 refundType=5 高度对齐）
+      3) **`closeReconcileLost`**（丢账）：内联副作用回滚 + Payment 10→30（reviewStatus 维持 3 作审计）+ Order 5→30 + 不建 Refund（钱没收到无款可退）
+    - 配套：
+      - 财务对账弹窗 `payment-review-dialog.tsx` 在 `reviewStatus=3 && !offline && status=10` 时把 readonly 模式替换为三按钮选择器 + 二级确认面板（实付金额输入框只在 mismatch 出现）
+      - 订单详情页对账异常 banner 增加三出口说明 + 顶部「前往对账异常处理」按钮
+      - refundType=6 全仓 6 处同步（lessons #128 清单）：schema 注释 / queryClassHourRefunds in [...] / api/refunds/[id]?action=approve dispatch / finance.service barrel / finance-refund-tab Badge + 弹窗明细分支「金额不符退」橙色
+    - **`Payment.orderId @unique` 设计决策**：本期没有动 1:1 约束。一开始想做"少收建补款 Payment"，发现需要去 @unique 改 1:N，连锁影响 50+ 处 UI（订单列表/详情/学生页/取消按钮等到处都是 `order.payment?.xxx`），工程量翻番。最终改成"金额不符一律退给客户，让销售重新下单"——业务现实更贴近：客户漏付几分钱公司多半吞了，真要追补走线下转账→财务到订单详情「重新发起支付」走 createOfflinePayment 的旧 Payment 解绑机制
+    - **3 个 dev 验证脚本 + 1 个 prod smoke**：
+      - `verify-reconcile-reapprove-dev.mjs`：docker exec 容器内 Prisma 直连把 Payment 改成 wechat+status=10+reviewStatus=3（避免本地脚本载 env），再调 API 验证
+      - `verify-reconcile-mismatch-refund-dev.mjs`：先 mark-anomaly → 调 mismatch-refund → 再调 PATCH /refunds 审批通过，端到端
+      - `verify-reconcile-lost-dev.mjs`：Prisma prep + close-lost API + 副作用断言
+      - `verify-reconcile-reapprove-prod.mjs`：在 prod 上真实跑 O020260513253283（订单 no 是 `O20260513253283`，前端把首位 O 渲染成 0 显示为 "020260513253283"——这种"O 与 0 视觉混淆"是 prod 找单的常见坑）
+    - 通用反模式（再次强调）：**任何 service 函数写了 `reviewStatus=3` / `outbox.create` 就收手都是隐藏死锁**。系统必须为每个"卡住的非终态"提供至少一条可点击的财务/运营出口；3 个出口缺一不可（不能只给"重新对账通过"，那覆盖不了真丢账场景）
+
+
+131. **「两步审批」UI 必须暴露 pending 状态 — 否则 = 重复提交工厂**
+    - 触发：lessons #129 把按期退改成两步法后，提交申请只创建 `Refund(approvalStatus=0)` 不动 OrderItemPeriod 任何字段，前端按钮 disabled 条件只看 `refundedAt`，刷新页面后按钮还能再点 → 用户三五次手抖就堆 10 条 pending 工单
+    - 正确做法：**任何"提交申请 → 等审批"的两步流程，提交后 UI 必须立即体现"待审批"状态**。如果 service 不动业务实体（OrderItemPeriod），就必须额外提供"派生标记"
+    - 修复（双层防御）：
+      1) **service 守卫（兜底）**：`createPeriodRefundRequest` 在校验后查 `Refund(refundType=2, approvalStatus=0).plan[].orderItemPeriodId` 是否命中目标期，命中则抛「第 N 期已有待审批的退费申请（R...），请等待审批」
+      2) **detail API 派生字段**：`getOrderById` 扫该订单 paymentId 下 pending refundType=2 工单的 plan，汇成 `pendingPeriodRefundIds: string[]` 返回。前端用 `Set.has(p.id)` 判断
+      3) **UI 按钮三态**：未退 → 「退费」可点；已提交待审批 → 「待审批」disabled + title「该期已提交退费申请，等待财务审批」；已退完 → 「已退费」disabled
+    - 类比：v3.0 整单退费早就用了 `hasPendingOrderRefund` 字段防重复，按期退 v3.2 上线时漏配套，是典型的"模式复用不彻底"
+    - 通用检查：**任何 service 函数仅创建 `*.approvalStatus=0` 工单不动主实体的，对应入口的 UI disabled 条件必须读"派生 pending 字段"**。grep `approvalStatus: 0` 全仓，每处对应的 UI 触发按钮都要审一遍
+
+130. **Order.status=40「已退费」终态引入 — 守卫审计清单 + 数据回填**
+    - 触发：lessons #129 改完后用户反馈「列表/详情看不到已退费状态、退费按钮可重复点」。深层原因：v3.0 决策「退费保留 status=10」让 status 失去对客户/财务的指示力，必须引入终态 40
+    - 状态机：approveOrderRefund / approvePeriodRefund 在全期退完后写 Order.status: 10→40 + OrderStatusLog(toStatus=40, reasonCode=order_full_refund/period_refund_full)；approvePeriodRefund 末尾要聚合 `count refundedAt is null` = 0 才升级（否则保持 10 = 部分退）
+    - **守卫审计清单**（新增 status 必检 13 处）：
+      - 退费入口：previewPeriodRefund / createPeriodRefundRequest / previewOrderRefund / createOrderRefundRequest 都要在 `status !== 10` 前加 `status === 40` 分支 + 友好文案「订单已退费完成」（仅 throw 通用错也行，但 UX 差）
+      - 订单变更：cancelOrder 加 40 拒绝；deleteOrder 加 40 进硬删黑名单
+      - 报表口径：paidOrderCount [5,10,20] / reconciledOrderCount [10,20] **保持不动**（40 移出统计 — 退完就不算"持有付款/已对账营收"，否则数据虚高）
+      - 活订单口径：user-transfer/user-dependencies/student.service `[0,10]` 保持不动（40 不算活订单）
+      - STATUS_MAP 4 处全仓加 40 label「已退费」（orders/page.tsx、orders/[id]/order-detail-types.ts、students/[id]/types.ts、students/[id]/student-detail-types.ts）
+    - **UI 复合 Badge 设计**：status=40 主 Badge「已退费」+ 副 Badge 区分整单退/按期退（看 payment.refunds.refundType=3 是否存在）；status=10 部分期已退 → 加 Badge「部分退费 X/Y」(amber 黄)；这种"主+派生副"模式比单纯改 STATUS_MAP 更有信息量
+    - **listOrders 扩字段成本**：要让列表显示「部分退费 X/Y」必须 `include items.periods.refundedAt + payment.refunds.refundType`，payload 略大但可接受；强行省事用单一 Badge 就丢失「部分退」场景
+    - **存量数据修复**：引入新 status 后必须扫已有数据修复。本次写 admin API `/api/admin/backfill-order-status-40` 自动识别「status=10 且全期 refundedAt 已设」回填到 40 + 写 OrderStatusLog(reasonCode=backfill, metadata.backfill=true)；prod 上扫到 3 单（含意外发现的 O20260502570256 历史整单退漏改）
+    - **期级操作按钮一致性**：refundedAt 已设的期，「退费/选班/改班/转期」按钮都要 disabled + title「该期已退费」。lessons #9 举一反三：grep `p.consumedHours > 0` 全仓改成 `!!p.refundedAt || p.consumedHours > 0`，避免后端 service 守卫拦下来还能从前端点开 dialog
+    - 关联：v3.0 决策「status=10 保留」的本意是"对账口径不变"，与「40 是从 10 退完的衍生终态」不冲突；保留 10/20 不计 40 → 报表口径完全不变
+
+129. **「同一会话直接审批」反模式 = 隐藏的权限组合死锁**
+    - 历史漏洞：`period-refund-dialog.tsx` 一个「确认退费」按钮串行调两个 mutate：① `POST /api/refunds/by-period` (orders:write) ② `POST /api/refunds/[id]/approve-period` (finance:write)。注释自标 `// MVP：同一会话直接审批`
+    - 后果：所有非 super_admin 角色都跑不通——sales/campus_admin 第 1 步成功第 2 步挂 `finance:write`；finance 第 1 步就挂 `orders:write`。prod 用户尝试时第 1 步留下 10 条 approvalStatus=0 孤儿工单
+    - 真相：模型设计本来就支持两步法（refundType=2，approvalStatus=0），是 dialog 偷懒在 UI 层"代审批"
+    - 修复（方案 A）：
+      1) Dialog 改单步「提交申请」+ toast「请等待财务审批」
+      2) `queryClassHourRefunds` where 把 refundType=2 纳入（之前注释 `// 2=按期退用其他入口` 是错的设计直觉）
+      3) PATCH `/api/refunds/[id]?action=approve` 加 refundType=2 分支分发到 `approvePeriodRefund`，统一财务审批入口
+      4) `finance-refund-tab.tsx` 加 `PeriodPlanItem` 类型 + `isPeriodPlan` + 「按期退」Badge + 明细表格
+    - 通用反模式识别：**任何 UI 串调两个权限正交的 mutate** 都是死锁前兆。审计方法：grep `mutate.*POST.*\n.*mutate.*POST`，逐一检查两个 endpoint 的 `permission:` 是否同一角色能凑齐
+    - 责任分离原则：**财务审批一律走「销售/校管发起 → 财务 PATCH 通过」两步法**，不要图省事在 UI 层用 super_admin 的复合权限掩盖问题——下次某个 super_admin 离职你就在 prod 上吃孤儿工单
+
 128. **新增 refundType 枚举必须全仓同步 6 处**
     - 这次新增 refundType=5「审批拒退」，要改 6 处：
       1) `prisma/schema.prisma:1153` 注释枚举行（提醒下次读 schema 的人）

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { confirmRefund, approveClassHourRefund, rejectClassHourRefund, approveOrderRefund, approveApprovalRejectedRefund } from "@/services/finance.service";
+import { confirmRefund, approveClassHourRefund, rejectClassHourRefund, approveOrderRefund, approveApprovalRejectedRefund, approveReconcileMismatchRefund } from "@/services/finance.service";
+import { approvePeriodRefund } from "@/services/finance-refund.service";
 import { completeDowngradeTransfer } from "@/services/period-transfer.service";
 import { success, error } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
@@ -61,12 +62,16 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     }
 
     if (action === "approve") {
-      // 按 refundType 分发：1=按课时退、3=整单退、4=转期差价退款、5=审批拒退；2=按期退用 /approve-period 入口
+      // 按 refundType 分发：1=按课时退、2=按期退、3=整单退、4=转期差价退款、5=审批拒退、6=对账金额不符退款
       const refund = await prisma.refund.findUnique({
         where: { id },
         select: { refundType: true },
       });
       if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
+      if (refund.refundType === 2) {
+        const result = await approvePeriodRefund(id, ctx.userId, comment);
+        return success(result);
+      }
       if (refund.refundType === 4) {
         // 转期差价：settle period + 同步 ClassHour + 作废/重签合同 + 标记 Refund 通过
         await completeDowngradeTransfer(id, ctx.userId);
@@ -82,6 +87,11 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
       if (refund.refundType === 5) {
         // 审批拒退：Payment 10→20 + Order 5→30 + ClassHour 回收 + 释放优惠券/线索/定金
         const result = await approveApprovalRejectedRefund(id, ctx.userId, comment);
+        return success(result);
+      }
+      if (refund.refundType === 6) {
+        // 对账金额不符退款：Payment 10→20 + Order 5→30 + ClassHour 回收 + 释放优惠券/线索/定金
+        const result = await approveReconcileMismatchRefund(id, ctx.userId, comment);
         return success(result);
       }
       const result = refund.refundType === 3

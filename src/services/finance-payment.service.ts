@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 import type { PaymentQueryInput, OfflinePaymentInput, OfflineDepositPaymentInput, ReviewPaymentInput } from "@/schemas/finance";
 import { generateClassHoursForOrder } from "./class-hour-generator";
 import { activatePendingTransfers } from "./period-transfer.service";
@@ -7,6 +8,7 @@ import { createNativeOrder, closeOrder as closeWechatOrder } from "@/lib/wechat-
 import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
 import type { AlipayNotifyData } from "@/lib/alipay";
+import { generateRefundNo } from "./finance-refund.service";
 
 // ========== 编号生成 ==========
 
@@ -111,7 +113,7 @@ export async function queryPayments(input: PaymentQueryInput) {
 
 // ========== 线下支付 ==========
 
-/** 提交线下支付凭证（Order.status 0→5） */
+/** 提交线下支付凭证（Order.status 0→5，Payment.status 直接 5：已支付待对账） */
 export async function createOfflinePayment(input: OfflinePaymentInput) {
   return prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId } });
@@ -122,7 +124,7 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
     // 已有 Payment 处理：
     //   - status=10：已支付 → 拒绝
     //   - reviewStatus=1：待审核中 → 拒绝
-    //   - 其他（status=30 已被拒 / status=0 待支付未提交凭证）→ 解绑 orderId 保留作审计孤儿
+    //   - 其他（status=30 已被拒 / status=0 历史遗留无凭证 / status=5 不可能到这里）→ 解绑 orderId 保留作审计孤儿
     //     不再 delete（保留历史凭证图与拒绝记录，便于财务追溯）
     const existing = await tx.payment.findUnique({ where: { orderId: input.orderId } });
     if (existing) {
@@ -139,7 +141,9 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
         no: generatePaymentNo(),
         orderId: input.orderId,
         price: order.payPrice,
-        status: 0, // 待财务审核通过后变为已支付
+        // 第三方凭证提交后即视为"已支付待对账"（客户已转账，待财务核对凭证）
+        // 与 Order.status=5 语义对齐；财务对账通过后 Payment.status 5→10
+        status: 5,
         payMethod: "offline",
         subChannel: input.subChannel,
         proofImages: input.proofImages,
@@ -193,7 +197,8 @@ export async function createOfflineDepositPayment(input: OfflineDepositPaymentIn
         bizType: "deposit",
         depositId: input.depositId,
         price: deposit.amount,
-        status: 0,
+        // 第三方定金凭证语义与订单一致：5（已支付待对账），财务审核通过后推到 10
+        status: 5,
         payMethod: "offline",
         subChannel: input.subChannel,
         proofImages: input.proofImages,
@@ -423,6 +428,449 @@ export async function markReconcileAnomaly(
     }
 
     return { success: true };
+  });
+}
+
+// ========== 对账异常出口（reviewStatus=3 后的三种处理路径） ==========
+//
+// 当财务点「标记对账异常」后，Payment.reviewStatus=3 + Order 维持 5。
+// 此时订单卡死：取消订单守卫挡（status=5 wechat/alipay），整单退费入口收紧到 status=10。
+// 必须提供三条可操作出口（lessons #127：reviewStatus=3 + outbox 告警不是闭环）：
+//   A. reapproveReconcileAnomaly      — 误判路径：reviewStatus 3→2 + Order 5→10
+//   B. createReconcileMismatchRefund  — 金额不符：建 Refund(refundType=6) 进财务退款审批
+//   C. closeReconcileLost             — 确认丢账：公司没收到钱，Order 5→30 + 副作用回滚
+//
+// A 路径会复用 reviewOfflinePayment approve 分支的"对账通过推 5→10"语义（含课时生成幂等
+// + 转期 settle 激活）；B 路径仅创建工单，真正的退款 + Order 5→30 由
+// approveReconcileMismatchRefund（finance-refund.service.ts）执行；C 路径独立内联实现。
+
+/**
+ * A. 重新对账通过（reviewStatus=3 → 2）
+ *
+ * 场景：财务先前误判（流水号看错、T+1 还没到等），其实钱已到公司账户。
+ * 行为：
+ *   - Payment.reviewStatus: 3→2（reviewComment 追写"重新对账通过：xxx"）
+ *   - Payment.status: 维持 10（已收款）
+ *   - Order.status: 5→10（双通过检查 + 课时生成幂等 + 转期补差激活）
+ *   - 写 OrderStatusLog reasonCode="reconcile_reapprove"
+ */
+export async function reapproveReconcileAnomaly(
+  paymentId: string,
+  reviewerUserId: string,
+  reviewComment: string,
+) {
+  const transferActivationPdfIds: string[] = [];
+  const result = await prisma.$transaction(async (tx) => {
+    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    if (!payment) throw new Error("支付单不存在");
+    if (payment.reviewStatus !== 3) {
+      throw new Error("仅对账异常状态可走「重新对账通过」");
+    }
+    if (payment.payMethod === "offline") {
+      throw new Error("offline 凭证请走「重新提交凭证 → 财务通过」路径");
+    }
+    if (payment.status !== 10) {
+      throw new Error("支付单未在「已收款」状态，无法重新对账通过");
+    }
+
+    await tx.payment.update({
+      where: { id: paymentId },
+      data: {
+        reviewStatus: 2,
+        reviewerId: reviewerUserId,
+        reviewComment: `重新对账通过：${reviewComment}`,
+        reviewTime: new Date(),
+      },
+    });
+
+    if (payment.orderId) {
+      const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
+      if (
+        (order.status === 5 || order.status === 0) &&
+        (order.approvalStatus === 0 || order.approvalStatus === 2)
+      ) {
+        const fromStatus = order.status;
+        await tx.order.update({
+          where: { id: payment.orderId },
+          data: {
+            status: 10,
+            payTime: order.payTime ?? new Date(),
+          },
+        });
+        await tx.orderStatusLog.create({
+          data: {
+            orderId: payment.orderId,
+            fromStatus,
+            toStatus: 10,
+            reasonCode: "reconcile_reapprove",
+            reason: `重新对账通过（${payment.payMethod ?? "unknown"}）：${reviewComment}`,
+            operatorId: reviewerUserId,
+            metadata: {
+              paymentId,
+              payMethod: payment.payMethod,
+              channelOrderNo: payment.channelOrderNo,
+              reviewComment,
+            },
+          },
+        });
+        // 课时生成幂等（已存在则跳过）
+        await generateClassHoursForOrder(tx, payment.orderId, "payment", paymentId);
+        // 转期补差订单：激活关联 PeriodTransfer
+        const pendingTransfers = await tx.periodTransfer.findMany({
+          where: { upgradeOrderId: payment.orderId, status: "pending" },
+          select: { id: true },
+        });
+        if (pendingTransfers.length > 0) {
+          const r = await activatePendingTransfers(
+            tx, pendingTransfers.map((t) => t.id), payment.orderId,
+          );
+          transferActivationPdfIds.push(...r.newAgreementIds);
+        }
+      }
+    }
+
+    return { success: true };
+  });
+
+  if (transferActivationPdfIds.length > 0) {
+    triggerAgreementPdfGenerationAsync(transferActivationPdfIds);
+  }
+  return result;
+}
+
+/**
+ * B. 金额不符 → 创建退款工单（refundType=6）
+ *
+ * 场景：钱到了但和订单价对不上（少收或多收），公司决定退回客户、不在系统里"修补"。
+ * 行为：
+ *   - 校验 reviewStatus=3 + 支付方式不是 offline + Order.status=5 + ClassHour 未消耗
+ *   - Payment.reviewStatus: 3→2（异常已处理 = 认定实到 actualAmount）
+ *   - Payment.status: 维持 10（等退款审批通过才 10→20）
+ *   - Order.status: 维持 5（等退款审批通过才 5→30）
+ *   - 建一条 Refund(refundType=6, refundPrice=actualAmount, approvalStatus=0)
+ *   - 写 OrderStatusLog reasonCode="reconcile_mismatch_refund_pending"
+ *
+ * 真正的退款（钱原路退 + Order 5→30 + 副作用回滚）由
+ * approveReconcileMismatchRefund（finance-refund.service.ts）执行。
+ */
+export async function createReconcileMismatchRefund(
+  paymentId: string,
+  reviewerUserId: string,
+  actualAmount: number,
+  reviewComment: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    if (!payment) throw new Error("支付单不存在");
+    if (payment.reviewStatus !== 3) {
+      throw new Error("仅对账异常状态可走「金额不符退款」");
+    }
+    if (payment.payMethod === "offline") {
+      throw new Error("offline 凭证请走「重新提交凭证」路径");
+    }
+    if (payment.status !== 10) {
+      throw new Error("支付单未在「已收款」状态，无法走金额不符退款");
+    }
+    if (!payment.orderId) throw new Error("该支付单未关联订单");
+    if (actualAmount <= 0) throw new Error("实际到账金额必须大于 0");
+    if (actualAmount === payment.price) {
+      throw new Error("实际到账金额等于订单金额，请走「重新对账通过」");
+    }
+
+    const order = await tx.order.findUnique({
+      where: { id: payment.orderId },
+      select: { id: true, no: true, status: true, studentId: true, campusId: true, items: { select: { courseId: true }, take: 1 } },
+    });
+    if (!order) throw new Error("订单不存在");
+    if (order.status !== 5) {
+      throw new Error(`订单状态不是「已支付待对账」(当前 ${order.status})，不允许走金额不符退款`);
+    }
+
+    // 课时未消耗守卫（5 状态下理论上未消耗，但防御性检查）
+    const classHours = await tx.classHour.findMany({
+      where: { orderId: order.id },
+      select: { id: true, period: true, periodRemains: true },
+    });
+    const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
+    if (consumed.length > 0) {
+      throw new Error(`订单已开始上课（${consumed.length} 笔课时已消耗），无法直接走金额不符退款`);
+    }
+
+    // 幂等：同一 paymentId 已有 refundType=6 pending 工单则不重复建
+    const existing = await tx.refund.findFirst({
+      where: { paymentId: payment.id, refundType: 6, approvalStatus: { in: [0, 1] } },
+      select: { id: true, no: true, approvalStatus: true },
+    });
+    if (existing) {
+      throw new Error(
+        `该支付单已存在金额不符退款工单（${existing.no}，状态 ${existing.approvalStatus === 0 ? "待审批" : "已审批"}），请等待财务处理`,
+      );
+    }
+
+    // 1) Payment.reviewStatus 3→2（异常已处理）
+    await tx.payment.update({
+      where: { id: paymentId },
+      data: {
+        reviewStatus: 2,
+        reviewerId: reviewerUserId,
+        reviewComment: `金额不符（实到 ${actualAmount} 分 / 应付 ${payment.price} 分）：${reviewComment}`,
+        reviewTime: new Date(),
+      },
+    });
+
+    // 2) 创建 Refund(refundType=6) 工单
+    const refund = await tx.refund.create({
+      data: {
+        no: generateRefundNo(),
+        refundType: 6,
+        paymentId: payment.id,
+        studentId: order.studentId,
+        courseId: order.items[0]?.courseId ?? null,
+        campusId: order.campusId,
+        refundPrice: actualAmount, // 退给客户的金额 = 实到金额（全额原路退）
+        reason: `对账金额不符：实到 ${actualAmount} / 应付 ${payment.price}（${reviewComment}）`,
+        approvalStatus: 0,
+        operatorId: reviewerUserId,
+        status: 0,
+        plan: {
+          mode: "reconcile_mismatch",
+          orderId: order.id,
+          orderNo: order.no,
+          paymentId: payment.id,
+          payMethod: payment.payMethod ?? "unknown",
+          channelOrderNo: payment.channelOrderNo,
+          orderPrice: payment.price,
+          actualAmount,
+          delta: payment.price - actualAmount, // >0 少收，<0 多收
+          reviewComment,
+        } as Prisma.InputJsonValue,
+      },
+    });
+
+    // 3) 审计日志
+    await tx.orderStatusLog.create({
+      data: {
+        orderId: order.id,
+        fromStatus: 5,
+        toStatus: 5, // 订单状态不变，仅记账
+        reasonCode: "reconcile_mismatch_refund_pending",
+        reason: `对账金额不符，已建退款工单 ${refund.no}（实到 ${actualAmount} / 应付 ${payment.price}）`,
+        operatorId: reviewerUserId,
+        metadata: {
+          paymentId,
+          refundId: refund.id,
+          payMethod: payment.payMethod,
+          orderPrice: payment.price,
+          actualAmount,
+          delta: payment.price - actualAmount,
+          reviewComment,
+        },
+      },
+    });
+
+    // 4) Outbox 通知（财务退款审批列表）
+    await tx.outboxEvent.create({
+      data: {
+        topic: "payment.reconcile_mismatch_refund_created",
+        payload: {
+          orderId: order.id,
+          orderNo: order.no,
+          paymentId: payment.id,
+          refundId: refund.id,
+          payMethod: payment.payMethod,
+          orderPrice: payment.price,
+          actualAmount,
+          delta: payment.price - actualAmount,
+          reviewerUserId,
+          reviewComment,
+          occurredAt: new Date().toISOString(),
+        },
+      },
+    });
+
+    return {
+      refundId: refund.id,
+      refundNo: refund.no,
+      actualAmount,
+      delta: payment.price - actualAmount,
+    };
+  });
+}
+
+/**
+ * C. 确认丢账 → 关闭订单（refundType=N/A，不退款）
+ *
+ * 场景：财务到渠道方商户后台确认渠道方退回 / 没结算到公司账户，公司根本没收到钱。
+ * 行为：
+ *   - 校验 reviewStatus=3 + 支付方式不是 offline + Order.status=5 + ClassHour 未消耗
+ *   - Payment.status: 10→30（已关闭，reviewStatus=3 保持）
+ *   - Order.status: 5→30 + cancelReasonCode="reconcile_lost"
+ *   - 释放副作用：课时回收 + 优惠券/线索码/定金硬释放
+ *   - 写 OrderStatusLog + Outbox payment.reconcile_lost
+ *
+ * 与 closeOrder 退款流程不同：这里**不建 Refund 工单**，因为公司没收到钱无款可退。
+ * 如果"丢账"判断错误（其实收到了），后续无法回滚；财务审慎操作。
+ */
+export async function closeReconcileLost(
+  paymentId: string,
+  reviewerUserId: string,
+  reviewComment: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    if (!payment) throw new Error("支付单不存在");
+    if (payment.reviewStatus !== 3) {
+      throw new Error("仅对账异常状态可走「确认丢账并关闭」");
+    }
+    if (payment.payMethod === "offline") {
+      throw new Error("offline 凭证请走「拒绝（作废）」路径");
+    }
+    if (payment.status !== 10) {
+      throw new Error("支付单未在「已收款」状态，无法走确认丢账");
+    }
+    if (!payment.orderId) throw new Error("该支付单未关联订单");
+
+    const order = await tx.order.findUnique({
+      where: { id: payment.orderId },
+      include: {
+        student: { select: { name: true } },
+        items: { select: { courseName: true }, take: 1 },
+      },
+    });
+    if (!order) throw new Error("订单不存在");
+    if (order.status !== 5) {
+      throw new Error(`订单状态不是「已支付待对账」(当前 ${order.status})，不允许走确认丢账`);
+    }
+
+    // 课时未消耗守卫
+    const classHours = await tx.classHour.findMany({
+      where: { orderId: order.id },
+      select: { id: true, period: true, periodRemains: true },
+    });
+    const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
+    if (consumed.length > 0) {
+      throw new Error(`订单已开始上课（${consumed.length} 笔课时已消耗），无法直接走确认丢账`);
+    }
+
+    const now = new Date();
+
+    // 副作用快照
+    const couponsToRelease = await tx.coupon.findMany({
+      where: { orderId: order.id }, select: { id: true, discountPrice: true },
+    });
+    const promotionCodesToRelease = await tx.promotionCode.findMany({
+      where: { orderId: order.id }, select: { id: true, discountPrice: true },
+    });
+    const depositsToRelease = await tx.deposit.findMany({
+      where: { appliedOrderId: order.id, status: 2 }, select: { id: true, amount: true },
+    });
+
+    // 硬释放副作用
+    await tx.coupon.updateMany({
+      where: { orderId: order.id },
+      data: { status: 1, orderId: null, dealTime: null },
+    });
+    await tx.promotionCode.updateMany({
+      where: { orderId: order.id },
+      data: { status: 1, orderId: null, studentId: null, dealTime: null },
+    });
+    await tx.deposit.updateMany({
+      where: { appliedOrderId: order.id, status: 2 },
+      data: { status: 1, appliedOrderId: null, appliedAt: null },
+    });
+
+    // 课时回收
+    const recyclableClassHourIds = classHours.map((ch) => ch.id);
+    let recycledCount = 0;
+    if (recyclableClassHourIds.length > 0) {
+      await tx.classHourLedger.deleteMany({
+        where: { classHourId: { in: recyclableClassHourIds } },
+      });
+      const del = await tx.classHour.deleteMany({
+        where: { id: { in: recyclableClassHourIds } },
+      });
+      recycledCount = del.count;
+    }
+
+    // Payment 10→30（关闭，reviewStatus 维持 3 作为审计标记）
+    await tx.payment.update({
+      where: { id: paymentId },
+      data: { status: 30 },
+    });
+
+    // Order 5→30
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        status: 30,
+        cancelledAt: now,
+        cancelReasonCode: "reconcile_lost",
+        cancelReason: `确认丢账关闭（${payment.payMethod ?? "unknown"}）：${reviewComment}`,
+        cancelledById: reviewerUserId,
+      },
+    });
+
+    const releasedCouponAmount = couponsToRelease.reduce((s, c) => s + (c.discountPrice ?? 0), 0);
+    const releasedPromotionCodeAmount = promotionCodesToRelease.reduce((s, p) => s + (p.discountPrice ?? 0), 0);
+    const releasedDepositAmount = depositsToRelease.reduce((s, d) => s + d.amount, 0);
+
+    await tx.orderStatusLog.create({
+      data: {
+        orderId: order.id,
+        fromStatus: 5,
+        toStatus: 30,
+        reasonCode: "reconcile_lost",
+        reason: `确认丢账关闭（${payment.payMethod ?? "unknown"}）：${reviewComment}`,
+        operatorId: reviewerUserId,
+        metadata: {
+          paymentId,
+          payMethod: payment.payMethod,
+          channelOrderNo: payment.channelOrderNo,
+          paymentAmount: payment.price,
+          releasedCouponIds: couponsToRelease.map((c) => c.id),
+          releasedPromotionCodeIds: promotionCodesToRelease.map((p) => p.id),
+          releasedDepositIds: depositsToRelease.map((d) => d.id),
+          releasedCouponAmount,
+          releasedPromotionCodeAmount,
+          releasedDepositAmount,
+          recycledClassHourIds: recyclableClassHourIds,
+          recycledClassHourCount: recycledCount,
+          reviewComment,
+        },
+      },
+    });
+
+    await tx.outboxEvent.create({
+      data: {
+        topic: "payment.reconcile_lost",
+        payload: {
+          orderId: order.id,
+          orderNo: order.no,
+          studentId: order.studentId,
+          studentName: order.student.name,
+          firstCourseName: order.items[0]?.courseName ?? "课程",
+          paymentId,
+          payMethod: payment.payMethod,
+          channelOrderNo: payment.channelOrderNo,
+          paymentAmount: payment.price,
+          campusId: order.campusId,
+          reviewerUserId,
+          reviewComment,
+          occurredAt: now.toISOString(),
+        },
+      },
+    });
+
+    return {
+      orderId: order.id,
+      paymentId,
+      recycledClassHourCount: recycledCount,
+      releasedAmounts: {
+        coupon: releasedCouponAmount,
+        promotionCode: releasedPromotionCodeAmount,
+        deposit: releasedDepositAmount,
+      },
+    };
   });
 }
 

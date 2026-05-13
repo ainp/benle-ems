@@ -1280,3 +1280,18 @@ prod ssh-deploy + 只读验证 + docs/order-operations-guide.md 加"整单退费
 - [ ] （已确认放弃）分支 B（已付款被拒）不增加 resubmit 入口，必须走退款流程
 - [ ] 后续清理生产测试单 NOGATE_mp1qt25k
 
+
+
+## 2026-05-13 对账异常三出口闭环（lessons #134）
+
+- [x] A2 reapproveReconcileAnomaly：Payment.reviewStatus 3→2 + Order 5→10（复用 reviewOfflinePayment approve 后半段：generateClassHoursForOrder + activatePendingTransfers）
+- [x] A3 createReconcileMismatchRefund + approveReconcileMismatchRefund：金额不符 → 建 Refund(refundType=6, plan.mode=reconcile_mismatch) 进财务退款审批；审批通过后 Payment 10→20 + Order 5→30 + 副作用回滚
+- [x] A4 closeReconcileLost：内联副作用回滚 + Payment 10→30 + Order 5→30（不建 Refund，钱没收到）
+- [x] B1 API 路由：reconcile/reapprove + reconcile/mismatch-refund + reconcile/close-lost
+- [x] B2 refundType=6 全仓 6 处同步：schema 注释 / queryClassHourRefunds in [...] / api/refunds/[id]?action=approve dispatch / finance.service barrel / finance-refund-tab Badge + 弹窗明细分支
+- [x] C1 payment-review-dialog 三按钮处理面板：[重新对账通过] [金额不符退款（实付金额输入）] [确认丢账并关闭] + 二级确认面板
+- [x] C2 订单详情红 banner 三出口说明 + 顶部「前往对账异常处理」按钮
+- [x] 评估 Payment.orderId @unique 升级：发现 1:N 会连锁影响 50+ 处 UI，改为「金额不符一律退给客户让销售决定重新下单」
+- [x] dev 3 个 Playwright 验证脚本全部通过：reapprove / mismatch-refund + approve / close-lost
+- [x] prod 部署 + 真实存量订单 O020260513253283 跑 reapprove 5→10 通过
+- [x] lessons.md #134 沉淀 + MEMORY.md 进度同步

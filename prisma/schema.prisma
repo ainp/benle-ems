@@ -761,7 +761,7 @@ model Deposit {
 model Order {
   id     String @id @default(cuid())
   no     String @unique @db.VarChar(50) // 订单号 o + 时间戳序列
-  status Int    @default(0) // 0=待支付 5=已支付待对账 10=已对账（已支付） 20=已完成 30=已取消
+  status Int    @default(0) // 0=待支付 5=已支付待对账 10=已对账（已支付） 20=已完成 30=已取消 40=已退费（全期退完终态）
 
   studentId String
   student   Student @relation(fields: [studentId], references: [id])
@@ -1149,7 +1149,7 @@ model Refund {
   paymentId String?
   payment   Payment? @relation(fields: [paymentId], references: [id])
 
-  // 退款类型：0=金额直退 1=按课时 FIFO 2=按期退（整期）3=整单退 4=转期差价退款 5=审批拒退（已扣款）
+  // 退款类型：0=金额直退 1=按课时 FIFO 2=按期退（整期）3=整单退 4=转期差价退款 5=审批拒退（已扣款）6=对账金额不符退款
   refundType Int @default(0)
 
   // 转期差价退款（refundType=4）反向关联
@@ -2123,7 +2123,7 @@ model DiscountPolicy {
   type           Int     @default(1) // 1=固定减免 2=特殊定价
   value          Int     @default(0) // type=1:减免金额(分) type=2:特殊单季价格(分)
   scope          Int     @default(1) // 1=仅年报(160课时)
-  applyTo        String  @default("tuition") @db.VarChar(20) // tuition=作用于学费 textbook=作用于教材（如二胎年报）
+  applyTo        String  @default("tuition") @db.VarChar(20) // tuition=作用于学费 textbook=作用于教材（如二胎年报） all=学费+教材都减（自定义金额类政策）
   needApproval   Boolean @default(true) // 是否需要审批
   approverType   Int     @default(1) // 1=campus_admin 2=designated(指定用户)
   approverUserId String? // approverType=2 时的指定审批人

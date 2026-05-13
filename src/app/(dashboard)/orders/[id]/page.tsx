@@ -85,6 +85,13 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
 
   const st = STATUS_MAP[order.status] || { label: "未知", variant: "outline" as const };
 
+  // 退费派生标签：区分整单退/按期退、部分退 X/Y
+  const allPeriods = order.items.flatMap((it) => it.periods ?? []);
+  const refundedPeriodCount = allPeriods.filter((p) => p.refundedAt).length;
+  const totalPeriodCount = allPeriods.length;
+  const isPartialRefund = order.status === 10 && refundedPeriodCount > 0 && refundedPeriodCount < totalPeriodCount;
+  const isOrderFullRefund = order.payment?.refunds.some((r) => r.refundType === 3 && r.approvalStatus === 1) ?? false;
+
   return (
     <div className="space-y-4 max-w-4xl">
       <div className="flex items-center justify-between">
@@ -97,6 +104,16 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             <p className="text-sm text-muted-foreground font-mono">{order.no}</p>
           </div>
           <Badge variant={st.variant} className="ml-2">{st.label}</Badge>
+          {order.status === 40 && (
+            <Badge variant="outline" className="ml-1 text-destructive border-destructive/40">
+              {isOrderFullRefund ? "整单退" : "按期退（全）"}
+            </Badge>
+          )}
+          {isPartialRefund && (
+            <Badge variant="outline" className="ml-1 text-amber-700 border-amber-400">
+              部分退费 {refundedPeriodCount}/{totalPeriodCount}
+            </Badge>
+          )}
           {order.approvalStatus > 0 && (() => {
             const as = APPROVAL_STATUS_MAP[order.approvalStatus] || { label: "未知", variant: "outline" as const };
             return <Badge variant={as.variant} className="ml-1">{as.label}</Badge>;
@@ -156,7 +173,11 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                 }
               >
                 <Wallet className="mr-2 h-4 w-4" />
-                {order.approvalStatus === 3 ? "前往退款审批" : "前往财务对账"}
+                {order.approvalStatus === 3
+                  ? "前往退款审批"
+                  : order.payment?.reviewStatus === 3
+                    ? "前往对账异常处理"
+                    : "前往财务对账"}
               </Button>
             )}
           </div>
@@ -184,7 +205,12 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
           <div className="space-y-1">
             <p className="font-medium text-destructive">对账异常（{PAY_METHOD_MAP[order.payment?.payMethod || ""] || "支付方式未知"}）</p>
             <p className="text-destructive/90">
-              财务核对发现渠道方与公司银行账户金额不一致或未到账（罕见的「丢钱」场景）。需运营/财务到{order.payment?.payMethod === "wechat" ? "微信" : order.payment?.payMethod === "alipay" ? "支付宝" : "渠道方"}商户后台跟进；订单维持「待对账」直到处理完毕。
+              财务核对发现渠道方与公司银行账户金额不一致或未到账。请到{order.payment?.payMethod === "wechat" ? "微信" : order.payment?.payMethod === "alipay" ? "支付宝" : "渠道方"}商户后台核实实际到账情况，然后到「财务管理 / 对账」打开该支付单选择处理方式：
+              <span className="block mt-1 pl-3 space-y-0.5">
+                <span className="block">· <span className="font-medium">重新对账通过</span>：财务先前误判，钱其实已到账</span>
+                <span className="block">· <span className="font-medium">金额不符退款</span>：到账金额对不上订单价 → 全额退还客户</span>
+                <span className="block">· <span className="font-medium">确认丢账并关闭</span>：渠道方退回，公司没收到钱 → 关单 + 回滚课时</span>
+              </span>
             </p>
           </div>
         </div>
@@ -417,6 +443,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         onChanged={refreshOrder}
         orderStatus={order.status}
         hasPendingOrderRefund={order.hasPendingOrderRefund}
+        pendingPeriodRefundIds={order.pendingPeriodRefundIds}
         showOrderRefundButton={
           order.status === 10 &&
           !order.hasPendingOrderRefund &&
