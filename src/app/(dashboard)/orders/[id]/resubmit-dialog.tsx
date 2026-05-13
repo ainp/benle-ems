@@ -115,7 +115,7 @@ export function ResubmitDialog({ open, onOpenChange, order, onSuccess }: Props) 
     });
     setSubmitting(false);
     if (!result) return;
-    toast.success("已重新提交审批");
+    toast.success(selectedIds.length > 0 ? "已重新提交审批" : "已重新提交");
     onOpenChange(false);
     onSuccess();
   }
@@ -124,7 +124,9 @@ export function ResubmitDialog({ open, onOpenChange, order, onSuccess }: Props) 
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>编辑优惠政策并重新提交</DialogTitle>
+          <DialogTitle>
+            {selectedIds.length > 0 ? "编辑优惠政策并重新提交审批" : "编辑优惠政策并重新提交"}
+          </DialogTitle>
         </DialogHeader>
 
         {/* 订单项只读展示 */}
@@ -190,7 +192,7 @@ export function ResubmitDialog({ open, onOpenChange, order, onSuccess }: Props) 
             {calcLoading ? "计算中..." : "计算价格"}
           </Button>
           <Button onClick={handleSubmit} disabled={submitting}>
-            {submitting ? "提交中..." : "重新提交审批"}
+            {submitting ? "提交中..." : selectedIds.length > 0 ? "重新提交审批" : "重新提交"}
           </Button>
         </DialogFooter>
       </DialogContent>

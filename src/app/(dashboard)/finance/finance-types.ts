@@ -54,6 +54,7 @@ export interface SupervisePayRow {
 
 export const PAY_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
   0: { label: "待支付", variant: "outline" },
+  5: { label: "已支付待对账", variant: "secondary" }, // 第三方凭证已提交，待财务核对
   10: { label: "已支付", variant: "default" },
   20: { label: "已退款", variant: "destructive" },
   30: { label: "已关闭", variant: "secondary" },

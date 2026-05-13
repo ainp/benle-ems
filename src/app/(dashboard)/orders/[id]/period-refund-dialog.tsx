@@ -43,16 +43,11 @@ export function PeriodRefundDialog({ open, onOpenChange, orderItemId, seqNo, onD
   async function handleSubmit() {
     setSubmitting(true);
     try {
-      // 1. 创建申请
       const created = await mutate("/api/refunds/by-period", "POST", {
         orderItemId, seqNos: [seqNo], reason: reason.trim() || undefined,
       });
       if (!created) return;
-      // 2. 立即审批通过（MVP：同一会话直接审批）
-      const refundId = (created as { id: string }).id;
-      const approved = await mutate(`/api/refunds/${refundId}/approve-period`, "POST", {});
-      if (!approved) return;
-      toast.success(`已退费 ¥${formatMoney((approved as { refundAmount: number }).refundAmount)}`);
+      toast.success("已提交退费申请，请等待财务审批");
       onOpenChange(false);
       onDone();
     } finally { setSubmitting(false); }
@@ -69,7 +64,7 @@ export function PeriodRefundDialog({ open, onOpenChange, orderItemId, seqNo, onD
               <p>该期 <strong>{preview.totalHours}</strong> 课时未消耗，可整期退费：</p>
               <p>学费 {formatMoney(preview.totalTuition)}　教材 {formatMoney(preview.totalTextbook)}</p>
               <p className="font-medium">合计退款：<span className="text-destructive">{formatMoney(preview.totalAmount)}</span></p>
-              <p className="text-xs text-muted-foreground">审批通过后，班级课时余额会同步扣减。</p>
+              <p className="text-xs text-muted-foreground">提交后由财务审批，通过后才会真正退款并扣减班级课时余额。</p>
             </div>
           )}
           <div className="space-y-1.5">
@@ -80,7 +75,7 @@ export function PeriodRefundDialog({ open, onOpenChange, orderItemId, seqNo, onD
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
           <Button variant="destructive" onClick={handleSubmit} disabled={submitting || !preview}>
-            {submitting ? "处理中..." : "确认退费"}
+            {submitting ? "提交中..." : "提交申请"}
           </Button>
         </DialogFooter>
       </DialogContent>

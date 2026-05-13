@@ -44,6 +44,8 @@ export interface OrderDetail {
       textbookPaid: number;
       textbookRevenueRecognized: boolean;
       consumedHours: number;
+      refundedAt: string | null;
+      refundAmount: number | null;
       textbookGoods?: { id: string; name: string } | null;
       class?: { id: string; no: string; name: string } | null;
     }[];
@@ -94,6 +96,7 @@ export interface OrderDetail {
     reviewTime: string | null;
     proofImages: string[] | null;
     successTime: string | null;
+    refunds: { refundType: number; approvalStatus: number }[];
   } | null;
   agreements: {
     id: string;
@@ -125,6 +128,8 @@ export interface OrderDetail {
 
   // 整单退费 pending/approved 标记（详情页用来联动期级按钮 + 控制"整单退费"入口）
   hasPendingOrderRefund?: boolean;
+  // 该订单下「待审批的按期退费」涉及到的 OrderItemPeriod IDs（详情页期级按钮 disabled 用）
+  pendingPeriodRefundIds?: string[];
 
   // 取消审计（status=30 时填充）
   cancelledAt: string | null;
@@ -173,6 +178,7 @@ export const STATUS_MAP: Record<number, { label: string; variant: "default" | "s
   10: { label: "已对账", variant: "default" },
   20: { label: "已完成", variant: "secondary" },
   30: { label: "已取消", variant: "destructive" },
+  40: { label: "已退费", variant: "destructive" },
 };
 
 export const DISCOUNT_TYPE_MAP: Record<number, string> = {

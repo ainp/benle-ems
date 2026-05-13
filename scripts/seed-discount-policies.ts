@@ -12,6 +12,7 @@ const POLICIES = [
     type: 1, // 固定减免
     value: 0, // 自定义金额
     scope: 1, // 仅年报
+    applyTo: "all",
     needApproval: true,
     approverType: 1, // campus_admin审批
     description: "总经理特批优惠，由校长审批",
@@ -23,6 +24,7 @@ const POLICIES = [
     type: 1,
     value: 0,
     scope: 1,
+    applyTo: "all",
     needApproval: true,
     approverType: 1,
     description: "教师子女优惠",
@@ -34,6 +36,7 @@ const POLICIES = [
     type: 1,
     value: 0,
     scope: 1,
+    applyTo: "all",
     needApproval: true,
     approverType: 1,
     description: "大客户或企业合作优惠",
@@ -45,6 +48,7 @@ const POLICIES = [
     type: 1,
     value: 0,
     scope: 1,
+    applyTo: "all",
     needApproval: true,
     approverType: 1,
     description: "公关关系优惠",
@@ -56,6 +60,7 @@ const POLICIES = [
     type: 2, // 特殊定价
     value: 80000, // 800元/季 = 80000分
     scope: 1,
+    applyTo: "tuition", // type=2 不读 applyTo；按"先学费、溢出教材"分摊已内置
     needApproval: true,
     approverType: 1,
     description: "员工子女特殊定价：800元/季度（年报3200元）",
@@ -67,6 +72,7 @@ const POLICIES = [
     type: 1,
     value: 0,
     scope: 1,
+    applyTo: "all",
     needApproval: true,
     approverType: 1,
     description: "二胎子女优惠",
@@ -78,6 +84,7 @@ const POLICIES = [
     type: 1,
     value: 0,
     scope: 0, // 全部课时类型可用（自定义金额）
+    applyTo: "all",
     needApproval: true,
     approverType: 2, // 指定审批人（销售总监）
     approverUserId: null, // 需手动设置

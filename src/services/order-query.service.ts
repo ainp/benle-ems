@@ -66,9 +66,15 @@ export async function queryOrders(input: OrderQueryInput) {
             period: true,
             originalPrice: true,
             payPrice: true,
+            periods: { select: { id: true, refundedAt: true } },
           },
         },
-        payment: { select: { id: true, status: true, reviewStatus: true, payMethod: true } },
+        payment: {
+          select: {
+            id: true, status: true, reviewStatus: true, payMethod: true,
+            refunds: { select: { refundType: true, approvalStatus: true } },
+          },
+        },
         _count: { select: { agreements: true } },
       },
     }),
@@ -139,6 +145,7 @@ export async function getOrderById(id: string) {
           reviewTime: true,
           proofImages: true,
           successTime: true,
+          refunds: { select: { refundType: true, approvalStatus: true } },
         },
       },
     },
@@ -224,6 +231,25 @@ export async function getOrderById(id: string) {
     return plan?.mode === "order" && plan?.orderId === id;
   });
 
+  // 该订单下「待审批的按期退费」涉及到的 OrderItemPeriod IDs（详情页期级按钮置灰用）
+  const orderPeriodIds = new Set(order.items.flatMap((it) => it.periods.map((p) => p.id)));
+  const pendingPeriodRefunds = order.payment?.id
+    ? await prisma.refund.findMany({
+        where: { paymentId: order.payment.id, refundType: 2, approvalStatus: 0 },
+        select: { plan: true },
+      })
+    : [];
+  const pendingPeriodRefundIds: string[] = [];
+  for (const r of pendingPeriodRefunds) {
+    const plan = r.plan as unknown as Array<{ orderItemPeriodId: string }> | null;
+    if (!plan) continue;
+    for (const p of plan) {
+      if (orderPeriodIds.has(p.orderItemPeriodId)) {
+        pendingPeriodRefundIds.push(p.orderItemPeriodId);
+      }
+    }
+  }
+
   // 转期补差订单：fake item（无 courseId/skuId/goodsId）→ 反查关联 PeriodTransfer 找原订单
   const isTransferDiff = order.items.length > 0 && order.items.every((i) => !i.courseId && !i.skuId && !i.goodsId);
   let sourceTransfer: {
@@ -261,7 +287,7 @@ export async function getOrderById(id: string) {
     }
   }
 
-  return { ...order, refunds: orderRefunds, cancelLog, hasPendingOrderRefund, sourceTransfer };
+  return { ...order, refunds: orderRefunds, cancelLog, hasPendingOrderRefund, pendingPeriodRefundIds, sourceTransfer };
 }
 
 // ========== 订单更新 ==========
@@ -322,6 +348,7 @@ export async function cancelOrder(
   });
   if (!order) throw new Error("订单不存在");
   if (order.status === 30) throw new Error("订单已取消，请勿重复操作");
+  if (order.status === 40) throw new Error("订单已退费完成，无需取消");
   if (order.status === 10)
     throw new Error("已对账订单不能直接取消，请走退款流程");
   if (order.status === 5) {
@@ -629,8 +656,8 @@ export async function undoCancelOrder(
 export async function deleteOrder(id: string) {
   const order = await prisma.order.findUnique({ where: { id } });
   if (!order) throw new Error("订单不存在");
-  if (order.status === 5 || order.status === 10) {
-    throw new Error("已付款订单不允许删除（status=5 待对账或 10 已对账）");
+  if (order.status === 5 || order.status === 10 || order.status === 40) {
+    throw new Error("已付款订单不允许删除（status=5 待对账 / 10 已对账 / 40 已退费）");
   }
 
   return prisma.order.update({

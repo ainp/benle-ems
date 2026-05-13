@@ -156,6 +156,7 @@ export interface DiscountPolicyRow {
   type: number; // 1=固定减免 2=特殊定价
   value: number; // 金额（分）
   scope: number; // 1=仅年报
+  applyTo: "tuition" | "textbook" | "all"; // 作用对象：tuition=仅学费 textbook=仅教材 all=学费+教材
   needApproval: boolean; // 是否需要审批
   approverType: number; // 1=campus_admin 2=designated
   approverUserId: string | null;
@@ -168,6 +169,12 @@ export interface DiscountPolicyRow {
 export const discountPolicyTypeLabels: Record<number, string> = {
   1: "固定减免",
   2: "特殊定价",
+};
+
+export const discountPolicyApplyToLabels: Record<DiscountPolicyRow["applyTo"], string> = {
+  tuition: "仅学费",
+  textbook: "仅教材",
+  all: "学费+教材",
 };
 
 export const approverTypeLabels: Record<number, string> = {

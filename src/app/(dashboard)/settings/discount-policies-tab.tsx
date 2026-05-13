@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { formatMoney } from "@/lib/money";
 import type { DiscountPolicyRow } from "./settings-types";
-import { discountPolicyTypeLabels, approverTypeLabels } from "./settings-types";
+import { discountPolicyTypeLabels, discountPolicyApplyToLabels, approverTypeLabels } from "./settings-types";
 import { DiscountPolicyFormDialog } from "./discount-policy-form-dialog";
 
 export function DiscountPoliciesTab() {
@@ -77,6 +77,7 @@ export function DiscountPoliciesTab() {
                 <TableHead className="w-12">排序</TableHead>
                 <TableHead>名称</TableHead>
                 <TableHead>类型</TableHead>
+                <TableHead>作用对象</TableHead>
                 <TableHead>金额</TableHead>
                 <TableHead>需审批</TableHead>
                 <TableHead>审批人</TableHead>
@@ -86,12 +87,15 @@ export function DiscountPoliciesTab() {
             </TableHeader>
             <TableBody>
               {policies.length === 0 ? (
-                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">暂无优惠政策</TableCell></TableRow>
+                <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">暂无优惠政策</TableCell></TableRow>
               ) : policies.map((p) => (
                 <TableRow key={p.id}>
                   <TableCell>{p.sort}</TableCell>
                   <TableCell className="font-medium">{p.name}</TableCell>
                   <TableCell><Badge variant="outline">{discountPolicyTypeLabels[p.type]}</Badge></TableCell>
+                  <TableCell>
+                    <Badge variant="secondary">{discountPolicyApplyToLabels[p.applyTo ?? "tuition"]}</Badge>
+                  </TableCell>
                   <TableCell>
                     {p.type === 1
                       ? formatMoney(p.value)

@@ -30,6 +30,8 @@ interface Props {
   orderStatus?: number;
   /** 整单退费已申请（待审批 / 已通过）→ 隐藏所有期级"退费"按钮 */
   hasPendingOrderRefund?: boolean;
+  /** 该订单下已提交「按期退费」待审批工单覆盖的 OrderItemPeriod IDs */
+  pendingPeriodRefundIds?: string[];
   /** 是否显示"整单退费"按钮（多期 + status=10 + 无 pending 整单退）+ 触发回调 */
   showOrderRefundButton?: boolean;
   onRequestOrderRefund?: () => void;
@@ -50,9 +52,10 @@ interface TransferTarget {
   courseId: string | null;
 }
 
-export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, hasPendingOrderRefund, showOrderRefundButton, onRequestOrderRefund }: Props) {
+export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, hasPendingOrderRefund, pendingPeriodRefundIds, showOrderRefundButton, onRequestOrderRefund }: Props) {
   // 期级"退费"按钮启用条件：订单已对账（status=10）+ 无 pending 整单退
   const refundAllowedByStatus = orderStatus === 10;
+  const pendingPeriodIds = new Set(pendingPeriodRefundIds ?? []);
   const [picker, setPicker] = useState<PickerState | null>(null);
   const [refundTarget, setRefundTarget] = useState<{ orderItemId: string; seqNo: number } | null>(null);
   const [transferTarget, setTransferTarget] = useState<TransferTarget | null>(null);
@@ -134,7 +137,8 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                             variant="ghost"
                             size="sm"
                             className="h-6 px-2 text-[11px]"
-                            disabled={p.consumedHours > 0}
+                            disabled={!!p.refundedAt || p.consumedHours > 0}
+                            title={p.refundedAt ? "该期已退费" : ""}
                             onClick={() => setPicker({
                               periodId: p.id,
                               courseId: item.courseId,
@@ -149,7 +153,8 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                             variant="ghost"
                             size="sm"
                             className="h-6 px-2 text-[11px]"
-                            disabled={p.consumedHours > 0}
+                            disabled={!!p.refundedAt || p.consumedHours > 0}
+                            title={p.refundedAt ? "该期已退费" : ""}
                             onClick={() => setTransferTarget({
                               periodId: p.id,
                               currentSeason: p.season as Season,
@@ -159,24 +164,32 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                           >
                             转期
                           </Button>
-                          {!hasPendingOrderRefund && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-6 px-2 text-[11px] text-destructive hover:text-destructive"
-                              disabled={p.consumedHours > 0 || !refundAllowedByStatus}
-                              title={
-                                p.consumedHours > 0
+                          {!hasPendingOrderRefund && (() => {
+                            const isPending = pendingPeriodIds.has(p.id);
+                            const disabled = !!p.refundedAt || isPending || p.consumedHours > 0 || !refundAllowedByStatus;
+                            const label = p.refundedAt ? "已退费" : isPending ? "待审批" : "退费";
+                            const title = p.refundedAt
+                              ? "该期已退费"
+                              : isPending
+                                ? "该期已提交退费申请，等待财务审批"
+                                : p.consumedHours > 0
                                   ? "已消耗课时，不能整期退费"
                                   : !refundAllowedByStatus
                                     ? "订单凭证待对账，请联系财务先完成对账（或作废凭证后取消订单）"
-                                    : ""
-                              }
-                              onClick={() => setRefundTarget({ orderItemId: item.id, seqNo: p.seqNo })}
-                            >
-                              退费
-                            </Button>
-                          )}
+                                    : "";
+                            return (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-2 text-[11px] text-destructive hover:text-destructive"
+                                disabled={disabled}
+                                title={title}
+                                onClick={() => setRefundTarget({ orderItemId: item.id, seqNo: p.seqNo })}
+                              >
+                                {label}
+                              </Button>
+                            );
+                          })()}
                         </div>
                       </div>
                       <PeriodTransferHistory periodId={p.id} onChanged={onChanged} />

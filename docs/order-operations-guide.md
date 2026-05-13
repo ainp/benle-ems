@@ -1,8 +1,50 @@
 # 订单操作与维护手册
 
-> **版本：** v3.0（订单状态机时代，对应 Phase 3 + Phase 4 全量上线，2026-05-07）
+> **版本：** v3.3（含 Payment.status=5 第三方语义对齐，2026-05-13）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
 > **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v3.3（2026-05-13）Payment.status=5「已支付待对账」第三方语义对齐**
+>
+> 修复"订单详情显示已支付待对账 / 财务管理页第三方却显示待支付"自相矛盾问题：
+> - **根因**：v3.0 引入 Order.status=5 时仅对齐了 Order，Payment 这层没同步——第三方凭证提交后 `Payment.status=0`、微信/支付宝回调后 `Payment.status=10`。三路径用了两个数字，财务管理页 PAY_STATUS 字典里 `0=待支付` 必然把第三方那条行错显成「待支付」。
+> - **修复**：`createOfflinePayment` / `createOfflineDepositPayment` 创建时 `status=5`（与 Order.status 对齐）；`PAY_STATUS` 字典补 `5: 已支付待对账`；`reviewOfflinePayment` 通过分支 5→10 自然兼容。
+> - **三路径状态对照**（修复后）：
+>   | 路径 | 回调/凭证提交后 Payment.status | reviewStatus | 财务管理页文案 |
+>   |---|---|---|---|
+>   | 第三方（offline）| **5**（v3.3 新）| 1 | 已支付待对账 |
+>   | 微信支付 | 10 | 1 | 已支付 |
+>   | 支付宝 | 10 | 1 | 已支付 |
+>   | 三路径财务对账通过后 | **10** | 2 | 已支付 |
+> - **存量回填**：admin API `POST /api/admin/backfill-payment-status-5` 扫 `payMethod='offline' AND status=0 AND reviewStatus=1` 全量改 5。prod 首跑修复 6 条（含 O20260512087252）。
+> - **设计原则**（lessons #132）：同一业务事件在多张表同步状态时，必须用同一语义编码。Order.status=5「已支付待对账」与 Payment.status=5 一一对应；不允许"我这层叫 0 另一层叫 5"导致跨页面口径分裂。
+>
+> 影响隔离性确认：`finance-refund.service.ts` 三处 `payment.status !== 10` 不受影响（5 进不去退款入口）；`order-approval.service.ts` 双通过检查 `status===10` 不受影响；`cancelOrder` 内 `where: { status: 0 }` 只关闭 wechat/alipay 未支付单（status=5 的订单本就被 status==5 守卫拦截不允许取消）。
+
+> **v3.2（2026-05-12）引入 Order.status=40「已退费」终态 + 按期退两步审批**
+>
+> 修复两个关联问题：
+> 1. **权限组合死锁**：按期退 dialog 一个按钮串调 `orders:write`（创建申请）+ `finance:write`（立即审批），sales/campus_admin 卡第 2 步、finance 卡第 1 步，所有非 super_admin 角色都退不了款。修复：拆为「销售提交申请 → 财务审批」两步法（与整单退/refundType=4/5 完全对齐）。
+> 2. **退费完成后状态不可视**：approveOrderRefund / approvePeriodRefund 全期退完后 Order.status 维持 10，列表/详情看上去仍是「已对账」，期级「退费」按钮还可重复点。修复：引入 **`Order.status=40`「已退费」终态**，UI 复合 Badge 区分整单退/按期退（全）/ 部分退费 X/Y，期级按钮（退费/选班/转期）按 `OrderItemPeriod.refundedAt` 置灰。
+>
+> 报表口径不变：`paidOrderCount [5,10,20]` 与 `reconciledOrderCount [10,20]` 都不计 40（40 表示钱已退给客户，从对账营收/在册付款中移出）。
+>
+> 存量数据修复：admin API `POST /api/admin/backfill-order-status-40` 自动识别「status=10 但全期 refundedAt 已设」回填到 40 + 写 OrderStatusLog。prod 上首跑修复 3 单。
+
+> **v3.1（2026-05-12）新增「审批拒退」refundType=5 闭环**
+>
+> 闭环修复「审批被拒 + 客户已扣款」死锁：销售提交大额优惠订单（approvalStatus=1 待审批） → 客户在审批人决策前就扫码付款（微信/支付宝回调到达 → status 推到 5） → 审批人拒绝订单（approvalStatus → 3）。此前该状态下：
+> - 财务对账页（reviewStatus=1→2）守卫被 reviewStatus=3 挡住，无法操作
+> - 整单退费（refundType=3）守卫 `Order.status=10`，status=5 进不去
+> → 死锁。
+>
+> v3.1 修复：`rejectOrder` 已扣款分支**自动生成 Refund(refundType=5)「审批拒退」工单**，进入「财务管理 / 退款审批」列表；财务通过后副作用：
+> - `Payment.status: 10 → 20`（已退款）+ `reviewStatus=3` 保持
+> - `Order.status: 5 → 30`（已取消）+ `cancelReasonCode="approval_rejected_refunded"`
+> - ClassHour 全回收 + 释放优惠券 / 线索 / 定金（与 cancelOrder Phase 1 一致硬释放）
+> - 实际渠道方原路退款由财务到商户后台手工操作（与 refundType=3 一致 SDK 仅记账）
+>
+> UI 配套：订单详情页 `status=5 && approvalStatus=3` 独立红 banner + 「前往退款审批」按钮（链接 `/finance?tab=refunds`）；财务页支持 `?tab=refunds` URL 参数定位。
 
 > **v3.0 状态机时代（Phase 3 + Phase 4 合并版本）**
 >
@@ -15,9 +57,10 @@
 > - **状态机引入 status=5「已支付待对账」**：第三方/微信/支付宝三种支付都有 T+1 结算延迟，客户端"扫码成功"≠ 公司银行账户已到账。三种支付方式回调成功后**统一推到 status=5**，财务对账通过后才到 status=10
 > - **取消订单 vs 退费 严格分离**：
 >   - 取消唯一入口 `status=0`（无客户扣款）
->   - 退费唯一入口 `status=10`（已对账）
->   - `status=5` 是过渡态，**两种破坏性操作都禁止**，必须先经财务对账（→10）或凭证作废（→0）
+>   - 退费唯一入口 `status=10`（已对账）/ `status=5 + approvalStatus=3`（审批拒退，v3.1）
+>   - `status=5 && approvalStatus≠3` 是过渡态，**两种破坏性操作都禁止**，必须先经财务对账（→10）或凭证作废（→0）
 > - **整单退费**（多期 SKU 一键退）：理论值 + 销售/家长谈判后实际值，差额需说明 + 多退需 OVER 确认 + 仅超管/校管可批
+> - **审批拒退**（v3.1，refundType=5）：审批被拒 + 客户已扣款场景的唯一退款入口，自动建工单 → 财务审批通过 → 订单作废 + 全副作用回收
 > - **教材精细处理**：按 `textbookRevenueRecognized` 字段判断（已确认收入不退，未确认全退）
 > - **取消订单时未消耗课时自动回收**（ClassHour + Ledger 删除）；任一课时已消耗 → 拒绝取消，必须走退款
 > - **微信/支付宝晚到回调防御**：取消后晚到的支付回调不会"复活"已取消订单，会触发财务工单
@@ -65,13 +108,14 @@
   - [9.2 三种支付方式统一对账 SOP](#92-三种支付方式统一对账-sop)
   - [9.3 在途资金看板](#93-在途资金看板)
   - [9.4 异常事件处理（延迟回调 / 对账异常）](#94-异常事件处理延迟回调--对账异常)
-- [十、退费操作完整指南（Phase 4，2026-05-07）](#十退费操作完整指南phase-42026-05-07)
+- [十、退费操作完整指南（Phase 4，2026-05-07；v3.1 含审批拒退）](#十退费操作完整指南phase-42026-05-07v31-含审批拒退)
   - [10.1 退费触发条件矩阵](#101-退费触发条件矩阵)
   - [10.2 单期退费 SOP](#102-单期退费-sop)
   - [10.3 整单退费 SOP](#103-整单退费-sop)
   - [10.4 教材退还规则](#104-教材退还规则)
   - [10.5 谈判型退款（实际值 vs 理论值）](#105-谈判型退款实际值-vs-理论值)
-  - [10.6 退费 SQL 速查](#106-退费-sql-速查)
+  - [10.6 审批拒退 SOP（refundType=5，v3.1）](#106-审批拒退-soprefundtype5v31-新增)
+  - [10.7 退费 SQL 速查](#107-退费-sql-速查)
 
 ---
 
@@ -79,19 +123,24 @@
 
 ### 1.1 订单状态机
 
-`Order.status` 取值表（v3.0 引入 status=5；v3.0 退费规则收紧）：
-| 值 | 中文 | 业务含义 | 可执行动作（v3.0）|
+`Order.status` 取值表（v3.0 引入 status=5；v3.1 新增审批拒退；v3.2 新增 40 已退费终态）：
+| 值 | 中文 | 业务含义 | 可执行动作（v3.2）|
 |---|---|---|---|
 | **0** | 待支付 | 订单已创建，未尝试付款 / 凭证被拒后回退 | 取消（回收课时）、提交凭证、扫码支付。**不能退费** |
-| **5** | **已支付待对账（v3.0 新）** | 客户已扣款（凭证已上传 / 微信回调 / 支付宝回调），财务对账中 | **禁止取消**（按 payMethod 引导）；**禁止退费（v3.0 新加守卫）**；财务"通过"→ 10；offline 财务"拒绝"→ 0 |
+| **5** | **已支付待对账（v3.0 新）** | 客户已扣款（凭证已上传 / 微信回调 / 支付宝回调），财务对账中 | **禁止取消**（按 payMethod 引导）；**禁止整单/单期退费**；财务"通过"→ 10；offline 财务"拒绝"→ 0；**`approvalStatus=3` 死锁态走 refundType=5 审批拒退**（v3.1）|
 | **10** | 已对账（=已支付） | 财务核对资金已到公司银行账户 | **不能取消**（走退款）；**单期退费 / 整单退费**唯一入口（v3.0）|
 | **20** | 已完成 | 订单履约完毕（消课用尽 / 业务关闭）| 仅查看 |
 | **30** | 已取消 | 订单作废，副作用已释放，未消耗课时已回收 | 仅查看（Phase 2 灰度内支持 15 分钟内撤销）|
+| **40** | **已退费（v3.2 新）** | 订单所有 OrderItemPeriod 都 refundedAt 已设（整单退或按期退全部完成）| **终态**，仅查看。所有退费/取消/删除/转期入口都拒绝 |
 
-**核心规则（v3.0）**：
+**核心规则（v3.2）**：
 - **取消订单**唯一入口 = `status=0`（客户从未扣款，无资金往来）
-- **退费**唯一入口 = `status=10`（已对账，资金已到公司账户）
-- `status=5` 是过渡态，不允许任何破坏性操作（取消 / 退费），必须先经财务对账（→10）或凭证作废（→0）
+- **退费**入口（按场景分流）：
+  - `status=10` → 单期退费（refundType=2，**两步审批**：销售提交 → 财务通过）/ 整单退费（refundType=3）/ 按课时退费（refundType=1）
+  - `status=5 && approvalStatus=3` → 审批拒退（refundType=5，v3.1，由 rejectOrder 自动建工单）
+  - 转期差价 → refundType=4（同 status=10）
+- `status=5 && approvalStatus≠3` 是过渡态，不允许任何破坏性操作（取消 / 退费），必须先经财务对账（→10）或凭证作废（→0）
+- `status=40` 是**终态**，所有退费/取消/删除/转期入口都拒绝，文案统一「订单已退费完成，无需再退/取消」
 
 `Order.approvalStatus`（审批状态，独立维度）：
 | 值 | 中文 | 含义 |
@@ -99,9 +148,15 @@
 | 0 | 不需审批 | 订单金额/优惠未触发审批阈值 |
 | 1 | **待审批** | 此时**禁止取消**，必须先等审批结果 |
 | 2 | 已通过 | 可正常进入支付/取消流程 |
-| 3 | 审批拒绝 | 销售可"编辑重提交"或"取消订单" |
+| 3 | 审批拒绝 | `status=0` 时销售可"编辑重提交"或"取消订单"；**`status=5` 时走「审批拒退」refundType=5 流程**（v3.1）|
 
-状态扭转图（v3.0）：
+**🆕 (v3.1) 死锁态识别**：`Order.status=5 && Order.approvalStatus=3 && Payment.reviewStatus=3` 是**「审批被拒+客户已扣款」死锁**。该状态：
+- 不是普通待对账（reviewStatus=3 已是终态，无法点"对账通过"）
+- 不是普通退费（status=5 进不了整单退费的 status=10 守卫）
+- **必须**走 refundType=5「审批拒退」工单，由财务到「财务管理 / 退款审批」处理
+- 系统在 `rejectOrder` 已扣款分支自动生成该工单（幂等），无需销售/财务手动建
+
+状态扭转图（v3.2）：
 ```
         创建订单（即生成课时）
           ↓
@@ -118,11 +173,18 @@
        │     ↓           ↓
        │  status=10   status=0（凭证作废，可重新提交）
        │     │
-       │     └── 申请退款 ─→ Refund 流程
+       │     ├── 申请退款 ─→ Refund 流程
+       │     │     ├─ 整单退（refundType=3）approve  ─→ 直接 status=40
+       │     │     └─ 按期退（refundType=2）approve  ─→ 全期退完聚合判断 ─→ status=40
+       │     │                                        └→ 部分退完保持 status=10 + 显示「部分退费 X/Y」
+       │     │
+       │     └── 履约完毕 ─→ status=20
        │
        └── 24h 未支付 ─→ 系统自动取消（Phase 2）→ status=30
                           cancelReasonCode=payment_timeout
                           （仅 status=0 才扫，status=5 不动）
+
+     [40] 已退费（终态）：审批/退费/取消/删除入口全拒绝
 ```
 
 **Payment.reviewStatus**（对账状态，三种支付方式统一）：
@@ -180,6 +242,7 @@
 ❌ **不能取消的情况**：
 | 拦截条件 | 错误提示 | 解决路径 |
 |---|---|---|
+| `order.status === 5 && approvalStatus === 3`（v3.1 死锁）| 按钮 disabled + tooltip "审批被拒+客户已扣款，请到「财务管理 / 退款审批」处理退款工单" | 财务到退款审批通过 refundType=5 工单 → Order 自动 5→30 |
 | `order.status === 5` 且 `payMethod="offline"`（v3.0）| "订单凭证待对账，请到财务页将凭证「拒绝（作废）」后再取消" | 财务页"拒绝凭证" → 订单回到 status=0 → 再取消 |
 | `order.status === 5` 且 `payMethod="wechat"`（v3.0）| "订单已通过微信收款，无法直接取消，请走退款流程" | 财务对账通过 5→10 后 → 走退款流程 |
 | `order.status === 5` 且 `payMethod="alipay"`（v3.0）| "订单已通过支付宝收款，无法直接取消，请走退款流程" | 同上 |
@@ -189,7 +252,8 @@
 | `order.approvalStatus === 1`（待审批）| "订单待审批中，请等待审批完成后再操作" | 等审批 → 再取消或编辑重提交 |
 | **任一 ClassHour 已消耗**（v3.0）| "该订单已开始上课（X 节课时已消耗），请走退款流程而非取消" | 走课时退款（学生详情页 → 课时 tab）|
 
-> 💡 v3.0 之后，订单详情页 status=5 时取消按钮直接 disabled + tooltip 提示，并旁边显示"前往财务对账"按钮引导用户去对的地方。
+> 💡 v3.0 之后，订单详情页 status=5 时取消按钮直接 disabled + tooltip 提示，旁边显示"前往财务对账"按钮引导用户去对的地方。
+> 💡 v3.1 新增：死锁态 `status=5 && approvalStatus=3` 时按钮变成「前往退款审批」（链接 `/finance?tab=refunds`），banner 文案改为红色「审批被拒 + 客户已扣款」。
 
 ### 2.2 取消原因 8 项及其约束
 
@@ -365,9 +429,11 @@
 
 | 支付方式 | 客户端视角 | 系统状态 | 公司银行账户 |
 |---|---|---|---|
-| 第三方（offline） | 已扫码扣款 / 已刷卡 | Order.status=5, Payment.reviewStatus=1, payMethod=offline | T+1 才到账 |
+| 第三方（offline） | 已扫码扣款 / 已刷卡 | Order.status=5, **Payment.status=5**（v3.3 起对齐）+ reviewStatus=1, payMethod=offline | T+1 才到账 |
 | 微信支付 | 已扫码完成 | Order.status=5, Payment.status=10 + reviewStatus=1, payMethod=wechat | T+1 才结算 |
 | 支付宝 | 已扫码完成 | Order.status=5, Payment.status=10 + reviewStatus=1, payMethod=alipay | T+1 才结算 |
+
+> **Payment.status 三路径设计差异**（v3.3 起）：第三方 5（财务凭证审核中）与微信/支付宝 10（渠道方已扣款）的差异保留——前者钱在客户/中介手上、要财务核对凭证；后者钱已经在渠道方账户、财务做的是对账确认。但**两者对客户/财务的语义都是"已支付待对账"**，所以 Order.status 都是 5、财务管理页 Badge 文案都是「已支付待对账」。财务审核/对账通过后两者都到 Payment.status=10。
 
 **点"取消订单"** → 后端按 payMethod 给不同提示：
 - offline → 引导到财务页"作废凭证"（reviewOfflinePayment reject → 5→0）→ 再走 status=0 的取消流程
@@ -392,6 +458,53 @@
 
 - **不回退 Order.status** 因为渠道方已确认收款，业务上必须人工和微信/支付宝平台对峙，而不是简单回退订单
 - 与 offline 路径的"拒绝（作废凭证）"不同：作废 → Order 5→0；标记异常 → Order 维持 5
+
+#### 场景 F2：⭐ 审批被拒 + 客户已扣款 → 「审批拒退」refundType=5（v3.1 新增）
+
+**业务情景**：销售提交大额优惠订单 → 进入审批 → 客户在审批人决策前就完成扫码付款（微信/支付宝回调到达，钱已在渠道方）→ 审批人因优惠政策不合规拒绝订单。
+
+**触发链路**：
+```
+销售建订单（含优惠政策）
+  ↓ approvalStatus=1 待审批
+客户扫码付款 → 微信/支付宝回调 → Order.status: 0→5, Payment.status=10, ClassHour 已生成
+  ↓
+审批人拒绝（rejectOrder）：
+  - Order.approvalStatus: 1→3
+  - Payment.reviewStatus: 1→3（对账异常）+ reviewComment="订单审批被拒：..."
+  - **自动建 Refund(refundType=5)**，approvalStatus=0 待财务审批，refundPrice = payment.price
+  - 写 OrderStatusLog reasonCode="approval_rejected_after_paid"
+  - 写 Outbox approval.rejected_after_paid（财务告警）
+  ↓ Order.status 维持 5，approvalStatus=3 — UI 显示死锁态红 banner
+财务到「财务管理 / 退款审批」处理 refundType=5 工单：
+  ① 先到对应渠道方（微信/支付宝）商户后台原路退款 ¥X
+  ② 回系统点「通过」→
+  ③ Payment.status: 10→20（已退款）
+  ④ Order.status: 5→30 + cancelReasonCode="approval_rejected_refunded"
+  ⑤ ClassHour 全删 + Ledger 全删（守卫：必须全部未消耗）
+  ⑥ 释放 Coupon / PromotionCode / Deposit（与 cancelOrder Phase 1 一致硬释放）
+  ⑦ Refund.approvalStatus: 0→1 + status: 0→10（已打款记账）
+  ⑧ 写 OrderStatusLog + Outbox order.cancelled
+```
+
+**为什么必须建工单而不是直接报错**：
+- 钱已经在渠道方手上，不退就是侵占客户资金（合规风险）
+- 客户实际付款金额 = `payment.price`（不是 `payPrice`，因为优惠政策算错才被拒）
+- 不能让财务用 SQL 手工改状态（无审计、易出错）→ 必须有可追溯的退款审批单
+
+**守卫条件（service `approveApprovalRejectedRefund`）**：
+| 检查 | 期望 | 失败处理 |
+|---|---|---|
+| `Refund.refundType` | 5 | 报错"仅审批拒退可走此接口" |
+| `Refund.approvalStatus` | 0（待审批）| 报错"仅待审批状态可操作" |
+| `Order.status` | 5 | 报错"订单状态不是已支付待对账..." |
+| `Order.approvalStatus` | 3 | 报错"订单审批状态不是已拒绝..." |
+| `Payment.status` | 10 | 报错"支付单未在已收款状态..." |
+| `任一 ClassHour 已消耗` | 全未消耗 | 报错"订单已开始上课，请先按课时退款冲销..." |
+
+**幂等性**：`rejectOrder` 已扣款分支检查 `Refund(paymentId, refundType=5, approvalStatus in [0,1])` 是否存在，存在则不重复建工单（防审批人意外多次拒绝产生重复退款）。
+
+**存量修复脚本**：v3.1 上线前的死锁订单可用 `scripts/repair-approval-rejected-deadlocks.mjs` 一次性补建工单（默认 DRY_RUN，`APPLY=1` 执行）。
 
 #### 场景 F：当前项目特殊说明 ⚠️
 - **walletPrice 字段**：Order 表上有这个字段，但**全仓没有任何 wallet 创建/扣减/还原代码**，是占位的 dead code。当前 walletPrice 永远是 0。
@@ -431,17 +544,27 @@
 
 | 维度 | 取消订单（Cancel） | 退款（Refund） |
 |---|---|---|
-| 触发条件 | **`status=0` 唯一**（无客户扣款 + 课时未消耗）| **`status=10` 唯一**（v3.0 严格守卫）|
+| 触发条件 | **`status=0` 唯一**（无客户扣款 + 课时未消耗）| **`status=10`** 单期/整单/课时退；**`status=5 && approvalStatus=3`** 审批拒退（v3.1）|
 | 是否动真钱 | ❌ 完全不动（客户从未扣款）| ✅ 涉及真实资金退还 |
 | 审批流 | 不需审批 | 需要审批（finance:write）|
 | 是否可逆 | Phase 2 灰度内 15 分钟内可撤销 | 走资金路径，不可逆 |
-| 涉及实体 | Coupon/PromotionCode/Deposit/Payment **+ 课时回收**（v3.0） | Refund 表 + Ledger 课时扣减 + OrderItemPeriod.refundedAt |
-| 操作入口 | 订单详情页"取消订单"按钮（status=5 时 disable）| 订单详情页"订单项目"区域：**单期退费**（每期）或 **整单退费**（顶部，多期才显示，v3.0）|
-| 发起权限 | orders:write（销售/校管/前台/超管）| orders:write（同左，v3.0 统一）|
+| 涉及实体 | Coupon/PromotionCode/Deposit/Payment **+ 课时回收**（v3.0） | Refund 表 + Ledger 课时扣减 + OrderItemPeriod.refundedAt；**refundType=5 还会 Order 5→30 + 释放 Coupon/PromotionCode/Deposit**（v3.1，与 cancel 副作用对齐）|
+| 操作入口 | 订单详情页"取消订单"按钮（status=5 时 disable）| 订单详情页"订单项目"区域：**单期退费**（每期）或 **整单退费**（顶部，多期才显示，v3.0）；**审批拒退**由 rejectOrder 自动建（v3.1，销售/审批人无需手动发起）|
+| 发起权限 | orders:write（销售/校管/前台/超管）| orders:write（同左，v3.0 统一）；refundType=5 由系统自动建 |
 | 审批权限 | 无需审批 | finance:write（财务/超管）|
-| status=5 的处理 | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再走退款 | **v3.0 都禁止**（必须先到 status=10）|
+| status=5 的处理 | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再走退款；**`approvalStatus=3` 死锁走 refundType=5**（v3.1）| `approvalStatus≠3` 禁止；`approvalStatus=3` 走审批拒退（v3.1）|
 | status=10 + 已消耗课时的处理 | ❌ 不能取消（强制走退款）| ✅ 退款是唯一选择 |
 | 完成时间 | 立即 | 审批 + 财务线下打款（接 SDK 后自动）|
+
+**refundType 全枚举（v3.1）**：
+| refundType | 名称 | 触发场景 | 入口 |
+|---|---|---|---|
+| 0 | 金额直退 | 旧流程占位 | 历史数据 |
+| 1 | 按课时 FIFO | 已对账 + 已部分消耗 | 学生详情页 → 课时 tab |
+| 2 | 按期退（整期）| 已对账 + 该期未消耗 | 订单详情页"订单项目" → 期级"退费"按钮 |
+| 3 | 整单退（多期 SKU）| 已对账 + 多期 + 未消耗或谈判退 | 订单详情页"订单项目"卡片右上角"整单退费"按钮 |
+| 4 | 转期差价退款 | 春秋→寒暑 downgrade 自动建 | 转期流程自动 |
+| 5 | **审批拒退**（v3.1）| **审批被拒 + 客户已扣款** | rejectOrder 自动建（销售/审批人/财务都无需手动发起）|
 
 **最容易混淆的两个口径**：
 
@@ -526,17 +649,24 @@
 
 ### 4.3 财务（finance）
 
-**核心职责（v3.0 升级版）**：
+**核心职责（v3.1 升级版）**：
 - **三种支付方式统一对账**（不再仅 offline 凭证）：
   - offline → 看凭证图片 + 校验金额 → 通过 / 拒绝（拒绝 = 凭证作废 + 订单退回 status=0）
   - wechat → 看渠道流水号（transaction_id）→ 到微信商户后台核对到账 → 通过 / 标记异常
   - alipay → 看渠道流水号（trade_no）→ 到支付宝商户后台核对到账 → 通过 / 标记异常
-- 退款审批（Refund 单）
+- **退款审批**（Refund 单，含 5 种 refundType — 1 按课时 / 2 按期 / 3 整单 / 4 转期差价 / **5 审批拒退**（v3.1））
 - 财务报表对账（v3.0 引入"在途资金"看板，见 §9.3）
+- **审批拒退处理**（v3.1）：从订单详情死锁态红 banner 进入 → 找到对应 refundType=5 工单 → 先到商户后台原路退款 → 再点"通过"
 
 **财务页操作入口**：
 1. 财务管理 → 支付管理 Tab
 2. 顶部"在途资金"看板：实时显示三种支付方式的待对账总数 + 金额（按校区）
+3. **退款审批 Tab**（v3.1 增强）：按 plan.mode 自动渲染不同徽章
+   - `按课时`（refundType=1）— 灰色徽章 + FIFO 扣减计划
+   - `整单退`（refundType=3）— 红色徽章 + 每期明细 + 理论值/实际值/差额
+   - `审批拒退`（refundType=5）— **红色高亮徽章** + 显示原订单号 / 支付方式 / 渠道单号 / 审批拒绝理由
+   - 转期差价（refundType=4）单独流程，不在此 Tab
+4. URL 参数支持（v3.1）：`/finance?tab=payments|refunds|supervise` 可直接定位 Tab，外部链接（如订单详情页"前往退款审批"按钮）会用 `?tab=refunds`
 3. 列表 → 看 reviewStatus=1 的支付单 → 点"对账"按钮
 4. 弹出对账弹窗：
    - offline 行 → 看凭证图 → 通过 / 拒绝（输入审核意见）
@@ -582,6 +712,9 @@ WHERE "toStatus" = 30
 ⚠️ **绝对不能混淆的口径**：
 - `Order.status = 5` = **在途资金**（客户已扣款，公司账户未到账，T+1 对账中）→ **不进营收口径**，单独"在途资金"看板
 - `Order.status = 10` = 已对账营收
+- `Payment.status = 0`（待支付，仅 wechat/alipay 创建未支付）= 不进任何统计
+- `Payment.status = 5`（**v3.3 起，仅 offline 凭证审核中**）= 在途资金，与 Order.status=5 一一对应
+- `Payment.status = 10`（已支付/已对账）= 营收口径
 - `Payment.status = 20`（已退款）= 真退款金额
 - `Payment.status = 30`（已关闭）= **不是退款**，是订单取消时关闭的支付单，**不进退款统计**
 - v3.0 后 `Payment.status = 20` 还可能是"取消订单后晚到回调"的兜底（极罕见 — 见 §9.4）
@@ -650,7 +783,8 @@ ORDER BY osl.createdAt DESC;
    - `1=待审核` → 让财务审核线下凭证
    - `3=审核拒绝` → 让客户重新提交凭证（点"重新提交凭证"按钮）
 3. 检查 `Payment.status`：
-   - `0=待支付` → 客户实际没付
+   - `0=待支付` → 客户实际没付（仅 wechat/alipay 创建后未扫码的场景）
+   - `5=已支付待对账`（v3.3 起，仅 offline）→ 客户已上传凭证，财务正在核对
    - `30=已关闭` → 之前的二维码过期/被关闭，让客户重新点"去支付"生成新二维码
 4. 微信/支付宝场景：让客户提供支付截图（含订单号），到财务对账
 
@@ -739,6 +873,54 @@ FROM order_status_logs osl
 JOIN orders o ON o.id = osl."orderId"
 WHERE osl."reasonCode" = 'delayed_callback_after_cancel'
   AND osl."createdAt" > NOW() - INTERVAL '30 days';
+```
+
+### 🔥 Q11（v3.1）：客户已付款但订单显示「审批被拒 + 客户已扣款」（红 banner）怎么处理？
+
+**业务情景**：销售提交了带优惠政策的订单 → 客户在审批人决策前就完成扫码付款 → 审批人拒绝订单。订单卡在 `status=5 + approvalStatus=3 + Payment.reviewStatus=3` 死锁态。
+
+**正确处理路径**（v3.1）：
+1. 销售/客户看到红 banner「审批被拒+客户已扣款」+ 按钮「前往退款审批」
+2. 财务（或 super_admin/campus_admin）点按钮跳转 `/finance?tab=refunds`
+3. 在退款审批列表找到对应 `refundType=5` 工单（红色高亮徽章「审批拒退」+ 原订单号）
+4. 财务**先到微信支付商户后台 / 支付宝商户后台**搜索 `channelOrderNo`（弹窗显示）→ 发起**原路退款**给客户银行卡 / 微信钱包
+5. 等渠道方退款成功（一般 1-3 个工作日）
+6. 回系统点弹窗「通过」按钮 → 系统自动：
+   - Order.status: 5→30（已取消，cancelReasonCode="approval_rejected_refunded"）
+   - Payment.status: 10→20（已退款）
+   - ClassHour 全删 + Ledger 全删
+   - 释放 Coupon / PromotionCode / Deposit
+   - Refund.approvalStatus=1 + status=10
+
+**禁忌**：
+- ❌ 不要先点「通过」再去退款 — 万一财务忘了去商户后台，系统已记账"已退款"但客户实际未收到钱
+- ❌ 不要走「整单退费」入口 — refundType=3 守卫 `Order.status=10`，进不去；且整单退副作用与本场景不同（整单退不动 Coupon/Deposit）
+- ❌ 不要走「取消订单」入口 — `status=5` 时取消按钮被守卫拦死
+
+**销售/客户沟通话术**：
+> "您的订单因为优惠政策审核未通过被拒绝，但您的付款已经成功扣款。系统已经自动生成退款工单，我们财务正在处理原路退款，钱会按 [微信/支付宝] 的退款规则在 1-3 个工作日内回到您的支付账户，请耐心等待。退款完成后订单会自动作废，您可以重新下单（不带该优惠政策）。"
+
+**审计 SQL**：
+```sql
+-- 查所有 refundType=5 工单
+SELECT r.no AS 退款单号, o.no AS 原订单号, s.name AS 学生,
+       r."refundPrice" / 100.0 AS 退款元,
+       r.plan->>'payMethod' AS 支付方式,
+       r.plan->>'channelOrderNo' AS 渠道单号,
+       r.plan->>'approverComment' AS 审批拒绝理由,
+       CASE r."approvalStatus"
+         WHEN 0 THEN '待审批'
+         WHEN 1 THEN '已通过(已退款)'
+         WHEN 2 THEN '已拒绝(异常保留)'
+       END AS 状态,
+       u.nickname AS 审批人(财务), r."approvedAt" AS 财务审批时间
+FROM refunds r
+LEFT JOIN payments p ON p.id = r."paymentId"
+LEFT JOIN orders o ON o.id = p."orderId"
+LEFT JOIN students s ON s.id = r."studentId"
+LEFT JOIN users u ON u.id = r."approverId"
+WHERE r."refundType" = 5
+ORDER BY r."createdAt" DESC;
 ```
 
 ### 🔥 Q6：取消量突然异常增高，怎么排查？
@@ -881,6 +1063,46 @@ JOIN campuses c ON c.id = o."campusId"
 WHERE o.status = 5 AND o."deletedAt" IS NULL
   AND o."payTime" < NOW() - INTERVAL '72 hours'
 ORDER BY o."payTime";
+
+-- 11. v3.1 「审批被拒+客户已扣款」死锁监控（未补建工单的）
+--     正常情况应当 0 行；如果有应该立即跑 scripts/repair-approval-rejected-deadlocks.mjs APPLY=1
+SELECT o.no, c.name AS 校区, p."payMethod",
+       p.price / 100.0 AS 待退元, o."payTime",
+       oa."approverComment" AS 审批拒绝理由,
+       EXTRACT(EPOCH FROM (NOW() - o."payTime")) / 3600 AS 死锁小时
+FROM orders o
+LEFT JOIN payments p ON p."orderId" = o.id
+LEFT JOIN order_approvals oa ON oa."orderId" = o.id
+JOIN campuses c ON c.id = o."campusId"
+LEFT JOIN refunds r ON r."paymentId" = p.id
+  AND r."refundType" = 5
+  AND r."approvalStatus" IN (0, 1)
+WHERE o.status = 5
+  AND o."approvalStatus" = 3
+  AND p.status = 10
+  AND r.id IS NULL  -- 没工单的
+  AND o."deletedAt" IS NULL
+ORDER BY o."payTime";
+
+-- 12. v3.1 refundType=5 审批拒退工单全景
+SELECT r.no AS 退款单号, o.no AS 原订单, s.name AS 学生, c.name AS 校区,
+       r."refundPrice" / 100.0 AS 退款元,
+       r.plan->>'payMethod' AS 支付方式,
+       r.plan->>'channelOrderNo' AS 渠道单号,
+       CASE r."approvalStatus"
+         WHEN 0 THEN '待审批'
+         WHEN 1 THEN '已通过(已退款)'
+         WHEN 2 THEN '已拒绝(保留)'
+       END AS 状态,
+       u.nickname AS 财务, r."approvedAt"
+FROM refunds r
+LEFT JOIN payments p ON p.id = r."paymentId"
+LEFT JOIN orders o ON o.id = p."orderId"
+LEFT JOIN students s ON s.id = r."studentId"
+LEFT JOIN campuses c ON c.id = r."campusId"
+LEFT JOIN users u ON u.id = r."approverId"
+WHERE r."refundType" = 5
+ORDER BY r."createdAt" DESC;
 ```
 
 ### 业务数据回滚（应急用）
@@ -1162,8 +1384,8 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 2. 顶部"在途资金"看板看总量
 3. 筛选 `审核状态=待审核`，逐个处理：
    - **offline 行**：点"审核" → 看凭证图 → 核对金额 → 通过 / 拒绝
-     - 通过 → Payment.status: 0→10 + reviewStatus: 1→2 + Order.status: 5→10
-     - 拒绝 → Payment.status: 0→30 + reviewStatus: 1→3 + Order.status: 5→0（凭证作废，销售可重新提交）
+     - 通过 → Payment.status: **5→10**（v3.3 起；旧版本是 0→10）+ reviewStatus: 1→2 + Order.status: 5→10
+     - 拒绝 → Payment.status: **5→30**（v3.3 起；旧版本是 0→30）+ reviewStatus: 1→3 + Order.status: 5→0（凭证作废，销售可重新提交）
    - **wechat 行**：复制 channelOrderNo → 到微信支付商户后台搜索 → 核对到账
      - 通过 → Payment.reviewStatus: 1→2 + Order.status: 5→10
      - 标记异常 → Payment.reviewStatus: 1→3 + Order.status 维持 5（不回退）+ 工单
@@ -1217,6 +1439,28 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
    - 平台说已结算到账 → 财务排查公司账户对账明细
 3. 处理完成后人工在系统标记 Payment.reviewStatus=2（对账通过）+ Order.status: 5→10
 
+#### 事件 3：`approval.rejected_after_paid` —— 审批被拒 + 客户已扣款（v3.1）
+
+**触发条件**：
+- 销售提交带优惠政策的订单 → 客户在审批人决策前完成扫码付款 → 审批人拒绝订单
+- `rejectOrder` 已扣款分支自动写 outbox + 建 `Refund(refundType=5)` 工单
+
+**系统已自动做**：
+- Payment.reviewStatus: 1→3（对账异常）
+- 生成 `Refund(refundType=5, approvalStatus=0, refundPrice=payment.price)`，plan.mode="approval_rejected"
+- OrderStatusLog reasonCode="approval_rejected_after_paid"
+- Outbox topic="approval.rejected_after_paid"（handler `alertApprovalRejectedAfterPaid` 打 docker logs warn；接 Sentry 后转 captureMessage）
+
+**财务必须做**（详见 Q11）：
+1. 收到 console.warn 日志（或订单详情页死锁红 banner）
+2. 到 `/finance?tab=refunds` 找到该 refundType=5 工单
+3. 先到微信/支付宝商户后台原路退款给客户
+4. 回系统点「通过」让 Order 5→30 + Payment 10→20 + 课时回收
+
+**与「对账异常」的区别**：
+- 对账异常（事件 2）：渠道方说收款，但公司银行账户没收到 → **找钱回来**（系统不退款）
+- 审批拒退（事件 3）：渠道方已确认收款 + 公司账户已收 + 但优惠政策审批不过 → **退钱给客户**（refundType=5 工单）
+
 ### 9.5 v3.0 数据迁移结果
 
 | 环境 | status=5 历史单数 | 备注 |
@@ -1230,38 +1474,68 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 
 ---
 
-## 十、退费操作完整指南（Phase 4，2026-05-07）
+## 十、退费操作完整指南（Phase 4，2026-05-07；v3.1 含审批拒退；v3.2 含 status=40 终态 + 按期退两步审批）
 
-> **状态**：全量上线（不灰度）。退费规则收紧到唯一入口 `Order.status=10`。
+> **状态**：全量上线（不灰度）。退费规则收紧到唯一入口 `Order.status=10`，全期退完后进入终态 `status=40`。
 
 ### 10.1 退费触发条件矩阵
 
-| 场景 | 单期退费 | 整单退费 |
-|---|---|---|
-| `Order.status = 0` | ❌ 客户从未扣款，没钱可退（走"取消订单"）| ❌ 同左 |
-| `Order.status = 5` | ❌ 凭证待对账（v3.0 新加守卫）| ❌ 同左 |
-| `Order.status = 10` + rolling SKU | ✅ 仅 1 期，单期按钮可点 | ❌ 不显示（rolling 永远只有 1 期）|
-| `Order.status = 10` + seasonal 单期 | ✅ 单期按钮可点 | ❌ 不显示（仅 1 期，没必要）|
-| `Order.status = 10` + seasonal 多期 | ✅ 每期可独立退（仅未消耗的期）| ✅ 顶部"整单退费"按钮可点 |
-| `Order.status = 10` + 已发起整单退（待审批/已通过）| ❌ 期级按钮全部隐藏 | ❌ 顶部按钮隐藏，显示"整单退费审批中"Badge |
-| `Order.status = 30` | ❌ 已取消订单不存在退费（取消时已经处理过 Coupon/Deposit/Payment）| ❌ 同左 |
+| 场景 | 单期退费(2) | 整单退费(3) | 审批拒退(5, v3.1) |
+|---|---|---|---|
+| `Order.status = 0` | ❌ 客户从未扣款，没钱可退（走"取消订单"）| ❌ 同左 | ❌ 不适用 |
+| `Order.status = 5` + `approvalStatus ≠ 3` | ❌ 凭证待对账（v3.0 新加守卫）| ❌ 同左 | ❌ 不适用 |
+| **`Order.status = 5` + `approvalStatus = 3`**（v3.1 死锁）| ❌ 走 refundType=5 | ❌ 走 refundType=5 | ✅ **rejectOrder 自动建工单** — 财务在退款审批通过 |
+| `Order.status = 10` + rolling SKU | ✅ 仅 1 期，单期按钮可点 | ❌ 不显示（rolling 永远只有 1 期）| ❌ 不适用（不会从 status=10 触发）|
+| `Order.status = 10` + seasonal 单期 | ✅ 单期按钮可点 | ❌ 不显示（仅 1 期，没必要）| ❌ 同上 |
+| `Order.status = 10` + seasonal 多期 | ✅ 每期可独立退（仅未消耗 + 未退费的期）| ✅ 顶部"整单退费"按钮可点 | ❌ 同上 |
+| `Order.status = 10` + 已发起整单退（待审批/已通过）| ❌ 期级按钮全部隐藏 | ❌ 顶部按钮隐藏，显示"整单退费审批中"Badge | ❌ 同上 |
+| `Order.status = 10` + 该期已退（`refundedAt` 已设）| ❌ 期级按钮变「已退费」+ disabled（v3.2）| — | ❌ 同上 |
+| **`Order.status = 40`（已退费终态，v3.2）** | ❌ 所有退费入口拒绝「订单已退费完成」| ❌ 同左 | ❌ 同左 |
+| `Order.status = 30` | ❌ 已取消订单不存在退费（取消时已经处理过 Coupon/Deposit/Payment）| ❌ 同左 | ❌ 同左 |
 
-**期级按钮额外约束**：仅当 `OrderItemPeriod.consumedHours === 0` 时按钮可点，否则 disabled（已消耗课时不能整期退）。
+**期级按钮额外约束（v3.2）**：仅当 `OrderItemPeriod.consumedHours === 0 && refundedAt === null` 时按钮可点，否则 disabled（已消耗课时不能整期退；已退费的期按钮文案变「已退费」）。同样规则也应用到该期的「选班/改班」「转期」按钮 — 已退费的期不再允许任何变更操作。
 
-### 10.2 单期退费 SOP
+**refundType=5 守卫**：必须 `Order.status=5 && approvalStatus=3 && Payment.status=10 && 所有 ClassHour 未消耗`，否则财务点"通过"会报错。如果学生已经消耗过课时（消极概率事件，因为通常审批被拒到财务通过只需几个工作日），需先走按课时退款（refundType=1）冲销课时再处理 refundType=5。
+
+### 10.2 单期退费 SOP（v3.2 两步审批 + 终态升级）
 
 **适用场景**：seasonal 多期订单中，某期客户没参加（未消耗），想单独退该期。
 
-**操作步骤**：
-1. 销售在订单详情页"订单项目"区域 → 找到目标期 → 点"退费"按钮
-2. 弹窗显示该期的学费 + 教材金额 → 输入退费原因
-3. 提交 → 待财务审批
-4. 财务在"财务管理 → 退款审批"tab 查看 → 通过/拒绝
-5. 通过后：OrderItemPeriod.refundedAt 标记 + ClassHour 余额减相应学费/课时 + Ledger 写 REFUND 条目
+**v3.2 改造背景**：早期 MVP 把「创建申请 + 立即审批」捏在一个按钮里调用 2 个 API（`orders:write` + `finance:write`），导致 sales/campus_admin/finance 三个角色都凑不齐两个权限，全部退不了款。v3.2 拆为两步法，与整单退/refundType=4/5 完全对齐。详见 lessons #129。
+
+**操作步骤（两步法）**：
+1. **销售/校管/前台 提交申请**
+   - 进订单详情页 → "订单项目"卡片 → 找到目标期 → 点「退费」按钮
+   - Dialog 显示该期的学费 + 教材金额预览 → 输入退费原因（可选）
+   - 点「提交申请」按钮 → toast「已提交退费申请，请等待财务审批」
+   - 后端：`POST /api/refunds/by-period`（permission: `orders:write`）→ 创建 `Refund(refundType=2, approvalStatus=0)`
+2. **财务审批**
+   - 进「财务管理 → 退款审批」tab
+   - 看到带橙色「按期退」Badge 的工单 → 点「审批」
+   - Dialog 显示按期退费明细（期号 / 课时 / 退学费 / 退教材 / 小计）+ 备注框
+   - 点「通过」/「拒绝」
+   - 后端：`PATCH /api/refunds/[id]?action=approve`（permission: `finance:write`）→ 分发到 `approvePeriodRefund` service
+3. **审批通过后副作用**
+   - `OrderItemPeriod.refundedAt = now() + refundAmount = 退款额`
+   - `ClassHour.period/periodRemains/tuition/tuitionRemains` 都减相应值
+   - 写 `ClassHourLedger(entryType=REFUND, delta=-hours, sourceType=refund)`
+   - **全期退完检测（v3.2）**：聚合 `count refundedAt is null = 0` → `Order.status: 10 → 40` + 写 `OrderStatusLog(toStatus=40, reasonCode="period_refund_full")`；否则保持 status=10（部分退场景）
+
+**UI 复合 Badge（v3.2）**：
+| 订单状态 | 主 Badge | 副 Badge | 期级按钮 |
+|---|---|---|---|
+| status=10 + 全期未退 | 已对账 | — | 退费可点 |
+| status=10 + 部分期已退 | 已对账 | 部分退费 X/Y（amber 黄）| 已退期按钮变「已退费」disabled |
+| status=40 + 来自按期退 | 已退费（红）| 按期退（全）（红 outline）| 全部「已退费」disabled |
+| status=40 + 来自整单退 | 已退费（红）| 整单退（红 outline）| 全部「已退费」disabled |
+
+副 Badge 判别：前端读 `order.payment.refunds` 数组，存在 `refundType=3 && approvalStatus=1` → 整单退；否则 → 按期退（全）。
 
 **禁忌**：
 - ❌ 该期已消耗课时（`consumedHours > 0`）→ 按钮 disabled，必须走"整单退费"或"按课时退费"
+- ❌ 该期已退（`refundedAt !== null`）→ 按钮文案变「已退费」+ disabled
 - ❌ status=5 时按钮 disabled，提示"订单凭证待对账..."
+- ❌ status=40 时按钮 disabled，提示「订单已退费完成」
 
 ### 10.3 整单退费 SOP
 
@@ -1284,8 +1558,8 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
    - 各期 OrderItemPeriod.textbookRevenueRecognized = true（防教材重退）
    - ClassHour.periodRemains/tuitionRemains 全部减为 0
    - 写 ClassHourLedger REFUND 条目
-   - 写 OrderStatusLog `reasonCode="order_full_refund"` + metadata 含 actualTotal/theoreticalTotal/difference/differenceReason
-   - **Order.status 维持 10**（不改 30，因为是退款不是取消）
+   - 写 OrderStatusLog `fromStatus=10, toStatus=40, reasonCode="order_full_refund"` + metadata 含 actualTotal/theoreticalTotal/difference/differenceReason
+   - **Order.status: 10 → 40（已退费终态，v3.2）**：列表/详情显示主 Badge「已退费」+ 副 Badge「整单退」；退费/取消/删除/转期所有入口都拒绝
 
 ### 10.4 教材退还规则
 
@@ -1340,7 +1614,80 @@ WHERE r."refundType" = 3
 ORDER BY r."createdAt" DESC;
 ```
 
-### 10.6 退费 SQL 速查
+### 10.6 审批拒退 SOP（refundType=5，v3.1 新增）
+
+**适用场景**：销售提交了带优惠政策的订单触发审批 → 客户在审批人决策前完成扫码付款（微信/支付宝）→ 审批人因优惠不合规拒绝订单。订单卡在 `status=5 + approvalStatus=3 + Payment.reviewStatus=3` 死锁态。
+
+**这不是销售/审批人/财务任何一方能"避免"的场景**：审批与支付是两条并行链路，回调时机不可控。系统必须为这种合理但少见的复合状态提供闭环。
+
+**完整链路图**：
+```
+销售建带优惠政策订单
+  ↓
+  createOrderApproval (approvalStatus=1 待审批)
+  ↓
+客户扫码付款
+  ↓
+  微信/支付宝回调 → handleWechatNotify / handleAlipayNotify
+  ↓ status: 0→5, Payment.status=10 + reviewStatus=1, ClassHour 生成
+  ↓
+审批人在审批中心拒绝订单
+  ↓
+  rejectOrder 进入「已扣款分支」：
+  ├─ Payment.reviewStatus: 1→3 + reviewComment="订单审批被拒：..."
+  ├─ Refund.create(refundType=5, plan.mode="approval_rejected", refundPrice=payment.price)
+  ├─ OrderStatusLog reasonCode="approval_rejected_after_paid"
+  └─ Outbox topic="approval.rejected_after_paid" → alertApprovalRejectedAfterPaid handler
+  ↓
+订单详情页死锁态红 banner 显示「审批被拒+客户已扣款」+ 按钮「前往退款审批」
+  ↓
+财务点按钮 → /finance?tab=refunds
+  ↓
+财务在退款审批列表看到 refundType=5 工单（红色「审批拒退」徽章）
+  ↓
+弹窗显示：原订单号 / 支付方式 / 渠道单号 / 审批拒绝理由 / 退款金额
+  ↓
+财务先到对应渠道方商户后台：
+  - 微信支付：mp.weixin.qq.com → 商户后台 → 交易管理 → 搜索 transaction_id → 原路退款
+  - 支付宝：openhome.alipay.com → 商户后台 → 交易管理 → 搜索 trade_no → 原路退款
+  ↓ 等 1-3 工作日，渠道方退款成功（客户收到钱）
+  ↓
+财务回系统点「通过」(approveApprovalRejectedRefund)：
+  ├─ Payment.status: 10→20
+  ├─ Order.status: 5→30, cancelReasonCode="approval_rejected_refunded", cancelledById=财务
+  ├─ ClassHour 全删 + Ledger 全删
+  ├─ Coupon/PromotionCode/Deposit 硬释放（与 cancelOrder Phase 1 一致）
+  ├─ Refund.approvalStatus: 0→1, status: 0→10, successTime=now
+  ├─ OrderStatusLog reasonCode="approval_rejected_refunded"
+  └─ Outbox topic="order.cancelled"
+```
+
+**财务操作 SOP**：
+1. 看到订单详情页死锁红 banner 或通过 docker logs 收到 `[ALERT][outbox] approval.rejected_after_paid` 告警
+2. 点 banner 旁的「前往退款审批」按钮（或直接到 `/finance?tab=refunds`）
+3. 切换到目标校区（左上角校区下拉）
+4. 找到红色「审批拒退」徽章的工单 → 点「审批」
+5. 弹窗看：
+   - 原订单号（点击可跳到订单详情核对）
+   - 支付方式 / 渠道单号（复制到商户后台搜索）
+   - 退款金额 = payment.price（这是客户真实付款金额，可能 ≠ payPrice 因为优惠政策错误）
+   - 审批拒绝理由（审批人填写的原因）
+6. **先到商户后台原路退款**（重要 — 系统不调 SDK，只记账）
+7. 等渠道方退款成功（一般 1-3 工作日）
+8. 回系统点「通过」+ 填写备注（例如 "微信商户后台原路退款 ¥X，成功"）
+9. 订单自动转「已取消」，整个闭环完成
+
+**禁忌**：
+- ❌ 先点「通过」再去退款 — 系统已标"已退款"但客户实际未收到钱（账实不符）
+- ❌ 拒绝工单 — refundType=5 工单"拒绝"无意义（钱已经在渠道方，必须退）；唯一合法场景是发现 ClassHour 已消耗（系统会自动报错，不能通过），需先按课时退款冲销
+- ❌ 想"取消订单"代替 refundType=5 — `status=5` 时取消按钮被守卫拦死
+- ❌ 想用 SQL 改 Order.status 跳过工单 — 完全没有 audit trail，不可逆，财务对账月报对不上
+
+**幂等性 & 故障恢复**：
+- `rejectOrder` 已扣款分支检查 `Refund(paymentId, refundType=5, approvalStatus in [0,1])` 是否存在，存在则不重复建工单 — 防审批人多次操作或网络重试导致重复退款
+- 历史 v3.1 上线前的死锁订单：跑 `scripts/repair-approval-rejected-deadlocks.mjs` DRY_RUN 盘点 → `APPLY=1` 补建工单（已在 prod 用于修复 `O20260512453875`）
+
+### 10.7 退费 SQL 速查
 
 ```sql
 -- 1. 整单退费完整列表（v3.0 新增 mode）
@@ -1383,7 +1730,92 @@ WHERE r."refundType" = 3
   AND (r.plan->>'difference')::int > 50000  -- 多退超 ¥500
   AND r."approvalStatus" = 1  -- 已通过
 ORDER BY (r.plan->>'difference')::int DESC;
+
+-- 4. (v3.1) refundType=5 审批拒退工单 + 处理时长统计
+SELECT r.no AS 退款单号, o.no AS 原订单, s.name AS 学生,
+       r."refundPrice"/100.0 AS 退款元,
+       r.plan->>'payMethod' AS 支付方式,
+       r."createdAt" AS 建单时间,
+       r."approvedAt" AS 审批时间,
+       EXTRACT(EPOCH FROM (r."approvedAt" - r."createdAt"))/3600 AS 处理小时,
+       CASE r."approvalStatus"
+         WHEN 0 THEN '待审批'
+         WHEN 1 THEN '已通过(已退款)'
+         WHEN 2 THEN '已拒绝'
+       END AS 状态
+FROM refunds r
+LEFT JOIN payments p ON p.id = r."paymentId"
+LEFT JOIN orders o ON o.id = p."orderId"
+LEFT JOIN students s ON s.id = r."studentId"
+WHERE r."refundType" = 5
+ORDER BY r."createdAt" DESC;
+
+-- 5. (v3.1) 死锁监控：status=5 + approvalStatus=3 但没补建 refundType=5 工单的（应为 0）
+SELECT o.no, s.name, p."payMethod", p.price/100.0 AS 待退元,
+       NOW() - o."payTime" AS 死锁时长
+FROM orders o
+LEFT JOIN payments p ON p."orderId" = o.id
+LEFT JOIN students s ON s.id = o."studentId"
+LEFT JOIN refunds r ON r."paymentId" = p.id AND r."refundType" = 5 AND r."approvalStatus" IN (0,1)
+WHERE o.status = 5 AND o."approvalStatus" = 3 AND p.status = 10
+  AND r.id IS NULL
+  AND o."deletedAt" IS NULL;
+
+-- 6. (v3.2) status=40 已退费终态监控：所有期 refundedAt 应已设
+SELECT o.no, s.name,
+       COUNT(oip.id) AS 总期数,
+       COUNT(oip."refundedAt") AS 已退期数,
+       o."updatedAt"
+FROM orders o
+JOIN students s ON s.id = o."studentId"
+LEFT JOIN order_items oi ON oi."orderId" = o.id
+LEFT JOIN order_item_periods oip ON oip."orderItemId" = oi.id
+WHERE o.status = 40 AND o."deletedAt" IS NULL
+GROUP BY o.id, o.no, s.name, o."updatedAt"
+HAVING COUNT(oip.id) != COUNT(oip."refundedAt")  -- 应为 0：所有期都应退完
+ORDER BY o."updatedAt" DESC;
+
+-- 7. (v3.2) 漏升级监控：status=10 但全期 refundedAt 已设（应跑 backfill admin API）
+SELECT o.no, s.name, o.status,
+       COUNT(oip.id) AS 总期数,
+       COUNT(oip."refundedAt") AS 已退期数
+FROM orders o
+JOIN students s ON s.id = o."studentId"
+LEFT JOIN order_items oi ON oi."orderId" = o.id
+LEFT JOIN order_item_periods oip ON oip."orderItemId" = oi.id
+WHERE o.status = 10 AND o."deletedAt" IS NULL
+GROUP BY o.id, o.no, s.name, o.status
+HAVING COUNT(oip.id) > 0 AND COUNT(oip.id) = COUNT(oip."refundedAt")
+ORDER BY o."updatedAt" DESC;
 ```
+
+### 10.8 status=40 终态数据修复（v3.2，一次性）
+
+**触发场景**：v3.2 上线前已存在「status=10 但全期 refundedAt 已设」的订单（早期整单退/按期退完后没改 status），需要回填到 40。
+
+**admin API**：`POST /api/admin/backfill-order-status-40`（permission: `settings:write`，仅 super_admin / campus_admin 可调）
+
+**业务逻辑**：
+1. 扫 `status=10 && deletedAt=null` 全表
+2. 对每单聚合：所有 OrderItemPeriod.refundedAt 都已设 → 候选
+3. 判断 reasonCode：存在 `Refund(refundType=3, approvalStatus=1)` → `order_full_refund`，否则 → `period_refund_full`
+4. 事务内执行：`Order.status: 10→40` + 写 `OrderStatusLog(reasonCode=..., metadata.backfill=true)`
+5. 返回 `{ scanned, updated, orders: [{ no, reasonCode }] }`
+
+**幂等性**：再次调用只扫 status=10，已升级到 40 的不会重复处理。
+
+**首次执行结果（prod，2026-05-12）**：扫描 10 单，更新 3 单：
+- `O20260502570256` (order_full_refund) — 早期整单退漏改
+- `O20260511933648` (period_refund_full) — 上一轮按期退两步审批改造时的存量
+- `O20260511824660` (period_refund_full) — 同上
+
+**调用方式**（管理员浏览器 console 内）：
+```javascript
+const r = await fetch("/api/admin/backfill-order-status-40", { method: "POST" });
+console.log(await r.json());
+```
+
+或直接用 Playwright 脚本：`node scripts/verify-order-status-40-prod.mjs`（自动登录 + 调 API + 验证 UI）。
 
 ---
 
@@ -1397,6 +1829,25 @@ ORDER BY (r.plan->>'difference')::int DESC;
   - `docs/user-manual.md` —— 全功能用户手册（订单模块为本手册的子集）
   - `docs/deploy-guide.md` —— 部署/Cron/迁移操作指南
 - **Changelog**：
+  - **v3.2（2026-05-12）** Order.status=40「已退费」终态 + 按期退两步审批：
+    - **按期退两步审批**：Dialog 删「立即审批」第 2 步改单步「提交申请」；财务在 `/finance?tab=refunds` 看到 refundType=2 工单（橙色「按期退」Badge）+ 期数明细表格；PATCH `/api/refunds/[id]?action=approve` 加 refundType=2 分支分发到 `approvePeriodRefund`。修复 sales/campus_admin/finance 三角色权限组合死锁
+    - **status=40 终态**：approveOrderRefund 直接 10→40；approvePeriodRefund 聚合 `count refundedAt is null = 0` 才 10→40（否则保持 10 = 部分退）；4 处退费入口 + cancelOrder + deleteOrder 都加 40 拒绝守卫；STATUS_MAP 全仓加 40
+    - **UI 复合 Badge**：status=40 主 Badge「已退费」+ 副 Badge「整单退/按期退（全）」（区分 source：payment.refunds 是否有 refundType=3+approval=1）；status=10 部分期已退 Badge「部分退费 X/Y」（amber 黄）
+    - **listOrders 扩字段**：items.periods.refundedAt + payment.refunds.refundType 摘要，前端聚合渲染
+    - **期级按钮一致性**：refundedAt 已设的期，退费/选班/转期/改班 按钮全部 disabled + title「该期已退费」；退费按钮文案变「已退费」
+    - **报表口径不变**：paidOrderCount [5,10,20] / reconciledOrderCount [10,20] 40 移出（已退完客户不再持有付款，对账营收不能虚高）
+    - **存量数据修复**：admin API `POST /api/admin/backfill-order-status-40` 一次性回填，prod 首跑修复 3 单
+    - lessons sink: #129「同一会话直接审批反模式」+ #130「status=40 终态守卫审计清单」
+  - **v3.1（2026-05-12）** 审批拒退 refundType=5 闭环：
+    - 「审批被拒+客户已扣款」死锁态识别（status=5 + approvalStatus=3 + reviewStatus=3）
+    - `rejectOrder` 已扣款分支自动建 `Refund(refundType=5)` 工单（幂等）
+    - 新增 `approveApprovalRejectedRefund` service：Payment 10→20 + Order 5→30（cancelReasonCode="approval_rejected_refunded"）+ ClassHour 全回收 + 释放 Coupon/PromotionCode/Deposit
+    - 订单详情独立红 banner +「前往退款审批」按钮（链接 `/finance?tab=refunds`）
+    - 财务页 `?tab=` URL 参数支持
+    - 财务退款审批列表「审批拒退」红色徽章 + 弹窗显示原订单/支付方式/渠道单号/审批拒绝理由
+    - 举一反三：补 `status=5 && reviewStatus=3 && approvalStatus≠3` 对账异常独立 banner
+    - 存量修复脚本 `scripts/repair-approval-rejected-deadlocks.mjs`（DRY_RUN + APPLY）
+    - lessons sink: #127「reviewStatus=3 + outbox 告警不是闭环」+ #128「新增 refundType 全仓同步清单」
   - **v3.0（2026-05-07）** 状态机时代统一命名 — 含 Phase 3 + Phase 4 全套：
     - 引入 `Order.status=5`「已支付待对账」中间态
     - 三种支付方式统一两步制 + 财务对账闭环 + 在途资金看板

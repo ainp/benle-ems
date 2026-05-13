@@ -28,6 +28,7 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, onSucces
   const [type, setType] = useState("1");
   const [value, setValue] = useState("");
   const [scope, setScope] = useState("1");
+  const [applyTo, setApplyTo] = useState<"tuition" | "textbook" | "all">("tuition");
   const [needApproval, setNeedApproval] = useState(true);
   const [approverType, setApproverType] = useState("1");
   const [approverUserId, setApproverUserId] = useState("");
@@ -51,6 +52,7 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, onSucces
       setType(String(editing.type));
       setValue(String(editing.value / 100));
       setScope(String(editing.scope));
+      setApplyTo(editing.applyTo ?? "tuition");
       setNeedApproval(editing.needApproval);
       setApproverType(String(editing.approverType));
       setApproverUserId(editing.approverUserId || "");
@@ -58,7 +60,8 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, onSucces
       setSort(String(editing.sort));
     } else if (open) {
       setName(""); setType("1"); setValue("");
-      setScope("1"); setNeedApproval(true); setApproverType("1");
+      setScope("1"); setApplyTo("tuition");
+      setNeedApproval(true); setApproverType("1");
       setApproverUserId(""); setDescription(""); setSort("0");
     }
   }, [open, editing]);
@@ -75,6 +78,7 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, onSucces
       type: Number(type),
       value: Math.round(Number(value) * 100),
       scope: Number(scope),
+      applyTo,
       needApproval,
       approverType: needApproval ? Number(approverType) : 1,
       approverUserId: needApproval && approverType === "2" ? approverUserId : undefined,
@@ -146,6 +150,21 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, onSucces
                 </SelectContent>
               </Select>
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-sm font-medium">作用对象</label>
+            <Select value={applyTo} onValueChange={(v) => setApplyTo(v as "tuition" | "textbook" | "all")}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="tuition">仅学费（减免只摊到学费）</SelectItem>
+                <SelectItem value="textbook">仅教材（整额清零教材费，如二胎年报）</SelectItem>
+                <SelectItem value="all">学费 + 教材（先摊学费、溢出摊教材）</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              自定义金额类政策（如特殊类别/总经理优惠）建议选「学费 + 教材」，避免减免金额被学费上限封顶
+            </p>
           </div>
 
           {needApproval && (

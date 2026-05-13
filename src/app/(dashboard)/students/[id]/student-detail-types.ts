@@ -100,6 +100,7 @@ export const ORDER_STATUS: Record<number, { label: string; variant: "default" | 
   10: { label: "已对账", variant: "default" },
   20: { label: "已完成", variant: "secondary" },
   30: { label: "已取消", variant: "outline" },
+  40: { label: "已退费", variant: "outline" },
 };
 
 export const ATTENDANCE_STATUS: Record<number, string> = {

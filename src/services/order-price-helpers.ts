@@ -13,18 +13,89 @@ import { SEASON_TUITION_WEIGHT, type SeasonCode } from "@/lib/season";
 // ========== 优惠政策（新版） ==========
 
 /**
- * 应用优惠政策折扣（Phase 3 按期分摊版）
+ * 内部：把一笔总减免摊到一组 period（先学费按季节权重摊、溢出按教材原价比例摊到教材）
+ *
+ * - 学费段：按 `SEASON_TUITION_WEIGHT`（春/秋=2、暑/寒=1）做整数 floor 分摊，末位补尾
+ * - 教材段：仅当 `includeTextbook=true` 且学费段未吃光 totalDiscount 时启用，按教材原价（快照）比例分摊
+ * - 同步更新 `item.discountPolicyPrice` / `item.payPrice`，避免调用方双减
+ *
+ * @returns 实际摊掉的金额（≤ totalDiscount，且 ≤ tuitionTotal[+textbookTotal]）
+ */
+function distributeDiscountAcrossPeriods(
+  entries: { item: PriceCalcItem; period: PriceCalcPeriod; weight: number }[],
+  totalDiscount: number,
+  options: { includeTextbook: boolean }
+): number {
+  if (totalDiscount <= 0 || entries.length === 0) return 0;
+  let applied = 0;
+
+  // ---- Step 1: 摊学费（按季节权重）----
+  const tuitionTotal = entries.reduce((s, x) => s + x.period.tuition, 0);
+  const tuitionApply = Math.min(totalDiscount, tuitionTotal);
+  if (tuitionApply > 0) {
+    const totalWeight = entries.reduce((s, x) => s + x.weight, 0);
+    let remaining = tuitionApply;
+    for (let i = 0; i < entries.length; i++) {
+      const { item, period, weight } = entries[i];
+      const isLast = i === entries.length - 1;
+      const rawShare = totalWeight > 0 ? Math.floor((tuitionApply * weight) / totalWeight) : 0;
+      const share = isLast ? remaining : Math.min(rawShare, period.tuition, remaining);
+      if (share > 0) {
+        period.tuitionDiscount += share;
+        period.tuition -= share;
+        item.discountPolicyPrice += share;
+        item.payPrice -= share;
+        remaining -= share;
+        applied += share;
+      }
+    }
+  }
+
+  // ---- Step 2: 溢出摊教材（按教材原价快照比例）----
+  const leftover = totalDiscount - applied;
+  if (options.includeTextbook && leftover > 0) {
+    const tbSnap = entries
+      .filter((x) => x.period.textbookPaid > 0)
+      .map((x) => ({ item: x.item, period: x.period, original: x.period.textbookPaid }));
+    const tbTotal = tbSnap.reduce((s, x) => s + x.original, 0);
+    if (tbTotal > 0) {
+      const tbApply = Math.min(leftover, tbTotal);
+      let remaining = tbApply;
+      for (let i = 0; i < tbSnap.length; i++) {
+        const { item, period, original } = tbSnap[i];
+        const isLast = i === tbSnap.length - 1;
+        const rawShare = Math.floor((tbApply * original) / tbTotal);
+        const share = isLast ? remaining : Math.min(rawShare, original, remaining);
+        if (share > 0) {
+          period.textbookDiscount += share;
+          period.textbookPaid -= share;
+          item.discountPolicyPrice += share;
+          item.payPrice -= share;
+          remaining -= share;
+          applied += share;
+        }
+      }
+    }
+  }
+
+  return applied;
+}
+
+/**
+ * 应用优惠政策折扣（Phase 3 按期分摊版 + applyTo=all 跨学费教材）
  *
  * 语义：
  *  - applyTo = "textbook"（如二胎年报）：将所有符合 scope 的课程项中，所有期的 textbookPaid 置为 0
  *      → 减免额 = 清零前 sum(textbookPaid)
- *  - applyTo = "tuition" (默认):
- *      - type=1 固定减免：按期季节权重分摊（春/秋=2、暑/寒=1）到所有符合 scope 的期的 tuitionDiscount
- *      - type=2 特殊定价：value 是单季价格（如员工子女 ¥800/季）。季数由 buildCourseItems 算好放入 item.periodCount：
- *          每个 template 按 periodHours/40 折算季数后求和（0 template 时退化为 sku.period/40），
- *          最终 quarters = item.periodCount × item.quantity；超出 value × quarters 部分为减免
+ *  - applyTo = "tuition"（默认）：减免仅摊到学费（按季节权重 2:1）
+ *  - applyTo = "all"（自定义金额类政策，如特殊类别/总经理优惠）：先按季节权重摊学费，溢出按教材原价比例摊教材
+ *      → 解决"减免金额 > 学费总和"被封顶的 bug（教材费在订单未消耗时本就可退）
  *
- *  scope=1（仅年报）：过滤 period ≥ 160 的 items
+ *  type=1 固定减免：value > 0 用 value，否则取 customAmounts[id]
+ *  type=2 特殊定价：value 是单季价格（如员工子女 ¥800/季）。按 item.periodCount × item.quantity 计季数算保底价，
+ *      超出部分为减免；分摊到期使用上面的 distributeDiscountAcrossPeriods（includeTextbook=true，避免期级求和不一致）
+ *
+ *  scope=1（仅年报）：过滤 period ≥ 160 的 items（type=2 不受此限制）
  *  多个政策可累加，按 sort 顺序依次应用
  */
 export async function applyDiscountPolicies(
@@ -54,7 +125,7 @@ export async function applyDiscountPolicies(
       ? calcItems.filter((i) => i.skuId !== null && i.period >= 160)
       : calcItems.filter((i) => i.skuId !== null);
 
-    // ===== 分支 1：教材减免（如二胎年报） =====
+    // ===== 分支 1：教材整额减免（如二胎年报）=====
     if (applyTo === "textbook") {
       let discount = 0;
       for (const item of eligibleItems) {
@@ -63,6 +134,7 @@ export async function applyDiscountPolicies(
             discount += p.textbookPaid;
             item.discountPolicyPrice += p.textbookPaid;
             item.payPrice -= p.textbookPaid;
+            p.textbookDiscount += p.textbookPaid;
             p.textbookPaid = 0;
           }
         }
@@ -86,59 +158,50 @@ export async function applyDiscountPolicies(
       continue;
     }
 
-    // ===== 分支 2：学费减免 type=1（按季节权重分摊） =====
+    // ===== 分支 2：固定减免 type=1（applyTo=tuition / all）=====
     if (policy.type === 1) {
       const amount = policy.value > 0 ? policy.value : (customAmounts[policy.id] || 0);
       if (amount <= 0) continue;
 
       // 收集所有符合条件的期 + 季节权重
-      const allPeriods: { item: PriceCalcItem; period: PriceCalcPeriod; weight: number }[] = [];
+      const entries: { item: PriceCalcItem; period: PriceCalcPeriod; weight: number }[] = [];
       for (const item of eligibleItems) {
         for (const p of item.periods) {
           const w = SEASON_TUITION_WEIGHT[p.season as SeasonCode] ?? 1;
-          allPeriods.push({ item, period: p, weight: w });
+          entries.push({ item, period: p, weight: w });
         }
       }
-      if (allPeriods.length === 0) continue;
+      if (entries.length === 0) continue;
 
-      const tuitionTotal = allPeriods.reduce((s, x) => s + x.period.tuition, 0);
-      const discount = Math.min(amount, tuitionTotal, currentPrice);
+      const includeTextbook = applyTo === "all";
+      const tuitionTotal = entries.reduce((s, x) => s + x.period.tuition, 0);
+      const textbookTotal = includeTextbook
+        ? entries.reduce((s, x) => s + x.period.textbookPaid, 0)
+        : 0;
+      const cap = Math.min(tuitionTotal + textbookTotal, currentPrice);
+      const discount = Math.min(amount, cap);
       if (discount <= 0) continue;
 
-      const totalWeight = allPeriods.reduce((s, x) => s + x.weight, 0);
-      let remaining = discount;
-      for (let i = 0; i < allPeriods.length; i++) {
-        const { item, period, weight } = allPeriods[i];
-        const isLast = i === allPeriods.length - 1;
-        const rawShare = Math.floor((discount * weight) / totalWeight);
-        const share = isLast ? remaining : Math.min(rawShare, period.tuition, remaining);
-        if (share > 0) {
-          period.tuitionDiscount += share;
-          period.tuition -= share;
-          item.discountPolicyPrice += share;
-          item.payPrice -= share;
-          remaining -= share;
-        }
-      }
+      const applied = distributeDiscountAcrossPeriods(entries, discount, { includeTextbook });
 
       discountLogs.push({
         discountType: 6,
         discountName: policy.name,
         discountId: policy.id,
         beforePrice: currentPrice,
-        discountPrice: discount,
-        afterPrice: currentPrice - discount,
+        discountPrice: applied,
+        afterPrice: currentPrice - applied,
       });
       policyEntries.push({
         policyId: policy.id,
         policyName: policy.name,
-        discountAmount: discount,
+        discountAmount: applied,
       });
-      currentPrice -= discount;
+      currentPrice -= applied;
       continue;
     }
 
-    // ===== 分支 3：特殊定价 type=2（单季价×季数 的保底价） =====
+    // ===== 分支 3：特殊定价 type=2（单季价×季数 的保底价）=====
     if (policy.type === 2) {
       // 季数由 buildCourseItems 计算后放入 item.periodCount（按 template.periodHours / 40 求和）
       // 例：30课时1期=1季；160课时1期=4季；4×40课时 rolling=4季；240课时8期=8季
@@ -155,44 +218,42 @@ export async function applyDiscountPolicies(
       const discount = Math.min(totalCourseDiscount, currentPrice);
       if (discount <= 0) continue;
 
+      let appliedTotal = 0;
       let remaining = discount;
       for (const item of eligibleItems) {
+        if (remaining <= 0) break;
         const fixedPrice = Math.round(policy.value * calcQuarters(item));
         const itemDiscount = Math.min(Math.max(0, item.payPrice - fixedPrice), remaining);
         if (itemDiscount <= 0) continue;
-        item.discountPolicyPrice += itemDiscount;
-        item.payPrice -= itemDiscount;
-        // 同步摊到期：按每期 tuition 比例
-        const tuitionTotal = item.periods.reduce((s, p) => s + p.tuition, 0);
-        if (tuitionTotal > 0) {
-          let pRemain = itemDiscount;
-          for (let j = 0; j < item.periods.length; j++) {
-            const p = item.periods[j];
-            const isLast = j === item.periods.length - 1;
-            const share = isLast ? pRemain : Math.floor((itemDiscount * p.tuition) / tuitionTotal);
-            const applied = Math.min(share, p.tuition, pRemain);
-            p.tuitionDiscount += applied;
-            p.tuition -= applied;
-            pRemain -= applied;
-          }
-        }
-        remaining -= itemDiscount;
+
+        // 在 item 内部按"先学费、溢出教材"分摊（保持期级 tuition + textbookPaid 与 item.payPrice 一致）
+        const itemEntries = item.periods.map((p) => ({
+          item,
+          period: p,
+          weight: SEASON_TUITION_WEIGHT[p.season as SeasonCode] ?? 1,
+        }));
+        const applied = distributeDiscountAcrossPeriods(itemEntries, itemDiscount, {
+          includeTextbook: true,
+        });
+        appliedTotal += applied;
+        remaining -= applied;
       }
 
+      if (appliedTotal <= 0) continue;
       discountLogs.push({
         discountType: 6,
         discountName: policy.name,
         discountId: policy.id,
         beforePrice: currentPrice,
-        discountPrice: discount,
-        afterPrice: currentPrice - discount,
+        discountPrice: appliedTotal,
+        afterPrice: currentPrice - appliedTotal,
       });
       policyEntries.push({
         policyId: policy.id,
         policyName: policy.name,
-        discountAmount: discount,
+        discountAmount: appliedTotal,
       });
-      currentPrice -= discount;
+      currentPrice -= appliedTotal;
     }
   }
 

@@ -24,8 +24,15 @@ interface OrderRow {
   payPrice: number; createdAt: string; payTime: string | null;
   student: { id: string; name: string }; campus: { id: string; name: string };
   seller: { id: string; nickname: string } | null;
-  items: { id: string; courseName: string; skuName: string | null; period: number; originalPrice: number; payPrice: number }[];
-  payment: { id: string; status: number; reviewStatus: number; payMethod: string | null } | null;
+  items: {
+    id: string; courseName: string; skuName: string | null; period: number;
+    originalPrice: number; payPrice: number;
+    periods: { id: string; refundedAt: string | null }[];
+  }[];
+  payment: {
+    id: string; status: number; reviewStatus: number; payMethod: string | null;
+    refunds: { refundType: number; approvalStatus: number }[];
+  } | null;
   _count: { agreements: number };
 }
 
@@ -35,6 +42,7 @@ const STATUS_MAP: Record<number, { label: string; variant: "default" | "secondar
   10: { label: "已对账", variant: "default" },
   20: { label: "已完成", variant: "secondary" },
   30: { label: "已取消", variant: "destructive" },
+  40: { label: "已退费", variant: "destructive" },
 };
 
 const PAGE_KEY = "/orders";
@@ -126,6 +134,12 @@ export default function OrdersPage() {
             <TableBody>
               {orders.map((order) => {
                 const st = STATUS_MAP[order.status] || { label: "未知", variant: "outline" as const };
+                // 退费派生标签
+                const allPeriods = order.items.flatMap((it) => it.periods);
+                const refundedCount = allPeriods.filter((p) => p.refundedAt).length;
+                const totalPeriods = allPeriods.length;
+                const isPartialRefund = order.status === 10 && refundedCount > 0 && refundedCount < totalPeriods;
+                const isOrderFullRefund = order.payment?.refunds.some((r) => r.refundType === 3 && r.approvalStatus === 1);
                 return (
                   <TableRow key={order.id}>
                     <TableCell className="font-mono text-xs">{order.no}</TableCell>
@@ -147,6 +161,16 @@ export default function OrdersPage() {
                     <TableCell>
                       <div className="flex gap-1 flex-wrap">
                         <Badge variant={st.variant}>{st.label}</Badge>
+                        {order.status === 40 && (
+                          <Badge variant="outline" className="text-[10px] text-destructive border-destructive/40">
+                            {isOrderFullRefund ? "整单退" : "按期退（全）"}
+                          </Badge>
+                        )}
+                        {isPartialRefund && (
+                          <Badge variant="outline" className="text-[10px] text-amber-700 border-amber-400">
+                            部分退费 {refundedCount}/{totalPeriods}
+                          </Badge>
+                        )}
                         {order.approvalStatus === 1 && <Badge variant="outline" className="text-amber-600 border-amber-300 text-[10px]">待审批</Badge>}
                         {order.approvalStatus === 2 && <Badge variant="default" className="text-[10px]">已通过</Badge>}
                         {order.approvalStatus === 3 && <Badge variant="destructive" className="text-[10px]">审批拒绝</Badge>}

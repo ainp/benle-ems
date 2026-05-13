@@ -31,7 +31,8 @@ export interface PriceCalcPeriod {
   tuition: number;          // 该期实付学费 = tuitionOriginal - tuitionDiscount
   textbookGoodsId: string | null;
   textbookOriginalPrice: number;  // 期模板中定义的教材金额（0=免）
-  textbookPaid: number;           // 实际支付教材金额（二胎年报 policy 会清零）
+  textbookDiscount: number;       // 该期教材减免（applyTo=all 时溢出摊到教材）— 仅运行时审计字段，不持久化
+  textbookPaid: number;           // 实际支付教材金额 = textbookOriginalPrice - textbookDiscount（applyTo=textbook 会整额清零）
   classId: string | null;
 }
 

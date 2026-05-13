@@ -115,6 +115,7 @@ export async function buildCourseItems(
           tuition: totalTuition,
           textbookGoodsId: templates[0]?.textbookGoodsId ?? null,
           textbookOriginalPrice: totalTextbook,
+          textbookDiscount: 0,
           textbookPaid: totalTextbook,
           classId: p?.classId ?? null,
         });
@@ -166,6 +167,7 @@ export async function buildCourseItems(
               tuition: tierTuition,
               textbookGoodsId: tierTextbookGoodsId,
               textbookOriginalPrice: tierTextbookPrice,
+              textbookDiscount: 0,
               textbookPaid: tierTextbookPrice,
               classId: p.classId ?? null,
             });
