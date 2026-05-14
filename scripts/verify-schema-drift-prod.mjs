@@ -76,12 +76,42 @@ for (const { table, col } of tsChecks) {
   else fail(`${table}.${col} 类型错误：${dataType}（期望 timestamp without time zone）`);
 }
 
-// ========== migration 历史 ==========
-const mig = psql(
-  `SELECT migration_name FROM _prisma_migrations WHERE migration_name='20260514100000_align_dev_prod_schema_drift'`,
+// ========== P4: 4 个外键 ON DELETE RESTRICT → SET NULL ==========
+const fkChecks = [
+  "orders_cancelledById_fkey",
+  "payments_orderId_fkey",
+  "refunds_paymentId_fkey",
+  "wechat_notifications_userId_fkey",
+];
+for (const conname of fkChecks) {
+  const def = psql(
+    `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='${conname}'`,
+  );
+  if (/ON DELETE SET NULL/.test(def)) ok(`${conname} 已为 ON DELETE SET NULL`);
+  else fail(`${conname} 未对齐：${def || '不存在'}`);
+}
+
+// ========== P5: refunds.refundPrice DROP DEFAULT ==========
+const refundPriceDefault = psql(
+  `SELECT column_default FROM information_schema.columns WHERE table_name='refunds' AND column_name='refundPrice'`,
 );
-if (mig.includes("align_dev_prod_schema_drift")) ok(`migration 已记录到 _prisma_migrations`);
-else fail(`migration 历史缺失`);
+if (refundPriceDefault === "") ok(`refunds.refundPrice 已 DROP DEFAULT`);
+else fail(`refunds.refundPrice 仍有 DEFAULT：${refundPriceDefault}`);
+
+// ========== migration 历史 ==========
+const migs = psql(
+  `SELECT migration_name FROM _prisma_migrations WHERE migration_name LIKE '202605141%' ORDER BY migration_name`,
+);
+const expected = [
+  "20260514100000_align_dev_prod_schema_drift",
+  "20260514110000_drop_users_wechat_unique_indexes",
+  "20260514120000_align_remaining_fk_ondelete",
+];
+const got = migs.split("\n").map((s) => s.trim()).filter(Boolean);
+for (const m of expected) {
+  if (got.includes(m)) ok(`migration ${m} 已应用`);
+  else fail(`migration ${m} 未应用`);
+}
 
 if (process.exitCode === 1) console.log("\n❌ prod schema 漂移修复未全通过");
-else console.log("\n🎉 prod schema 与 dev 完全对齐 (P1+P2+P3 共 11 项断言全绿)");
+else console.log("\n🎉 prod schema 与 dev 完全对齐 (P1+P2+P3+P4+P5 共 19 项断言全绿，3-way 漂移清零)");

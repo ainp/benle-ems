@@ -851,6 +851,25 @@
     - **psql boolean::text 输出 PG 版本差异**：PG 14+ 输出 `true`/`false`（5 字符），PG 12-13 输出 `t`/`f`（1 字符）。验证脚本写 `=== "f"` 单一判断会在 PG14+ 上误报，必须 `=== "f" || === "false"` 双兼容
     - 关联：lessons #139（漂移诞生原因）+ 本条（漂移修复 SOP + 防复发机制）共同闭环
 
+    **#140 后续：3-way 漂移彻底清零（同日完成）**
+    - 在 6 项 dev↔prod 漂移修完后，`db:check-drift` 仍报 5 条「schema↔DB」3-way 漂移：4 个外键 ON DELETE = RESTRICT 但 schema 期望 SET NULL（Prisma 对 optional `Foo?` 关系字段的隐式默认）+ refunds.refundPrice DEFAULT 0 但 schema 是 Int 无 @default
+    - **业务影响逐项评估**：
+      - orders.cancelledById SET NULL（安全，事件性引用）
+      - wechat_notifications.userId SET NULL（安全，日志性）
+      - payments.orderId SET NULL（高风险但实际不触发：项目无 prisma.order.delete 调用，order 都软删）
+      - refunds.paymentId SET NULL（低风险但实际不触发：tx.payment.delete 仅删未到账 payment 无 refund 引用）
+      - refunds.refundPrice DROP DEFAULT（安全，service 永远显式传值）
+    - **隐式 vs 显式 onDelete 决策**：用户选方案 A「按 schema 隐式走 SET NULL」彻底清零，理由：
+      - service 守卫已经存在（user.service.ts deleteUser 注释自标"靠外键阻塞"，但实际改 SET NULL 后只是「事件历史保留 + user 身份变 NULL」，并未破坏 deleteUser 整体行为——其他 RESTRICT 外键如 sellerId/createdById 仍在，业务关键引用仍受 DB 兜底）
+      - "DB 抓底 + service 守卫"双层防御理论上更稳，但维护成本是 schema 各处必须显式 onDelete: Restrict——与 Prisma 默认理念冲突
+    - 修复 migration `20260514120000_align_remaining_fk_ondelete`：4 个外键 DROP CONSTRAINT IF EXISTS + ADD CONSTRAINT ... ON DELETE SET NULL ON UPDATE CASCADE，PG 不支持直接修改外键 ON DELETE 必须 DROP/ADD 配对
+    - prod 19/19 全绿（4 字段 + FK + 2 索引 + 2 旧索引清理 + 默认值 + 3 时区 + 4 外键 ON DELETE + 1 DROP DEFAULT + 3 migration 历史）
+    - **最终状态**：`npm run db:check-drift` 输出 `✅ schema.prisma 与 migrations/ 完全一致，无漂移`；schema↔dev↔prod 三方完全对齐
+    - **通用规则总结**：
+      1) Prisma 隐式 onDelete 默认行为：optional `Foo?` → SetNull、required `Foo` → Restrict
+      2) 改外键 ON DELETE 行为时务必先 grep 所有 prisma.<table>.delete / tx.<table>.delete 触发面，分析"被引用方有数据时实际行为"是否符合业务
+      3) PG 外键修改语法限制：必须 DROP CONSTRAINT + ADD CONSTRAINT 配对，无法 ALTER CONSTRAINT 直接改属性
+
 131. **「两步审批」UI 必须暴露 pending 状态 — 否则 = 重复提交工厂**
     - 触发：lessons #129 把按期退改成两步法后，提交申请只创建 `Refund(approvalStatus=0)` 不动 OrderItemPeriod 任何字段，前端按钮 disabled 条件只看 `refundedAt`，刷新页面后按钮还能再点 → 用户三五次手抖就堆 10 条 pending 工单
     - 正确做法：**任何"提交申请 → 等审批"的两步流程，提交后 UI 必须立即体现"待审批"状态**。如果 service 不动业务实体（OrderItemPeriod），就必须额外提供"派生标记"
