@@ -345,12 +345,23 @@ export async function getClassStudents(classId: string) {
   }));
 }
 
-/** 批量报名学生到班级（事务保护，防并发超限） */
+/** 批量报名学生到班级（事务保护，防并发超限）
+ *
+ * 副作用（双向联动）：会自动为每个新加入/复活的学生，找其匹配的 OrderItemPeriod
+ * 并写入 classId — 否则订单详情侧期级会一直显示"暂未排班"。
+ *
+ * 匹配规则：
+ *   - orderItem.courseId === class.courseId
+ *   - seasonal 班级：period.season === class.season && period.seasonYear === class.seasonYear
+ *   - rolling 班级（class.season=null）：period.season=null
+ *   - period.refundedAt=null && period.classId=null && period.consumedHours=0
+ *   - 多匹配期取 [order.createdAt ASC, period.seqNo ASC] 最早一期
+ */
 export async function enrollStudents(classId: string, studentIds: string[]) {
   return prisma.$transaction(async (tx) => {
     const cls = await tx.class.findUnique({
       where: { id: classId },
-      select: { id: true, maxStudent: true, courseId: true },
+      select: { id: true, maxStudent: true, courseId: true, season: true, seasonYear: true },
     });
     if (!cls) throw new Error("班级不存在");
 
@@ -366,7 +377,7 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
     });
     const activeSet = new Set(activeExisting.map((e) => e.studentId));
     const candidateIds = studentIds.filter((id) => !activeSet.has(id));
-    if (candidateIds.length === 0) return { enrolled: 0, skipped: studentIds.length };
+    if (candidateIds.length === 0) return { enrolled: 0, skipped: studentIds.length, periodsLinked: 0 };
 
     // 检查容量
     if (cls.maxStudent > 0 && currentCount + candidateIds.length > cls.maxStudent) {
@@ -397,7 +408,56 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
         })
       : { count: 0 };
 
-    return { enrolled: revived + created.count, skipped: studentIds.length - candidateIds.length };
+    // 双向联动：为每个新加入/复活的学生写 OrderItemPeriod.classId
+    let periodsLinked = 0;
+    if (cls.courseId && candidateIds.length > 0) {
+      const isSeasonal = !!cls.season && cls.seasonYear != null;
+      // 找每个学生的所有可绑期，按 [order.createdAt ASC, seqNo ASC]
+      const candidates = await tx.orderItemPeriod.findMany({
+        where: {
+          classId: null,
+          refundedAt: null,
+          consumedHours: 0,
+          season: isSeasonal ? cls.season : null,
+          seasonYear: isSeasonal ? cls.seasonYear : null,
+          orderItem: {
+            courseId: cls.courseId,
+            order: {
+              studentId: { in: candidateIds },
+              deletedAt: null,
+              status: { in: [5, 10] },
+            },
+          },
+        },
+        select: {
+          id: true,
+          seqNo: true,
+          orderItem: { select: { order: { select: { studentId: true, createdAt: true } } } },
+        },
+      });
+
+      // 每个学生只取最早一期
+      const pickedByStudent = new Map<string, { periodId: string; createdAt: Date; seqNo: number }>();
+      for (const p of candidates) {
+        const studentId = p.orderItem.order.studentId;
+        const createdAt = p.orderItem.order.createdAt;
+        const prev = pickedByStudent.get(studentId);
+        if (!prev || createdAt < prev.createdAt || (createdAt.getTime() === prev.createdAt.getTime() && p.seqNo < prev.seqNo)) {
+          pickedByStudent.set(studentId, { periodId: p.id, createdAt, seqNo: p.seqNo });
+        }
+      }
+
+      const periodIds = Array.from(pickedByStudent.values()).map((v) => v.periodId);
+      if (periodIds.length > 0) {
+        const r = await tx.orderItemPeriod.updateMany({
+          where: { id: { in: periodIds } },
+          data: { classId },
+        });
+        periodsLinked = r.count;
+      }
+    }
+
+    return { enrolled: revived + created.count, skipped: studentIds.length - candidateIds.length, periodsLinked };
   });
 }
 

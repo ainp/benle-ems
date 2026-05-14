@@ -31,7 +31,11 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
       where: { id },
       include: {
         orderItem: {
-          select: { id: true, courseId: true, order: { select: { id: true, campusId: true, sellerId: true, status: true, deletedAt: true } } },
+          select: {
+            id: true,
+            courseId: true,
+            order: { select: { id: true, campusId: true, sellerId: true, studentId: true, status: true, deletedAt: true } },
+          },
         },
       },
     });
@@ -53,21 +57,62 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
       return error("VALIDATION_ERROR", "该期已开始上课，不允许修改班级");
     }
 
-    if (parsed.data.classId) {
+    const studentId = period.orderItem.order.studentId;
+    const newClassId = parsed.data.classId;
+    if (newClassId) {
       const cls = await prisma.class.findUnique({
-        where: { id: parsed.data.classId },
-        select: { id: true, courseId: true, campusId: true, deletedAt: true },
+        where: { id: newClassId },
+        select: { id: true, courseId: true, campusId: true, season: true, seasonYear: true, maxStudent: true, deletedAt: true },
       });
       if (!cls || cls.deletedAt) return error("VALIDATION_ERROR", "班级不存在");
       if (period.orderItem.courseId && cls.courseId !== period.orderItem.courseId) {
         return error("VALIDATION_ERROR", "班级课程与订单课程不一致");
       }
+      // 严格季节校验：seasonal 期必须分到同 season+seasonYear 班级；rolling 期必须分到 rolling 班级
+      const periodIsSeasonal = period.season != null && period.seasonYear != null;
+      const classIsSeasonal = cls.season != null && cls.seasonYear != null;
+      if (periodIsSeasonal !== classIsSeasonal) {
+        return error("VALIDATION_ERROR", periodIsSeasonal
+          ? "该期为分季节课程，不能分到滚动开课班级"
+          : "该期为滚动开课，不能分到分季节班级");
+      }
+      if (periodIsSeasonal && (cls.season !== period.season || cls.seasonYear !== period.seasonYear)) {
+        return error("VALIDATION_ERROR", "班级季节与订单期季节不一致");
+      }
+      // 容量校验：仅当学生当前不在该班才占新名额
+      if (cls.maxStudent > 0) {
+        const alreadyIn = await prisma.classStudent.findUnique({
+          where: { classId_studentId: { classId: newClassId, studentId } },
+          select: { status: true },
+        });
+        if (alreadyIn?.status !== 1) {
+          const currentCount = await prisma.classStudent.count({
+            where: { classId: newClassId, status: 1 },
+          });
+          if (currentCount + 1 > cls.maxStudent) {
+            return error("VALIDATION_ERROR", `班级人数已满（上限 ${cls.maxStudent}）`);
+          }
+        }
+      }
     }
 
-    const updated = await prisma.orderItemPeriod.update({
-      where: { id },
-      data: { classId: parsed.data.classId },
-      include: { class: { select: { id: true, no: true, name: true } } },
+    // 双向联动：写 period.classId 同时维护 ClassStudent
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.orderItemPeriod.update({
+        where: { id },
+        data: { classId: newClassId },
+        include: { class: { select: { id: true, no: true, name: true } } },
+      });
+      // 排班时自动确保 ClassStudent 存在（status=1 在读）
+      if (newClassId) {
+        await tx.classStudent.upsert({
+          where: { classId_studentId: { classId: newClassId, studentId } },
+          create: { classId: newClassId, studentId, status: 1 },
+          update: { status: 1 },
+        });
+      }
+      // 取消排班时不主动删 ClassStudent（学生可能还有其他期在该班）
+      return u;
     });
     return success(updated);
   } catch (e) {
