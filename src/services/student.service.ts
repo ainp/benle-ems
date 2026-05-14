@@ -278,8 +278,22 @@ export async function deleteStudent(id: string) {
   });
 }
 
-/** 简单查询学生列表（仅 id/name/mobile，用于搜索选择） */
-export async function queryStudentsSimple(campusId?: string, keyword?: string, courseId?: string) {
+/**
+ * 简单查询学生列表（用于班级添加学生 Dialog）
+ * - rolling 班级：只传 courseId → 按 courseId 聚合 ClassHour.periodRemains
+ * - seasonal 班级：传 courseId + season + seasonYear → 严格过滤（必须存在 OrderItemPeriod 同 course+season+seasonYear、refundedAt=null、classId=null）
+ * - 返回 periods 列表（学生在该 course 下所有 OrderItemPeriod 期级明细），UI 用于折叠展示
+ */
+export async function queryStudentsSimple(opts: {
+  campusId?: string;
+  keyword?: string;
+  courseId?: string;
+  season?: string;
+  seasonYear?: number;
+}) {
+  const { campusId, keyword, courseId, season, seasonYear } = opts;
+  const isSeasonalQuery = !!season && seasonYear != null;
+
   const where: Record<string, unknown> = { deletedAt: null };
   if (campusId) where.campusId = campusId;
   if (keyword) {
@@ -293,20 +307,87 @@ export async function queryStudentsSimple(campusId?: string, keyword?: string, c
     select: { id: true, name: true, mobile: true },
     orderBy: { name: "asc" },
   });
+  if (students.length === 0) return [];
 
-  // 如果传了 courseId，聚合每个学生该课程的剩余课时
-  if (courseId && students.length > 0) {
-    const studentIds = students.map((s) => s.id);
-    const classHours = await prisma.classHour.groupBy({
-      by: ["studentId"],
-      where: { studentId: { in: studentIds }, courseId, deprecated: false },
-      _sum: { periodRemains: true },
+  const studentIds = students.map((s) => s.id);
+
+  // 课时账户聚合 + 订单期级查询互不依赖，并行减一次串行 round-trip
+  const [classHourAgg, periods] = await Promise.all([
+    courseId
+      ? prisma.classHour.groupBy({
+          by: ["studentId"],
+          where: { studentId: { in: studentIds }, courseId, deprecated: false },
+          _sum: { periodRemains: true },
+        })
+      : null,
+    courseId
+      ? prisma.orderItemPeriod.findMany({
+          where: {
+            orderItem: { courseId, order: { studentId: { in: studentIds }, deletedAt: null, status: { in: [5, 10] } } },
+          },
+          select: {
+            id: true,
+            season: true,
+            seasonYear: true,
+            periodHours: true,
+            consumedHours: true,
+            refundedAt: true,
+            classId: true,
+            orderItem: {
+              select: {
+                order: { select: { studentId: true } },
+                course: { select: { name: true } },
+              },
+            },
+          },
+          orderBy: [{ seasonYear: "asc" }, { season: "asc" }, { seqNo: "asc" }],
+        })
+      : null,
+  ]);
+
+  const remainMap = new Map<string, number>(
+    classHourAgg?.map((ch) => [ch.studentId, ch._sum.periodRemains ?? 0]) ?? [],
+  );
+
+  type PeriodInfo = {
+    id: string;
+    courseName: string | null;
+    season: string | null;
+    seasonYear: number | null;
+    periodHours: number;
+    consumedHours: number;
+    refundedAt: string | null;
+    classId: string | null;
+    isMatch: boolean;
+  };
+  const periodsMap = new Map<string, PeriodInfo[]>();
+
+  for (const p of periods ?? []) {
+    const sid = p.orderItem.order.studentId;
+    const isMatch = isSeasonalQuery
+      && p.season === season
+      && p.seasonYear === seasonYear
+      && p.refundedAt == null
+      && p.classId == null;
+    if (!periodsMap.has(sid)) periodsMap.set(sid, []);
+    periodsMap.get(sid)!.push({
+      id: p.id,
+      courseName: p.orderItem.course?.name ?? null,
+      season: p.season,
+      seasonYear: p.seasonYear,
+      periodHours: p.periodHours,
+      consumedHours: p.consumedHours,
+      refundedAt: p.refundedAt ? p.refundedAt.toISOString() : null,
+      classId: p.classId,
+      isMatch,
     });
-    const remainMap = new Map(classHours.map((ch) => [ch.studentId, ch._sum.periodRemains ?? 0]));
-    return students.map((s) => ({ ...s, remainHours: remainMap.get(s.id) ?? 0 }));
   }
 
-  return students.map((s) => ({ ...s, remainHours: 0 }));
+  return students.map((s) => {
+    const sPeriods = periodsMap.get(s.id) ?? [];
+    const hasMatch = sPeriods.some((p) => p.isMatch);
+    return { ...s, remainHours: remainMap.get(s.id) ?? 0, periods: sPeriods, hasMatch };
+  }).filter((s) => isSeasonalQuery ? s.hasMatch : true);
 }
 
 /**

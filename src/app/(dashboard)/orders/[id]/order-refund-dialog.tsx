@@ -24,6 +24,7 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
+import { SEASON_LABELS, type SeasonCode } from "@/lib/season";
 
 interface PerPeriod {
   orderItemPeriodId: string;
@@ -50,10 +51,6 @@ interface PreviewData {
   totalRemainsHours: number;
   isAllUnconsumed: boolean;
 }
-
-const SEASON_LABELS: Record<string, string> = {
-  spring: "春", summer: "暑", autumn: "秋", winter: "寒",
-};
 
 interface Props {
   open: boolean;
@@ -196,7 +193,7 @@ export function OrderRefundDialog({ open, onOpenChange, orderId, orderNo, onSucc
                         #{p.seqNo}
                         {p.season && (
                           <span className="ml-1 text-muted-foreground">
-                            {p.seasonYear ?? ""}{SEASON_LABELS[p.season] ?? p.season}
+                            {p.seasonYear ?? ""}{SEASON_LABELS[p.season as SeasonCode] ?? p.season}
                           </span>
                         )}
                       </td>

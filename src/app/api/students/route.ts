@@ -12,13 +12,19 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const sp = request.nextUrl.searchParams;
     const simple = sp.get("simple") === "true";
 
-    // simple 模式：仅返回 id/name/mobile，用于搜索选择（如班级添加学生）
+    // simple 模式：用于班级添加学生 Dialog
+    // seasonal 班级传 season+seasonYear → 严格按 OrderItemPeriod 过滤；rolling 班级仅传 courseId
     if (simple) {
       const { queryStudentsSimple } = await import("@/services/student.service");
-      const campusId = sp.get("campusId") || undefined;
-      const keyword = sp.get("keyword") || undefined;
-      const courseId = sp.get("courseId") || undefined;
-      const data = await queryStudentsSimple(campusId, keyword, courseId);
+      const seasonYearStr = sp.get("seasonYear");
+      const seasonYear = seasonYearStr ? Number(seasonYearStr) : undefined;
+      const data = await queryStudentsSimple({
+        campusId: sp.get("campusId") || undefined,
+        keyword: sp.get("keyword") || undefined,
+        courseId: sp.get("courseId") || undefined,
+        season: sp.get("season") || undefined,
+        seasonYear: Number.isFinite(seasonYear) ? seasonYear : undefined,
+      });
       return success(data);
     }
 

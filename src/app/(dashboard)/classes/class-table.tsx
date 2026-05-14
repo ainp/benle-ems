@@ -70,11 +70,8 @@ export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, 
               <TableCell className="text-sm">
                 <div className="flex items-center gap-1.5">
                   <span>{cls.course?.name || "-"}</span>
-                  {cls.course && (
-                    <Badge
-                      variant="outline"
-                      className={`text-[10px] px-1.5 ${hasSeason ? "" : "bg-muted text-muted-foreground"}`}
-                    >
+                  {cls.course && hasSeason && (
+                    <Badge variant="outline" className="text-[10px] px-1.5">
                       {formatSeasonBadge(cls.season, cls.seasonYear)}
                     </Badge>
                   )}

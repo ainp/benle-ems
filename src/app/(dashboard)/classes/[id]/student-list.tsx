@@ -17,9 +17,11 @@ interface StudentListProps {
   maxStudent: number;
   deduct: number;
   courseId: string;
+  season: string | null;
+  seasonYear: number | null;
 }
 
-export function StudentList({ classId, campusId, maxStudent, deduct, courseId }: StudentListProps) {
+export function StudentList({ classId, campusId, maxStudent, deduct, courseId, season, seasonYear }: StudentListProps) {
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [enrollDialogOpen, setEnrollDialogOpen] = useState(false);
@@ -111,6 +113,8 @@ export function StudentList({ classId, campusId, maxStudent, deduct, courseId }:
         enrolledCount={students.length}
         deduct={deduct}
         courseId={courseId}
+        season={season}
+        seasonYear={seasonYear}
         onSuccess={loadStudents}
       />
     </div>

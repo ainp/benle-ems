@@ -12,6 +12,8 @@ export interface ClassDetail {
   no: string;
   name: string;
   seasonTag: string | null;
+  season: string | null;
+  seasonYear: number | null;
   level: string | null;
   deduct: number;
   teacherDeduct: number;

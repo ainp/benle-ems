@@ -9,9 +9,7 @@ import { useMutation } from "@/hooks/use-fetch";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
-
-type Season = "spring" | "summer" | "autumn" | "winter";
-const SEASON_LABELS: Record<Season, string> = { spring: "春", summer: "暑", autumn: "秋", winter: "寒" };
+import { SEASON_LABELS, type SeasonCode as Season } from "@/lib/season";
 
 interface Props {
   open: boolean;

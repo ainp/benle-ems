@@ -11,6 +11,7 @@ import { ArrowLeft, Plus, Calendar, XCircle, Pencil, CalendarPlus, ClipboardChec
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { DepartedUserCell } from "@/components/departed-user-cell";
+import { formatSeasonBadge } from "@/lib/course-mode";
 import type { ClassDetail, ScheduleRow, RemedialRow } from "./class-detail-types";
 import { SCHEDULE_STATUS, CLASS_STATUS, REMEDIAL_STATUS, REMEDIAL_TYPE } from "./class-detail-types";
 import { ScheduleCreateDialog } from "./schedule-create-dialog";
@@ -146,12 +147,24 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
 
       {/* 基础信息 */}
       <div className="grid gap-4 md:grid-cols-4">
-        {[
-          ["校区", cls.campus.name],
-          ["课程", cls.course?.name || "-"],
-          ["教师", cls.teachers.map((t) => `${t.user.nickname}(${t.type === 1 ? "主讲" : "助教"})`).join("、") || "-"],
-          ["扣课时 / 教师课时 / 总课时 / 最大人数", `${cls.deduct}节 / ${cls.teacherDeduct}节 / ${cls.totalPeriod}节 / ${cls.maxStudent}人`],
-        ].map(([label, value]) => (
+        {([
+          { label: "校区", value: cls.campus.name },
+          {
+            label: "课程",
+            value: cls.course ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span>{cls.course.name}</span>
+                {cls.season && cls.seasonYear != null && (
+                  <Badge variant="outline" className="text-[10px] px-1.5">
+                    {formatSeasonBadge(cls.season, cls.seasonYear)}
+                  </Badge>
+                )}
+              </span>
+            ) : "-",
+          },
+          { label: "教师", value: cls.teachers.map((t) => `${t.user.nickname}(${t.type === 1 ? "主讲" : "助教"})`).join("、") || "-" },
+          { label: "扣课时 / 教师课时 / 总课时 / 最大人数", value: `${cls.deduct}节 / ${cls.teacherDeduct}节 / ${cls.totalPeriod}节 / ${cls.maxStudent}人` },
+        ]).map(({ label, value }) => (
           <Card key={label}>
             <CardContent className="pt-4">
               <p className="text-xs text-muted-foreground">{label}</p>
@@ -326,7 +339,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
         </TabsContent>
 
         <TabsContent value="students">
-          <StudentList classId={id} campusId={cls?.campus.id || ""} maxStudent={cls?.maxStudent || 0} deduct={cls?.deduct || 0} courseId={cls?.course?.id || ""} />
+          <StudentList classId={id} campusId={cls?.campus.id || ""} maxStudent={cls?.maxStudent || 0} deduct={cls?.deduct || 0} courseId={cls?.course?.id || ""} season={cls.season} seasonYear={cls.seasonYear} />
         </TabsContent>
 
         <TabsContent value="homeworks">

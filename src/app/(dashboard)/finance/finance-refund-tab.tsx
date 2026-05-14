@@ -18,6 +18,7 @@ import { RotateCcw } from "lucide-react";
 import { usePaginatedFetch } from "@/hooks/use-fetch";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
+import { SEASON_LABELS, type SeasonCode } from "@/lib/season";
 
 type ClassHourPlanItem = {
   classHourId: string;
@@ -102,10 +103,6 @@ type ClassHourRefundRow = {
   campus: { id: string; name: string } | null;
   operator: { id: string; nickname: string } | null;
   approver: { id: string; nickname: string } | null;
-};
-
-const SEASON_LABELS: Record<string, string> = {
-  spring: "春", summer: "暑", autumn: "秋", winter: "寒",
 };
 
 function isOrderPlan(plan: ClassHourRefundRow["plan"]): plan is OrderRefundPlan {
@@ -374,7 +371,7 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                           <td className="py-1">
                             #{p.seqNo}
                             {p.season && (
-                              <span className="ml-1">{p.seasonYear ?? ""}{SEASON_LABELS[p.season] ?? p.season}</span>
+                              <span className="ml-1">{p.seasonYear ?? ""}{SEASON_LABELS[p.season as SeasonCode] ?? p.season}</span>
                             )}
                           </td>
                           <td>

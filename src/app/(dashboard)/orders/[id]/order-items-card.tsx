@@ -11,17 +11,8 @@ import { PeriodClassPickerDialog } from "./period-class-picker-dialog";
 import { PeriodRefundDialog } from "./period-refund-dialog";
 import { PeriodTransferDialog } from "./period-transfer-dialog";
 import { PeriodTransferHistory } from "./period-transfer-history";
-import { sortPeriodsByTimeline } from "@/lib/season";
+import { sortPeriodsByTimeline, SEASON_LABELS, type SeasonCode as Season } from "@/lib/season";
 import { toSeason } from "@/lib/course-mode";
-
-type Season = "spring" | "summer" | "autumn" | "winter";
-
-const SEASON_LABELS: Record<string, string> = {
-  spring: "春",
-  summer: "暑",
-  autumn: "秋",
-  winter: "寒",
-};
 
 interface Props {
   items: OrderDetail["items"];
@@ -120,7 +111,7 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                         <div className="flex items-center gap-2 flex-wrap">
                           <Badge variant="outline" className="text-[10px] px-1.5">#{displaySeqNo}</Badge>
                           {p.season && p.seasonYear != null ? (
-                            <span>{p.seasonYear}{SEASON_LABELS[p.season] ?? p.season}</span>
+                            <span>{p.seasonYear}{SEASON_LABELS[p.season as Season] ?? p.season}</span>
                           ) : (
                             <span className="text-muted-foreground">不分季节</span>
                           )}
