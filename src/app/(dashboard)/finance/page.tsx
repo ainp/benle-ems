@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -54,9 +54,13 @@ export default function FinancePage() {
     return () => { usePageStateStore.getState().save(PAGE_KEY, stateRef.current); };
   }, []);
 
-  // 审核弹窗
-  const [reviewPayment, setReviewPayment] = useState<PaymentRow | null>(null);
+  // 审核弹窗：用 ID 派生 payment，保证列表 refetch 后 dialog 内看到的是最新状态
+  const [reviewPaymentId, setReviewPaymentId] = useState<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const reviewPayment = useMemo(
+    () => payments.find((p) => p.id === reviewPaymentId) ?? null,
+    [payments, reviewPaymentId],
+  );
   // 在途资金看板刷新触发器（财务对账成功后递增 → InFlightCard 重新拉取）
   const [inFlightKey, setInFlightKey] = useState(0);
 
@@ -104,7 +108,7 @@ export default function FinancePage() {
   }
 
   function openReview(payment: PaymentRow) {
-    setReviewPayment(payment);
+    setReviewPaymentId(payment.id);
     setReviewOpen(true);
   }
 

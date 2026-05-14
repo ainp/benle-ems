@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
-import { success, error } from "@/lib/api-response";
+import { success, serverError } from "@/lib/api-response";
 
 /**
  * POST /api/admin/cleanup-pending-order-classhours
@@ -29,11 +29,11 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
 
     const cleaned: Array<{ no: string; recycled: number }> = [];
     const skipped: Array<{ no: string; reason: string }> = [];
-    let totalScanned = 0;
+    let ordersWithClassHours = 0;
 
     for (const o of candidates) {
       if (o.classHours.length === 0) continue;
-      totalScanned += 1;
+      ordersWithClassHours += 1;
 
       const consumed = o.classHours.filter((ch) => ch.periodRemains < ch.period);
       if (consumed.length > 0) {
@@ -45,7 +45,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       }
 
       const ids = o.classHours.map((ch) => ch.id);
-      await prisma.$transaction(async (tx) => {
+      const result = await prisma.$transaction(async (tx) => {
         await tx.classHourLedger.deleteMany({
           where: { classHourId: { in: ids } },
         });
@@ -67,18 +67,20 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
             },
           },
         });
-        cleaned.push({ no: o.no, recycled: del.count });
+        return { recycled: del.count };
       });
+      // 事务外 push：事务回滚时不会污染响应（lessons #135 P0 修复）
+      cleaned.push({ no: o.no, recycled: result.recycled });
     }
 
     return success({
-      scanned: totalScanned,
+      ordersWithClassHours,
       cleaned: cleaned.length,
       skipped: skipped.length,
       details: { cleaned, skipped },
     });
   } catch (e) {
-    return error("INTERNAL_ERROR", e instanceof Error ? e.message : "清理失败", 500);
+    return serverError(e, "清理失败");
   }
 }
 

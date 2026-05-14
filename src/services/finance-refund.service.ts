@@ -8,6 +8,7 @@ import type {
 import { z } from "zod";
 import type { periodRefundRequestSchema } from "@/schemas/finance";
 import * as Balance from "./class-hour-balance.service";
+import { recycleUnconsumedClassHours } from "./class-hour-generator";
 type PeriodRefundInput = z.infer<typeof periodRefundRequestSchema>;
 
 // ========== 编号生成 ==========
@@ -263,19 +264,6 @@ export async function approveApprovalRejectedRefund(
       throw new Error("支付单未在「已收款」状态，无法退款");
     }
 
-    // ClassHour 守卫：必须全部未消耗（与 cancelOrder 一致）
-    const classHours = await tx.classHour.findMany({
-      where: { orderId },
-      select: { id: true, period: true, periodRemains: true },
-    });
-    const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
-    if (consumed.length > 0) {
-      throw new Error(
-        `订单已开始上课（${consumed.length} 笔课时已消耗），请先按课时退款冲销后再处理`,
-      );
-    }
-    const recyclableClassHourIds = classHours.map((ch) => ch.id);
-
     const now = new Date();
 
     // 副作用快照（用于审计 metadata）
@@ -306,17 +294,9 @@ export async function approveApprovalRejectedRefund(
       data: { status: 1, appliedOrderId: null, appliedAt: null },
     });
 
-    // ClassHour 回收
-    let recycledCount = 0;
-    if (recyclableClassHourIds.length > 0) {
-      await tx.classHourLedger.deleteMany({
-        where: { classHourId: { in: recyclableClassHourIds } },
-      });
-      const del = await tx.classHour.deleteMany({
-        where: { id: { in: recyclableClassHourIds } },
-      });
-      recycledCount = del.count;
-    }
+    // ClassHour 回收（含未消耗守卫）
+    const { recycled: recycledCount, ids: recyclableClassHourIds } =
+      await recycleUnconsumedClassHours(tx, orderId, "审批拒退；请先按课时退款冲销后再处理");
 
     // Payment 10→20（已退款；reviewStatus=3 保持）
     await tx.payment.update({
@@ -470,19 +450,6 @@ export async function approveReconcileMismatchRefund(
       );
     }
 
-    // ClassHour 守卫：全部未消耗（5 状态下理论上未消耗，防御性检查）
-    const classHours = await tx.classHour.findMany({
-      where: { orderId },
-      select: { id: true, period: true, periodRemains: true },
-    });
-    const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
-    if (consumed.length > 0) {
-      throw new Error(
-        `订单已开始上课（${consumed.length} 笔课时已消耗），无法直接走金额不符退款`,
-      );
-    }
-    const recyclableClassHourIds = classHours.map((ch) => ch.id);
-
     const now = new Date();
 
     // 副作用快照
@@ -513,17 +480,9 @@ export async function approveReconcileMismatchRefund(
       data: { status: 1, appliedOrderId: null, appliedAt: null },
     });
 
-    // ClassHour 回收
-    let recycledCount = 0;
-    if (recyclableClassHourIds.length > 0) {
-      await tx.classHourLedger.deleteMany({
-        where: { classHourId: { in: recyclableClassHourIds } },
-      });
-      const del = await tx.classHour.deleteMany({
-        where: { id: { in: recyclableClassHourIds } },
-      });
-      recycledCount = del.count;
-    }
+    // ClassHour 回收（含未消耗守卫）
+    const { recycled: recycledCount, ids: recyclableClassHourIds } =
+      await recycleUnconsumedClassHours(tx, orderId, "金额不符退款");
 
     // Payment 10→20（已退款）
     await tx.payment.update({

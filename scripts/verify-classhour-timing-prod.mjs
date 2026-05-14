@@ -44,7 +44,7 @@ const info = (m) => console.log(`ℹ️  ${m}`);
       fail(`清理 API 失败：${JSON.stringify(cleanup).slice(0, 400)}`);
       return;
     }
-    ok(`存量清理：扫描 ${cleanup.data.scanned}，清理 ${cleanup.data.cleaned}，跳过 ${cleanup.data.skipped}`);
+    ok(`存量清理：含课时订单 ${cleanup.data.ordersWithClassHours}，清理 ${cleanup.data.cleaned}，跳过 ${cleanup.data.skipped}`);
     if (cleanup.data.cleaned > 0) {
       console.log(`   清理详情：`);
       cleanup.data.details.cleaned.slice(0, 20).forEach((c) =>

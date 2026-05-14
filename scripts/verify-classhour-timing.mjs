@@ -65,7 +65,7 @@ async function getOrderStatus(orderId) {
       fail(`清理 API 失败：${JSON.stringify(cleanup).slice(0, 300)}`);
       return;
     }
-    ok(`清理存量：扫描 ${cleanup.data.scanned}，清理 ${cleanup.data.cleaned}，跳过 ${cleanup.data.skipped}`);
+    ok(`清理存量：含课时订单 ${cleanup.data.ordersWithClassHours}，清理 ${cleanup.data.cleaned}，跳过 ${cleanup.data.skipped}`);
 
     // ===== Step 3: 挑一个 status=0 订单 =====
     const target = await prisma.order.findFirst({

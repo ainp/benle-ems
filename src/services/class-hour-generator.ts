@@ -87,3 +87,30 @@ export async function generateClassHoursForOrder(
     });
   }
 }
+
+/**
+ * 回收未消耗 ClassHour + 对应 Ledger
+ *
+ * 守卫：发现任一节 periodRemains < period（已消耗）→ 抛错，调用方需走退款流程。
+ * 用于：reviewOfflinePayment reject / closeReconcileLost / approveApprovalRejectedRefund /
+ *      approveReconcileMismatchRefund 等需要"硬回收"的场景。
+ */
+export async function recycleUnconsumedClassHours(
+  tx: TxClient,
+  orderId: string,
+  errorContext: string,
+): Promise<{ recycled: number; ids: string[] }> {
+  const classHours = await tx.classHour.findMany({
+    where: { orderId },
+    select: { id: true, period: true, periodRemains: true },
+  });
+  const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
+  if (consumed.length > 0) {
+    throw new Error(`订单已消耗课时（${consumed.length} 节），无法${errorContext}`);
+  }
+  if (classHours.length === 0) return { recycled: 0, ids: [] };
+  const ids = classHours.map((ch) => ch.id);
+  await tx.classHourLedger.deleteMany({ where: { classHourId: { in: ids } } });
+  const del = await tx.classHour.deleteMany({ where: { id: { in: ids } } });
+  return { recycled: del.count, ids };
+}

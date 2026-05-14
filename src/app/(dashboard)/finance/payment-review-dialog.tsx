@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 财务对账弹窗（offline / wechat / alipay 共用 — v3.6 起 offline 也走三出口闭环）
+ * 财务对账弹窗（offline / wechat / alipay 共用）
  *
  * - offline reviewStatus=1（status=5 已支付待对账）:
  *     凭证图片 + 三按钮「通过」/「标记对账异常（进三出口）」/「拒绝（作废凭证 → 回退到待支付，让销售重传）」
@@ -9,6 +9,9 @@
  *     渠道流水号 + 二按钮「通过」/「标记异常（不回退订单）」
  * - reviewStatus=3 + (offline status=5 || wechat/alipay status=10):
  *     对账异常处理面板（重新对账通过 / 金额不符退款 / 确认丢账关闭）
+ *
+ * payment 由父组件从 list useMemo 派生（按 id 查），onSuccess 触发 list refetch → 弹窗 prop
+ * 引用更新 → UI 自动从 reviewing 切到 anomaly 面板，不需要本地乐观 state。
  */
 
 import { useState } from "react";
@@ -38,15 +41,12 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
   const [reconcileAction, setReconcileAction] = useState<ReconcileAction | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
-  // 刚标记对账异常时本地兜底：父组件 reviewPayment 引用未更新前先让 UI 跳到三出口面板
-  const [localAnomalyMark, setLocalAnomalyMark] = useState<{ comment: string; time: Date } | null>(null);
 
   function handleOpenChange(next: boolean) {
     if (!next) {
       setComment("");
       setActualAmountYuan("");
       setReconcileAction(null);
-      setLocalAnomalyMark(null);
     }
     onOpenChange(next);
   }
@@ -57,15 +57,12 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
   const channelLabel = payment.subChannel ? SUB_CHANNEL_LABEL[payment.subChannel] || payment.subChannel : "";
   const methodLabel = payment.payMethod ? PAY_METHOD_LABEL[payment.payMethod] || payment.payMethod : "未知";
   const isOffline = payment.payMethod === "offline";
-  // 对账异常处理面板（v3.6 起 offline 也走三出口）：
   //   - offline:        reviewStatus=3 + status=5（已支付待对账，钱可能没到）
   //   - wechat/alipay:  reviewStatus=3 + status=10（已收款，但实到/订单价对不上）
-  // 本地刚标记完异常 → 立即切换到三出口面板（省去关闭重开一次）
   const isReconcileAnomaly =
-    (payment.reviewStatus === 3 &&
-      ((isOffline && payment.status === 5) || (!isOffline && payment.status === 10))) ||
-    !!localAnomalyMark;
-  const isReviewing = payment.reviewStatus === 1 && !localAnomalyMark;
+    payment.reviewStatus === 3 &&
+    ((isOffline && payment.status === 5) || (!isOffline && payment.status === 10));
+  const isReviewing = payment.reviewStatus === 1;
   // 只读模式：既不是待对账，也不是可处理的对账异常
   const readonly = !isReviewing && !isReconcileAnomaly;
 
@@ -149,9 +146,9 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
       const json = await res.json();
       if (json.success) {
         if (action === "anomaly") {
-          // 不关弹窗，直接切到三出口处理面板（省去用户再点一次"详情"重开弹窗）
+          // 不关弹窗：父组件 onSuccess 触发列表 refetch，refetch 完 payment 引用刷新 →
+          // UI 自动从 reviewing 切到三出口面板
           toast.success("已标记对账异常，请选择处理方式");
-          setLocalAnomalyMark({ comment: comment.trim(), time: new Date() });
           setComment("");
           setReconcileAction(null);
           onSuccess();
@@ -314,21 +311,21 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
               <>
                 {/* 上方已展示对账记录；下方显示历史 + 处理面板 */}
                 <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-sm">
-                  <div className="font-medium">历史标记{localAnomalyMark ? "（刚刚）" : ""}</div>
+                  <div className="font-medium">历史标记</div>
                   <div className="grid grid-cols-2 gap-2 text-xs">
-                    {payment.reviewer && !localAnomalyMark && (
+                    {payment.reviewer && (
                       <div><span className="text-muted-foreground">操作人：</span>{payment.reviewer.nickname}</div>
                     )}
-                    {(payment.reviewTime || localAnomalyMark) && (
+                    {payment.reviewTime && (
                       <div>
                         <span className="text-muted-foreground">时间：</span>
-                        {new Date(localAnomalyMark?.time ?? payment.reviewTime!).toLocaleString("zh-CN")}
+                        {new Date(payment.reviewTime).toLocaleString("zh-CN")}
                       </div>
                     )}
-                    {(payment.reviewComment || localAnomalyMark) && (
+                    {payment.reviewComment && (
                       <div className="col-span-2">
                         <span className="text-muted-foreground">说明：</span>
-                        <span className="whitespace-pre-wrap">{localAnomalyMark?.comment ?? payment.reviewComment}</span>
+                        <span className="whitespace-pre-wrap">{payment.reviewComment}</span>
                       </div>
                     )}
                   </div>

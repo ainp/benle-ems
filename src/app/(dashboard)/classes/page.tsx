@@ -14,14 +14,8 @@ import { useClassCrud } from "./use-class-crud";
 import { useAuth } from "@/hooks/use-auth";
 
 export default function ClassesPage() {
-  const { userId, roles, isSuperAdmin } = useAuth();
-  // 与后端 getDataScope 一致：纯教师身份才走行级守卫
-  const isTeacherOnly = !isSuperAdmin
-    && roles.includes("teacher")
-    && !roles.includes("sales")
-    && !roles.includes("campus_admin")
-    && !roles.includes("finance")
-    && !roles.includes("receptionist");
+  const { userId, dataScope } = useAuth();
+  const isTeacherOnly = dataScope === "teacher";
   const {
     classes, total, loading, classrooms, classroomLoading,
     tab, setTab, page, setPage, totalPages,

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 
 /** 统一 API 响应格式 */
 export interface ApiResponse<T = unknown> {
@@ -66,17 +67,21 @@ export function error(code: string, message: string, status = 400) {
  * 兜底服务端异常：识别 Prisma 错误 → 友好文案 + 日志保留细节，
  * 普通业务 Error 保留 message，未知异常用 fallback。
  *
- * Why: Prisma 错误的 message 直接吐到 toast 会暴露表名/SQL 细节（截图见 bug 现场）。
- * How to apply: 替换各 handler catch 块里的 `error("INTERNAL_ERROR", e.message, 500)`。
+ * Why: Prisma 错误的 message 直接吐到 toast 会暴露表名/SQL 细节。用 instanceof 比
+ * constructor.name 嗅探更稳（不依赖 minifier 保留类名）。
  */
 export function serverError(e: unknown, fallback = "操作失败，请稍后重试") {
+  if (
+    e instanceof Prisma.PrismaClientKnownRequestError ||
+    e instanceof Prisma.PrismaClientUnknownRequestError ||
+    e instanceof Prisma.PrismaClientRustPanicError ||
+    e instanceof Prisma.PrismaClientInitializationError ||
+    e instanceof Prisma.PrismaClientValidationError
+  ) {
+    console.error("[prisma error]", e);
+    return error("DATABASE_ERROR", "数据访问异常，请稍后重试或联系管理员", 500);
+  }
   if (e instanceof Error) {
-    const name = e.constructor.name;
-    const looksPrisma = name.startsWith("PrismaClient") || /^Invalid `prisma\./.test(e.message);
-    if (looksPrisma) {
-      console.error("[prisma error]", e);
-      return error("DATABASE_ERROR", "数据访问异常，请稍后重试或联系管理员", 500);
-    }
     return error("INTERNAL_ERROR", e.message || fallback, 500);
   }
   console.error("[unknown error]", e);

@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import type { PaymentQueryInput, OfflinePaymentInput, OfflineDepositPaymentInput, ReviewPaymentInput } from "@/schemas/finance";
-import { generateClassHoursForOrder } from "./class-hour-generator";
+import { generateClassHoursForOrder, recycleUnconsumedClassHours } from "./class-hour-generator";
+import { assertReconcileAnomalyState } from "@/lib/payment-state";
 import { activatePendingTransfers } from "./period-transfer.service";
 import { triggerAgreementPdfGenerationAsync } from "@/lib/period-transfer-helpers";
 import { createNativeOrder, closeOrder as closeWechatOrder } from "@/lib/wechat-pay";
@@ -350,27 +351,7 @@ export async function reviewOfflinePayment(
             },
           });
 
-          // 课时回收（lessons #135）：钱退回客户口袋（凭证作废）→ 回收未消耗的 ClassHour
-          // 守卫：status=5 时课时理论上未消耗（status=10 之后才能选班/排课），但仍加防御
-          const classHours = await tx.classHour.findMany({
-            where: { orderId: payment.orderId },
-            select: { id: true, period: true, periodRemains: true },
-          });
-          const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
-          if (consumed.length > 0) {
-            throw new Error(
-              `订单已消耗课时（${consumed.length} 节），无法作废凭证；请走退款流程`
-            );
-          }
-          const recyclableIds = classHours.map((ch) => ch.id);
-          if (recyclableIds.length > 0) {
-            await tx.classHourLedger.deleteMany({
-              where: { classHourId: { in: recyclableIds } },
-            });
-            await tx.classHour.deleteMany({
-              where: { id: { in: recyclableIds } },
-            });
-          }
+          await recycleUnconsumedClassHours(tx, payment.orderId, "作废凭证；请走退款流程");
         }
       }
     }
@@ -386,7 +367,7 @@ export async function reviewOfflinePayment(
 }
 
 /**
- * 标记对账异常（三种支付方式通用 — v3.6 起 offline 也走此路径）
+ * 标记对账异常（三种支付方式通用）
  *
  * 场景：
  *   - wechat/alipay：渠道方说"收款成功"，但财务对账时发现公司银行账户没收到（极罕见）
@@ -476,7 +457,7 @@ export async function markReconcileAnomaly(
  *   - Payment.reviewStatus: 3→2（reviewComment 追写"重新对账通过：xxx"）
  *   - Payment.status:
  *     - wechat/alipay：维持 10（已收款）
- *     - offline (v3.6)：5→10 + 补 successTime/channelCode（复用 reviewOfflinePayment approve 语义）
+ *     - offline：5→10 + 补 successTime/channelCode（复用 reviewOfflinePayment approve 语义）
  *   - Order.status: 5→10（双通过检查 + 课时生成幂等 + 转期补差激活）
  *   - 写 OrderStatusLog reasonCode="reconcile_reapprove"
  */
@@ -489,34 +470,22 @@ export async function reapproveReconcileAnomaly(
   const result = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
-    if (payment.reviewStatus !== 3) {
-      throw new Error("仅对账异常状态可走「重新对账通过」");
-    }
-    const isOffline = payment.payMethod === "offline";
-    if (isOffline) {
-      if (payment.status !== 5) {
-        throw new Error("offline 支付单未在「已支付待对账」状态，无法重新对账通过");
-      }
-    } else {
-      if (payment.status !== 10) {
-        throw new Error("支付单未在「已收款」状态，无法重新对账通过");
-      }
-    }
+    const { isOffline } = assertReconcileAnomalyState(payment, "重新对账通过");
 
-    const paymentUpdate: Record<string, unknown> = {
-      reviewStatus: 2,
-      reviewerId: reviewerUserId,
-      reviewComment: `重新对账通过：${reviewComment}`,
-      reviewTime: new Date(),
-    };
-    if (isOffline) {
-      paymentUpdate.status = 10;
-      paymentUpdate.successTime = new Date();
-      paymentUpdate.channelCode = `offline_${payment.subChannel}`;
-    }
+    const now = new Date();
     await tx.payment.update({
       where: { id: paymentId },
-      data: paymentUpdate,
+      data: {
+        reviewStatus: 2,
+        reviewerId: reviewerUserId,
+        reviewComment: `重新对账通过：${reviewComment}`,
+        reviewTime: now,
+        ...(isOffline && {
+          status: 10,
+          successTime: now,
+          channelCode: `offline_${payment.subChannel}`,
+        }),
+      },
     });
 
     if (payment.orderId) {
@@ -579,7 +548,7 @@ export async function reapproveReconcileAnomaly(
  *
  * 场景：钱到了但和订单价对不上（少收或多收），公司决定退回客户、不在系统里"修补"。
  *   - wechat/alipay：渠道方说收到 N，公司账户实到 M（N≠M）
- *   - offline (v3.6)：凭证显示 N，财务核实实到 M（如 POS 扣多/少、转账写错金额）
+ *   - offline：凭证显示 N，财务核实实到 M（如 POS 扣多/少、转账写错金额）
  * 行为：
  *   - 校验 reviewStatus=3 + Order.status=5 + ClassHour 未消耗
  *   - Payment.reviewStatus: 3→2（异常已处理 = 认定实到 actualAmount）
@@ -600,19 +569,7 @@ export async function createReconcileMismatchRefund(
   return prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
-    if (payment.reviewStatus !== 3) {
-      throw new Error("仅对账异常状态可走「金额不符退款」");
-    }
-    const isOffline = payment.payMethod === "offline";
-    if (isOffline) {
-      if (payment.status !== 5) {
-        throw new Error("offline 支付单未在「已支付待对账」状态，无法走金额不符退款");
-      }
-    } else {
-      if (payment.status !== 10) {
-        throw new Error("支付单未在「已收款」状态，无法走金额不符退款");
-      }
-    }
+    assertReconcileAnomalyState(payment, "金额不符退款");
     if (!payment.orderId) throw new Error("该支付单未关联订单");
     if (actualAmount <= 0) throw new Error("实际到账金额必须大于 0");
     if (actualAmount === payment.price) {
@@ -628,10 +585,10 @@ export async function createReconcileMismatchRefund(
       throw new Error(`订单状态不是「已支付待对账」(当前 ${order.status})，不允许走金额不符退款`);
     }
 
-    // 课时未消耗守卫（5 状态下理论上未消耗，但防御性检查）
+    // 课时未消耗守卫（5 状态下理论上未消耗，但防御性检查；本步骤不实际回收，等审批通过才回）
     const classHours = await tx.classHour.findMany({
       where: { orderId: order.id },
-      select: { id: true, period: true, periodRemains: true },
+      select: { period: true, periodRemains: true },
     });
     const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
     if (consumed.length > 0) {
@@ -744,7 +701,7 @@ export async function createReconcileMismatchRefund(
  *
  * 场景：财务到渠道方商户后台确认渠道方退回 / 没结算到公司账户，公司根本没收到钱。
  *   - wechat/alipay：渠道方说已收但实际未结算
- *   - offline (v3.6)：财务核实凭证对应的钱根本没到（如转账失败、凭证伪造）
+ *   - offline：财务核实凭证对应的钱根本没到（如转账失败、凭证伪造）
  * 行为：
  *   - 校验 reviewStatus=3 + Order.status=5 + ClassHour 未消耗
  *   - Payment.status: → 30（已关闭；offline 从 5、wechat/alipay 从 10；reviewStatus=3 保持）
@@ -763,19 +720,7 @@ export async function closeReconcileLost(
   return prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
-    if (payment.reviewStatus !== 3) {
-      throw new Error("仅对账异常状态可走「确认丢账并关闭」");
-    }
-    const isOffline = payment.payMethod === "offline";
-    if (isOffline) {
-      if (payment.status !== 5) {
-        throw new Error("offline 支付单未在「已支付待对账」状态，无法走确认丢账");
-      }
-    } else {
-      if (payment.status !== 10) {
-        throw new Error("支付单未在「已收款」状态，无法走确认丢账");
-      }
-    }
+    assertReconcileAnomalyState(payment, "确认丢账并关闭");
     if (!payment.orderId) throw new Error("该支付单未关联订单");
 
     const order = await tx.order.findUnique({
@@ -788,16 +733,6 @@ export async function closeReconcileLost(
     if (!order) throw new Error("订单不存在");
     if (order.status !== 5) {
       throw new Error(`订单状态不是「已支付待对账」(当前 ${order.status})，不允许走确认丢账`);
-    }
-
-    // 课时未消耗守卫
-    const classHours = await tx.classHour.findMany({
-      where: { orderId: order.id },
-      select: { id: true, period: true, periodRemains: true },
-    });
-    const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);
-    if (consumed.length > 0) {
-      throw new Error(`订单已开始上课（${consumed.length} 笔课时已消耗），无法直接走确认丢账`);
     }
 
     const now = new Date();
@@ -828,17 +763,8 @@ export async function closeReconcileLost(
     });
 
     // 课时回收
-    const recyclableClassHourIds = classHours.map((ch) => ch.id);
-    let recycledCount = 0;
-    if (recyclableClassHourIds.length > 0) {
-      await tx.classHourLedger.deleteMany({
-        where: { classHourId: { in: recyclableClassHourIds } },
-      });
-      const del = await tx.classHour.deleteMany({
-        where: { id: { in: recyclableClassHourIds } },
-      });
-      recycledCount = del.count;
-    }
+    const { recycled: recycledCount, ids: recyclableClassHourIds } =
+      await recycleUnconsumedClassHours(tx, order.id, "确认丢账");
 
     // Payment 10→30（关闭，reviewStatus 维持 3 作为审计标记）
     await tx.payment.update({
