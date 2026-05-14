@@ -12,6 +12,8 @@ export interface ClassRow {
   no: string;
   name: string;
   seasonTag: string | null;
+  season: string | null;
+  seasonYear: number | null;
   level: string | null;
   deduct: number;
   teacherDeduct: number;
@@ -39,5 +41,10 @@ export interface ClassroomRow {
   _count: { schedules: number };
 }
 
-export interface CourseOption { id: string; name: string }
+export interface CourseOption {
+  id: string;
+  name: string;
+  // 后端 getAllCoursesSimple 已返回；用于前端判定 rolling/seasonal 并做笛卡尔积展开
+  skus?: { seasonality?: string | null }[];
+}
 export interface CampusOption { id: string; name: string }

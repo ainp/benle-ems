@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import type { ClassRow, ClassroomRow, CampusOption, CourseOption } from "./types";
 import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
 import { useAuth } from "@/hooks/use-auth";
+import { isCourseSeasonal } from "@/lib/course-mode";
 
 interface TeacherOption { id: string; nickname: string }
 interface ClassroomOption { id: string; name: string; maxStudent: number }
@@ -44,6 +45,9 @@ export function useClassCrud() {
   const [className, setClassName] = useState("");
   const [classCampusId, setClassCampusId] = useState("");
   const [classCourseId, setClassCourseId] = useState("");
+  // 旧体系班级专用：归属季节 + 学年（rolling 体系下保持 null）
+  const [classSeason, setClassSeason] = useState<string | null>(null);
+  const [classSeasonYear, setClassSeasonYear] = useState<number | null>(null);
   const [classDeduct, setClassDeduct] = useState("2");
   const [classTeacherDeduct, setClassTeacherDeduct] = useState("1");
   // 新增字段
@@ -139,6 +143,8 @@ export function useClassCrud() {
     const initCampusId = campusId || campuses[0]?.id || "";
     setClassCampusId(initCampusId);
     setClassCourseId("");
+    setClassSeason(null);
+    setClassSeasonYear(null);
     setClassDeduct("2");
     setClassTeacherDeduct("1");
     setClassLevel("");
@@ -160,6 +166,8 @@ export function useClassCrud() {
     setClassName(cls.name);
     setClassCampusId(cls.campus.id);
     setClassCourseId(cls.course?.id || "");
+    setClassSeason(cls.season ?? null);
+    setClassSeasonYear(cls.seasonYear ?? null);
     setClassDeduct(String(cls.deduct));
     setClassTeacherDeduct(String(cls.teacherDeduct ?? 1));
     setClassLevel(cls.level || "");
@@ -183,12 +191,20 @@ export function useClassCrud() {
     if (!classTotalPeriod || Number(classTotalPeriod) <= 0) { toast.error("请填写总课时数"); return; }
     if (!classStartTime) { toast.error("请选择开课日期"); return; }
     if (classTeachers.length === 0 || classTeachers.some((t) => !t.userId)) { toast.error("请至少添加一名教师"); return; }
+    const selectedCourse = courses.find((c) => c.id === classCourseId);
+    const isSeasonalCourse = !!selectedCourse && isCourseSeasonal(selectedCourse);
+    if (isSeasonalCourse && (!classSeason || classSeasonYear == null)) {
+      toast.error("旧课程体系必须选择季节和学年");
+      return;
+    }
     const url = editClass ? `/api/classes/${editClass.id}` : "/api/classes";
     const method = editClass ? "PUT" : "POST";
     const result = await mutate(url, method, {
       name: className,
       campusId: classCampusId,
       courseId: classCourseId,
+      season: isSeasonalCourse ? classSeason : null,
+      seasonYear: isSeasonalCourse ? classSeasonYear : null,
       deduct: Number(classDeduct),
       teacherDeduct: Number(classTeacherDeduct),
       totalPeriod: Number(classTotalPeriod),
@@ -269,6 +285,8 @@ export function useClassCrud() {
     className, setClassName,
     classCampusId, setClassCampusId,
     classCourseId, setClassCourseId,
+    classSeason, setClassSeason,
+    classSeasonYear, setClassSeasonYear,
     classDeduct, setClassDeduct,
     classTeacherDeduct, setClassTeacherDeduct,
     classLevel, setClassLevel,

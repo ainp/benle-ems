@@ -1295,3 +1295,27 @@ prod ssh-deploy + 只读验证 + docs/order-operations-guide.md 加"整单退费
 - [x] dev 3 个 Playwright 验证脚本全部通过：reapprove / mismatch-refund + approve / close-lost
 - [x] prod 部署 + 真实存量订单 O020260513253283 跑 reapprove 5→10 通过
 - [x] lessons.md #134 沉淀 + MEMORY.md 进度同步
+
+
+
+## 2026-05-14 双课程体系班级与排课适配 ✅ 全量完成
+
+**背景**：班级建立目前只选 Course，旧课程体系（30 课时×4 季×N 学年）无法表达"2026 春班 vs 2026 暑班"；订单选班对旧体系订单期需要精确匹配「同 Course + 同 season + 同 seasonYear」。Schema 层 `Class.season/seasonYear` + `CourseSku.seasonality` + `CourseSkuPeriodTemplate.allowedSeasons` + `OrderItemPeriod.season/seasonYear` 全部已落库，本次仅做 UI/校验层闭环。
+
+**用户决策（2026-05-14 确认）**：
+- 体系判定：看 Course.skus 的 seasonality（任一 seasonal → 旧体系）
+- 班级起点：课程下拉笛卡尔积展开（旧体系 4 季×3 学年 = 12 项；上一/当前/下一学年）
+- 班级×季节粒度：1 班 = 1 期
+- 存量：暂不动，UI 对 null season 班级显示「未标季」徽标
+
+**任务清单（10 项，全部完成 2026-05-14）**：
+- [x] 1. `src/schemas/class.ts` createClassSchema 加 season + seasonYear 字段
+- [x] 2. 新建 `src/lib/course-mode.ts`：getCourseDeliveryMode + formatSeasonBadge + getSeasonYearCandidates
+- [x] 3. CourseOption 类型扩 `skus: { seasonality }[]`
+- [x] 4. `class-dialog.tsx` 课程下拉笛卡尔积重做（rolling=1 项 / seasonal=4 季×3 学年=12 项）；use-class-crud + page.tsx 透传 props
+- [x] 5. `class.service.ts` createClass + updateClass：seasonal 必填 season+year，rolling 强制 null
+- [x] 6. `class-table.tsx` 课程列追加季节徽标（含 null=「未标季」灰底）；OrderDetail.periods.season/seasonYear 放宽 null
+- [x] 7. `period-class-picker-dialog.tsx` 标题+文案 null 兜底；order-items-card 期渲染 null 兜底 + rolling 期转期按钮禁用
+- [x] 8. dev 验证 `scripts/verify-class-season-dev.mjs` 7/7 全绿
+- [x] 9. tsc 0 错 + ssh-deploy prod + `scripts/verify-class-season-prod.mjs` 9 项断言全绿 + 测试数据已清理
+- [x] 10. lessons + MEMORY 同步

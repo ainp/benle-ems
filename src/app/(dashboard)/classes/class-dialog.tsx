@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Plus, Trash2 } from "lucide-react";
@@ -10,6 +11,14 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import type { ClassRow, CampusOption, CourseOption } from "./types";
+import {
+  getCourseDeliveryMode,
+  SEASONALITY,
+  SEASONS,
+  SEASON_LABELS,
+  getSeasonYearCandidates,
+  type Season,
+} from "@/lib/course-mode";
 
 interface TeacherOption { id: string; nickname: string }
 interface ClassroomOption { id: string; name: string; maxStudent: number }
@@ -21,6 +30,24 @@ const DEDUCT_OPTIONS = ["2", "4"];
 
 // 教师课时数选项
 const TEACHER_DEDUCT_OPTIONS = ["1", "2"];
+
+// 课程下拉笛卡尔积值编码：rolling=courseId；seasonal=`courseId|season|seasonYear`
+const SEP = "|";
+
+function encodeCourseValue(courseId: string, season: string | null, seasonYear: number | null): string {
+  if (!courseId) return "";
+  if (season && seasonYear != null) return `${courseId}${SEP}${season}${SEP}${seasonYear}`;
+  return courseId;
+}
+
+function decodeCourseValue(value: string): { courseId: string; season: string | null; seasonYear: number | null } {
+  if (!value) return { courseId: "", season: null, seasonYear: null };
+  const parts = value.split(SEP);
+  if (parts.length === 3) {
+    return { courseId: parts[0], season: parts[1], seasonYear: parseInt(parts[2], 10) };
+  }
+  return { courseId: parts[0], season: null, seasonYear: null };
+}
 
 // 班级创建/编辑弹窗的属性
 interface ClassDialogProps {
@@ -39,6 +66,10 @@ interface ClassDialogProps {
   onClassCampusIdChange: (v: string) => void;
   classCourseId: string;
   onClassCourseIdChange: (v: string) => void;
+  classSeason: string | null;
+  onClassSeasonChange: (v: string | null) => void;
+  classSeasonYear: number | null;
+  onClassSeasonYearChange: (v: number | null) => void;
   classDeduct: string;
   onClassDeductChange: (v: string) => void;
   classTeacherDeduct: string;
@@ -64,6 +95,8 @@ export function ClassDialog({
   className, onClassNameChange,
   classCampusId, onClassCampusIdChange,
   classCourseId, onClassCourseIdChange,
+  classSeason, onClassSeasonChange,
+  classSeasonYear, onClassSeasonYearChange,
   classDeduct, onClassDeductChange,
   classTeacherDeduct, onClassTeacherDeductChange,
   classLevel, onClassLevelChange,
@@ -86,6 +119,64 @@ export function ClassDialog({
     const next = [...classTeachers];
     next[idx] = { ...next[idx], [field]: value };
     onClassTeachersChange(next);
+  }
+
+  const currentValue = useMemo(
+    () => encodeCourseValue(classCourseId, classSeason, classSeasonYear),
+    [classCourseId, classSeason, classSeasonYear],
+  );
+
+  // 笛卡尔积展开课程下拉：rolling=1 项；seasonal=4 季×3 学年=12 项
+  // 编辑模式下若当前 (courseId, season, seasonYear) 不在 ±1 学年候选中，兜底插到首位带「（当前）」后缀
+  const courseOptions = useMemo(() => {
+    const seasonYearCandidates = getSeasonYearCandidates();
+    const opts: { value: string; label: string; courseId: string; season: string | null; seasonYear: number | null }[] = [];
+    for (const c of courses) {
+      if (getCourseDeliveryMode(c) === SEASONALITY.ROLLING) {
+        opts.push({
+          value: encodeCourseValue(c.id, null, null),
+          label: c.name,
+          courseId: c.id,
+          season: null,
+          seasonYear: null,
+        });
+      } else {
+        for (const year of seasonYearCandidates) {
+          for (const s of SEASONS) {
+            opts.push({
+              value: encodeCourseValue(c.id, s, year),
+              label: `${c.name} · ${year}${SEASON_LABELS[s as Season]}`,
+              courseId: c.id,
+              season: s,
+              seasonYear: year,
+            });
+          }
+        }
+      }
+    }
+    if (currentValue && !opts.some((o) => o.value === currentValue)) {
+      const courseRow = courses.find((c) => c.id === classCourseId);
+      if (courseRow) {
+        const seasonLabel = classSeason && classSeasonYear != null
+          ? ` · ${classSeasonYear}${SEASON_LABELS[classSeason as Season] ?? classSeason}`
+          : "";
+        opts.unshift({
+          value: currentValue,
+          label: `${courseRow.name}${seasonLabel}（当前）`,
+          courseId: classCourseId,
+          season: classSeason,
+          seasonYear: classSeasonYear,
+        });
+      }
+    }
+    return opts;
+  }, [courses, currentValue, classCourseId, classSeason, classSeasonYear]);
+
+  function handleCourseChange(value: string) {
+    const decoded = decodeCourseValue(value);
+    onClassCourseIdChange(decoded.courseId);
+    onClassSeasonChange(decoded.season);
+    onClassSeasonYearChange(decoded.seasonYear);
   }
 
   return (
@@ -116,11 +207,11 @@ export function ClassDialog({
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">课程 *</label>
-              <Select value={classCourseId} onValueChange={onClassCourseIdChange}>
-                <SelectTrigger><SelectValue placeholder="选择课程" /></SelectTrigger>
+              <Select value={currentValue} onValueChange={handleCourseChange}>
+                <SelectTrigger><SelectValue placeholder="选择课程（旧体系含季节学年）" /></SelectTrigger>
                 <SelectContent>
-                  {courses.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                  {courseOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>

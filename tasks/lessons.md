@@ -927,3 +927,28 @@
       - **0→5（客户付款）**：只查 `order.status===0`，不查 approvalStatus（钱到账就推）—— lesson #112 + #124
       - **支付入口（销售主动发起）**：拦 `approvalStatus===3`（死单不许付）—— 本条
       - **5→10（对账通过）**：双通过检查 `approvalStatus===0||===2`（finance-payment.service.ts:253）—— 保留
+
+
+141. **两套课程体系适配排课系统：先看 schema 再动手 — Class.season 早就铺好，UI 一直空跑**
+    - 触发：用户截图新建班级页面，质疑只选课程不分季节学年（旧课程体系 30 课时×4 季×N 学年无法表达"2026 春班 vs 2026 暑班"）；订单详情期级"选班"对旧体系订单期需精确匹配「同 Course + 同 season + 同 seasonYear」。
+    - **关键发现**：动手前先 grep `season|seasonYear` 全仓——`Class.season`/`Class.seasonYear`/`CourseSku.seasonality`/`CourseSkuPeriodTemplate.allowedSeasons`/`OrderItemPeriod.season+seasonYear`/`getAllClassesSimple` 按 season 过滤 / `PeriodClassPickerDialog` 按季节过滤候选 **全部已落库** —— 半年前双课程体系改造阶段 1 早就铺好了 schema/后端基础设施，**只是新增班级 UI 从来没暴露这两个字段**，所以旧体系班级落库 season=null，PeriodClassPickerDialog 按 season 过滤永远找不到匹配候选
+    - **判定 Course 体系的"零侵入"路径**：用户三选一（Course.deliveryMode 字段 / Category 区分 / 看 SKU.seasonality 推导）→ 选了第三种。`getCourseDeliveryMode(course)` helper：`course.skus.some(s => s.seasonality === "seasonal")` 即 seasonal 体系，全 rolling 即 rolling 体系。零 migration、零数据迁移、零回填。
+    - **下拉笛卡尔积展开模式**：新增班级时课程下拉 rolling=1 项(`课程名`)、seasonal=4 季×3 学年=12 项(`课程名 · 2026春` …) — value 编码 `courseId|season|seasonYear`，onValueChange 解析回 3 个 form state。学年候选用「上一/当前/下一」3 年（基于 `new Date().getFullYear()`）覆盖补班场景。编辑模式下若当前值超出候选范围（如 2099 测试数据），兜底插入到选项最前面带「（当前）」后缀
+    - **三层防御式校验**：
+      1) **Zod schema** (`createClassSchema`)：season 设 `z.enum([...]).nullable().optional()`、seasonYear 同 nullable optional —— 形式校验
+      2) **service createClass + updateClass**：查 `prisma.courseSku.findMany({ where: { courseId }, select: { seasonality } })`，seasonal 课程 season+seasonYear 必填（抛错 `旧课程体系必须选择季节和学年`）、rolling 课程**强制覆盖为 null**（防御式，防止前端误传被落库）—— 业务校验
+      3) **前端 use-class-crud handleSaveClass**：基于 `selectedCourse.skus.some(s.seasonality === "seasonal")` 校验同款 —— UX 早提示，不到 API 才报错
+    - **PeriodClassPickerDialog null 兜底**：原代码 `season: string` 强类型 + 直接 `${seasonYear}${SEASON_LABELS[season]}` 渲染 —— 新体系订单期 season=null 时显示"nullundefined"。修复后类型放宽 nullable，`isSeasonal = !!(season && seasonYear != null)` 派生 + 标题/文案/空态提示分支兜底。**class API 查询 `season` 参数 null 时不带**（getAllClassesSimple 已对 undefined 友好），rolling 期天然列出该课程全部班级（即"不分季节列全"）
+    - **rolling 期转期按钮 disabled**：rolling 课程没有"转期"语义（不分季节，根本无可转），按钮 disabled + title「滚动开课课程不支持转期」+ onClick 加类型守卫提前 return —— 拒绝把 null 强转 Season 类型让 PeriodTransferDialog 崩
+    - **dev 验证脚本必备测项 (`verify-class-season-dev.mjs`)**：
+      1) seasonal 课程不传 season → 服务端拒绝（业务校验生效）
+      2) seasonal 课程完整 season+year → 字段落库正确
+      3) rolling 课程**故意传** season=summer/year=2025 → 落库 season=null（防御式生效）
+      4) seasonal 期选班 API 命中同季同年班级
+      5) **反例**：season=summer 时不命中 spring 班级（绝不能因 OR 短路误命中）
+      6) rolling 期选班 API 列出该课程所有班级（无 season 参数时不过滤）
+      7) `/api/courses?simple=true` 返回 SKU.seasonality（前端笛卡尔积展开依赖）
+    - **prod 验证脚本范式 (`verify-class-season-prod.mjs`)** 三段安全策略：① ssh+psql 验 DB schema（columns/migration_history）只读 ② Playwright 走 GET /api/courses + /api/classes 验列表 schema ③ 用 `__E2E_PROD_` 前缀命名空间创建测试班级 + 立刻 ssh psql 反删（绝不留垃圾、绝不动存量）。**注意**：psql 删 Prisma 表时驼峰列名必须 `"classId"` 双引号包裹，否则 `column "class_id" does not exist`
+    - **Dev 容器热重载警告**：`docker-compose.dev.yml` app-claude 设 NODE_ENV=production，每次代码改动**必须 `docker restart app-claude` 触发重新 build**，否则跑的是上次构建产物，verify 脚本会 401（next chunk hash 漂移导致 _next/static/chunks/*.js 返回 400+text/html，进而 session cookie 设置失败）
+    - 通用反模式识别：**"schema 已铺好 + UI 没接通"的"半成品" — 不要假设新功能必须从 0 开始**。任何需求来之前先用关键字（如 `season|seasonality`）全仓 grep schema.prisma + service 层，**有惊喜的概率 > 50%**——本次靠这一步把工作量从"加字段+迁移+回填+UI+订单"砍到了"前端 UI 接通+少量兜底"5 个小时
+    - 关联：lessons #9（举一反三：同样的判定逻辑要在 service + handler + UI 三处对齐）+ #136（PeriodClassPickerDialog null 兜底属于类似的"全闭环"漏洞）

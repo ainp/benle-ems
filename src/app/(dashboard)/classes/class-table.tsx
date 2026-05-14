@@ -9,6 +9,7 @@ import {
 import { Pencil, Trash2, School, Eye } from "lucide-react";
 import type { ClassRow } from "./types";
 import { CLASS_STATUS } from "./types";
+import { formatSeasonBadge } from "@/lib/course-mode";
 
 // 班级列表表格组件的属性
 interface ClassTableProps {
@@ -55,7 +56,9 @@ export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, 
           </TableRow>
         </TableHeader>
         <TableBody>
-          {classes.map((cls) => (
+          {classes.map((cls) => {
+            const hasSeason = !!(cls.season && cls.seasonYear != null);
+            return (
             <TableRow key={cls.id}>
               <TableCell className="font-mono text-xs">{cls.no}</TableCell>
               <TableCell className="font-medium">
@@ -64,7 +67,19 @@ export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, 
                   <span className="text-xs text-muted-foreground ml-1">({cls.seasonTag})</span>
                 )}
               </TableCell>
-              <TableCell className="text-sm">{cls.course?.name || "-"}</TableCell>
+              <TableCell className="text-sm">
+                <div className="flex items-center gap-1.5">
+                  <span>{cls.course?.name || "-"}</span>
+                  {cls.course && (
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] px-1.5 ${hasSeason ? "" : "bg-muted text-muted-foreground"}`}
+                    >
+                      {formatSeasonBadge(cls.season, cls.seasonYear)}
+                    </Badge>
+                  )}
+                </div>
+              </TableCell>
               <TableCell className="text-xs">{cls.campus.name}</TableCell>
               <TableCell>
                 <div className="space-x-1">
@@ -103,7 +118,8 @@ export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, 
                 </div>
               </TableCell>
             </TableRow>
-          ))}
+            );
+          })}
         </TableBody>
       </Table>
     </div>

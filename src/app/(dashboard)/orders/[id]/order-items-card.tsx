@@ -12,6 +12,7 @@ import { PeriodRefundDialog } from "./period-refund-dialog";
 import { PeriodTransferDialog } from "./period-transfer-dialog";
 import { PeriodTransferHistory } from "./period-transfer-history";
 import { sortPeriodsByTimeline } from "@/lib/season";
+import { toSeason } from "@/lib/course-mode";
 
 type Season = "spring" | "summer" | "autumn" | "winter";
 
@@ -40,8 +41,9 @@ interface Props {
 interface PickerState {
   periodId: string;
   courseId: string | null;
-  season: string;
-  seasonYear: number;
+  // rolling 体系订单期 season/seasonYear 为 null（不按季节匹配）
+  season: string | null;
+  seasonYear: number | null;
   currentClassId: string | null;
 }
 
@@ -105,12 +107,23 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                   <div className="mt-2 space-y-1 border-t pt-2">
                     {sortPeriodsByTimeline(item.periods).map((p, idx) => {
                       const displaySeqNo = idx + 1;
+                      const seasonGuarded = toSeason(p.season);
+                      const isRollingPeriod = !seasonGuarded || p.seasonYear == null;
+                      const transferDisabledReason = p.refundedAt
+                        ? "该期已退费"
+                        : isRollingPeriod
+                          ? "滚动开课课程不支持转期"
+                          : "";
                       return (
                       <div key={p.id}>
                       <div className="flex items-center justify-between text-xs">
                         <div className="flex items-center gap-2 flex-wrap">
                           <Badge variant="outline" className="text-[10px] px-1.5">#{displaySeqNo}</Badge>
-                          <span>{p.seasonYear}{SEASON_LABELS[p.season] ?? p.season}</span>
+                          {p.season && p.seasonYear != null ? (
+                            <span>{p.seasonYear}{SEASON_LABELS[p.season] ?? p.season}</span>
+                          ) : (
+                            <span className="text-muted-foreground">不分季节</span>
+                          )}
                           <span className="text-muted-foreground">{p.periodHours}节</span>
                           {p.class ? (
                             <Badge variant="secondary" className="text-[10px]">{p.class.no}·{p.class.name}</Badge>
@@ -153,14 +166,17 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                             variant="ghost"
                             size="sm"
                             className="h-6 px-2 text-[11px]"
-                            disabled={!!p.refundedAt || p.consumedHours > 0}
-                            title={p.refundedAt ? "该期已退费" : ""}
-                            onClick={() => setTransferTarget({
-                              periodId: p.id,
-                              currentSeason: p.season as Season,
-                              currentSeasonYear: p.seasonYear,
-                              courseId: item.courseId,
-                            })}
+                            disabled={!!p.refundedAt || p.consumedHours > 0 || isRollingPeriod}
+                            title={transferDisabledReason}
+                            onClick={() => {
+                              if (!seasonGuarded || p.seasonYear == null) return;
+                              setTransferTarget({
+                                periodId: p.id,
+                                currentSeason: seasonGuarded,
+                                currentSeasonYear: p.seasonYear,
+                                courseId: item.courseId,
+                              });
+                            }}
                           >
                             转期
                           </Button>

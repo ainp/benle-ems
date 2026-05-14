@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useMutation } from "@/hooks/use-fetch";
+import { formatSeasonBadge } from "@/lib/course-mode";
 import { toast } from "sonner";
 
 interface ClassOption {
@@ -20,8 +21,9 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   periodId: string;
   courseId: string | null;
-  season: string;
-  seasonYear: number;
+  // rolling 体系订单期 season/seasonYear 为 null（不按季节匹配，列出该课程所有班级）
+  season: string | null;
+  seasonYear: number | null;
   currentClassId: string | null;
   onSaved: () => void;
 }
@@ -32,16 +34,27 @@ export function PeriodClassPickerDialog({ open, onOpenChange, periodId, courseId
   const [loading, setLoading] = useState(false);
   const { mutate } = useMutation();
 
+  const isSeasonal = !!(season && seasonYear != null);
+  const dialogTitle = isSeasonal
+    ? `选择班级（${formatSeasonBadge(season, seasonYear)}）`
+    : "选择班级";
+  const hintText = isSeasonal
+    ? "仅列出该课程 + 相同学年/季节的班级"
+    : "列出该课程下所有班级（滚动开课，不分季节）";
+  const emptyText = isSeasonal ? "该季节暂无匹配班级" : "该课程暂无可选班级";
+
   useEffect(() => {
     if (!open || !courseId) return;
-    const params = new URLSearchParams({
-      courseId, season, seasonYear: String(seasonYear), simple: "true",
-    });
+    const params = new URLSearchParams({ courseId, simple: "true" });
+    if (isSeasonal) {
+      params.set("season", season!);
+      params.set("seasonYear", String(seasonYear));
+    }
     fetch(`/api/classes?${params.toString()}`)
       .then((r) => r.json())
       .then((j) => { if (j.success) setClasses(j.data ?? []); })
       .catch(() => setClasses([]));
-  }, [open, courseId, season, seasonYear]);
+  }, [open, courseId, season, seasonYear, isSeasonal]);
 
   useEffect(() => { setValue(currentClassId ?? "none"); }, [currentClassId, open]);
 
@@ -60,7 +73,7 @@ export function PeriodClassPickerDialog({ open, onOpenChange, periodId, courseId
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>选择班级（{seasonYear}{season === "spring" ? "春" : season === "summer" ? "暑" : season === "autumn" ? "秋" : "寒"}）</DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3 py-2">
           {!courseId ? (
@@ -73,13 +86,13 @@ export function PeriodClassPickerDialog({ open, onOpenChange, periodId, courseId
                 <SelectContent>
                   <SelectItem value="none">暂不排班</SelectItem>
                   {classes.length === 0 ? (
-                    <div className="px-2 py-1.5 text-xs text-muted-foreground">该季节暂无匹配班级</div>
+                    <div className="px-2 py-1.5 text-xs text-muted-foreground">{emptyText}</div>
                   ) : classes.map((c) => (
                     <SelectItem key={c.id} value={c.id}>{c.no} · {c.name}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">仅列出该课程 + 相同学年/季节的班级</p>
+              <p className="text-xs text-muted-foreground">{hintText}</p>
             </>
           )}
         </div>

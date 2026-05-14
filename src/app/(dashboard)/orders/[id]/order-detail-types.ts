@@ -33,8 +33,9 @@ export interface OrderDetail {
     periods?: {
       id: string;
       seqNo: number;
-      season: string;
-      seasonYear: number;
+      // rolling SKU 的 OrderItemPeriod 这两个字段为 null
+      season: string | null;
+      seasonYear: number | null;
       periodHours: number;
       tuitionOriginal: number;
       tuitionDiscount: number;

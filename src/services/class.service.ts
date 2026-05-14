@@ -1,9 +1,37 @@
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type {
   CreateClassInput,
   UpdateClassInput,
   ClassQueryInput,
 } from "@/schemas/class";
+import { isCourseSeasonal } from "@/lib/course-mode";
+
+/**
+ * 解析班级 season/seasonYear：
+ * - seasonal 课程 → 必填，否则抛错
+ * - rolling 课程 → 强制 null（防御式：拒绝前端误传）
+ * 与 `getCourseDeliveryMode` 共享 "无 SKU 视为 seasonal" 的保守口径
+ */
+type TxClient = Omit<PrismaClient, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;
+async function resolveCourseSeasonality(
+  tx: TxClient | Prisma.TransactionClient,
+  courseId: string,
+  season: string | null | undefined,
+  seasonYear: number | null | undefined,
+): Promise<{ season: string | null; seasonYear: number | null }> {
+  const skus = await tx.courseSku.findMany({
+    where: { courseId },
+    select: { seasonality: true },
+  });
+  if (isCourseSeasonal({ skus })) {
+    if (!season || seasonYear == null) {
+      throw new Error("旧课程体系必须选择季节和学年");
+    }
+    return { season, seasonYear };
+  }
+  return { season: null, seasonYear: null };
+}
 
 /** 生成班级编号 */
 function generateClassNo(): string {
@@ -91,13 +119,19 @@ export async function getClassById(id: string) {
 
 /** 创建班级（事务：班级 + 教师关联） */
 export async function createClass(input: CreateClassInput, options?: { createdBy?: string }) {
-  const { teacherIds, startTime, endTime, ...rest } = input;
+  const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const no = generateClassNo();
 
   return prisma.$transaction(async (tx) => {
+    const resolved = rest.courseId
+      ? await resolveCourseSeasonality(tx, rest.courseId, season, seasonYear)
+      : { season: season ?? null, seasonYear: seasonYear ?? null };
+
     const cls = await tx.class.create({
       data: {
         ...rest,
+        season: resolved.season,
+        seasonYear: resolved.seasonYear,
         no,
         startTime: startTime ? new Date(startTime) : undefined,
         endTime: endTime ? new Date(endTime) : undefined,
@@ -121,10 +155,26 @@ export async function createClass(input: CreateClassInput, options?: { createdBy
 
 /** 更新班级 */
 export async function updateClass(id: string, input: UpdateClassInput) {
-  const { teacherIds, startTime, endTime, ...rest } = input;
+  const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
+  const seasonalFieldsTouched = rest.courseId !== undefined || season !== undefined || seasonYear !== undefined;
 
   return prisma.$transaction(async (tx) => {
-    // 如果修改了 maxStudent，校验当前学生数不超过新值
+    let resolvedSeason: string | null | undefined;
+    let resolvedSeasonYear: number | null | undefined;
+    if (seasonalFieldsTouched) {
+      const existing = rest.courseId === undefined
+        ? await tx.class.findUnique({ where: { id }, select: { courseId: true, season: true, seasonYear: true } })
+        : null;
+      const effectiveCourseId = rest.courseId !== undefined ? rest.courseId : existing?.courseId;
+      if (effectiveCourseId) {
+        const effectiveSeason = season !== undefined ? season : existing?.season;
+        const effectiveYear = seasonYear !== undefined ? seasonYear : existing?.seasonYear;
+        const resolved = await resolveCourseSeasonality(tx, effectiveCourseId, effectiveSeason, effectiveYear);
+        resolvedSeason = resolved.season;
+        resolvedSeasonYear = resolved.seasonYear;
+      }
+    }
+
     if (rest.maxStudent !== undefined && rest.maxStudent > 0) {
       const currentCount = await tx.classStudent.count({
         where: { classId: id, status: 1 },
@@ -138,6 +188,8 @@ export async function updateClass(id: string, input: UpdateClassInput) {
       where: { id },
       data: {
         ...rest,
+        ...(resolvedSeason !== undefined && { season: resolvedSeason }),
+        ...(resolvedSeasonYear !== undefined && { seasonYear: resolvedSeasonYear }),
         ...(startTime !== undefined && { startTime: startTime ? new Date(startTime) : null }),
         ...(endTime !== undefined && { endTime: endTime ? new Date(endTime) : null }),
       },

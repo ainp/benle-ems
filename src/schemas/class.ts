@@ -29,6 +29,10 @@ export const createClassSchema = z.object({
   categoryId: z.string().optional(),
   classroomId: z.string().optional(),
   seasonTag: z.string().max(50).optional(),
+  // 旧课程体系（seasonal）班级专用：归属季节 + 学年
+  // rolling 课程必须为 null；seasonal 课程必填（service 层 + UI 层双重校验）
+  season: z.enum(["spring", "summer", "autumn", "winter"]).nullable().optional(),
+  seasonYear: z.number().int().min(2000).max(2100).nullable().optional(),
   level: z.string().max(50).optional(),
   subCategory: z.string().max(50).optional(),
   deduct: z.number().int().min(0).default(2),
