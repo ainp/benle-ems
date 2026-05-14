@@ -815,6 +815,42 @@
     - 通用错误处理反模式：`catch (e) { error(e.message) }` 在 Next.js API handler 里几乎处处都是，**Prisma 错误的 message 自带 SQL 表名/列名/SDK 调用栈**，直接到前端 toast 就是个 1) 难看 2) 给攻击者免费侦察 3) 让运营/客户慌神 的三杀。所有 catch 一律走 `serverError(e, fallback)` 这种"识别后转友好文案 + 后台留细节"的工厂方法
     - 关联：lessons #9（举一反三）+ #128（schema 改动必须全仓同步清单）
 
+140. **schema 漂移修复 SOP + 长效检测机制 — 不让 lessons #139 复发**
+    - 触发：lessons #139 修完 homework_attachments P0 后，用户要求把剩余 6 项 dev↔prod 漂移**全部清零**并建立**完整性保障机制**
+    - **6 项漂移分类（按风险）**：
+      - **P1（紧急，下一步必触发）**：homework_students 缺 4 字段（gradedAt/gradedBy/status/submittedAt + gradedBy_fkey 到 users）—— 教师批改作业链路一调用就 P0
+      - **P2（业务语义争议）**：users.wechatMiniOpenId/wechatUnionId 在 prod 是 UNIQUE，dev 已被 db push 改成普通索引 → 用户决策"按 schema 走普通"，允许同 unionId 多 users 记录（家长 = 销售+家长双身份场景）
+      - **P3-A（无业务影响纯 DDL）**：classes.deduct DEFAULT 1 → 2
+      - **P3-B/C（时区类，高风险）**：campus_qr_codes.createdAt/updatedAt + payments.reviewTime `timestamptz → timestamp(3)`，必须用 `USING xxx AT TIME ZONE 'UTC'` 防御 session timezone 偏移
+    - **时区改动的关键陷阱**：直接 `ALTER COLUMN x TYPE timestamp(3)` 时 PG 默认按 session timezone 转换，如果 session = Asia/Shanghai，所有 UTC 时间被加 8 小时再丢时区信息 = 数据永久前进 8 小时不可逆。修复必须用 `USING x AT TIME ZONE 'UTC'`：
+      ```sql
+      ALTER TABLE "campus_qr_codes"
+        ALTER COLUMN "createdAt" TYPE TIMESTAMP(3) USING "createdAt" AT TIME ZONE 'UTC';
+      ```
+      本次 prod tz 实际就是 UTC，无 USING 也没风险，但加上 USING 是**面向未来的防御**——任何人改 prod session tz 都不会破坏数据
+    - **DROP CONSTRAINT vs DROP INDEX 的 PG 区分**：UNIQUE 约束有两种来源
+      1. `ALTER TABLE foo ADD CONSTRAINT foo_key UNIQUE(...)` → 可以 `DROP CONSTRAINT foo_key`
+      2. `CREATE UNIQUE INDEX foo_key ON foo(...)` → 只能 `DROP INDEX foo_key`，DROP CONSTRAINT 静默不命中
+    - 本次 prod 上 `users_wechatMiniOpenId_key` 是用 #2 方式建的（`CREATE UNIQUE INDEX`），第一个 migration 用 DROP CONSTRAINT 没生效 → 补一个 patch migration `20260514110000_drop_users_wechat_unique_indexes` 用 DROP INDEX。**通用做法：DROP UNIQUE 都要双保险写两条 IF EXISTS（DROP CONSTRAINT IF EXISTS + DROP INDEX IF EXISTS），别赌建表时用了哪种**
+    - **完整性保障四件套**（lessons #139 +  #140 共同构成）：
+      1) `scripts/check-schema-drift.sh`：用临时 shadow DB 跑 `prisma migrate diff --from-migrations --to-schema-datamodel`，输出空 = schema 与 migration 一致；非空 = 列出待补 SQL
+      2) `npm run db:check-drift` 命令入口（package.json scripts）
+      3) `npm run db:push` 已禁用直接退 1（应急用 `db:push:force`，但禁止上 prod 之前不补 migration）
+      4) MEMORY 铁律 19「禁止 prisma db push」+ 推 prod 前必跑 db:check-drift
+    - **3-way 漂移（schema vs migration vs DB）的辨识**：本次发现 dev/prod 之间一致但**两者都漂移到 schema** 的情况有 5 项（4 个外键 ON DELETE 是 RESTRICT 但 schema 期望 SET NULL + refunds.refundPrice DEFAULT）。判断方法：
+      - dev↔prod 漂移：直接 ssh psql 对比两边 `\d table` 输出
+      - dev/prod 一起漂移到 schema：`db:check-drift` 跑出来非空就有
+      - 修法不同：前者影响生产功能要紧急修；后者通常是"schema 改了但忘生成 migration"的历史欠账，可以攒一波统一修
+    - **prod schema 验证脚本模板**（`verify-schema-drift-prod.mjs`）：
+      - 字段存在性：`SELECT column_name FROM information_schema.columns WHERE table_name=...`
+      - 外键存在性：`SELECT conname FROM pg_constraint WHERE conname=...`
+      - 索引唯一性：`SELECT indisunique::text FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname=...`（PG14+ 输出 'true'/'false'，PG12-13 输出 't'/'f'，断言要兼容两种）
+      - 默认值：`SELECT column_default FROM information_schema.columns WHERE ...`
+      - 时区类型：`SELECT data_type FROM information_schema.columns WHERE ...`（区分 `timestamp without time zone` vs `timestamp with time zone`）
+      - migration 历史：`SELECT migration_name FROM _prisma_migrations WHERE migration_name=...`
+    - **psql boolean::text 输出 PG 版本差异**：PG 14+ 输出 `true`/`false`（5 字符），PG 12-13 输出 `t`/`f`（1 字符）。验证脚本写 `=== "f"` 单一判断会在 PG14+ 上误报，必须 `=== "f" || === "false"` 双兼容
+    - 关联：lessons #139（漂移诞生原因）+ 本条（漂移修复 SOP + 防复发机制）共同闭环
+
 131. **「两步审批」UI 必须暴露 pending 状态 — 否则 = 重复提交工厂**
     - 触发：lessons #129 把按期退改成两步法后，提交申请只创建 `Refund(approvalStatus=0)` 不动 OrderItemPeriod 任何字段，前端按钮 disabled 条件只看 `refundedAt`，刷新页面后按钮还能再点 → 用户三五次手抖就堆 10 条 pending 工单
     - 正确做法：**任何"提交申请 → 等审批"的两步流程，提交后 UI 必须立即体现"待审批"状态**。如果 service 不动业务实体（OrderItemPeriod），就必须额外提供"派生标记"
