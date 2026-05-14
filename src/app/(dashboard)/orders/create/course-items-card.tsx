@@ -20,7 +20,7 @@ interface CourseItemsCardProps {
   onAddItem: (skuId: string) => void;
   onRemoveItem: (skuId: string) => void;
   onUpdateQuantity: (skuId: string, quantity: number) => void;
-  onUpdatePeriod: (skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>) => void;
+  onUpdatePeriod: (skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear">>) => void;
   onUpdateStartPoint?: (skuId: string, patch: { startSeason?: import("./types").SeasonCode; startSeasonYear?: number }) => void;
 }
 

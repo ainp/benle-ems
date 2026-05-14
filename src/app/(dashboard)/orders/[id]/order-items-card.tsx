@@ -48,6 +48,7 @@ interface TransferTarget {
 export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, hasPendingOrderRefund, pendingPeriodRefundIds, showOrderRefundButton, onRequestOrderRefund }: Props) {
   // 期级"退费"按钮启用条件：订单已对账（status=10）+ 无 pending 整单退
   const refundAllowedByStatus = orderStatus === 10;
+  const classPickAllowedByStatus = orderStatus !== undefined && orderStatus >= 5;
   const pendingPeriodIds = new Set(pendingPeriodRefundIds ?? []);
   const [picker, setPicker] = useState<PickerState | null>(null);
   const [refundTarget, setRefundTarget] = useState<{ orderItemId: string; seqNo: number } | null>(null);
@@ -141,8 +142,14 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                             variant="ghost"
                             size="sm"
                             className="h-6 px-2 text-[11px]"
-                            disabled={!!p.refundedAt || p.consumedHours > 0}
-                            title={p.refundedAt ? "该期已退费" : ""}
+                            disabled={!!p.refundedAt || p.consumedHours > 0 || !classPickAllowedByStatus}
+                            title={
+                              p.refundedAt
+                                ? "该期已退费"
+                                : !classPickAllowedByStatus
+                                  ? "订单尚未支付，无课时可排班"
+                                  : ""
+                            }
                             onClick={() => setPicker({
                               periodId: p.id,
                               courseId: item.courseId,

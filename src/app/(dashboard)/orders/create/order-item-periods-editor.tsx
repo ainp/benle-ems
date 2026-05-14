@@ -1,53 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { formatMoney } from "@/lib/money";
 import { seasonLabels, type OrderPeriodRow, type OrderItemRow, type SeasonCode } from "./types";
 
-interface ClassOption {
-  id: string;
-  no: string;
-  name: string;
-  season: string | null;
-  seasonYear: number | null;
-}
-
 interface Props {
   item: OrderItemRow;
-  onUpdatePeriod: (skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>) => void;
+  onUpdatePeriod: (skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear">>) => void;
   /** 多期 seasonal SKU：起点变更（重新生成所有期）；单期 SKU 不传 */
   onUpdateStartPoint?: (skuId: string, patch: { startSeason?: SeasonCode; startSeasonYear?: number }) => void;
 }
 
 export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoint }: Props) {
-  const [classesBySeason, setClassesBySeason] = useState<Record<string, ClassOption[]>>({});
-
-  // 按 (courseId, season, seasonYear) 查班级，做本地缓存
-  useEffect(() => {
-    const keysNeeded = Array.from(new Set(item.periods.map((p) => `${p.season}_${p.seasonYear}`)));
-    for (const key of keysNeeded) {
-      if (classesBySeason[key]) continue;
-      const [season, yearStr] = key.split("_");
-      const params = new URLSearchParams({
-        courseId: item.courseId,
-        season,
-        seasonYear: yearStr,
-        simple: "true",
-      });
-      fetch(`/api/classes?${params.toString()}`).then((r) => r.json()).then((j) => {
-        if (j.success) {
-          setClassesBySeason((prev) => ({ ...prev, [key]: j.data ?? [] }));
-        }
-      }).catch(() => {
-        setClassesBySeason((prev) => ({ ...prev, [key]: [] }));
-      });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.periods.map((p) => `${p.season}_${p.seasonYear}`).join(","), item.courseId]);
-
   if (item.periods.length === 0) return null;
   const isRolling = item.seasonality === "rolling";
 
@@ -106,83 +72,61 @@ export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoin
         {isRolling
           ? "课时池（按节滚动消课，可任意班级使用；签合同时按合规自动拆分为多份）"
           : isMultiSeasonal
-            ? "期明细（季节/学年/学费由起点自动推理，请为每期选择班级）"
-            : "期明细（请为每期选择季节/学年/班级）"}
+            ? "期明细（季节/学年/学费由起点自动推理；订单创建并支付后可在订单详情页选班）"
+            : "期明细（请为每期选择季节/学年；订单创建并支付后可在订单详情页选班）"}
       </p>
-      {item.periods.map((p) => {
-        const key = `${p.season}_${p.seasonYear}`;
-        const classes = classesBySeason[key] ?? [];
-        return (
-          <div key={p.seqNo} className="grid grid-cols-12 gap-2 items-center text-xs">
-            <div className="col-span-1">
-              {isRolling ? (
-                <Badge variant="secondary" className="text-[10px] px-1.5 font-normal">汇总</Badge>
-              ) : (
-                <Badge variant="outline" className="text-[10px] px-1.5">#{p.seqNo}</Badge>
-              )}
-            </div>
+      {item.periods.map((p) => (
+        <div key={p.seqNo} className="grid grid-cols-12 gap-2 items-center text-xs">
+          <div className="col-span-1">
             {isRolling ? (
-              <div className="col-span-4 text-muted-foreground text-[11px]">
-                共 <strong className="text-foreground">{p.periodHours}</strong> 节课时
-              </div>
-            ) : isMultiSeasonal ? (
-              // 多期 seasonal：季节/学年只读展示
-              <div className="col-span-4 flex items-center gap-2 text-[11px]">
-                <Badge variant="secondary" className="text-[10px] px-1.5 font-normal">
-                  {p.season ? seasonLabels[p.season] : "—"} / {p.seasonYear ?? "—"}
-                </Badge>
-              </div>
+              <Badge variant="secondary" className="text-[10px] px-1.5 font-normal">汇总</Badge>
             ) : (
-              // 单期 seasonal：保留原有可编辑下拉（K=1，每期独立选）
-              <>
-                <div className="col-span-2">
-                  <Select
-                    value={p.season ?? ""}
-                    onValueChange={(v) => onUpdatePeriod(item.skuId, p.seqNo, { season: v as SeasonCode })}
-                  >
-                    <SelectTrigger className="h-7"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {p.allowedSeasons.map((s) => (
-                        <SelectItem key={s} value={s}>{seasonLabels[s]}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="col-span-2">
-                  <Input
-                    type="number"
-                    className="h-7 text-xs"
-                    value={p.seasonYear ?? ""}
-                    onChange={(e) => {
-                      const y = parseInt(e.target.value, 10);
-                      if (!Number.isNaN(y)) onUpdatePeriod(item.skuId, p.seqNo, { seasonYear: y });
-                    }}
-                  />
-                </div>
-              </>
+              <Badge variant="outline" className="text-[10px] px-1.5">#{p.seqNo}</Badge>
             )}
-            <div className="col-span-4">
-              <Select
-                value={p.classId ?? "none"}
-                onValueChange={(v) => onUpdatePeriod(item.skuId, p.seqNo, { classId: v === "none" ? null : v })}
-              >
-                <SelectTrigger className="h-7"><SelectValue placeholder="暂不排班" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">暂不排班</SelectItem>
-                  {classes.length === 0 ? (
-                    <div className="px-2 py-1.5 text-xs text-muted-foreground">{isRolling ? "暂无班级" : "该季节暂无匹配班级"}</div>
-                  ) : classes.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>{c.no} · {c.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="col-span-3 text-right text-muted-foreground">
-              {p.periodHours}节 · 学费 {formatMoney(p.tuition)} · {p.textbookPrice === 0 ? "教材 免单" : `教材 ${formatMoney(p.textbookPrice)}`}
-            </div>
           </div>
-        );
-      })}
+          {isRolling ? (
+            <div className="col-span-8 text-muted-foreground text-[11px]">
+              共 <strong className="text-foreground">{p.periodHours}</strong> 节课时
+            </div>
+          ) : isMultiSeasonal ? (
+            <div className="col-span-8 flex items-center gap-2 text-[11px]">
+              <Badge variant="secondary" className="text-[10px] px-1.5 font-normal">
+                {p.season ? seasonLabels[p.season] : "—"} / {p.seasonYear ?? "—"}
+              </Badge>
+            </div>
+          ) : (
+            <>
+              <div className="col-span-4">
+                <Select
+                  value={p.season ?? ""}
+                  onValueChange={(v) => onUpdatePeriod(item.skuId, p.seqNo, { season: v as SeasonCode })}
+                >
+                  <SelectTrigger className="h-7"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {p.allowedSeasons.map((s) => (
+                      <SelectItem key={s} value={s}>{seasonLabels[s]}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="col-span-4">
+                <Input
+                  type="number"
+                  className="h-7 text-xs"
+                  value={p.seasonYear ?? ""}
+                  onChange={(e) => {
+                    const y = parseInt(e.target.value, 10);
+                    if (!Number.isNaN(y)) onUpdatePeriod(item.skuId, p.seqNo, { seasonYear: y });
+                  }}
+                />
+              </div>
+            </>
+          )}
+          <div className="col-span-3 text-right text-muted-foreground">
+            {p.periodHours}节 · 学费 {formatMoney(p.tuition)} · {p.textbookPrice === 0 ? "教材 免单" : `教材 ${formatMoney(p.textbookPrice)}`}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

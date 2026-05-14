@@ -222,7 +222,7 @@ export function useOrderItems(
     onChanged();
   }
 
-  function updatePeriod(skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>) {
+  function updatePeriod(skuId: string, seqNo: number, patch: Partial<Pick<OrderPeriodRow, "season" | "seasonYear">>) {
     setItems(items.map((i) => {
       if (i.skuId !== skuId) return i;
       return {

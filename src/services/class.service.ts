@@ -347,28 +347,22 @@ export async function getClassStudents(classId: string) {
 
 /** 批量报名学生到班级（事务保护，防并发超限）
  *
- * 副作用（双向联动）：会自动为每个新加入/复活的学生，找其匹配的 OrderItemPeriod
- * 并写入 classId — 否则订单详情侧期级会一直显示"暂未排班"。
+ * 入班守卫（服务端硬校验，对应需求 1）：
+ *   - 学生必须有匹配的 OrderItemPeriod（同 courseId + 同季节 + 订单 status∈{5,10} + 未排班/未退费/未消耗）
+ *   - 该匹配期的剩余课时（periodHours - consumedHours）≥ 班级.deduct
+ *   - 不达标者跳过并记录原因，不影响达标者入班
  *
- * 匹配规则：
- *   - orderItem.courseId === class.courseId
- *   - seasonal 班级：period.season === class.season && period.seasonYear === class.seasonYear
- *   - rolling 班级（class.season=null）：period.season=null
- *   - period.refundedAt=null && period.classId=null && period.consumedHours=0
- *   - 多匹配期取 [order.createdAt ASC, period.seqNo ASC] 最早一期
+ * 副作用（双向联动）：达标学生的匹配 OrderItemPeriod.classId 自动写为当前班级。
  */
 export async function enrollStudents(classId: string, studentIds: string[]) {
   return prisma.$transaction(async (tx) => {
     const cls = await tx.class.findUnique({
       where: { id: classId },
-      select: { id: true, maxStudent: true, courseId: true, season: true, seasonYear: true },
+      select: { id: true, maxStudent: true, courseId: true, season: true, seasonYear: true, deduct: true },
     });
     if (!cls) throw new Error("班级不存在");
 
-    // 当前在读人数
-    const currentCount = await tx.classStudent.count({
-      where: { classId, status: 1 },
-    });
+    const skippedDetail: { studentId: string; reason: string }[] = [];
 
     // 已在读的学生直接跳过
     const activeExisting = await tx.classStudent.findMany({
@@ -377,39 +371,11 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
     });
     const activeSet = new Set(activeExisting.map((e) => e.studentId));
     const candidateIds = studentIds.filter((id) => !activeSet.has(id));
-    if (candidateIds.length === 0) return { enrolled: 0, skipped: studentIds.length, periodsLinked: 0 };
-
-    // 检查容量
-    if (cls.maxStudent > 0 && currentCount + candidateIds.length > cls.maxStudent) {
-      throw new Error(`超出班级最大人数限制（${cls.maxStudent}），当前 ${currentCount} 人，待添加 ${candidateIds.length} 人`);
+    if (candidateIds.length === 0) {
+      return { enrolled: 0, skipped: studentIds.length, skippedDetail, periodsLinked: 0 };
     }
 
-    // 历史非在读记录（如被自动退课 status=2）→ 复活为 status=1
-    const inactive = await tx.classStudent.findMany({
-      where: { classId, studentId: { in: candidateIds } },
-      select: { studentId: true },
-    });
-    const inactiveSet = new Set(inactive.map((e) => e.studentId));
-    let revived = 0;
-    if (inactiveSet.size > 0) {
-      const r = await tx.classStudent.updateMany({
-        where: { classId, studentId: { in: Array.from(inactiveSet) } },
-        data: { status: 1 },
-      });
-      revived = r.count;
-    }
-
-    // 全新的插入
-    const trulyNewIds = candidateIds.filter((id) => !inactiveSet.has(id));
-    const created = trulyNewIds.length > 0
-      ? await tx.classStudent.createMany({
-          data: trulyNewIds.map((studentId) => ({ classId, studentId })),
-          skipDuplicates: true,
-        })
-      : { count: 0 };
-
-    // 双向联动：为每个新加入/复活的学生写 OrderItemPeriod.classId
-    let periodsLinked = 0;
+    const pickedByStudent = new Map<string, { periodId: string; createdAt: Date; seqNo: number; remain: number }>();
     if (cls.courseId) {
       const isSeasonal = !!cls.season && cls.seasonYear != null;
       const candidates = await tx.orderItemPeriod.findMany({
@@ -431,31 +397,88 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
         select: {
           id: true,
           seqNo: true,
+          periodHours: true,
+          consumedHours: true,
           orderItem: { select: { order: { select: { studentId: true, createdAt: true } } } },
         },
       });
 
-      const pickedByStudent = new Map<string, { periodId: string; createdAt: Date; seqNo: number }>();
       for (const p of candidates) {
         const studentId = p.orderItem.order.studentId;
         const createdAt = p.orderItem.order.createdAt;
+        const remain = p.periodHours - p.consumedHours;
         const prev = pickedByStudent.get(studentId);
         if (!prev || createdAt < prev.createdAt || (createdAt.getTime() === prev.createdAt.getTime() && p.seqNo < prev.seqNo)) {
-          pickedByStudent.set(studentId, { periodId: p.id, createdAt, seqNo: p.seqNo });
+          pickedByStudent.set(studentId, { periodId: p.id, createdAt, seqNo: p.seqNo, remain });
         }
-      }
-
-      const periodIds = Array.from(pickedByStudent.values()).map((v) => v.periodId);
-      if (periodIds.length > 0) {
-        const r = await tx.orderItemPeriod.updateMany({
-          where: { id: { in: periodIds } },
-          data: { classId },
-        });
-        periodsLinked = r.count;
       }
     }
 
-    return { enrolled: revived + created.count, skipped: studentIds.length - candidateIds.length, periodsLinked };
+    // 过滤达标候选：必须有匹配期 且 剩余 >= cls.deduct
+    const qualifiedIds: string[] = [];
+    for (const sid of candidateIds) {
+      const picked = pickedByStudent.get(sid);
+      if (!picked) {
+        skippedDetail.push({ studentId: sid, reason: "该学生在本课程下无可用未排班期（订单未支付/已退费/已排班）" });
+        continue;
+      }
+      if (cls.deduct > 0 && picked.remain < cls.deduct) {
+        skippedDetail.push({ studentId: sid, reason: `匹配期剩余课时 ${picked.remain} 节，不足扣课时 ${cls.deduct} 节` });
+        continue;
+      }
+      qualifiedIds.push(sid);
+    }
+
+    if (qualifiedIds.length === 0) {
+      return { enrolled: 0, skipped: studentIds.length - activeSet.size, skippedDetail, periodsLinked: 0 };
+    }
+
+    // 容量校验（按达标者数算，避免不达标者无意义占用名额）
+    const currentCount = await tx.classStudent.count({
+      where: { classId, status: 1 },
+    });
+    if (cls.maxStudent > 0 && currentCount + qualifiedIds.length > cls.maxStudent) {
+      throw new Error(`超出班级最大人数限制（${cls.maxStudent}），当前 ${currentCount} 人，待添加 ${qualifiedIds.length} 人`);
+    }
+
+    // 历史非在读记录（如被自动退课 status=2）→ 复活为 status=1
+    const inactive = await tx.classStudent.findMany({
+      where: { classId, studentId: { in: qualifiedIds } },
+      select: { studentId: true },
+    });
+    const inactiveSet = new Set(inactive.map((e) => e.studentId));
+    let revived = 0;
+    if (inactiveSet.size > 0) {
+      const r = await tx.classStudent.updateMany({
+        where: { classId, studentId: { in: Array.from(inactiveSet) } },
+        data: { status: 1 },
+      });
+      revived = r.count;
+    }
+
+    // 全新的插入
+    const trulyNewIds = qualifiedIds.filter((id) => !inactiveSet.has(id));
+    const created = trulyNewIds.length > 0
+      ? await tx.classStudent.createMany({
+          data: trulyNewIds.map((studentId) => ({ classId, studentId })),
+          skipDuplicates: true,
+        })
+      : { count: 0 };
+
+    const periodIds = qualifiedIds.map((sid) => pickedByStudent.get(sid)!.periodId);
+    const linkRes = periodIds.length > 0
+      ? await tx.orderItemPeriod.updateMany({
+          where: { id: { in: periodIds } },
+          data: { classId },
+        })
+      : { count: 0 };
+
+    return {
+      enrolled: revived + created.count,
+      skipped: studentIds.length - qualifiedIds.length,
+      skippedDetail,
+      periodsLinked: linkRes.count,
+    };
   });
 }
 

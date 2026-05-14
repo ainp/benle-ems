@@ -42,6 +42,11 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     if (!period) return notFound("订单期不存在");
     if (period.orderItem.order.deletedAt) return error("VALIDATION_ERROR", "订单已删除");
 
+    // 状态守卫：订单未支付（status<5）时无课时，禁止选班；放行"取消排班"（newClassId=null）
+    if (parsed.data.classId !== null && period.orderItem.order.status < 5) {
+      return error("VALIDATION_ERROR", "订单尚未支付，无课时可排班");
+    }
+
     // 行级权限校验（与订单详情路由一致）
     const scope = getDataScope(ctx);
     if (scope === "teacher") return error("FORBIDDEN", "教师无权修改订单", 403);
@@ -62,7 +67,7 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
     if (newClassId) {
       const cls = await prisma.class.findUnique({
         where: { id: newClassId },
-        select: { id: true, courseId: true, campusId: true, season: true, seasonYear: true, maxStudent: true, deletedAt: true },
+        select: { id: true, courseId: true, campusId: true, season: true, seasonYear: true, maxStudent: true, deduct: true, deletedAt: true },
       });
       if (!cls || cls.deletedAt) return error("VALIDATION_ERROR", "班级不存在");
       if (period.orderItem.courseId && cls.courseId !== period.orderItem.courseId) {
@@ -77,6 +82,10 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
       }
       if (periodIsSeasonal && (cls.season !== period.season || cls.seasonYear !== period.seasonYear)) {
         return error("VALIDATION_ERROR", "班级季节与订单期季节不一致");
+      }
+      const periodRemain = period.periodHours - period.consumedHours;
+      if (cls.deduct > 0 && periodRemain < cls.deduct) {
+        return error("VALIDATION_ERROR", `该期剩余课时 ${periodRemain} 节，不足班级扣课时 ${cls.deduct} 节`);
       }
       // 仅当学生当前不在该班才占新名额
       if (cls.maxStudent > 0) {

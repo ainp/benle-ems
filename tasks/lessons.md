@@ -952,3 +952,21 @@
     - **Dev 容器热重载警告**：`docker-compose.dev.yml` app-claude 设 NODE_ENV=production，每次代码改动**必须 `docker restart app-claude` 触发重新 build**，否则跑的是上次构建产物，verify 脚本会 401（next chunk hash 漂移导致 _next/static/chunks/*.js 返回 400+text/html，进而 session cookie 设置失败）
     - 通用反模式识别：**"schema 已铺好 + UI 没接通"的"半成品" — 不要假设新功能必须从 0 开始**。任何需求来之前先用关键字（如 `season|seasonality`）全仓 grep schema.prisma + service 层，**有惊喜的概率 > 50%**——本次靠这一步把工作量从"加字段+迁移+回填+UI+订单"砍到了"前端 UI 接通+少量兜底"5 个小时
     - 关联：lessons #9（举一反三：同样的判定逻辑要在 service + handler + UI 三处对齐）+ #136（PeriodClassPickerDialog null 兜底属于类似的"全闭环"漏洞）
+
+142. **选班入口三处一致：UI 灰度 + 服务端 status 守卫 + 课时余额守卫**
+    - 触发：用户截图新建订单页面（订单还没创建）和订单详情待支付页面（status=0）都能看到"选班/暂不排班"下拉/按钮 —— 但订单根本没生效，OrderItemPeriod 还没生成、ClassHour 也没入账，**选班行为语义自相矛盾**：能排班=有课时；订单未支付=没课时。同时入班的服务端写库路径根本没有"该期剩余课时 ≥ 班级扣课时"的硬校验（lessons #138 改 ClassStudent 那次只动了读取过滤，没动写入校验）
+    - **关键原则**：选班/入班是"消耗课时账户"的动作（每节课考勤会从 ClassHour 扣分），它的前置条件是「**该期已生成可用课时**」—— 而课时入账时机是 Order.status 0→5（lessons #135），所以 status<5 时根本不该有选班入口
+    - **三处对齐的最终方案**（缺一不可）：
+      1) **新建订单 UI**：`order-item-periods-editor.tsx` 直接整列移除"暂不排班"下拉（订单未创建谈不上排班）。`OrderPeriodRow.classId` 字段**保留**作后端透传（POST /api/orders 仍发，恒为 null），删字段会牵连 resubmit 路径
+      2) **订单详情待支付 UI**：`order-items-card.tsx` 选班/改班按钮 `disabled` 追加 `!classPickAllowedByStatus`（即 `orderStatus >= 5`）+ title「订单尚未支付，无课时可排班」
+      3) **服务端硬守卫两处**：
+         - `PATCH /api/order-item-periods/[id]`：status<5 且新 classId 非 null → 拒绝（放行 newClassId=null 用于"取消排班"）；其后 `cls.deduct > 0 && period.periodHours - period.consumedHours < cls.deduct` → 拒绝
+         - `enrollStudents`（班级侧批量加学生）：必须能匹配到 OrderItemPeriod（同 course + 同季节 + 订单 status∈{5,10} + 未排班/未退费/未消耗）且 `periodHours - consumedHours ≥ cls.deduct`；不达标者跳过 + `skippedDetail` 记录原因（不影响达标者入班）
+    - **"该期剩余课时"语义**：ClassHour 是 OrderItem 级（1 商品项 = 1 ClassHour，记 `period/periodRemains` 是该 OrderItem 总课时）；**按期粒度的"剩余"必须用 `OrderItemPeriod.periodHours - OrderItemPeriod.consumedHours`**。lessons #138 把行级过滤改到 ClassStudent 时已经把"消耗按期摊"的语义铺好；写入侧守卫沿用同一语义即可，不要再造 ClassHour 期级字段
+    - **enrollStudents 部分成功+skippedDetail 模式**：UX 选择"严格全员回滚"vs"部分成功"——选了后者，理由：与班级容量超限"整体拒绝"风格不同，"课时不足"是单学生条件，不该拖累其他学生入班。返回结构 `{ enrolled, skipped, skippedDetail: [{studentId, reason}], periodsLinked }`，UI 用 `toast.warning("已加入 N 人；M 人未入班\n张三：...\n李四：...", { duration: 8000 })`
+    - **enrollStudents 容量校验时机调整**：原来按 `candidateIds.length` 算容量，改造后按 `qualifiedIds.length` 算 —— **不让不达标学生白白占用班级名额**。否则会出现"5 名候选中 3 个不达标，但因为占名额触发容量满，把另 2 个达标者一起拒了"的反 UX
+    - **测试数据陷阱**：dev 验证脚本中如果断言 A 调了 PATCH 选班把学生加入了班级，**断言 B（enrollStudents）会因"已在读"逻辑跳过该学生** → enrolled=0。需在断言间插入 `prismaExec` 清 ClassStudent 行（或调整顺序让 enrollStudents 先跑）。这是事务隔离 vs 测试隔离的微妙差异
+    - **prod 只读验证模式**：找一个 prod 现存 status=0 待支付订单的 OrderItemPeriod，调 PATCH 选班传 `classId="fake-class-id-probe"`（任意 cuid），期望报"订单尚未支付"而**不是**"班级不存在"——后者说明 status 守卫没触发、走到了 class 查询。这种"先报错代码即守卫"的探针法不破坏数据、不留垃圾
+    - **prod ssh+psql 驼峰列名地狱**：`oi.\"orderId\"` 在 ssh+psql 三层 shell 转义里几乎不可能正确（`\\\\\"` ≠ 4 个反斜杠），改走 `ssh deploy@host "docker exec app-claude node -e \"...\""` + base64 包裹的 prismaExec —— 与 dev 走的是同一份 PrismaClient，类型安全
+    - **types.ts updatePeriod 类型签名要同步收紧**：UI 删 classId 下拉后，`Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>` 要改成不含 classId 的 Pick —— 否则 use-order-items.ts、course-items-card.tsx 三处类型签名会"假装"还支持 classId patch，留下 dead path 让下一个改的人困惑
+    - 关联：lessons #135（钱到了才入账 ClassHour）+ #138（行级过滤改基于 ClassStudent）+ #141（schema 已铺好但 UI 没接通）

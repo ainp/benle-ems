@@ -141,6 +141,21 @@ export function EnrollStudentDialog({
       });
       const j = await res.json();
       if (j.success) {
+        const enrolled: number = j.data?.enrolled ?? 0;
+        const skippedDetail: { studentId: string; reason: string }[] = j.data?.skippedDetail ?? [];
+        const nameById = new Map(selected.map((s) => [s.id, s.name]));
+        if (skippedDetail.length > 0) {
+          const lines = skippedDetail
+            .slice(0, 3)
+            .map((d) => `${nameById.get(d.studentId) ?? d.studentId}：${d.reason}`);
+          const more = skippedDetail.length > 3 ? `等 ${skippedDetail.length} 人` : "";
+          toast.warning(
+            `已加入 ${enrolled} 人；${skippedDetail.length} 人未入班${more}\n${lines.join("\n")}`,
+            { duration: 8000 },
+          );
+        } else if (enrolled > 0) {
+          toast.success(`已加入 ${enrolled} 人`);
+        }
         onSuccess();
         onOpenChange(false);
         setSelected([]);
