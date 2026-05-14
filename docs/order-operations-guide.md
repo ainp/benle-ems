@@ -1,8 +1,56 @@
 # 订单操作与维护手册
 
-> **版本：** v3.5（课时入账时机推迟到 status=5，2026-05-13）
+> **版本：** v3.6.1（offline 三出口闭环 + 标记异常自动切面板，2026-05-13）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
 > **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v3.6（2026-05-13）offline 扩展三出口闭环 — 凭证拒绝不再是 offline 的唯一异常出口**
+>
+> 修复 v3.4 留下的 offline 死锁：财务对 offline 单点「凭证拒绝」直接 `Payment 5→30 + Order 5→0` 退回销售「重新提交凭证」，根本不走 v3.4 三出口（reapprove / mismatch / lost）。根因是 v3.4 把 offline 排除在三出口外，4 个 service 都有 `payMethod==="offline"` 守卫——但 offline 同样存在三种真实异常结局（误判 / 金额不符 / 全丢账），全部砸到「凭证拒绝→回滚待支付」=「销售白跑一遍上传凭证流程」=「财务责任被丢回销售」。
+>
+> **方案 A（用户确认）**：offline 也走三出口；「凭证拒绝（作废）」保留作快捷路径，**仅在凭证一眼是错时使用**（拍错单/PS 截图）。
+>
+> | 异常情况 | v3.5 之前 | v3.6 起 |
+> |---|---|---|
+> | 凭证一眼错（PS / 拍错单）| 拒绝凭证 5→0（销售重交）| 拒绝凭证 5→0（保留，快捷）|
+> | 钱已到（财务先前看错流水）| ❌ 只能拒绝凭证退回 0 销售重跑 | 标记异常 → 重新对账通过 5→10 |
+> | 实到金额不符订单价 | ❌ 同上，且无法回退给客户 | 标记异常 → 金额不符退款 refundType=6 |
+> | 全丢账（银行未到账）| ❌ 同上，留死单给运维 | 标记异常 → 确认丢账 5→30 |
+>
+> **5 处后端改动**：
+> 1. `markReconcileAnomaly` 删 offline 守卫（v3.6 起 offline 也能标异常）
+> 2. `reapproveReconcileAnomaly` 加 `isOffline` 分支：offline 时检查 `payment.status===5`（非 10），update 时推 `status=10 + successTime + channelCode=offline_${subChannel}`
+> 3. `createReconcileMismatchRefund` 同 `isOffline` 分支（status=5 检查）
+> 4. `closeReconcileLost` offline 时 Payment **5→30**（非 10→30）
+> 5. `approveReconcileMismatchRefund`（finance-refund.service）加 `expectedPaymentStatus = isOffline ? 5 : 10` 分支
+>
+> **前端改动**（`payment-review-dialog.tsx`）：
+> - 顶部注释更新为 v3.6 三按钮版
+> - `isReconcileAnomaly` 判定：`((isOffline && status===5) || (!isOffline && status===10))`（offline 异常态 status 是 5 不是 10）
+> - offline 按钮区由原**二按钮**（拒绝 / 通过）改**三按钮**（拒绝凭证 / 标记异常 / 通过）；wechat/alipay 维持二按钮（标记异常 / 通过）
+> - 文案：offline 时「审核意见（拒绝凭证 / 标记异常时必填）」
+>
+> **验证脚本**：
+> - `verify-reconcile-offline-dev.mjs` dev 4/4 全绿：anomaly → reapprove → mismatch+approve → close-lost 四条路径
+> - `verify-reconcile-offline-prod.mjs` prod round-trip：找一个 `offline+status=5+reviewStatus=1` 活跃单 → 调 anomaly 标异常 → 调 reapprove 复位（reviewStatus 1→3→2，Payment.status 5→10，Order 5→10）。等于"先标异常再复位 = 走完正常对账流程"，prod 上安全无破坏
+>
+> **影响隔离性**：v3.6 不改变现有 offline 快捷路径行为——「凭证拒绝（作废）」按钮还在，逻辑还是 Payment 5→30 + Order 5→0；只是新增「标记异常」按钮通往三出口。
+
+> **v3.6.1（2026-05-13）UX 微调 — 点「标记对账异常」后弹窗自动切换到三出口面板**
+>
+> 用户反馈：v3.6 上线后点「标记对账异常」会**关闭弹窗**，财务必须在列表里再点一次"详情"重新打开才能选三出口。UX 多一步无意义点击。
+>
+> **修复**：`payment-review-dialog.tsx` 加 `localAnomalyMark` 本地兜底 state——点「标记对账异常」成功后**不关弹窗**，本地立即把 `isReconcileAnomaly` 推为 true → UI 切换到三出口面板。同时父组件 onSuccess 触发列表刷新，下次点开列表已是 reviewStatus=3 状态。
+>
+> **三处改动**：
+> - 新 state：`const [localAnomalyMark, setLocalAnomalyMark] = useState<{ comment, time } | null>(null)`
+> - `isReconcileAnomaly` 加 `|| !!localAnomalyMark` 兜底；`isReviewing` 加 `&& !localAnomalyMark` 防止双面板冲突
+> - `handleAction("anomaly")` 成功后不调 `onOpenChange(false)`，改 setLocalAnomalyMark + 清空 comment 准备三出口
+> - 历史标记段加「（刚刚）」标识 + 用 localAnomalyMark 兜底显示用户刚提交的说明
+> - Dialog `onOpenChange` 包装成 `handleOpenChange`，关弹窗时统一重置所有本地 state（comment / actualAmount / reconcileAction / localAnomalyMark）
+> - 顶部红 banner「对账异常 — 待处理」原来只在 wechat/alipay 显示，**修复同步显示在 offline 异常态**（异常 banner 升到顶部，凭证图片在下方并列）
+>
+> **验证**：`scripts/verify-anomaly-auto-switch-dev.mjs` dev 端到端 7 项断言全绿（弹窗不关 / 三按钮可见 / 顶部 banner / 历史标记刚刚标识 / 刚提交说明显示）。
 
 > **v3.5（2026-05-13）ClassHour 入账时机推迟到 status=5 — 钱已到客户口袋后才入账**
 >
@@ -61,7 +109,7 @@
 > - `PATCH /api/refunds/[id]?action=approve` 加 `refundType=6` 分发到 `approveReconcileMismatchRefund`
 >
 > **UI 配套**：
-> - 财务对账弹窗 `reviewStatus=3 && !offline && status=10` 时把 readonly 模式替换为**三按钮处理面板** + 二级确认（金额不符出现"实付金额（元）"输入框）
+> - 财务对账弹窗 `reviewStatus=3 + status=10`（wechat/alipay）时把 readonly 模式替换为**三按钮处理面板** + 二级确认（金额不符出现"实付金额（元）"输入框）— v3.6 起 offline + `status=5 + reviewStatus=3` 同样进入三按钮面板
 > - 订单详情红 banner 三出口说明 + 顶部「前往对账异常处理」按钮
 > - finance-refund-tab 「金额不符退」橙色 Badge + 弹窗显示订单价/实到/差额明细
 >
@@ -193,7 +241,7 @@
 | 值 | 中文 | 业务含义 | 可执行动作（v3.2）|
 |---|---|---|---|
 | **0** | 待支付 | 订单已创建，未尝试付款 / 凭证被拒后回退 | 取消（回收课时）、提交凭证、扫码支付。**不能退费** |
-| **5** | **已支付待对账（v3.0 新）** | 客户已扣款（凭证已上传 / 微信回调 / 支付宝回调），财务对账中 | **禁止取消**（按 payMethod 引导）；**禁止整单/单期退费**；财务"通过"→ 10；offline 财务"拒绝"→ 0；**`approvalStatus=3` 死锁态走 refundType=5 审批拒退**（v3.1）|
+| **5** | **已支付待对账（v3.0 新）** | 客户已扣款（凭证已上传 / 微信回调 / 支付宝回调），财务对账中 | **禁止取消**（按 payMethod 引导）；**禁止整单/单期退费**；财务"通过"→ 10；offline 财务"拒绝凭证（快捷）"→ 0；**`approvalStatus=3` 死锁态走 refundType=5 审批拒退**（v3.1）；**`reviewStatus=3` 走三出口**（v3.4 wechat/alipay + v3.6 扩展到 offline，详见 §2.4 场景 E）|
 | **10** | 已对账（=已支付） | 财务核对资金已到公司银行账户 | **不能取消**（走退款）；**单期退费 / 整单退费**唯一入口（v3.0）|
 | **20** | 已完成 | 订单履约完毕（消课用尽 / 业务关闭）| 仅查看 |
 | **30** | 已取消 | 订单作废，副作用已释放，未消耗课时已回收 | 仅查看（Phase 2 灰度内支持 15 分钟内撤销）|
@@ -259,7 +307,7 @@
 | 0 | 不适用（如未提交凭证 / 未生成 payment）|
 | 1 | **待对账**（offline=凭证待审核 / wechat/alipay=回调到达待财务核对到账）|
 | 2 | 对账通过（财务确认已到银行账户）|
-| 3 | 对账失败（offline=凭证被拒 / wechat/alipay=对账异常）。**v3.4 后 wechat/alipay 路径不再是死状态**，财务可在对账弹窗选三出口处理（重新对账通过 / 金额不符退款 / 确认丢账关闭）|
+| 3 | 对账失败（**v3.6 起三种支付方式都走对账异常三出口**）。财务在对账弹窗选三出口处理（重新对账通过 / 金额不符退款 / 确认丢账关闭）。注：offline 仍保留「拒绝凭证（作废）」快捷路径 → Payment 5→30 + Order 5→0，但该路径**不进入 reviewStatus=3**，仅用于凭证一眼是错的场景 |
 
 ### 1.2 涉及的核心实体
 
@@ -289,8 +337,8 @@
 | **取消订单** | ✅ 全部 | ✅ 本校区 | ✅ 自己的 | ✅ 本校区 | ❌ | ❌ |
 | 审批订单 | ✅ | ✅ 本校区 | ❌ | ❌ | ❌ | ❌ |
 | **财务对账**（含 offline 凭证 + wechat/alipay 银行流水核对）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
-| **标记对账异常**（仅微信/支付宝）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
-| **对账异常三出口处理**（v3.4：重新对账通过 / 金额不符退款 / 确认丢账关闭）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
+| **标记对账异常**（v3.6 起三种支付方式都支持）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
+| **对账异常三出口处理**（v3.4 wechat/alipay；v3.6 扩展到 offline：重新对账通过 / 金额不符退款 / 确认丢账关闭）| ✅ | ❌ | ❌ | ❌ | ✅ 本校区 | ❌ |
 | 退款审批（含 refundType=6 金额不符退款，v3.4）| ✅ | ✅ 本校区 | ❌ | ❌ | ✅ 本校区 | ❌ |
 | **使用「运营作废」原因** | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
 
@@ -310,7 +358,7 @@
 | 拦截条件 | 错误提示 | 解决路径 |
 |---|---|---|
 | `order.status === 5 && approvalStatus === 3`（v3.1 死锁）| 按钮 disabled + tooltip "审批被拒+客户已扣款，请到「财务管理 / 退款审批」处理退款工单" | 财务到退款审批通过 refundType=5 工单 → Order 自动 5→30 |
-| `order.status === 5` 且 `payMethod="offline"`（v3.0）| "订单凭证待对账，请到财务页将凭证「拒绝（作废）」后再取消" | 财务页"拒绝凭证" → 订单回到 status=0 → 再取消 |
+| `order.status === 5` 且 `payMethod="offline"`（v3.0；v3.6 三出口扩展）| "订单凭证待对账，请到财务页处理：凭证作废（快捷，回到 status=0）/ 标记异常（进三出口）" | 财务"拒绝凭证（快捷）"→ status=0 → 再取消；或财务「标记异常」→ 三出口 E1/E2/E3 终结订单 |
 | `order.status === 5` 且 `payMethod="wechat"`（v3.0）| "订单已通过微信收款，无法直接取消，请走退款流程" | 财务对账通过 5→10 后 → 走退款流程 |
 | `order.status === 5` 且 `payMethod="alipay"`（v3.0）| "订单已通过支付宝收款，无法直接取消，请走退款流程" | 同上 |
 | `order.status === 10`（已对账）| "已对账订单不能直接取消，请走退款流程" | 走退款审批流（详见 §3）|
@@ -503,34 +551,40 @@
 > **Payment.status 三路径设计差异**（v3.3 起）：第三方 5（财务凭证审核中）与微信/支付宝 10（渠道方已扣款）的差异保留——前者钱在客户/中介手上、要财务核对凭证；后者钱已经在渠道方账户、财务做的是对账确认。但**两者对客户/财务的语义都是"已支付待对账"**，所以 Order.status 都是 5、财务管理页 Badge 文案都是「已支付待对账」。财务审核/对账通过后两者都到 Payment.status=10。
 
 **点"取消订单"** → 后端按 payMethod 给不同提示：
-- offline → 引导到财务页"作废凭证"（reviewOfflinePayment reject → 5→0）→ 再走 status=0 的取消流程
-- wechat/alipay → 引导走退款流程（钱已被渠道方收走，不能反悔，必须等 5→10 后真退）
+- offline → 引导到财务页两条路径之一：
+  - **快捷**「作废凭证」（reviewOfflinePayment reject → 5→0）→ 再走 status=0 的取消流程（仅凭证一眼错时用）
+  - **标记异常**（v3.6 新）→ 进三出口（E1 重新对账通过 / E2 金额不符退款 refundType=6 / E3 确认丢账关闭）
+- wechat/alipay → 引导走退款流程（钱已被渠道方收走，不能反悔，必须等 5→10 后真退）或财务「标记异常」走三出口
 
 **为什么不能直接 5→30**？
 - 钱实际可能在 T+1 到账，cancelOrder 让 Payment.status=30 后财务月报不统计 → 银行流水多 ¥3198 但系统这笔钱凭空消失 → 账实不符
 - 即便钱当天没到账（如客户撤销支付），也应该走"凭证作废"路径让财务知情，不能销售单方面 30
 
-#### 场景 E：⚠️ 微信/支付宝 "对账异常" 标记 + 三出口处理（v3.0 标记 / v3.4 三出口）
+#### 场景 E：⚠️ "对账异常" 标记 + 三出口处理（v3.0 标记 wechat/alipay / v3.4 wechat/alipay 三出口 / v3.6 扩展到 offline）
 
-**第一步：标记异常**（v3.0）
+**第一步：标记异常**（v3.0 + v3.6）
 
-罕见情况：渠道方说收款成功，但财务对账时发现公司银行账户没收到 / 金额对不上。
+罕见情况：渠道方说收款成功 / offline 凭证看似真实，但财务对账时发现公司银行账户没收到 / 金额对不上。
 
 ```
 财务页 → 该 Payment 行 → 点"标记对账异常"按钮
   ↓
 后端：Payment.reviewStatus = 1 → 3（对账异常）
   Order.status 维持 5（不回退）
+  Payment.status 维持 5（offline）/ 维持 10（wechat/alipay）
   写 OrderStatusLog reasonCode="reconcile_anomaly"
   写 Outbox payment.reconcile_anomaly → 通知运营介入
 ```
 
-- **不回退 Order.status** 因为渠道方已确认收款，必须人工和渠道方平台核实，而不是简单回退订单
-- 与 offline 路径的"拒绝（作废凭证）"不同：作废 → Order 5→0；标记异常 → Order 维持 5
+- **不回退 Order.status** 因为已"看似收款"，必须人工去对应渠道方/银行核实，而不是简单回退订单
+- 与 offline 「凭证拒绝（作废）」快捷路径不同：作废 → Payment 5→30 + Order 5→0；标记异常 → Payment/Order 都维持 5
+- **v3.6 起 offline 也支持标记异常**——「拒绝凭证（作废）」快捷路径仅在凭证一眼是错时使用；模糊或可能真实但金额/到账存疑时用「标记异常」进三出口
 
-**第二步：三出口处理**（v3.4 新）
+**第二步：三出口处理**（v3.4 / v3.6 / v3.6.1）
 
-财务到对应渠道方（微信/支付宝）商户后台核实实际到账情况后，到「财务管理 / 对账」**重新打开**该支付单（reviewStatus=3 时弹窗显示三按钮处理面板），按真实情况选择：
+财务到对应渠道方商户后台（wechat/alipay）或银行流水（offline）核实实际到账情况后，按真实情况在弹窗中选择：
+
+> **v3.6.1 UX**：点完「标记对账异常」后弹窗**不再关闭**，立即切换到下面三按钮面板（顶部红 banner「对账异常 — 待处理」+ 历史标记段显示「（刚刚）」）。如果中途关了弹窗，回「财务管理 / 对账」找到该 Payment 行（reviewStatus=3）→ 点详情/审核重新打开同样会显示三按钮面板。
 
 ##### E1 出口「重新对账通过」— 误判（最高频）
 
@@ -542,7 +596,9 @@
 API：POST /api/payments/[id]/reconcile/reapprove { reviewComment }
   ↓ service: reapproveReconcileAnomaly
   - Payment.reviewStatus: 3→2，reviewComment="重新对账通过：xxx"
-  - Payment.status: 维持 10（已收款）
+  - Payment.status:
+      · wechat/alipay：维持 10（已收款）
+      · offline（v3.6 新）：5→10 + 写 successTime + channelCode=offline_${subChannel}
   - Order.status: 5→10（双通过检查 + 课时生成幂等 + activatePendingTransfers）
   - 写 OrderStatusLog reasonCode="reconcile_reapprove"
 ```
@@ -557,11 +613,14 @@ API：POST /api/payments/[id]/reconcile/reapprove { reviewComment }
 API：POST /api/payments/[id]/reconcile/mismatch-refund
        { actualAmount: <分>, reviewComment }
   ↓ service: createReconcileMismatchRefund
-  - 守卫：reviewStatus=3 + !offline + status=10 + Order.status=5 + ClassHour 未消耗
+  - 守卫：reviewStatus=3 + Order.status=5 + ClassHour 未消耗
+        + Payment.status 按 payMethod 分支（offline=5 / wechat/alipay=10，v3.6 起）
         + 同 paymentId 无 pending refundType=6 工单（幂等）
         + actualAmount !== payment.price（等值时报错"请走重新对账通过"）
   - Payment.reviewStatus: 3→2，reviewComment="金额不符（实到 X / 应付 Y）：..."
-  - Payment.status: 维持 10（等审批通过才 10→20）
+  - Payment.status:
+      · wechat/alipay：维持 10（等审批通过才 10→20）
+      · offline（v3.6 新）：维持 5（等审批通过才 5→20）
   - Order.status: 维持 5（等审批通过才 5→30）
   - 建 Refund(refundType=6, refundPrice=actualAmount, approvalStatus=0,
             plan.mode="reconcile_mismatch",
@@ -571,8 +630,9 @@ API：POST /api/payments/[id]/reconcile/mismatch-refund
   ↓
 财务到「财务管理 / 退款审批」点「通过」该 refundType=6 工单
   ↓ service: approveReconcileMismatchRefund
-  - 前置：财务到渠道方商户后台**原路退还 actualAmount** 给客户
-  - Payment.status: 10→20（已退款）
+  - 前置：财务到渠道方商户后台（wechat/alipay）或线下渠道（offline）**原路退还 actualAmount** 给客户
+  - 守卫 expectedPaymentStatus = isOffline ? 5 : 10（v3.6）
+  - Payment.status: → 20（已退款；offline 5→20 / wechat/alipay 10→20）
   - Order.status: 5→30 + cancelReasonCode="reconcile_mismatch_refunded"
   - ClassHour 全回收 + Ledger 全删
   - 释放 Coupon / PromotionCode / Deposit（硬释放，与 cancelOrder Phase 1 一致）
@@ -592,7 +652,9 @@ API：POST /api/payments/[id]/reconcile/mismatch-refund
 API：POST /api/payments/[id]/reconcile/close-lost { reviewComment }
   ↓ service: closeReconcileLost
   - 守卫：同 E2（不再要求建 Refund，本路径无款可退）
-  - Payment.status: 10→30（已关闭；reviewStatus 维持 3 作审计标记）
+  - Payment.status: → 30（已关闭；reviewStatus 维持 3 作审计标记）
+      · wechat/alipay：10→30
+      · offline（v3.6 新）：5→30
   - Order.status: 5→30 + cancelReasonCode="reconcile_lost"
   - ClassHour 全回收 + 释放 Coupon/PromotionCode/Deposit（与 cancelOrder Phase 1 一致硬释放）
   - 写 OrderStatusLog reasonCode="reconcile_lost"
@@ -601,13 +663,15 @@ API：POST /api/payments/[id]/reconcile/close-lost { reviewComment }
 
 ⚠️ **审慎使用**：操作不可撤销。若误判（其实钱已到账），后续无法回滚为 Order=10，必须人工 SQL + 重新下单。仅在已核实公司**确实未收到**款时使用。
 
-##### 三出口对照速查
+##### 三出口对照速查（v3.6 含 offline 分支）
 
-| 出口 | 真实情况 | Payment.status | Payment.reviewStatus | Order.status | 是否建 Refund | 钱去哪 |
-|---|---|---|---|---|---|---|
-| E1 重新对账通过 | 钱已到账（误判）| 10 | 3→2 | 5→10 | ❌ | 留公司账户 |
-| E2 金额不符退款（审批通过后）| 钱到了但金额不对 | 10→20 | 3→2 | 5→30 | ✅ refundType=6 | 原路退给客户 |
-| E3 确认丢账并关闭 | 钱根本没收到 | 10→30 | 维持 3 | 5→30 | ❌ | 钱本就不在公司账户 |
+| 出口 | 真实情况 | Payment.status（wechat/alipay）| Payment.status（offline，v3.6 新）| Payment.reviewStatus | Order.status | 是否建 Refund | 钱去哪 |
+|---|---|---|---|---|---|---|---|
+| E1 重新对账通过 | 钱已到账（误判）| 维持 10 | **5→10**（推进到已收款）| 3→2 | 5→10 | ❌ | 留公司账户 |
+| E2 金额不符退款（审批通过后）| 钱到了但金额不对 | 10→20 | **5→20** | 3→2 | 5→30 | ✅ refundType=6 | 原路退给客户 |
+| E3 确认丢账并关闭 | 钱根本没收到 | 10→30 | **5→30** | 维持 3 | 5→30 | ❌ | 钱本就不在公司账户 |
+
+> offline 还有第四条「快捷路径」**不属于三出口**：「拒绝凭证（作废）」直接 Payment 5→30 + Order 5→0 + reviewStatus=1→2（reject）+ ClassHour 回收（v3.5）。该路径仅在凭证一眼是错时使用——「我误标了异常其实想拒凭证」请联系超管 SQL 修复。
 
 #### 场景 F2：⭐ 审批被拒 + 客户已扣款 → 「审批拒退」refundType=5（v3.1 新增）
 
@@ -702,7 +766,7 @@ API：POST /api/payments/[id]/reconcile/close-lost { reviewComment }
 | 操作入口 | 订单详情页"取消订单"按钮（status=5 时 disable）| 订单详情页"订单项目"区域：**单期退费**（每期）或 **整单退费**（顶部，多期才显示，v3.0）；**审批拒退**由 rejectOrder 自动建（v3.1）；**金额不符退款**由财务在对账弹窗「金额不符退款」按钮建（v3.4）|
 | 发起权限 | orders:write（销售/校管/前台/超管）| orders:write（同左，v3.0 统一）；refundType=5 由系统自动建；refundType=6 由财务 finance:write 建 |
 | 审批权限 | 无需审批 | finance:write（财务/超管）|
-| status=5 的处理 | offline → 财务"作废凭证"5→0 → 再取消；wechat/alipay → 必须先对账到 10 再走退款；**`approvalStatus=3` 死锁走 refundType=5**（v3.1）；**`reviewStatus=3` 走 E1/E2/E3 三出口**（v3.4，详见 §2.4 场景 E）| `approvalStatus=3` → 审批拒退（v3.1）；`reviewStatus=3` → 三出口处理（v3.4），E1 路径回到对账主流；E2/E3 路径终结订单 |
+| status=5 的处理 | offline → 财务「作废凭证」5→0 → 再取消 **或** 财务「标记异常」走三出口（v3.6）；wechat/alipay → 必须先对账到 10 再走退款 **或** 财务「标记异常」走三出口；**`approvalStatus=3` 死锁走 refundType=5**（v3.1）；**`reviewStatus=3` 走 E1/E2/E3 三出口**（v3.4 wechat/alipay + v3.6 offline，详见 §2.4 场景 E）| `approvalStatus=3` → 审批拒退（v3.1）；`reviewStatus=3` → 三出口处理（v3.4 + v3.6），E1 路径回到对账主流；E2/E3 路径终结订单 |
 | status=10 + 已消耗课时的处理 | ❌ 不能取消（强制走退款）| ✅ 退款是唯一选择 |
 | 完成时间 | 立即 | 审批 + 财务线下打款（接 SDK 后自动）|
 
@@ -801,10 +865,10 @@ API：POST /api/payments/[id]/reconcile/close-lost { reviewComment }
 ### 4.3 财务（finance）
 
 **核心职责（v3.1 升级版）**：
-- **三种支付方式统一对账**（不再仅 offline 凭证）：
-  - offline → 看凭证图片 + 校验金额 → 通过 / 拒绝（拒绝 = 凭证作废 + 订单退回 status=0）
-  - wechat → 看渠道流水号（transaction_id）→ 到微信商户后台核对到账 → 通过 / 标记异常
-  - alipay → 看渠道流水号（trade_no）→ 到支付宝商户后台核对到账 → 通过 / 标记异常
+- **三种支付方式统一对账**（v3.6 起三方式都有「标记异常→三出口」入口）：
+  - offline → 看凭证图片 + 校验金额 → **通过**（5→10）/ **拒绝凭证**（快捷，5→0，仅凭证一眼错时用）/ **标记异常**（v3.6 新，进三出口）
+  - wechat → 看渠道流水号（transaction_id）→ 到微信商户后台核对到账 → **通过** / **标记异常**（进三出口）
+  - alipay → 看渠道流水号（trade_no）→ 到支付宝商户后台核对到账 → **通过** / **标记异常**（进三出口）
 - **退款审批**（Refund 单，含 5 种 refundType — 1 按课时 / 2 按期 / 3 整单 / 4 转期差价 / **5 审批拒退**（v3.1））
 - 财务报表对账（v3.0 引入"在途资金"看板，见 §9.3）
 - **审批拒退处理**（v3.1）：从订单详情死锁态红 banner 进入 → 找到对应 refundType=5 工单 → 先到商户后台原路退款 → 再点"通过"
@@ -819,9 +883,10 @@ API：POST /api/payments/[id]/reconcile/close-lost { reviewComment }
    - 转期差价（refundType=4）单独流程，不在此 Tab
 4. URL 参数支持（v3.1）：`/finance?tab=payments|refunds|supervise` 可直接定位 Tab，外部链接（如订单详情页"前往退款审批"按钮）会用 `?tab=refunds`
 3. 列表 → 看 reviewStatus=1 的支付单 → 点"对账"按钮
-4. 弹出对账弹窗：
-   - offline 行 → 看凭证图 → 通过 / 拒绝（输入审核意见）
-   - wechat/alipay 行 → 复制渠道流水号去对方商户后台核对 → 通过 / 标记异常（输入说明）
+4. 弹出对账弹窗（v3.6 三按钮版）：
+   - offline 行 → 看凭证图 → **通过** / **拒绝凭证（快捷）** / **标记异常**（输入审核意见）
+   - wechat/alipay 行 → 复制渠道流水号去对方商户后台核对 → **通过** / **标记异常**（输入说明）
+   - 三方式 reviewStatus=3 时 → 弹窗显示三出口处理面板（重新对账通过 / 金额不符退款 / 确认丢账并关闭）
 
 **关键报表口径** ⭐（v3.0 修正）：
 
@@ -1074,24 +1139,27 @@ WHERE r."refundType" = 5
 ORDER BY r."createdAt" DESC;
 ```
 
-### 🔥 Q12（v3.4）：订单显示「对账异常」（红 banner）怎么处理？
+### 🔥 Q12（v3.4 wechat/alipay；v3.6 扩展 offline；v3.6.1 UX 自动切面板）：订单显示「对账异常」（红 banner）怎么处理？
 
-**业务情景**：财务核对发现微信/支付宝渠道方与公司银行账户金额对不上（少收/多收/没收到钱），点了「标记对账异常」。订单卡在 `status=5 + Payment.reviewStatus=3 + approvalStatus≠3`。**v3.4 之前是死锁，v3.4 起有三出口可选**。
+**业务情景**：财务核对发现公司银行账户与渠道方/凭证金额对不上（少收/多收/没收到钱），点了「标记对账异常」。订单卡在 `status=5 + Payment.reviewStatus=3 + approvalStatus≠3`。**v3.4 之前是死锁，v3.4 起 wechat/alipay 有三出口，v3.6 起 offline 也走三出口；v3.6.1 起点完标记异常弹窗自动切三出口面板**。
 
-**正确处理路径**（v3.4）：
-1. 销售/客户看到红 banner「对账异常（微信支付/支付宝）」+ 三出口说明
+**正确处理路径**（v3.4 + v3.6 + v3.6.1）：
+1. 销售/客户看到红 banner「对账异常」+ 三出口说明
 2. 财务（或 super_admin）到「财务管理 / 对账」找到该 Payment 行 → 点开弹窗
+   - 如果**刚点完「标记对账异常」**：弹窗会自动切到三按钮处理面板（v3.6.1），可直接进入第 3 步
+   - 如果**之前关掉了弹窗**：在列表里 reviewStatus=3 的行点详情/审核重新打开，同样显示三按钮处理面板
 3. 弹窗显示**三按钮处理面板**（必填说明）：
-   - **E1「重新对账通过」**：财务**先到渠道方商户后台**确认钱已到公司账户（先前看错了）→ 点该按钮 → Order 5→10，订单回到正常流程
-   - **E2「金额不符退款」**：到账金额与订单价不一致（如手续费扣除导致少收 0.01 元）→ 输入**实际到账金额（元）**→ 点该按钮 → 系统建 refundType=6 工单（金额 = 实到全额）→ 同事或本人到「退款审批」点通过 → **先到渠道方商户后台原路退还实到金额给客户** → 回系统点通过 → Order 5→30 + 课时回收 + 副作用回滚。**销售如需重启交易：让客户重新下单**（不要在这条订单上做任何"修补"）
-   - **E3「确认丢账并关闭」**：到渠道方商户后台确认渠道方退回/拒结算，公司**根本没收到钱** → 点该按钮 → Order 5→30 + 课时回收 + 副作用回滚（不建 Refund，无款可退）
+   - **E1「重新对账通过」**：财务**先到渠道方商户后台（wechat/alipay）或银行流水（offline）**确认钱已到公司账户（先前看错了）→ 点该按钮 → Order 5→10；offline 同步把 Payment.status 5→10 + 写 successTime（v3.6）
+   - **E2「金额不符退款」**：到账金额与订单价不一致（如手续费扣除导致少收 0.01 元）→ 输入**实际到账金额（元）**→ 点该按钮 → 系统建 refundType=6 工单（金额 = 实到全额）→ 同事或本人到「退款审批」点通过 → **先到渠道方商户后台或线下原路退还实到金额给客户** → 回系统点通过 → Order 5→30 + 课时回收 + 副作用回滚。**销售如需重启交易：让客户重新下单**（不要在这条订单上做任何"修补"）
+   - **E3「确认丢账并关闭」**：到渠道方商户后台或银行流水确认渠道方退回/拒结算，公司**根本没收到钱** → 点该按钮 → Order 5→30 + Payment.status → 30（wechat/alipay 10→30 / offline 5→30）+ 课时回收 + 副作用回滚（不建 Refund，无款可退）
 
 **禁忌**：
-- ❌ 不要默认走 E3 — 它不可撤销，必须先到商户后台核实公司确未收到款
-- ❌ 不要走「取消订单」入口 — `status=5 + reviewStatus=3` 的 wechat/alipay 路径被守卫拦死
+- ❌ 不要默认走 E3 — 它不可撤销，必须先到商户后台/银行流水核实公司确未收到款
+- ❌ 不要走「取消订单」入口 — `status=5 + reviewStatus=3` 三种支付方式都被守卫拦死
 - ❌ 不要把「金额不符」当成「重新对账通过」放过去 — 钱不对就有合规风险
-- ❌ E2 路径**不要先点退款审批通过再去渠道方退款** — 客户没收到钱但系统已记"已退款"
+- ❌ E2 路径**不要先点退款审批通过再去渠道方/线下退款** — 客户没收到钱但系统已记"已退款"
 - ❌ 不要尝试人工 SQL 改 Payment.reviewStatus=2 — v3.4 前的旧做法已废弃
+- ❌ offline 单**不要混用「拒绝凭证（快捷 5→0）」和「标记异常（走三出口）」**：凭证一眼是错时走快捷；凭证看起来真但金额/到账存疑时走标记异常（v3.6）
 
 **业务结局对照**：
 
@@ -1646,20 +1714,20 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 3. 到对应渠道方商户后台**主动发起退款**（钱已被收走）
 4. 退款完成后系统记录 Refund 单 status=10
 
-#### 事件 2：`payment.reconcile_anomaly` —— 财务标记的对账异常（v3.4 已闭环）
+#### 事件 2：`payment.reconcile_anomaly` —— 财务标记的对账异常（v3.4 wechat/alipay 闭环 / v3.6 扩展 offline）
 
 **触发条件**：
-- 微信/支付宝回调说收款，但公司银行账户没收到 / 金额对不上 / 客户漏付
-- 财务在对账页点"标记对账异常"
-- Payment.reviewStatus = 3，Order.status 维持 5
+- 微信/支付宝回调说收款 / offline 凭证看似真实，但财务对账时发现公司银行账户没收到 / 金额对不上 / 客户漏付
+- 财务在对账页点"标记对账异常"（v3.6 起 offline 也支持）
+- Payment.reviewStatus = 3，Order.status 维持 5（Payment.status：offline 维持 5 / wechat/alipay 维持 10）
 
-**财务必须做**（v3.4 起 UI 已支持，无需 SQL）：
-1. 到对应渠道方（微信/支付宝）商户后台核实实际到账情况
+**财务必须做**（v3.4 + v3.6 UI 已支持，无需 SQL）：
+1. 到对应渠道方商户后台（wechat/alipay）或银行流水（offline）核实实际到账情况
 2. 回系统到「财务管理 / 对账」**重新打开**该支付单 → 弹窗显示三按钮处理面板
 3. 按真实情况选 E1/E2/E3 之一（详见 §2.4 场景 E）：
-   - **E1「重新对账通过」**：钱已到（财务先前误判）→ Payment 3→2 + Order 5→10
-   - **E2「金额不符退款」**：钱到了但金额不符 → 输入实付金额建 refundType=6 工单 → 自己或同事到「财务管理 / 退款审批」点通过 → 全额退给客户
-   - **E3「确认丢账并关闭」**：渠道方确认未到账 → Order 5→30 + 课时回收 + 副作用回滚
+   - **E1「重新对账通过」**：钱已到（财务先前误判）→ Payment.reviewStatus 3→2 + Payment.status（offline 5→10 / wechat/alipay 维持 10）+ Order 5→10
+   - **E2「金额不符退款」**：钱到了但金额不符 → 输入实付金额建 refundType=6 工单 → 自己或同事到「财务管理 / 退款审批」点通过 → 全额退给客户（offline Payment 5→20 / wechat/alipay 10→20）
+   - **E3「确认丢账并关闭」**：渠道方确认未到账 → Payment.status → 30（offline 5→30 / wechat/alipay 10→30）+ Order 5→30 + 课时回收 + 副作用回滚
 
 **v3.4 之前的旧 SOP**（人工 SQL 改 Payment.reviewStatus + Order.status）已废弃，必走 UI 三出口确保审计日志完整。
 

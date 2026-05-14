@@ -1,11 +1,14 @@
 "use client";
 
 /**
- * 财务对账弹窗（offline / wechat / alipay 共用）
+ * 财务对账弹窗（offline / wechat / alipay 共用 — v3.6 起 offline 也走三出口闭环）
  *
- * - offline: 显示凭证图片 + 「通过」/「拒绝（作废凭证 + 订单回到待支付）」
- * - wechat/alipay reviewStatus=1: 显示渠道流水号 + 「通过」/「标记异常（不回退订单）」
- * - wechat/alipay reviewStatus=3: 对账异常处理面板（重新对账通过 / 金额不符退款 / 确认丢账关闭）
+ * - offline reviewStatus=1（status=5 已支付待对账）:
+ *     凭证图片 + 三按钮「通过」/「标记对账异常（进三出口）」/「拒绝（作废凭证 → 回退到待支付，让销售重传）」
+ * - wechat/alipay reviewStatus=1（status=10 已收款）:
+ *     渠道流水号 + 二按钮「通过」/「标记异常（不回退订单）」
+ * - reviewStatus=3 + (offline status=5 || wechat/alipay status=10):
+ *     对账异常处理面板（重新对账通过 / 金额不符退款 / 确认丢账关闭）
  */
 
 import { useState } from "react";
@@ -35,6 +38,18 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
   const [reconcileAction, setReconcileAction] = useState<ReconcileAction | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
+  // 刚标记对账异常时本地兜底：父组件 reviewPayment 引用未更新前先让 UI 跳到三出口面板
+  const [localAnomalyMark, setLocalAnomalyMark] = useState<{ comment: string; time: Date } | null>(null);
+
+  function handleOpenChange(next: boolean) {
+    if (!next) {
+      setComment("");
+      setActualAmountYuan("");
+      setReconcileAction(null);
+      setLocalAnomalyMark(null);
+    }
+    onOpenChange(next);
+  }
 
   if (!payment) return null;
 
@@ -42,9 +57,15 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
   const channelLabel = payment.subChannel ? SUB_CHANNEL_LABEL[payment.subChannel] || payment.subChannel : "";
   const methodLabel = payment.payMethod ? PAY_METHOD_LABEL[payment.payMethod] || payment.payMethod : "未知";
   const isOffline = payment.payMethod === "offline";
-  // 对账异常处理面板：仅微信/支付宝（offline 走 reject 路径）+ Payment.reviewStatus=3 + Payment.status=10（已收款）
-  const isReconcileAnomaly = payment.reviewStatus === 3 && !isOffline && payment.status === 10;
-  const isReviewing = payment.reviewStatus === 1;
+  // 对账异常处理面板（v3.6 起 offline 也走三出口）：
+  //   - offline:        reviewStatus=3 + status=5（已支付待对账，钱可能没到）
+  //   - wechat/alipay:  reviewStatus=3 + status=10（已收款，但实到/订单价对不上）
+  // 本地刚标记完异常 → 立即切换到三出口面板（省去关闭重开一次）
+  const isReconcileAnomaly =
+    (payment.reviewStatus === 3 &&
+      ((isOffline && payment.status === 5) || (!isOffline && payment.status === 10))) ||
+    !!localAnomalyMark;
+  const isReviewing = payment.reviewStatus === 1 && !localAnomalyMark;
   // 只读模式：既不是待对账，也不是可处理的对账异常
   const readonly = !isReviewing && !isReconcileAnomaly;
 
@@ -88,10 +109,7 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
           lost: "已确认丢账，订单已关闭，副作用已回滚",
         };
         toast.success(msgMap[action]);
-        onOpenChange(false);
-        setComment("");
-        setActualAmountYuan("");
-        setReconcileAction(null);
+        handleOpenChange(false);
         onSuccess();
       } else {
         toast.error(json.error?.message || "操作失败");
@@ -130,18 +148,24 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
       }
       const json = await res.json();
       if (json.success) {
-        let msg: string;
-        if (action === "approve") {
-          msg = payment!.bizType === "deposit" ? "对账通过，定金已到账" : "对账通过，订单已对账";
-        } else if (action === "reject") {
-          msg = "凭证已作废，订单已退回到待支付";
+        if (action === "anomaly") {
+          // 不关弹窗，直接切到三出口处理面板（省去用户再点一次"详情"重开弹窗）
+          toast.success("已标记对账异常，请选择处理方式");
+          setLocalAnomalyMark({ comment: comment.trim(), time: new Date() });
+          setComment("");
+          setReconcileAction(null);
+          onSuccess();
         } else {
-          msg = "已标记对账异常，财务工单已生成";
+          const msg =
+            action === "approve"
+              ? payment!.bizType === "deposit"
+                ? "对账通过，定金已到账"
+                : "对账通过，订单已对账"
+              : "凭证已作废，订单已退回到待支付";
+          toast.success(msg);
+          handleOpenChange(false);
+          onSuccess();
         }
-        toast.success(msg);
-        onOpenChange(false);
-        setComment("");
-        onSuccess();
       } else {
         toast.error(json.error?.message || "操作失败");
       }
@@ -160,7 +184,7 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
@@ -215,7 +239,21 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
               )}
             </div>
 
-            {/* offline 显示凭证图片；wechat/alipay 显示对账提示 */}
+            {/* 异常态：顶部统一显示红 banner（三种支付方式共用） */}
+            {isReconcileAnomaly && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm space-y-1">
+                <p className="font-medium text-destructive">对账异常 — 待处理</p>
+                <p className="text-destructive/80">
+                  当前 Payment.reviewStatus=3，订单卡在「已支付待对账」。
+                  {isOffline
+                    ? "请核实凭证真伪 + 银行流水实际到账情况后，"
+                    : `请到${methodLabel}商户后台核实实际到账情况后，`}
+                  选择以下三种处理路径之一。
+                </p>
+              </div>
+            )}
+
+            {/* offline 显示凭证图片；wechat/alipay 显示对账提示（仅 reviewing 时） */}
             {isOffline ? (
               <div className="space-y-2">
                 <Label className="text-sm font-medium">支付凭证（{images.length}张）</Label>
@@ -237,13 +275,6 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
                 <p className="text-blue-800">
                   请到{methodLabel}商户后台核对该流水号是否已结算到公司银行账户（T+1）。
                   确认入账后点「通过」；如发现渠道方说收款但银行账户没收到，点「标记对账异常」生成财务工单。
-                </p>
-              </div>
-            ) : isReconcileAnomaly ? (
-              <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm space-y-1">
-                <p className="font-medium text-destructive">对账异常 — 待处理</p>
-                <p className="text-destructive/80">
-                  当前 Payment.reviewStatus=3，订单卡在「已支付待对账」。请到{methodLabel}商户后台核实实际到账情况后，选择以下三种处理路径之一。
                 </p>
               </div>
             ) : null}
@@ -283,18 +314,21 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
               <>
                 {/* 上方已展示对账记录；下方显示历史 + 处理面板 */}
                 <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-sm">
-                  <div className="font-medium">历史标记</div>
+                  <div className="font-medium">历史标记{localAnomalyMark ? "（刚刚）" : ""}</div>
                   <div className="grid grid-cols-2 gap-2 text-xs">
-                    {payment.reviewer && (
+                    {payment.reviewer && !localAnomalyMark && (
                       <div><span className="text-muted-foreground">操作人：</span>{payment.reviewer.nickname}</div>
                     )}
-                    {payment.reviewTime && (
-                      <div><span className="text-muted-foreground">时间：</span>{new Date(payment.reviewTime).toLocaleString("zh-CN")}</div>
+                    {(payment.reviewTime || localAnomalyMark) && (
+                      <div>
+                        <span className="text-muted-foreground">时间：</span>
+                        {new Date(localAnomalyMark?.time ?? payment.reviewTime!).toLocaleString("zh-CN")}
+                      </div>
                     )}
-                    {payment.reviewComment && (
+                    {(payment.reviewComment || localAnomalyMark) && (
                       <div className="col-span-2">
                         <span className="text-muted-foreground">说明：</span>
-                        <span className="whitespace-pre-wrap">{payment.reviewComment}</span>
+                        <span className="whitespace-pre-wrap">{localAnomalyMark?.comment ?? payment.reviewComment}</span>
                       </div>
                     )}
                   </div>
@@ -390,10 +424,16 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
             ) : (
               <div className="space-y-1">
                 <Label className="text-sm">
-                  {isOffline ? "审核意见（拒绝时必填）" : "对账说明（标记异常时必填）"}
+                  {isOffline
+                    ? "审核意见（拒绝凭证 / 标记异常时必填）"
+                    : "对账说明（标记异常时必填）"}
                 </Label>
                 <Textarea
-                  placeholder={isOffline ? "请输入审核意见..." : "请说明异常情况（如：商户后台显示收款但公司账户未到账）..."}
+                  placeholder={
+                    isOffline
+                      ? "拒绝凭证 → 销售重传；标记异常 → 进三出口处理"
+                      : "请说明异常情况（如：商户后台显示收款但公司账户未到账）..."
+                  }
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
                   rows={2}
@@ -426,26 +466,27 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
               </>
             ) : (
               <>
-                {isOffline ? (
+                {isOffline && (
                   <Button
                     variant="destructive"
                     onClick={() => handleAction("reject")}
                     disabled={submitting}
+                    title="凭证一眼是错的 → 作废凭证，订单回到待支付，销售可重传"
                   >
                     {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                     <XCircle className="mr-1 h-4 w-4" />拒绝（作废凭证）
                   </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    className="border-amber-400 text-amber-700 hover:bg-amber-50"
-                    onClick={() => handleAction("anomaly")}
-                    disabled={submitting}
-                  >
-                    {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                    <AlertTriangle className="mr-1 h-4 w-4" />标记对账异常
-                  </Button>
                 )}
+                <Button
+                  variant="outline"
+                  className="border-amber-400 text-amber-700 hover:bg-amber-50"
+                  onClick={() => handleAction("anomaly")}
+                  disabled={submitting}
+                  title="钱可能没到 / 金额不符 → 进对账异常三出口闭环"
+                >
+                  {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  <AlertTriangle className="mr-1 h-4 w-4" />标记对账异常
+                </Button>
                 <Button
                   onClick={() => handleAction("approve")}
                   disabled={submitting}

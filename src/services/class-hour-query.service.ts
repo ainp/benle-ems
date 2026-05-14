@@ -21,15 +21,14 @@ export async function queryClassHours(input: ClassHourQueryInput) {
   if (salesUserId) {
     where.student = { lead: { salesUserId } };
   }
-  // teacher 角色：只看自己任教班级中有考勤记录的学生的课时
+  // teacher 角色：只看自己任教班级里在读学生的课时（不依赖考勤记录是否产生）
   if (teacherUserId) {
     where.student = {
-      attendances: {
+      classStudents: {
         some: {
-          schedule: {
-            class: {
-              teachers: { some: { userId: teacherUserId } },
-            },
+          status: 1,
+          class: {
+            teachers: { some: { userId: teacherUserId } },
           },
         },
       },

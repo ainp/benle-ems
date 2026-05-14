@@ -418,15 +418,16 @@ export async function approveApprovalRejectedRefund(
 /**
  * 审批通过「对账金额不符退款」工单 (refundType=6)
  *
- * 触发条件：Refund.refundType=6 + approvalStatus=0；关联订单 status=5 + Payment.status=10 + 全部 ClassHour 未消耗
+ * 触发条件：Refund.refundType=6 + approvalStatus=0；关联订单 status=5
+ *   + Payment.status ∈ {5(offline 待对账), 10(wechat/alipay 已收款)} + 全部 ClassHour 未消耗
  * 副作用（与 approveApprovalRejectedRefund 一致，但触发场景不同）：
- *   - Payment.status: 10→20（已退款；reviewStatus 在 createReconcileMismatchRefund 时已 3→2）
+ *   - Payment.status: → 20（已退款；offline 从 5、wechat/alipay 从 10；reviewStatus 在 createReconcileMismatchRefund 时已 3→2）
  *   - Order.status: 5→30 + cancelReasonCode="reconcile_mismatch_refunded"
  *   - ClassHour 全回收 + Coupon/PromotionCode/Deposit 硬释放
  *   - Refund.approvalStatus: 0→1 + status 0→10
  *   - 写 OrderStatusLog + Outbox order.cancelled
  *
- * 实际渠道方退款（微信/支付宝原路退）由财务到商户后台手工操作，系统仅记账。
+ * 实际渠道方退款（微信/支付宝原路退、offline 现金/转账退）由财务手工操作，系统仅记账。
  * 销售如需重启交易：让客户重新下单。
  */
 export async function approveReconcileMismatchRefund(
@@ -461,8 +462,12 @@ export async function approveReconcileMismatchRefund(
     if (order.status !== 5) {
       throw new Error(`订单状态不是「已支付待对账」(当前 ${order.status})，不允许执行金额不符退款`);
     }
-    if (refund.payment.status !== 10) {
-      throw new Error("支付单未在「已收款」状态，无法退款");
+    const isOffline = refund.payment.payMethod === "offline";
+    const expectedPaymentStatus = isOffline ? 5 : 10;
+    if (refund.payment.status !== expectedPaymentStatus) {
+      throw new Error(
+        `支付单状态异常（当前 ${refund.payment.status}，期望 ${expectedPaymentStatus}），无法退款`,
+      );
     }
 
     // ClassHour 守卫：全部未消耗（5 状态下理论上未消耗，防御性检查）

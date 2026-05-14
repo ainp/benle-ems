@@ -101,14 +101,13 @@ export async function queryStudents(input: StudentQueryInput) {
   if (salesUserId) {
     where.lead = { salesUserId };
   }
-  // teacher 角色：只看自己任教班级中有考勤记录的学生
+  // teacher 角色：只看自己任教班级里的在读学生（不依赖考勤记录是否产生）
   if (teacherUserId) {
-    where.attendances = {
+    where.classStudents = {
       some: {
-        schedule: {
-          class: {
-            teachers: { some: { userId: teacherUserId } },
-          },
+        status: 1,
+        class: {
+          teachers: { some: { userId: teacherUserId } },
         },
       },
     };

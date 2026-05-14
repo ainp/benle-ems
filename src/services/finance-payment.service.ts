@@ -386,12 +386,14 @@ export async function reviewOfflinePayment(
 }
 
 /**
- * 标记对账异常（仅微信/支付宝路径用）
+ * 标记对账异常（三种支付方式通用 — v3.6 起 offline 也走此路径）
  *
- * 场景：渠道方说"收款成功"，但财务对账时发现公司银行账户没收到（极罕见）
+ * 场景：
+ *   - wechat/alipay：渠道方说"收款成功"，但财务对账时发现公司银行账户没收到（极罕见）
+ *   - offline：财务怀疑凭证对应的钱可能没到/金额不符，需要进工单处理（≠ 凭证看一眼是错的，那种走「拒绝」快捷路径）
  * 行为：
- *   - Payment.reviewStatus: 1→3（对账异常）
- *   - Order.status: 维持 5（不回退；钱在渠道方手里，需人工去和微信/支付宝平台撕）
+ *   - Payment.reviewStatus: 1→3（对账异常）；status 维持原值（offline=5，wechat/alipay=10）
+ *   - Order.status: 维持 5（不回退；钱可能在渠道方/客户手里，需人工核实后走三出口）
  *   - 写 OrderStatusLog reasonCode="reconcile_anomaly"
  *   - 写 Outbox payment.reconcile_anomaly（财务工单 + 通知运营介入）
  */
@@ -403,9 +405,6 @@ export async function markReconcileAnomaly(
   return prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
-    if (payment.payMethod === "offline") {
-      throw new Error("offline 凭证请改用「拒绝」按钮（会作废凭证并退回订单到待支付）");
-    }
     if (payment.reviewStatus !== 1) throw new Error("当前状态不允许标记异常");
 
     await tx.payment.update({
@@ -472,10 +471,12 @@ export async function markReconcileAnomaly(
 /**
  * A. 重新对账通过（reviewStatus=3 → 2）
  *
- * 场景：财务先前误判（流水号看错、T+1 还没到等），其实钱已到公司账户。
+ * 场景：财务先前误判（流水号看错、T+1 还没到、offline 凭证其实没问题等），其实钱已到公司账户。
  * 行为：
  *   - Payment.reviewStatus: 3→2（reviewComment 追写"重新对账通过：xxx"）
- *   - Payment.status: 维持 10（已收款）
+ *   - Payment.status:
+ *     - wechat/alipay：维持 10（已收款）
+ *     - offline (v3.6)：5→10 + 补 successTime/channelCode（复用 reviewOfflinePayment approve 语义）
  *   - Order.status: 5→10（双通过检查 + 课时生成幂等 + 转期补差激活）
  *   - 写 OrderStatusLog reasonCode="reconcile_reapprove"
  */
@@ -491,21 +492,31 @@ export async function reapproveReconcileAnomaly(
     if (payment.reviewStatus !== 3) {
       throw new Error("仅对账异常状态可走「重新对账通过」");
     }
-    if (payment.payMethod === "offline") {
-      throw new Error("offline 凭证请走「重新提交凭证 → 财务通过」路径");
-    }
-    if (payment.status !== 10) {
-      throw new Error("支付单未在「已收款」状态，无法重新对账通过");
+    const isOffline = payment.payMethod === "offline";
+    if (isOffline) {
+      if (payment.status !== 5) {
+        throw new Error("offline 支付单未在「已支付待对账」状态，无法重新对账通过");
+      }
+    } else {
+      if (payment.status !== 10) {
+        throw new Error("支付单未在「已收款」状态，无法重新对账通过");
+      }
     }
 
+    const paymentUpdate: Record<string, unknown> = {
+      reviewStatus: 2,
+      reviewerId: reviewerUserId,
+      reviewComment: `重新对账通过：${reviewComment}`,
+      reviewTime: new Date(),
+    };
+    if (isOffline) {
+      paymentUpdate.status = 10;
+      paymentUpdate.successTime = new Date();
+      paymentUpdate.channelCode = `offline_${payment.subChannel}`;
+    }
     await tx.payment.update({
       where: { id: paymentId },
-      data: {
-        reviewStatus: 2,
-        reviewerId: reviewerUserId,
-        reviewComment: `重新对账通过：${reviewComment}`,
-        reviewTime: new Date(),
-      },
+      data: paymentUpdate,
     });
 
     if (payment.orderId) {
@@ -567,10 +578,12 @@ export async function reapproveReconcileAnomaly(
  * B. 金额不符 → 创建退款工单（refundType=6）
  *
  * 场景：钱到了但和订单价对不上（少收或多收），公司决定退回客户、不在系统里"修补"。
+ *   - wechat/alipay：渠道方说收到 N，公司账户实到 M（N≠M）
+ *   - offline (v3.6)：凭证显示 N，财务核实实到 M（如 POS 扣多/少、转账写错金额）
  * 行为：
- *   - 校验 reviewStatus=3 + 支付方式不是 offline + Order.status=5 + ClassHour 未消耗
+ *   - 校验 reviewStatus=3 + Order.status=5 + ClassHour 未消耗
  *   - Payment.reviewStatus: 3→2（异常已处理 = 认定实到 actualAmount）
- *   - Payment.status: 维持 10（等退款审批通过才 10→20）
+ *   - Payment.status: 维持原值（offline=5，wechat/alipay=10；等退款审批通过才推进到 20）
  *   - Order.status: 维持 5（等退款审批通过才 5→30）
  *   - 建一条 Refund(refundType=6, refundPrice=actualAmount, approvalStatus=0)
  *   - 写 OrderStatusLog reasonCode="reconcile_mismatch_refund_pending"
@@ -590,11 +603,15 @@ export async function createReconcileMismatchRefund(
     if (payment.reviewStatus !== 3) {
       throw new Error("仅对账异常状态可走「金额不符退款」");
     }
-    if (payment.payMethod === "offline") {
-      throw new Error("offline 凭证请走「重新提交凭证」路径");
-    }
-    if (payment.status !== 10) {
-      throw new Error("支付单未在「已收款」状态，无法走金额不符退款");
+    const isOffline = payment.payMethod === "offline";
+    if (isOffline) {
+      if (payment.status !== 5) {
+        throw new Error("offline 支付单未在「已支付待对账」状态，无法走金额不符退款");
+      }
+    } else {
+      if (payment.status !== 10) {
+        throw new Error("支付单未在「已收款」状态，无法走金额不符退款");
+      }
     }
     if (!payment.orderId) throw new Error("该支付单未关联订单");
     if (actualAmount <= 0) throw new Error("实际到账金额必须大于 0");
@@ -726,9 +743,11 @@ export async function createReconcileMismatchRefund(
  * C. 确认丢账 → 关闭订单（refundType=N/A，不退款）
  *
  * 场景：财务到渠道方商户后台确认渠道方退回 / 没结算到公司账户，公司根本没收到钱。
+ *   - wechat/alipay：渠道方说已收但实际未结算
+ *   - offline (v3.6)：财务核实凭证对应的钱根本没到（如转账失败、凭证伪造）
  * 行为：
- *   - 校验 reviewStatus=3 + 支付方式不是 offline + Order.status=5 + ClassHour 未消耗
- *   - Payment.status: 10→30（已关闭，reviewStatus=3 保持）
+ *   - 校验 reviewStatus=3 + Order.status=5 + ClassHour 未消耗
+ *   - Payment.status: → 30（已关闭；offline 从 5、wechat/alipay 从 10；reviewStatus=3 保持）
  *   - Order.status: 5→30 + cancelReasonCode="reconcile_lost"
  *   - 释放副作用：课时回收 + 优惠券/线索码/定金硬释放
  *   - 写 OrderStatusLog + Outbox payment.reconcile_lost
@@ -747,11 +766,15 @@ export async function closeReconcileLost(
     if (payment.reviewStatus !== 3) {
       throw new Error("仅对账异常状态可走「确认丢账并关闭」");
     }
-    if (payment.payMethod === "offline") {
-      throw new Error("offline 凭证请走「拒绝（作废）」路径");
-    }
-    if (payment.status !== 10) {
-      throw new Error("支付单未在「已收款」状态，无法走确认丢账");
+    const isOffline = payment.payMethod === "offline";
+    if (isOffline) {
+      if (payment.status !== 5) {
+        throw new Error("offline 支付单未在「已支付待对账」状态，无法走确认丢账");
+      }
+    } else {
+      if (payment.status !== 10) {
+        throw new Error("支付单未在「已收款」状态，无法走确认丢账");
+      }
     }
     if (!payment.orderId) throw new Error("该支付单未关联订单");
 
