@@ -3,13 +3,15 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { createClassSchema, classQuerySchema } from "@/schemas/class";
 import { queryClasses, createClass, getAllClassesSimple } from "@/services/class.service";
 import { success, paginated, error, serverError } from "@/lib/api-response";
+import { hasPermission } from "@/lib/permissions";
 import { getDataScope } from "@/lib/data-scope";
 
 async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
 
-    // 简要模式（下拉框）
+    // 简要模式（下拉框）— 仅需登录，给 sales 等无 classes:read 权限的角色
+    // 在新建订单/订单详情选班场景下拉使用
     if (sp.get("simple") === "true") {
       const rawYear = sp.get("seasonYear");
       const data = await getAllClassesSimple({
@@ -19,6 +21,11 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
         seasonYear: rawYear ? parseInt(rawYear, 10) : undefined,
       });
       return success(data);
+    }
+
+    // 非 simple 模式需要 classes:read 权限
+    if (!hasPermission(ctx.roles, "classes:read")) {
+      return error("FORBIDDEN", "无权限: classes:read", 403);
     }
 
     // teacher 角色强制过滤为自己任教的班级
@@ -56,5 +63,6 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-export const GET = withAuth(handleGet, { permission: "classes:read" });
+// simple 模式仅需登录，完整查询在 handler 内部检查 classes:read 权限
+export const GET = withAuth(handleGet);
 export const POST = withAuth(handlePost, { permission: "classes:write" });
