@@ -1417,6 +1417,8 @@ model Class {
   startTime DateTime? // 开课日期
   endTime   DateTime? // 结课日期
 
+  createdBy String? @db.VarChar(50) // 创建者用户 ID（教师自建班用于行级权限校验）
+
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -1432,6 +1434,7 @@ model Class {
   @@index([campusId])
   @@index([courseId])
   @@index([season, seasonYear])
+  @@index([createdBy])
   @@map("classes")
 }
 

@@ -20,6 +20,7 @@ export interface ClassRow {
   status: number;
   startTime: string | null;
   endTime: string | null;
+  createdBy: string | null;
   campus: { id: string; name: string };
   course: { id: string; name: string } | null;
   category: { id: string; name: string } | null;

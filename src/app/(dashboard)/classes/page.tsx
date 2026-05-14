@@ -11,8 +11,17 @@ import { ClassroomTable } from "./classroom-table";
 import { ClassDialog } from "./class-dialog";
 import { ClassroomDialog } from "./classroom-dialog";
 import { useClassCrud } from "./use-class-crud";
+import { useAuth } from "@/hooks/use-auth";
 
 export default function ClassesPage() {
+  const { userId, roles, isSuperAdmin } = useAuth();
+  // 与后端 getDataScope 一致：纯教师身份才走行级守卫
+  const isTeacherOnly = !isSuperAdmin
+    && roles.includes("teacher")
+    && !roles.includes("sales")
+    && !roles.includes("campus_admin")
+    && !roles.includes("finance")
+    && !roles.includes("receptionist");
   const {
     classes, total, loading, classrooms, classroomLoading,
     tab, setTab, page, setPage, totalPages,
@@ -70,7 +79,8 @@ export default function ClassesPage() {
             </Button>
           </div>
 
-          <ClassTable classes={classes} loading={loading} onEdit={openEditClass} onDelete={handleDeleteClass} />
+          <ClassTable classes={classes} loading={loading} onEdit={openEditClass} onDelete={handleDeleteClass}
+            isTeacherOnly={isTeacherOnly} currentUserId={userId} />
 
           {total > 0 && (
             <div className="flex items-center justify-between">

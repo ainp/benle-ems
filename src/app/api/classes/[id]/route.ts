@@ -2,7 +2,8 @@ import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { updateClassSchema } from "@/schemas/class";
 import { getClassById, updateClass, deleteClass } from "@/services/class.service";
-import { success, error, notFound } from "@/lib/api-response";
+import { success, error, notFound, serverError } from "@/lib/api-response";
+import { getDataScope } from "@/lib/data-scope";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -13,7 +14,7 @@ async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: R
     if (!cls) return notFound("班级不存在");
     return success(cls);
   } catch (e) {
-    return error("INTERNAL_ERROR", "获取班级详情失败", 500);
+    return serverError(e, "获取班级详情失败");
   }
 }
 
@@ -26,19 +27,19 @@ async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: Ro
     const cls = await updateClass(id, parsed.data);
     return success(cls);
   } catch (e) {
-    const message = e instanceof Error ? e.message : "更新班级失败";
-    return error("INTERNAL_ERROR", message, 500);
+    return serverError(e, "更新班级失败");
   }
 }
 
-async function handleDelete(_request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    await deleteClass(id);
+    // 教师视角（getDataScope=teacher）只能删自己创建的班级
+    const isTeacherOnly = getDataScope(ctx) === "teacher";
+    await deleteClass(id, { isTeacherOnly, userId: ctx.userId });
     return success({ deleted: true });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "删除班级失败";
-    return error("INTERNAL_ERROR", message, 500);
+    return serverError(e, "删除班级失败");
   }
 }
 

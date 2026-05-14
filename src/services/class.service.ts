@@ -90,7 +90,7 @@ export async function getClassById(id: string) {
 }
 
 /** 创建班级（事务：班级 + 教师关联） */
-export async function createClass(input: CreateClassInput) {
+export async function createClass(input: CreateClassInput, options?: { createdBy?: string }) {
   const { teacherIds, startTime, endTime, ...rest } = input;
   const no = generateClassNo();
 
@@ -101,6 +101,7 @@ export async function createClass(input: CreateClassInput) {
         no,
         startTime: startTime ? new Date(startTime) : undefined,
         endTime: endTime ? new Date(endTime) : undefined,
+        createdBy: options?.createdBy,
       },
     });
 
@@ -161,7 +162,16 @@ export async function updateClass(id: string, input: UpdateClassInput) {
 }
 
 /** 硬删除班级（含关联作业和 R2 文件清理） */
-export async function deleteClass(id: string) {
+export async function deleteClass(id: string, options?: { isTeacherOnly?: boolean; userId?: string }) {
+  // 教师角色（非管理层兼任）只能删除自己创建的班级
+  if (options?.isTeacherOnly) {
+    const cls = await prisma.class.findUnique({ where: { id }, select: { createdBy: true } });
+    if (!cls) throw new Error("班级不存在");
+    if (!cls.createdBy || cls.createdBy !== options.userId) {
+      throw new Error("只能删除自己创建的班级");
+    }
+  }
+
   const count = await prisma.schedule.count({
     where: { classId: id, status: 0 },
   });

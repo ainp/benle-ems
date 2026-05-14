@@ -721,6 +721,100 @@
     - 通用反模式（再次强调）：**任何 service 函数写了 `reviewStatus=3` / `outbox.create` 就收手都是隐藏死锁**。系统必须为每个"卡住的非终态"提供至少一条可点击的财务/运营出口；3 个出口缺一不可（不能只给"重新对账通过"，那覆盖不了真丢账场景）
 
 
+136. **三出口闭环扩展到 offline（v3.4 → v3.6） — "凭证拒绝直接回滚"也是隐藏死锁**
+    - 触发：v3.4 上线后用户实测 prod offline 单 O20260513578907：财务点「凭证被拒（作废）」后订单**直接退回 status=0「待支付」+ 出现「重新提交凭证」按钮**，根本没走 v3.4 设计的三出口闭环
+    - 根因：v3.4 的 `markReconcileAnomaly` / `reapproveReconcileAnomaly` / `createReconcileMismatchRefund` / `closeReconcileLost` 4 个 service **故意把 offline 排除在外**，注释写"offline 对账失败有专门的 reviewOfflinePayment reject 路径"——但那条路径走的是 Payment 5→30 + Order 5→0 整单回滚到"待支付"，等于"销售要重新跑一遍提交凭证流程"，**而不是财务把异常入闭环处理掉**
+    - 业务诊断：offline「凭证拒绝→回滚待支付」实际上只覆盖了一种情况——**凭证图片一眼是错的**（拍错单子/PS 截图）。但 v3.4 的三个真实结局（误判/金额不符/全丢账）对 offline 同样存在：
+      - ① 误判：销售上传凭证 → 财务先点拒（看错流水）→ 后续核对发现钱已到 → **需要恢复**
+      - ② 金额不符：凭证上 ¥1000 实际银行卡只收到 ¥998（手续费扣了 2 元）→ **退给客户 ¥998**
+      - ③ 全丢账：销售伪造凭证骗系统通过 → **关掉订单 + 不退款（钱没收到）**
+    - 设计决策（用户确认方案 A）：**offline 也走三出口闭环**，「凭证拒绝（作废）」作为快捷路径保留（凭证一眼是错的就用快捷），「标记对账异常」入口新增到 offline 上走三出口
+    - 修复（5 处守卫 + 2 处 UI）：
+      1) `markReconcileAnomaly:406-408` 删 offline 守卫（注释更新为 v3.6 通用版）
+      2) `reapproveReconcileAnomaly`：加 `isOffline` 分支——offline 时检查 `payment.status===5`（非 10），并在 update 里推 `status=10` + `successTime` + `channelCode=offline_${subChannel}`；wechat/alipay 维持原 status=10 检查
+      3) `createReconcileMismatchRefund`：同样 isOffline 分支（status=5 检查）
+      4) `closeReconcileLost`：isOffline 时 Payment 5→30（非 10→30）
+      5) `approveReconcileMismatchRefund`（finance-refund.service）：加 `expectedPaymentStatus = isOffline ? 5 : 10` 分支
+      - 前端 `payment-review-dialog.tsx`：
+        - 顶部注释更新为 v3.6 三按钮版
+        - `isReconcileAnomaly` 判定：`((isOffline && payment.status===5) || (!isOffline && payment.status===10))`（offline 异常态是 5 不是 10）
+        - 按钮区：offline 由原二按钮（拒绝/通过）改为三按钮（拒绝凭证 / 标记异常 / 通过）；wechat/alipay 维持二按钮（标记异常 / 通过）
+        - 文案：offline 时「审核意见（拒绝凭证 / 标记异常时必填）」
+    - 验证：
+      - **dev 4/4 全绿**（`verify-reconcile-offline-dev.mjs` round-trip 走完 anomaly → reapprove → mismatch-refund + approve → close-lost 四条路径，全部断言通过）
+      - **prod round-trip 验证**（`verify-reconcile-offline-prod.mjs`）：找一个 offline+status=5+reviewStatus=1 的活跃单 → 调 anomaly 标异常（reviewStatus 1→3，status 维持 5）→ 调 reapprove 复位（reviewStatus 3→2，Payment.status 5→10，Order 5→10）。**等于"先标异常再复位"= 走完正常对账流程**，是 prod 上安全的 round-trip 模式
+    - **关键工具技巧 — Prisma exec 用 base64 编码避开 shell 转义**：之前 dev 验证脚本用 `execSync(docker exec app-claude node -e "...")` 直接拼字符串，`await p.$disconnect()` 会被 shell 吃掉变成 `await p.()`。解决方案：
+      ```js
+      function prismaExec(script) {
+        const wrapped = `const { PrismaClient } = require('@prisma/client');
+        const p = new PrismaClient();
+        (async () => { ${script} await p.$disconnect(); })().catch(e => { console.error(e); process.exit(1); });`;
+        const b64 = Buffer.from(wrapped).toString("base64");
+        return execSync(`docker exec app-claude node -e "eval(Buffer.from('${b64}','base64').toString())"`, { encoding: "utf8" });
+      }
+      ```
+      这种 base64 包装应该是**所有跨 shell 跨容器 Node script 的默认做法**，写一次 helper 各处复用
+    - **Playwright session 401 调试技巧**：登录后直接调 API 偶尔会 401，因为 NextAuth session cookie 在 `/login` POST 返回时已 set 但前端还没"激活"。解决方案：登录后 `page.goto("/finance")` 显式访问一个受保护页面 + `page.evaluate(fetch("/api/orders?status=5"))` 确认 200 再继续。比 `waitForTimeout` 可靠
+    - 通用反模式：**"功能 A 和功能 B 通过不同入口实现同一业务结局"=隐藏死锁种子**。这里 offline 用「凭证拒绝」回滚到 status=0，wechat/alipay 用「标记异常」进 reviewStatus=3，两条路径对外说的都是「对账失败」但内部状态机走法完全不同——结果用户操作时撞墙，而代码维护时改一边漏一边
+    - 关联：lessons #127（三出口诞生）+ #134（三出口落地，但只覆盖 wechat/alipay）+ 本次 #136（扩展到 offline 真正全闭环）共同构成 v3.4 → v3.6 状态机演进
+
+
+137. **「点了就该立刻看到结果」— 状态切换型 UI 不该让用户关弹窗重开（v3.6.1）**
+    - 触发：v3.6 上线当天用户实测立刻反馈：「点了'标记对账异常'，弹窗关了；要再点一次列表的'详情'按钮才能选三出口处理」。属于"功能闭环但 UX 多一步"的反模式
+    - 根因：dialog 处理 anomaly 成功后无脑 `onOpenChange(false)` + `onSuccess()`。父组件刷新列表后 dialog 已关闭，用户必须在列表里再次点开同一行——但此时 `reviewStatus=3` 渲染的是三出口处理面板（不是原来的"标记异常"按钮），所以用户**视觉上经历了一次明显的"关再开"流程**，本该一气呵成
+    - 修复：dialog 内加本地 state `localAnomalyMark`，anomaly 成功后**不关弹窗**，本地推 `isReconcileAnomaly=true` 让 UI 立即切到三出口面板（父组件 onSuccess refetch 后下次点开仍是 reviewStatus=3 状态——本地兜底 state 仅在"未关弹窗的窗口期"作用）。同时：
+      - 历史标记段加「（刚刚）」标识 + 用刚提交的 comment + 时间 fallback 显示（避免空白）
+      - 顺手修了 offline 异常态下顶部红 banner 不显示的小遗漏：banner 提到 isOffline 分支之上独立渲染，凭证图片并列在下方
+      - 包装 `handleOpenChange`：关弹窗时统一重置 comment / actualAmount / reconcileAction / localAnomalyMark，避免下次打开残留
+    - 通用反模式：**"功能完成 ≠ 任务完成"**。功能层面只要"功能闭环"就够了，但 UX 层面要的是"无意义点击数 = 0"。
+      - 例：CRUD 弹窗保存后默认关闭——但如果该实体下一步操作明显（如建 user 后必须改密码），应该自动切到"改密码"面板而不是关闭让用户重新点开
+      - 例：审批通过后跳转到下一个待审批项，而不是停在列表第一页让用户重新滚动找位置
+      - 检查口诀：**画一个"用户期望的下一步动作"流程图**——如果用户期望 100% 是某个动作，应该让 UI 直接落到那个动作上，不要让用户"自己找回去"
+    - 关联：lessons #136（v3.6 功能闭环）+ 本次 #137（v3.6.1 UX 闭环）—— 两次合起来才算"对账异常处理"真正完工
+
+
+138. **教师行级过滤别用「考勤记录」当代理键 — 学生入班 ≠ 学生已上课**
+    - 触发：用户报"斗门珠峰校区有学生但教师视角学生列表为空"。调研发现 permission 完全允许（teacher 有 students:read），但 `student.service.ts:queryStudents` 教师分支用 `attendances.some + class.teachers` 行级过滤——等于要求"学生**已被该教师点过名**"才能出现。新生入班还没上首课的全部消失。`class-hour-query.service.ts` 同款过滤、同款问题（举一反三）
+    - 根因：`attendances` 这个"代理键"的语义是"学生与教师有过课堂交集"——这是教学场景的**结果**，不是**入口**。教师上班第一件事是"看今天要上谁的课 + 班里有哪些学生"，不是"看我曾经点过谁的名"。用结果反推入口 = 数据准备期（入班但未上课）全空表
+    - 正确链路：`Student.classStudents.some(status=1).class.teachers.some(userId=ctx.userId)`——以"在读"为前提的班级-教师关联是稳定的设计键
+    - 修复（两处对齐）：
+      1) `src/services/student.service.ts:104-115` `attendances.some` → `classStudents.some(status=1)`
+      2) `src/services/class-hour-query.service.ts:24-37` 同款替换（不然教师看不到刚入班学生的课时账户）
+    - dev 验证脚本 `verify-teacher-students-dev.mjs` 关键测项：故意给 test_teacher 加一个**未点名**的在读学生，老过滤返回 0、新过滤返回 1，API 实测包含该 ID = 修复生效
+    - prod 部署后只读验证发现：斗门珠峰校区 30 学生 / **0 班级** → 即使新过滤逻辑也空表（无 ClassTeacher 关联可走）。本次代码修复是"防数据准备半截"的兜底，**当前 prod 现象的根因是数据没建到位**（学生有但班级没建/教师没派班），需要校管在系统里建班 + 配教师 + 学生入班三步走完
+    - 通用反模式识别：**任何"行级过滤用结果性数据作代理键"都是地雷**——一旦数据准备期访问就空表。检查口诀：grep 所有 `where.*\.some.*{.*some.*userId.*ctx.userId`，问自己"这个 some 链路里有没有一环属于**事件数据**（attendances/orders/logs/notifications）"，如果有，**改用配置型关联**（XxxTeacher/XxxMember/XxxAssignment）
+    - 关联：lessons #9（举一反三）+ #119（permission 与行级过滤分离）
+
+139. **schema/migration 漂移 = 表只在 dev 用 db push 偷推过 — prod 缺表 P0 等触发**
+    - 触发：用户截图教师点删除班级，红色 toast「Invalid `prisma.homeworkAttachment.findMany()` invocation: The table `public.homework_attachments` does not exist in the current database」一眼直接吐 prisma 内部细节给 C 端
+    - 根因诊断：
+      1) `schema.prisma:1659` 早就定义了 `HomeworkAttachment` 模型 + `@@map("homework_attachments")`，`class.service.ts:deleteClass` 也调了 `prisma.homeworkAttachment.findMany()` 做附件清理
+      2) **整个 `prisma/migrations/` 历史里没有任何 SQL 创建这张表**——只有 `homeworks` 和 `homework_students`
+      3) dev DB **有这张表**（之前用过 `prisma db push` 直接推 schema 跳过 migration），所以 dev 一直没暴露
+      4) prod 严格走 `prisma migrate deploy`，没 db push 偷推过，所以 prod **真缺表**
+      5) 教师点了红色按钮 → DELETE → service 调 findMany → 表不存在 → Prisma 抛错 → handler `catch (e) { error("INTERNAL_ERROR", e.message, 500) }` → 前端 toast 直接 render `error.message`
+    - 修复（4 路并行）：
+      1) **建表幂等 migration**：`20260513120000_add_homework_attachments_and_class_creator/migration.sql`，关键是 SQL 必须用 `CREATE TABLE IF NOT EXISTS` + `CREATE INDEX IF NOT EXISTS` + `DO $$ BEGIN ... EXCEPTION WHEN duplicate_object THEN NULL; END $$` 包外键，**让 dev 跳过、prod 实建**。Prisma 自动生成的 SQL **不带** IF NOT EXISTS，必须人工调（不算"手写 SQL"，是"裁剪 prisma 生成内容 + 加幂等保护"）
+      2) **`Class.createdBy` 字段**：原 schema 没有，本次顺手加 `String? @db.VarChar(50) @@index([createdBy])`，让"教师只能删自己创建的班"这种行级守卫有抓手
+      3) **service + handler 守卫**：`deleteClass(id, { isTeacherOnly, userId })` + 路由用 `getDataScope(ctx) === "teacher"` 判定纯教师身份；UI 列表对纯教师隐藏不可删按钮（`{(!isTeacherOnly || cls.createdBy === currentUserId) && <删除按钮>}`）
+      4) **错误友好兜底 helper**：`api-response.ts` 加 `serverError(e, fallback)`，识别 `e.constructor.name.startsWith("PrismaClient")` 或 `/^Invalid \`prisma\./.test(e.message)` → 替换为「数据访问异常，请稍后重试或联系管理员」+ console.error 留细节给运维
+    - **prisma diff 必须用 shadow DB**：`prisma migrate diff --from-migrations --to-schema-datamodel` 必须配 `--shadow-database-url`，临时 `CREATE DATABASE ems_shadow` + diff 完 DROP，等于免费拿到完整漂移清单
+    - **Prisma diff 输出方向解读**：`--from-X --to-Y` 输出的是 X→Y 的 SQL。用 `--from-migrations --to-schema-datamodel` 时，输出的 `ADD COLUMN` 表示 schema 比 migration 多（prod 缺）；输出的 `DROP CONSTRAINT/INDEX` 表示 migration 比 schema 多（prod 多）。**两个方向都是漂移**，前者是"prod 缺东西"（运行时报错风险），后者是"prod 多东西"（DDL 语义不一致风险）。本 bug 属于前者
+    - **dev 端到端验证脚本 (`verify-class-delete-teacher-dev.mjs`) 必备 5 项**：
+      1) `prisma.homeworkAttachment.count()` 跑通（核心 P0 反向证据）
+      2) 准备两个班 classA(createdBy=teacher) + classB(createdBy=他人)
+      3) 教师 DELETE classB → 期望 4xx + msg=「只能删除自己创建的班级」
+      4) 错误 msg 不含 `prisma|invocation|public\.` （文案安全断言）
+      5) 教师 DELETE classA → 期望 200，证明 homework_attachments.findMany() 链路通
+    - **prod 只读验证脚本 (`verify-class-delete-teacher-prod.mjs`) 三段式**：
+      1) ssh + psql 直查 prod DB（验 `pg_tables` 含 homework_attachments + `information_schema.columns` 含 createdBy + `_prisma_migrations` 含新 migration_name）
+      2) admin 登录 + 列表 API 找一个有班级的 campus 验返回的 sample.createdBy 字段存在（值=null 是存量正常态）
+      3) 伪造 classId DELETE 验错误兜底文案不暴露 prisma 细节（不动任何真实数据）
+    - **额外发现的漂移技术债**（本次未动，已留给用户单独评估）：dev/prod 间还有 ~10 处其它字段/外键/索引漂移，详见对话记录
+    - 通用反模式识别：**任何"开发期用过 `prisma db push` + 后期切回 `migrate deploy`"的项目都有 schema 漂移地雷**。检查口诀：每次写完 schema 跑 `npx prisma migrate diff --from-migrations --to-schema-datamodel --shadow-database-url ... --script` 看输出空不空，**不空 = 漂移在悄悄长**。CI 应该把这条 diff 当 pre-merge gate
+    - 通用错误处理反模式：`catch (e) { error(e.message) }` 在 Next.js API handler 里几乎处处都是，**Prisma 错误的 message 自带 SQL 表名/列名/SDK 调用栈**，直接到前端 toast 就是个 1) 难看 2) 给攻击者免费侦察 3) 让运营/客户慌神 的三杀。所有 catch 一律走 `serverError(e, fallback)` 这种"识别后转友好文案 + 后台留细节"的工厂方法
+    - 关联：lessons #9（举一反三）+ #128（schema 改动必须全仓同步清单）
+
 131. **「两步审批」UI 必须暴露 pending 状态 — 否则 = 重复提交工厂**
     - 触发：lessons #129 把按期退改成两步法后，提交申请只创建 `Refund(approvalStatus=0)` 不动 OrderItemPeriod 任何字段，前端按钮 disabled 条件只看 `refundedAt`，刷新页面后按钮还能再点 → 用户三五次手抖就堆 10 条 pending 工单
     - 正确做法：**任何"提交申请 → 等审批"的两步流程，提交后 UI 必须立即体现"待审批"状态**。如果 service 不动业务实体（OrderItemPeriod），就必须额外提供"派生标记"

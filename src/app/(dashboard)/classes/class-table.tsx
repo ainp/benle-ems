@@ -16,9 +16,13 @@ interface ClassTableProps {
   loading: boolean;
   onEdit: (cls: ClassRow) => void;
   onDelete: (cls: ClassRow) => void;
+  /** 当前是否为纯教师身份（受 createdBy 行级守卫） */
+  isTeacherOnly?: boolean;
+  /** 当前用户 ID，教师视角下与 cls.createdBy 比对决定删除按钮可见性 */
+  currentUserId?: string | null;
 }
 
-export function ClassTable({ classes, loading, onEdit, onDelete }: ClassTableProps) {
+export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, currentUserId }: ClassTableProps) {
   const router = useRouter();
 
   // SWR 模式：有缓存数据时直接展示，仅首次加载显示骨架态
@@ -90,10 +94,12 @@ export function ClassTable({ classes, loading, onEdit, onDelete }: ClassTablePro
                     onClick={() => onEdit(cls)}>
                     <Pencil className="h-3.5 w-3.5" />
                   </Button>
-                  <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive"
-                    onClick={() => onDelete(cls)}>
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  {(!isTeacherOnly || cls.createdBy === currentUserId) && (
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive"
+                      onClick={() => onDelete(cls)}>
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                 </div>
               </TableCell>
             </TableRow>
