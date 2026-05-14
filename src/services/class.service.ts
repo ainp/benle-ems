@@ -410,9 +410,8 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
 
     // 双向联动：为每个新加入/复活的学生写 OrderItemPeriod.classId
     let periodsLinked = 0;
-    if (cls.courseId && candidateIds.length > 0) {
+    if (cls.courseId) {
       const isSeasonal = !!cls.season && cls.seasonYear != null;
-      // 找每个学生的所有可绑期，按 [order.createdAt ASC, seqNo ASC]
       const candidates = await tx.orderItemPeriod.findMany({
         where: {
           classId: null,
@@ -436,7 +435,6 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
         },
       });
 
-      // 每个学生只取最早一期
       const pickedByStudent = new Map<string, { periodId: string; createdAt: Date; seqNo: number }>();
       for (const p of candidates) {
         const studentId = p.orderItem.order.studentId;
