@@ -300,6 +300,7 @@ export default function RemedialsPage() {
       <RemedialEditDialog
         open={editDialogOpen}
         onOpenChange={setEditDialogOpen}
+        campusId={campusId}
         remedial={editData}
         onSuccess={loadRemedials}
       />

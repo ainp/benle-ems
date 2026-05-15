@@ -22,6 +22,7 @@ interface RemedialDialogProps {
   attendance: AttendanceRow | null;
   schedule: ScheduleRow | null; // 原排课
   classId: string;
+  campusId: string;
   onSuccess: () => void;
 }
 
@@ -31,12 +32,14 @@ interface ScheduleOption {
   scheduleDate: string;
   startTime: string;
   endTime: string;
+  deduct: number;
+  class: { id: string; name: string } | null;
   teacher: { nickname: string } | null;
   classroom: { name: string } | null;
 }
 
 export function RemedialDialog({
-  open, onOpenChange, attendance, schedule, classId, onSuccess,
+  open, onOpenChange, attendance, schedule, classId, campusId, onSuccess,
 }: RemedialDialogProps) {
   const [type, setType] = useState<"1" | "2">("1"); // 1=插班 2=单独
   const [targetScheduleId, setTargetScheduleId] = useState("");
@@ -51,14 +54,25 @@ export function RemedialDialog({
   const [loadingSchedules, setLoadingSchedules] = useState(false);
 
   useEffect(() => {
-    if (!open || !classId) return;
+    if (!open || !campusId) return;
     setLoadingSchedules(true);
     const today = new Date().toISOString().slice(0, 10);
-    fetch(`/api/schedules?classId=${classId}&status=0&startDate=${today}&page=1&pageSize=50`)
+    const params = new URLSearchParams({
+      campusId,
+      status: "0",
+      startDate: today,
+      page: "1",
+      pageSize: "100",
+    });
+    fetch(`/api/schedules?${params}`)
       .then((r) => r.json())
       .then((j) => { if (j.success) setFutureSchedules(j.data); })
       .finally(() => setLoadingSchedules(false));
-  }, [open, classId]);
+  }, [open, campusId]);
+
+  const availableSchedules = futureSchedules.filter(
+    (s) => !s.class?.id || s.class.id !== classId,
+  );
 
   // 重置表单
   useEffect(() => {
@@ -138,7 +152,7 @@ export function RemedialDialog({
             <RadioGroup value={type} onValueChange={(v) => setType(v as "1" | "2")} className="mt-2">
               <div className="flex items-center space-x-2">
                 <RadioGroupItem value="1" id="type-1" />
-                <Label htmlFor="type-1" className="font-normal">插班补课（跟其他排课上课）</Label>
+                <Label htmlFor="type-1" className="font-normal">插班补课（去本校区其他班的排课）</Label>
               </div>
               <div className="flex items-center space-x-2">
                 <RadioGroupItem value="2" id="type-2" />
@@ -150,21 +164,26 @@ export function RemedialDialog({
           {type === "1" ? (
             <div>
               <Label className="text-sm font-medium">选择目标排课</Label>
+              <p className="mt-1 text-xs text-muted-foreground">已自动排除原班排课</p>
               {loadingSchedules ? (
                 <p className="text-sm text-muted-foreground mt-1">加载中...</p>
-              ) : futureSchedules.length === 0 ? (
-                <p className="text-sm text-muted-foreground mt-1">该班级暂无未来排课</p>
+              ) : availableSchedules.length === 0 ? (
+                <p className="text-sm text-muted-foreground mt-1">
+                  {futureSchedules.length === 0 ? "本校区暂无未来排课" : "本校区暂无可用排课（原班排课已排除）"}
+                </p>
               ) : (
                 <Select value={targetScheduleId} onValueChange={setTargetScheduleId}>
                   <SelectTrigger className="mt-1">
                     <SelectValue placeholder="选择排课" />
                   </SelectTrigger>
                   <SelectContent>
-                    {futureSchedules.map((s) => (
+                    {availableSchedules.map((s) => (
                       <SelectItem key={s.id} value={s.id}>
                         {new Date(s.scheduleDate).toLocaleDateString("zh-CN", { timeZone: "UTC" })}{" "}
                         {s.startTime}-{s.endTime}
+                        {s.class ? ` · ${s.class.name}` : ""}
                         {s.teacher ? ` (${s.teacher.nickname})` : ""}
+                        {` · 扣${s.deduct}`}
                       </SelectItem>
                     ))}
                   </SelectContent>

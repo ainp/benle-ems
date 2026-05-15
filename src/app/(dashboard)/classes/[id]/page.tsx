@@ -488,6 +488,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
         onOpenChange={setViewAttendanceOpen}
         schedule={viewAttendanceSchedule}
         classId={id}
+        campusId={cls.campus.id}
         onRevoked={refreshSchedules}
       />
 

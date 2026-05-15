@@ -18,6 +18,7 @@ export interface PendingItem {
   id: string; // attendanceId
   studentId: string;
   studentName: string;
+  classId: string;
   className: string;
   remainPeriods: number;
 }
@@ -69,7 +70,11 @@ export function BatchRemedialDialog({ open, onOpenChange, campusId, items, onSuc
       .finally(() => setLoadingSchedules(false));
   }, [open, campusId]);
 
-  const target = schedules.find((s) => s.id === scheduleId);
+  const excludedClassIds = new Set(items.map((i) => i.classId).filter(Boolean));
+  const availableSchedules = schedules.filter(
+    (s) => !s.class?.id || !excludedClassIds.has(s.class.id),
+  );
+  const target = availableSchedules.find((s) => s.id === scheduleId);
   // 粗略提示：剩余课时为 0 的学生肯定不够
   const insufficient = target
     ? items.filter((i) => i.remainPeriods <= 0)
@@ -128,17 +133,20 @@ export function BatchRemedialDialog({ open, onOpenChange, campusId, items, onSuc
 
           <div>
             <Label className="text-sm font-medium">目标插班排课（本校区未开始）</Label>
+            <p className="mt-1 text-xs text-muted-foreground">已自动排除被选学生原班的排课</p>
             {loadingSchedules ? (
               <p className="text-sm text-muted-foreground mt-1">加载中...</p>
-            ) : schedules.length === 0 ? (
-              <p className="text-sm text-muted-foreground mt-1">本校区暂无可用的未来排课</p>
+            ) : availableSchedules.length === 0 ? (
+              <p className="text-sm text-muted-foreground mt-1">
+                {schedules.length === 0 ? "本校区暂无可用的未来排课" : "本校区暂无可用排课（原班排课已排除）"}
+              </p>
             ) : (
               <Select value={scheduleId} onValueChange={setScheduleId}>
                 <SelectTrigger className="mt-1">
                   <SelectValue placeholder="选择排课" />
                 </SelectTrigger>
                 <SelectContent>
-                  {schedules.map((s) => (
+                  {availableSchedules.map((s) => (
                     <SelectItem key={s.id} value={s.id}>
                       {new Date(s.scheduleDate).toLocaleDateString("zh-CN", { timeZone: "UTC" })}{" "}
                       {s.startTime}-{s.endTime}

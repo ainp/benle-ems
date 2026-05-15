@@ -95,6 +95,7 @@ export function PendingTab({ campusId, onChanged, onSwitchToScheduled }: Props) 
       id: r.id,
       studentId: r.studentId,
       studentName: r.student.name,
+      classId: r.schedule.class.id,
       className: r.schedule.class.name,
       remainPeriods: r.remainPeriods,
     }));
@@ -252,6 +253,7 @@ export function PendingTab({ campusId, onChanged, onSwitchToScheduled }: Props) 
       <PendingArrangeDialog
         open={arrangeOpen}
         onOpenChange={setArrangeOpen}
+        campusId={campusId}
         row={arrangeRow}
         onSuccess={handleSuccess}
       />

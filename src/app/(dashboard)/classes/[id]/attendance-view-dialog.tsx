@@ -20,10 +20,11 @@ interface AttendanceViewDialogProps {
   onOpenChange: (open: boolean) => void;
   schedule: ScheduleRow | null;
   classId: string;
+  campusId: string;
   onRevoked?: () => void;
 }
 
-export function AttendanceViewDialog({ open, onOpenChange, schedule, classId, onRevoked }: AttendanceViewDialogProps) {
+export function AttendanceViewDialog({ open, onOpenChange, schedule, classId, campusId, onRevoked }: AttendanceViewDialogProps) {
   const [attendances, setAttendances] = useState<AttendanceRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -275,6 +276,7 @@ export function AttendanceViewDialog({ open, onOpenChange, schedule, classId, on
         attendance={remedialAttendance}
         schedule={schedule}
         classId={classId}
+        campusId={campusId}
         onSuccess={load}
       />
     </>

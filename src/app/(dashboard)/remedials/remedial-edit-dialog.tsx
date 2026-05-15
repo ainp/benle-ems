@@ -47,17 +47,20 @@ interface ScheduleOption {
   scheduleDate: string;
   startTime: string;
   endTime: string;
+  deduct: number;
+  class: { id: string; name: string } | null;
   teacher: { nickname: string } | null;
 }
 
 interface RemedialEditDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  campusId: string | null;
   remedial: RemedialData | null;
   onSuccess: () => void;
 }
 
-export function RemedialEditDialog({ open, onOpenChange, remedial, onSuccess }: RemedialEditDialogProps) {
+export function RemedialEditDialog({ open, onOpenChange, campusId, remedial, onSuccess }: RemedialEditDialogProps) {
   const [type, setType] = useState<"1" | "2">("1");
   const [targetScheduleId, setTargetScheduleId] = useState("");
   const [remedialDate, setRemedialDate] = useState("");
@@ -81,17 +84,27 @@ export function RemedialEditDialog({ open, onOpenChange, remedial, onSuccess }: 
     setRemark(remedial.remark || "");
   }, [open, remedial]);
 
-  // 加载同班级未来排课
   useEffect(() => {
-    if (!open || !remedial?.attendance?.schedule?.class?.id) return;
-    const classId = remedial.attendance.schedule.class.id;
+    if (!open || !campusId) return;
     setLoadingSchedules(true);
     const today = new Date().toISOString().slice(0, 10);
-    fetch(`/api/schedules?classId=${classId}&status=0&startDate=${today}&page=1&pageSize=50`)
+    const params = new URLSearchParams({
+      campusId,
+      status: "0",
+      startDate: today,
+      page: "1",
+      pageSize: "100",
+    });
+    fetch(`/api/schedules?${params}`)
       .then((r) => r.json())
       .then((j) => { if (j.success) setFutureSchedules(j.data); })
       .finally(() => setLoadingSchedules(false));
-  }, [open, remedial]);
+  }, [open, campusId]);
+
+  const ownClassId = remedial?.attendance?.schedule?.class?.id;
+  const availableSchedules = futureSchedules.filter(
+    (s) => !s.class?.id || s.class.id !== ownClassId,
+  );
 
   async function handleSubmit() {
     if (!remedial) return;
@@ -156,7 +169,7 @@ export function RemedialEditDialog({ open, onOpenChange, remedial, onSuccess }: 
             <RadioGroup value={type} onValueChange={(v) => setType(v as "1" | "2")} className="mt-2">
               <div className="flex items-center space-x-2">
                 <RadioGroupItem value="1" id="edit-type-1" />
-                <Label htmlFor="edit-type-1" className="font-normal">插班补课（跟其他排课上课）</Label>
+                <Label htmlFor="edit-type-1" className="font-normal">插班补课（去本校区其他班的排课）</Label>
               </div>
               <div className="flex items-center space-x-2">
                 <RadioGroupItem value="2" id="edit-type-2" />
@@ -168,21 +181,26 @@ export function RemedialEditDialog({ open, onOpenChange, remedial, onSuccess }: 
           {type === "1" ? (
             <div>
               <Label className="text-sm font-medium">选择目标排课</Label>
+              <p className="mt-1 text-xs text-muted-foreground">已自动排除原班排课</p>
               {loadingSchedules ? (
                 <p className="text-sm text-muted-foreground mt-1">加载中...</p>
-              ) : futureSchedules.length === 0 ? (
-                <p className="text-sm text-muted-foreground mt-1">该班级暂无未来排课</p>
+              ) : availableSchedules.length === 0 ? (
+                <p className="text-sm text-muted-foreground mt-1">
+                  {futureSchedules.length === 0 ? "本校区暂无未来排课" : "本校区暂无可用排课（原班排课已排除）"}
+                </p>
               ) : (
                 <Select value={targetScheduleId} onValueChange={setTargetScheduleId}>
                   <SelectTrigger className="mt-1">
                     <SelectValue placeholder="选择排课" />
                   </SelectTrigger>
                   <SelectContent>
-                    {futureSchedules.map((s) => (
+                    {availableSchedules.map((s) => (
                       <SelectItem key={s.id} value={s.id}>
                         {new Date(s.scheduleDate).toLocaleDateString("zh-CN", { timeZone: "UTC" })}{" "}
                         {s.startTime}-{s.endTime}
+                        {s.class ? ` · ${s.class.name}` : ""}
                         {s.teacher ? ` (${s.teacher.nickname})` : ""}
+                        {` · 扣${s.deduct}`}
                       </SelectItem>
                     ))}
                   </SelectContent>

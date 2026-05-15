@@ -33,17 +33,20 @@ interface ScheduleOption {
   scheduleDate: string;
   startTime: string;
   endTime: string;
+  deduct: number;
+  class: { id: string; name: string } | null;
   teacher: { nickname: string } | null;
 }
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  campusId: string;
   row: PendingRow | null;
   onSuccess: () => void;
 }
 
-export function PendingArrangeDialog({ open, onOpenChange, row, onSuccess }: Props) {
+export function PendingArrangeDialog({ open, onOpenChange, campusId, row, onSuccess }: Props) {
   const [type, setType] = useState<"1" | "2">("1");
   const [targetScheduleId, setTargetScheduleId] = useState("");
   const [remedialDate, setRemedialDate] = useState("");
@@ -64,14 +67,26 @@ export function PendingArrangeDialog({ open, onOpenChange, row, onSuccess }: Pro
       setRemark("");
       return;
     }
-    if (!row) return;
+    if (!row || !campusId) return;
     setLoadingSchedules(true);
     const today = new Date().toISOString().slice(0, 10);
-    fetch(`/api/schedules?classId=${row.schedule.class.id}&status=0&startDate=${today}&page=1&pageSize=50`)
+    const params = new URLSearchParams({
+      campusId,
+      status: "0",
+      startDate: today,
+      page: "1",
+      pageSize: "100",
+    });
+    fetch(`/api/schedules?${params}`)
       .then((r) => r.json())
       .then((j) => { if (j.success) setSchedules(j.data || []); })
       .finally(() => setLoadingSchedules(false));
-  }, [open, row]);
+  }, [open, row, campusId]);
+
+  const ownClassId = row?.schedule.class.id;
+  const availableSchedules = schedules.filter(
+    (s) => !s.class?.id || s.class.id !== ownClassId,
+  );
 
   async function handleSubmit() {
     if (!row) return;
@@ -134,7 +149,7 @@ export function PendingArrangeDialog({ open, onOpenChange, row, onSuccess }: Pro
             <RadioGroup value={type} onValueChange={(v) => setType(v as "1" | "2")} className="mt-2">
               <div className="flex items-center space-x-2">
                 <RadioGroupItem value="1" id="pa-type-1" />
-                <Label htmlFor="pa-type-1" className="font-normal">插班补课（跟本班其他排课上课）</Label>
+                <Label htmlFor="pa-type-1" className="font-normal">插班补课（去本校区其他班的排课）</Label>
               </div>
               <div className="flex items-center space-x-2">
                 <RadioGroupItem value="2" id="pa-type-2" />
@@ -146,21 +161,26 @@ export function PendingArrangeDialog({ open, onOpenChange, row, onSuccess }: Pro
           {type === "1" ? (
             <div>
               <Label className="text-sm font-medium">选择目标排课</Label>
+              <p className="mt-1 text-xs text-muted-foreground">已自动排除原班排课</p>
               {loadingSchedules ? (
                 <p className="text-sm text-muted-foreground mt-1">加载中...</p>
-              ) : schedules.length === 0 ? (
-                <p className="text-sm text-muted-foreground mt-1">该班级暂无未来排课</p>
+              ) : availableSchedules.length === 0 ? (
+                <p className="text-sm text-muted-foreground mt-1">
+                  {schedules.length === 0 ? "本校区暂无未来排课" : "本校区暂无可用排课（原班排课已排除）"}
+                </p>
               ) : (
                 <Select value={targetScheduleId} onValueChange={setTargetScheduleId}>
                   <SelectTrigger className="mt-1">
                     <SelectValue placeholder="选择排课" />
                   </SelectTrigger>
                   <SelectContent>
-                    {schedules.map((s) => (
+                    {availableSchedules.map((s) => (
                       <SelectItem key={s.id} value={s.id}>
                         {new Date(s.scheduleDate).toLocaleDateString("zh-CN", { timeZone: "UTC" })}{" "}
                         {s.startTime}-{s.endTime}
+                        {s.class ? ` · ${s.class.name}` : ""}
                         {s.teacher ? ` (${s.teacher.nickname})` : ""}
+                        {` · 扣${s.deduct}`}
                       </SelectItem>
                     ))}
                   </SelectContent>

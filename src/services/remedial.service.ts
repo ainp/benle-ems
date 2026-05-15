@@ -10,6 +10,8 @@ import type { Prisma } from "@prisma/client";
 import * as Balance from "./class-hour-balance.service";
 import { sendRemedialCompleteNotification } from "./wechat-notification.service";
 
+const ERR_SAME_CLASS = "插班补课不可选学生原班的排课";
+
 /** 向后兼容：旧补课记录 deduct=0 视为原始排课的 deduct */
 function effectiveDeduct(remedialDeduct: number, scheduleDeduct: number): number {
   return remedialDeduct > 0 ? remedialDeduct : scheduleDeduct;
@@ -26,10 +28,9 @@ export async function createRemedial(input: CreateRemedialInput) {
     throw new Error("仅请假或缺课的考勤可安排补课");
   }
 
-  // 获取原始排课 deduct
   const origSchedule = await prisma.schedule.findUnique({
     where: { id: attendance.scheduleId },
-    select: { deduct: true, campusId: true },
+    select: { deduct: true, campusId: true, classId: true },
   });
   const origDeduct = origSchedule?.deduct ?? 0;
 
@@ -54,10 +55,13 @@ export async function createRemedial(input: CreateRemedialInput) {
     if (!input.scheduleId) throw new Error("插班补课需选择目标排课");
     const targetSchedule = await prisma.schedule.findUnique({
       where: { id: input.scheduleId },
-      select: { deduct: true, status: true },
+      select: { deduct: true, status: true, classId: true },
     });
     if (!targetSchedule) throw new Error("目标排课不存在");
     if (targetSchedule.status !== 0) throw new Error("目标排课不在未开始状态");
+    if (origSchedule?.classId && targetSchedule.classId === origSchedule.classId) {
+      throw new Error(ERR_SAME_CLASS);
+    }
     remedialDeduct = Math.min(remainingUnremedied, targetSchedule.deduct);
   } else {
     // 单独补课：一次补完剩余
@@ -172,32 +176,35 @@ export async function updateRemedial(id: string, input: UpdateRemedialInput) {
   if (input.classroomId !== undefined) data.classroomId = input.classroomId || null;
 
   if (newType === 1) {
-    // 插班补课：需要目标排课
     const targetScheduleId = input.scheduleId ?? remedial.scheduleId;
     if (!targetScheduleId) throw new Error("插班补课需选择目标排课");
     const schedule = await prisma.schedule.findUnique({ where: { id: targetScheduleId } });
     if (!schedule) throw new Error("目标排课不存在");
     if (schedule.status !== 0) throw new Error("目标排课不在未开始状态");
-    if (input.scheduleId !== undefined) data.scheduleId = input.scheduleId;
 
-    // 重新计算 deduct：获取原始排课 + 已有补课
-    if (remedial.attendanceId) {
-      const attendance = await prisma.attendance.findUnique({
-        where: { id: remedial.attendanceId },
-        include: { schedule: { select: { deduct: true } } },
-      });
-      if (attendance) {
-        const origDeduct = attendance.schedule.deduct;
-        const otherRemedials = await prisma.remedial.findMany({
-          where: { attendanceId: remedial.attendanceId, status: { in: [0, 1] }, id: { not: id } },
-          select: { deduct: true },
-        });
-        const sumOther = otherRemedials.reduce((s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0);
-        data.deduct = Math.min(origDeduct - sumOther, schedule.deduct);
-      }
+    const attendance = remedial.attendanceId
+      ? await prisma.attendance.findUnique({
+          where: { id: remedial.attendanceId },
+          select: { schedule: { select: { classId: true, deduct: true } } },
+        })
+      : null;
+
+    if (attendance?.schedule.classId && attendance.schedule.classId === schedule.classId) {
+      throw new Error(ERR_SAME_CLASS);
     }
 
-    // 清空单独补课字段
+    if (input.scheduleId !== undefined) data.scheduleId = input.scheduleId;
+
+    if (attendance && remedial.attendanceId) {
+      const origDeduct = attendance.schedule.deduct;
+      const otherRemedials = await prisma.remedial.findMany({
+        where: { attendanceId: remedial.attendanceId, status: { in: [0, 1] }, id: { not: id } },
+        select: { deduct: true },
+      });
+      const sumOther = otherRemedials.reduce((s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0);
+      data.deduct = Math.min(origDeduct - sumOther, schedule.deduct);
+    }
+
     data.remedialDate = null;
     data.startTime = null;
     data.endTime = null;
@@ -404,7 +411,7 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput) {
     const attendances = await tx.attendance.findMany({
       where: { id: { in: input.attendanceIds } },
       include: {
-        schedule: { select: { campusId: true, deduct: true } },
+        schedule: { select: { campusId: true, deduct: true, classId: true } },
         remedials: { where: { status: { in: [0, 1] } }, select: { id: true, deduct: true } },
       },
     });
@@ -423,6 +430,10 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput) {
         throw new Error("同一学生不能在同一次批量中被多次安排");
       }
       seenStudents.add(a.studentId);
+
+      if (a.schedule.classId && a.schedule.classId === targetSchedule.classId) {
+        throw new Error(ERR_SAME_CLASS);
+      }
 
       const origDeduct = a.schedule.deduct;
       const sumRemedied = a.remedials.reduce(
