@@ -2,7 +2,16 @@
  * 家长账号绑定 API
  * POST { code, mobile } → 通过手机号匹配 MemberUser → 绑定微信 → 签发JWT
  *
- * 家长不需要密码，通过手机号匹配即可（MemberUser 没有密码字段）
+ * 设计要点（业务规则：手机号 + 微信号都允许多对多）：
+ * - 同手机号可能对应多条 memberUser（一家长多孩子 / 员工兼家长 / 测试场景）
+ * - 同微信 OpenId 可绑多条 memberUser
+ *
+ * 流程：
+ *   1) 查同 mobile 名下所有 status=1 的 memberUser
+ *   2) 若已有一条绑了相同 openid → 幂等返回（不重复 update）
+ *   3) 否则选 wechatMiniOpenId 为空、createdAt 最早的那条做 update
+ *      （没空槽就强写最早那条，反正 unique 已去除）
+ *   4) JWT 的 studentIds 装入同 mobile 下所有 memberUser 名下学生的并集
  */
 
 import { NextRequest } from "next/server";
@@ -20,38 +29,47 @@ export async function POST(request: NextRequest) {
       return error("INVALID_PARAMS", "缺少必要参数");
     }
 
-    // 用 code 换取 openid + unionid
-    const sessionResult = await code2Session(code);
-    const { openid, unionid } = sessionResult;
+    const { openid, unionid } = await code2Session(code);
 
-    // 通过手机号查找家长
-    const member = await prisma.memberUser.findFirst({
+    // 查同手机号下所有家长（按创建时间升序，方便选"最早一条"做绑定）
+    const members = await prisma.memberUser.findMany({
       where: { mobile, status: 1 },
+      orderBy: { createdAt: "asc" },
       include: {
         students: { where: { deletedAt: null }, select: { id: true } },
       },
     });
 
-    if (!member) {
+    if (members.length === 0) {
       return error("USER_NOT_FOUND", "未找到该手机号对应的家长账号，请联系学校确认");
     }
 
-    // 绑定微信
-    await prisma.memberUser.update({
-      where: { id: member.id },
-      data: {
-        wechatMiniOpenId: openid,
-        ...(unionid ? { wechatUnionId: unionid } : {}),
-      },
-    });
+    // 1) 已有命中 openid 的 → 幂等
+    let primary = members.find((m) => m.wechatMiniOpenId === openid);
 
-    // 签发 JWT
+    // 2) 未命中 → 选第一条空 OpenId 的，否则取最早一条强写
+    if (!primary) {
+      primary = members.find((m) => !m.wechatMiniOpenId) ?? members[0];
+      await prisma.memberUser.update({
+        where: { id: primary.id },
+        data: {
+          wechatMiniOpenId: openid,
+          ...(unionid ? { wechatUnionId: unionid } : {}),
+        },
+      });
+    }
+
+    // 3) studentIds 取同 mobile 所有 memberUser 名下学生的并集（去重）
+    const studentIds = Array.from(
+      new Set(members.flatMap((m) => m.students.map((s) => s.id))),
+    );
+
     const token = await signMiniToken({
-      userId: member.id,
+      userId: primary.id,
       userType: "parent",
       roles: ["parent"],
       campusIds: [],
-      studentIds: member.students.map((s) => s.id),
+      studentIds,
     });
 
     return success({ token, userType: "parent" });

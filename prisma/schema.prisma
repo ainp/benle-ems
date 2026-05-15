@@ -2046,9 +2046,9 @@ model MemberUser {
   tagIds   Json?
   tagNames Json?
 
-  // 微信绑定
-  wechatMpOpenId   String? @unique @db.VarChar(100) // 服务号 openid
-  wechatMiniOpenId String? @unique @db.VarChar(100) // 小程序 openid
+  // 微信绑定（允许多 memberUser 共享同 OpenId：一手机号多家长 / 员工兼家长 / 测试场景）
+  wechatMpOpenId   String? @db.VarChar(100) // 服务号 openid
+  wechatMiniOpenId String? @db.VarChar(100) // 小程序 openid
   wechatUnionId    String? @db.VarChar(100) // 开放平台 unionid
 
   createdAt DateTime @default(now())
@@ -2057,6 +2057,8 @@ model MemberUser {
   students            Student[]
   wechatNotifications WechatNotification[]
 
+  @@index([mobile])
+  @@index([wechatMpOpenId])
   @@index([wechatMiniOpenId])
   @@index([wechatUnionId])
   @@map("member_users")

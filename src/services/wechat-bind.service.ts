@@ -108,9 +108,9 @@ async function handleParentBind(
     return { success: false, message: "家长账号不存在" };
   }
 
-  // 检查该 openId 是否已被其他 MemberUser 绑定
-  const existingBind = await prisma.memberUser.findUnique({
-    where: { wechatMpOpenId: openId },
+  // 检查该 openId 是否已被其他 MemberUser 绑定（去 unique 后用 findFirst）
+  const existingBind = await prisma.memberUser.findFirst({
+    where: { wechatMpOpenId: openId, id: { not: memberUserId } },
     select: { id: true },
   });
 
@@ -148,17 +148,11 @@ export async function handleUnsubscribe(openId: string): Promise<void> {
     data: { wechatMpOpenId: null },
   });
 
-  // 清除家长绑定
-  const member = await prisma.memberUser.findUnique({
+  // 清除所有绑定该 openId 的家长（去 unique 后可能多条）
+  await prisma.memberUser.updateMany({
     where: { wechatMpOpenId: openId },
-    select: { id: true },
+    data: { wechatMpOpenId: null },
   });
-  if (member) {
-    await prisma.memberUser.update({
-      where: { id: member.id },
-      data: { wechatMpOpenId: null },
-    });
-  }
 }
 
 // ========== 解绑微信 ==========

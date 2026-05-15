@@ -102,12 +102,24 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // 同手机号可能有多条 memberUser（一家长多孩子 / 员工兼家长），合并 studentIds
+      // 让一次登录看到该手机号下全部孩子
+      let studentIds = member.students.map((s) => s.id);
+      if (member.mobile) {
+        const siblings = await prisma.memberUser.findMany({
+          where: { mobile: member.mobile, status: 1, id: { not: member.id } },
+          select: { students: { where: { deletedAt: null }, select: { id: true } } },
+        });
+        const extra = siblings.flatMap((m) => m.students.map((s) => s.id));
+        studentIds = Array.from(new Set([...studentIds, ...extra]));
+      }
+
       const token = await signMiniToken({
         userId: member.id,
         userType: "parent",
         roles: ["parent"],
         campusIds: [],
-        studentIds: member.students.map((s) => s.id),
+        studentIds,
       });
 
       return success({ token, needBind: false, userType: "parent" });

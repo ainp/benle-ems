@@ -1002,3 +1002,107 @@
     - **prod 只读验证范式**：`ssh deploy@ems.ben-le.cn 'docker exec postgres-claude psql -U ems_prod -d ems -t -A -F"|" -c "..."'` 直查 schedules 表 total/cancelled/effective 拿到地面真相，再 Playwright 走 `/api/classes` + `/api/classes/[id]` 验 `_count.schedules` 是否与 effective 一致。**psql 转义陷阱**：`c.no='${VAR}'` 在 ssh+single-quote 里走 `'\''${VAR}'\''` 才能正确闭合
     - **prod psql 用户名**：`-U ems_prod`（不是 `-U ems` 或 `-U postgres`），从 `/opt/ems/.env.production.local` 读 `POSTGRES_USER`
     - 关联：lessons #138（行级过滤别用事件型代理键）+ #140（计数 vs 软删的全仓审计）
+
+146. **七牛云私有 Bucket：service 出口现签 CDN URL 给客户端直连，不走 Next.js 代理**
+    - 触发：从 Cloudflare R2 迁移到七牛云后，小程序作业详情图片不显示、音频「播放失败」、视频黑屏；PC 后台音视频也只显示文件名图标没 controls。表面是七牛迁移引入的回归，深挖发现**注释与实现严重不符** + **存储位置认知错位**两条根因叠加
+    - **根因 A：实现走偏**。`src/lib/qiniu.ts:88` 注释写"通过服务端签名 + 302 重定向访问"，但 `/api/file/[...key]/route.ts` 实现成了 **`fetch(signedUrl)` 流转发代理**：永远 200 + 完整 body，**不传 Range 头给七牛**，浏览器 `<audio>/<video>` 元素发 `Range: bytes=0-...` 期望 206，拿到 200 + 完整 body → 微信 webview / iOS Safari / 部分 Chrome **直接拒绝播放**。同时 VPS 带宽翻倍走代理，性能差
+    - **根因 B：存储位置错位**。先入为主以为附件存在 `homework_attachments` 表（schema 有 `fileUrl` 字段），实际 prod 数据该表是空的——图片/音频/视频**嵌入在 `homeworks.content` 字段的 Tiptap JSON 富文本里**：图片是 `{type:"image", attrs:{src:"/api/file/..."}}`，音视频是 `{type:"text", marks:[{type:"link", attrs:{href:"/api/file/...mp3|mp4"}}]}`。**第一轮只修了 attachments 表的 fileUrl，content 字段完全漏掉**，所以第一次部署后 prod 实测依旧不通——必须 ssh+psql 查实际数据才能定位
+    - **正确架构（方案 C 直签直发）**：service 出口现签私有 URL 返回客户端，客户端直连 `cdn.ems.ben-le.cn`：
+      1) `lib/qiniu.ts` 加 `signAttachmentUrl(fileUrl)` + `signAttachments<T>(list)` + `signContentUrls(content)` 三个 helper：识别 `/api/file/{key}` 相对路径 → `bucketManager.privateDownloadUrl(CDN_URL, key, deadline)` 现签；已是 http(s) 完整 URL 或七牛未配置（本地无密钥）则原样返回保兜底
+      2) `services/homework.service.ts` 3 个出口（`getHomeworkDetail` / `queryHomeworks` / `getStudentHomeworks`）全部串 `signContentUrls(content)` + `signAttachments(attachments)` 双签；HomeworkStudent.content（学生提交富文本）也要签
+      3) **客户端零改动**：5 个路由（PC `homeworks/[id]` + 小程序 `mini/homeworks/[id]/student/[studentId]` + `mini/homeworks/[id]/submissions` 等）共用 service，签名逻辑天然覆盖；旧 `/api/file/[...key]` 路由不删保兼容（历史链接/PDF 嵌入等）
+    - **小程序合法域名要分类配**（用户做）：mp 控制台「服务器域名」→ `https://cdn.ems.ben-le.cn` 必须同时加进 `downloadFile / image / video` **三类业务域名**（不仅 request），否则资源不加载；上传走七牛 `up-z2.qiniup.com` 单独加 uploadFile 业务域名
+    - **content 替换用字符串正则不用 JSON 解析**：富文本 URL 散落在 `attrs.src` / `marks[].attrs.href` / markdown 链接 / HTML `<img src=>` 等多种位置，写正则 `/\/api\/file\/([A-Za-z0-9/_.\-]+)/g` 全文替换天然通用，不依赖 schema、对 Tiptap/HTML 两种 contentFormat 都生效
+    - **验证范式（Node fetch 绕浏览器 CORS）**：Playwright 取签名 URL 字符串后 → `await fetch(url, { method: "HEAD" })` 验 200/Content-Type；`await fetch(url, { headers: { Range: "bytes=0-1023" }})` 验 **206 + Content-Range** 是 CDN 直连成立的硬证据。**不要**在 `page.evaluate` 里 HEAD（CORS 会 Failed to fetch 误判）
+    - **顺手补：PC 端 ContentRenderer 富文本渲染对齐小程序**。原 `src/components/homework/content-renderer.tsx` 用 `useEditor` + `StarterKit + Image` Tiptap viewer，**不识别 link mark**也无 audio/video 节点 → PC 端历来就只显示 `🎵 demo.mp3` 文字图标，从来没播放器。改成手写 JSON walker（对齐小程序 detail.tsx 渲染策略）：识别 link mark href 后缀走 `<audio controls>` / `<video controls>` / `<a>`，附带 `paragraph/heading/list/inline marks` 标准节点。**这不是迁移 bug 而是历史空缺**，但既然在改顺手补
+    - **AK/SK 安全提醒**：迁移过程发现 prod `docker exec env` 即可明文读出 `QINIU_ACCESS_KEY/SECRET_KEY`（通过 docker-compose 环境变量注入），ssh 权限即拿密钥。安全加固阶段应考虑 docker secrets / Vault 注入，但本次不动（已存在状态）
+    - 关联：lessons #133（举一反三：分两轮才修完，第一轮漏 content 字段）+ #138（先查 prod 实际数据再下结论，schema 字段存在 ≠ 数据真在那里）
+
+147. **URL 后缀正则不要用 `$` 锚定，用 `(\?|$)` 兼容 query string**
+    - 触发：lesson #146 部署后，小程序 image 已加载，但 audio/video 依旧渲染成蓝色超链接（不是 AudioPlayer / Video 组件）。前端代码看起来明明有 `if (href.match(/\.(mp3|m4a|aac|wav)$/i))` 分支，**为什么走不进**？
+    - **根因**：R2 时代 URL 末尾真的是 `.mp3`（无 query），现在七牛云签名 URL 形如 `https://cdn.ems.ben-le.cn/.../06de.mp3?e=1778834835&token=...`，`.mp3` 后面挂着 query string，**`$` 锚定字符串结尾的正则永远匹配不上**，全部 fallthrough 到默认 `<Text className="link-text">` 普通超链接分支
+    - **修复**：`/\.(mp3|m4a|aac|wav)$/i` → `/\.(mp3|m4a|aac|wav)(\?|$)/i`；视频同样 `/\.(mp4|mov|webm)(\?|$)/i`
+    - **关键反模式**：写 PC 端 ContentRenderer 时**已经考虑了** query 用了 `(\?|$)`，但**忘了同步小程序 `ems-mini/src/pages/homework/detail.tsx` 已存在的旧正则**。一次 grep 就能找出全仓所有同类正则 —— **新写代码考虑了某个边界，必须同步全仓 grep 老代码的同模式**
+    - **判定原则**：URL 字符串匹配文件类型时永远不要用 `$`，签名/缓存破坏/timestamp/fragment 都可能挂尾。常见安全模式：
+      * `\.(ext)(\?|$|#)` 兼容 query + fragment
+      * 或直接 `new URL(href).pathname` 后再正则（更稳但有 URL 解析开销）
+    - **触发面广**：本次只发现 detail.tsx 一处，但需警惕 — 历史链接预览组件、附件下载按钮、CSP 检测、Markdown 渲染、富文本编辑器 paste 处理等都可能有同模式。批量审计入口：grep 全仓 `\.(mp3|mp4|m4a|aac|wav|mov|webm|pdf|jpg|png|webp|gif)$` 加 `\\$` 末尾的正则
+    - **Taro 编译陷阱**：改完 `ems-mini/src/*` 必须 `cd ems-mini && npm run build:weapp` 编译到 `dist/`，**微信开发者工具加载的是 dist 不是 src**。dev 模式下虽然 `--watch` 能热编译，但不在开发者工具的"自动刷新"信号链上，必要时手动 `Ctrl+B` 编译。验证手段：`grep -o "mp3.\{0,30\}" ems-mini/dist/pages/homework/detail.js`，确认编译产物含 `(\?|$)`
+    - 关联：lessons #146（七牛迁移配套）+ #9（举一反三：修一处必扫全仓同模式）
+
+148. **schema unique 约束阻碍业务多对多需求 — User/MemberUser 设计不对称是源头**
+    - 触发：用户用同微信号绑过员工身份后，切到「家长登录」输入手机号 19210366418 报错 `Invalid prisma.memberUser.update() invocation: Unique constraint failed on the fields: (wechatMiniOpenId)`。**且这个手机号在 prod 有 4 条 memberUser 记录**，其中 1 条已绑了同 OpenId
+    - **根因**：schema 设计不对称。`User.wechatMiniOpenId` 没 unique（注释「同一微信可绑定多个用户」），但 `MemberUser.wechatMpOpenId / wechatMiniOpenId` 都有 `@unique`——**业务规则其实是"手机号 + 微信号都允许多对多"**（一家长可能多孩子、家长可能兼员工、测试需要反复绑）。`User` 侧对了，`MemberUser` 侧违反业务规则，是历史遗留
+    - **附加：parent-binduser 路由 `prisma.memberUser.findFirst({ where: { mobile, status: 1 } })` 没指定 orderBy**，默认 natural order 取最早插入那条（OpenId 为空），update 时撞到已绑同 OpenId 的另一条 memberUser → unique 失败。**双重 bug 叠加**
+    - **修复（中等修复方案）**：
+      1) **schema 改**：`MemberUser.wechatMpOpenId / wechatMiniOpenId` 都去 `@unique`，保留 `@@index` 加速查找；并补 `@@index([mobile])` / `@@index([wechatMpOpenId])`（之前 unique 自带索引，去 unique 后查询性能要兜底）
+      2) **migration 双兼容**（lessons #140 后续）：dev 用 ALTER TABLE ADD CONSTRAINT、prod 用 CREATE UNIQUE INDEX，DROP 语法不同 → `ALTER TABLE DROP CONSTRAINT IF EXISTS xxx; DROP INDEX IF EXISTS xxx;` 两套都 IF EXISTS 兜底
+      3) **parent-binduser 路由重写**：查同 mobile 全部 memberUser → 优先选已绑同 OpenId 那条（**幂等返回，不重复 update**）→ 否则选 wechatMiniOpenId 为空、createdAt 最早的那条 → studentIds 装入**同 mobile 所有 memberUser 名下 students 并集**
+      4) **autoLogin 路由配套**：命中 memberUser 后按 `member.mobile` 查兄弟 memberUser，studentIds 合并去重 → 让一个家长一次登录看到该手机号下全部孩子
+      5) **wechat-bind.service.ts 两处 `findUnique({where:{wechatMpOpenId}})` 类型挂掉**（去 unique 后 prisma 不再生成 findUnique 重载）→ 改 `findFirst`（含 `id: { not: memberUserId }` 过滤自己）+ `updateMany`
+    - **典型反模式**：业务说"允许多对多"，schema 加 `@unique` 反向锁死；UI/路由层不做 `select where status=1 AND openId is null ORDER BY createdAt ASC` 优先级选择，directly `findFirst({where:{mobile}})` 拿到的可能是"已绑别人"的那条 → 历史性 bug
+    - **判定原则**：业务规则要求 1:N 或 N:M，schema 不能用 @unique；同手机号有多记录场景必须显式 `orderBy: { createdAt: 'asc' }` + 优先选符合条件那条（已绑 OpenId / 空槽位）；JWT 装入 studentIds 时要考虑"该用户身份的全集"而非单条 memberUser 的孩子
+    - **prod 验证范式（容器内跑 Prisma）**：本类 schema 改动验证不一定要写 Playwright/UI 脚本，最快是 `ssh deploy@host 'docker exec app-claude node -e "const {PrismaClient}=require(\"@prisma/client\");..."'`，用 prod 容器现有 `@prisma/client` 直接验证三件事：① 同 mobile 多条 memberUser 现状 ② 给空 OpenId 槽位写入相同 OpenId 是否成功（去 unique 验证） ③ 验完立刻 update 回 null 不留脏。无需 Playwright、无需 session、5 秒完结。**关键技巧**：`bash` 三层引号转义里 `\$` 转义 prisma 实例方法 `\$disconnect()`
+    - **真实小程序端验证靠用户**：wx.login 拿 code 只能在小程序 runtime 里，Node 拿不到真实 code → 端到端 bind 流程只能让用户在微信开发者工具操作。后端测完 schema + 直查 DB 验证逻辑就足够
+    - 关联：lessons #140（dev/prod schema 漂移 + DROP 语法两套）+ #9（举一反三：去 unique 后所有 findUnique 调用要扫一遍）
+
+149. **去 unique 约束的连锁影响：findUnique 类型挂、findFirst 要补 `id: { not: self }`、清理用 updateMany**
+    - 触发：lessons #148 改 schema 去 `MemberUser.wechatMiniOpenId @unique` 后，`npm run build` 报 `Property 'id' is missing in type '{ wechatMpOpenId: string; }' but required in type '{ id: string; }'`（在 `services/wechat-bind.service.ts:113`）。Prisma 客户端生成时，**只对 @unique / @id 字段生成 findUnique where 类型**，去 unique 后这个调用方就编译失败
+    - **修复对照表**：
+      | 原调用 | 改后 | 备注 |
+      |---|---|---|
+      | `findUnique({where:{wechatMpOpenId}})` 查"是否被其他人占" | `findFirst({where:{wechatMpOpenId, id: { not: selfId }}})` | **必须加 `id:{not:self}`** 排除自己，否则下一句 `existingBind.id !== selfId` 检查永远为假 |
+      | `findUnique({where:{wechatMpOpenId}}) + update` 清理唯一一条 | `updateMany({where:{wechatMpOpenId}, data:{wechatMpOpenId:null}})` | 直接批量清，省去先查后改两次 round-trip |
+    - **判定原则**：每次去 unique，都要 `grep -rn 'modelName\.findUnique' src` 找所有受影响调用点。常见三种处理：
+      * 业务上"找一条匹配的就够"：改 `findFirst`
+      * 业务上"清理这个值的所有引用"：改 `updateMany`/`deleteMany`
+      * 业务上"必须严格唯一"：保留 unique（说明之前去除是错的，重新审视方案）
+    - **typescript-pedantic 守门员的角色**：去 unique 后 build 失败是好事 — TypeScript 强制把所有调用方暴露出来，迫使逐个评估业务语义。**反过来：先全仓 grep 再改 schema 更安全**，避免部署中途因 build 失败回滚
+    - 关联：lessons #148（schema 去 unique 主修复）+ #131（类似的：增加幂等守卫时 service 改了，但 UI/API 出口也要同步收敛）
+
+150. **七牛云 CDN Referer 防盗链 vs 小程序：白名单不带 servicewechat.com 时全部 403**
+    - 触发：lessons #146 七牛 CDN 直签架构上线后，PC 端验证全绿（图片/音视频 200/206），但小程序里同一 URL **404 / "音频播放失败" / 图片白屏**。Console 报 `[渲染层网络层错误] Failed to load image https://cdn.ems.ben-le.cn/.../...jpg?...` 403。我**三次部署后才追到根因**——一开始以为是 dist 缓存、URL 过期、CDN 冷启动，全都不是
+    - **关键诊断转折**：让用户从 console **完整复制失败 URL**（不要省略号那种），本地 `curl HEAD` 测试。**结果是 200 OK！** 这是诊断闭环的引爆点——同样 URL 在 curl 下 200 在小程序里 403，必然是请求**头部**差异
+    - **referer 对照测试**（5 行 curl 解决一切）：
+      ```bash
+      curl -sSI "$URL" | head -2                                       # 无 referer → 200
+      curl -sSI -e "https://ems.ben-le.cn/..." "$URL" | head -2         # PC 后台 → 200 ✅ 这是 PC 端一直好的原因
+      curl -sSI -e "https://servicewechat.com/..." "$URL" | head -2     # 小程序 → 403 ❌ 找到了
+      curl -sSI -e "https://evil.com/" "$URL" | head -2                 # 随便填 → 403 ✅ 确认白名单生效
+      ```
+    - **根因**：七牛云 CDN 域名 `cdn.ems.ben-le.cn` 的「访问控制 → Referer 防盗链」白名单只包含 `ems.ben-le.cn`，没有 `servicewechat.com`（小程序 referer 域）。**所有从微信内嵌 webview 发出的请求被 CDN 边缘节点拒绝**——bucket 私签虽然通过，但 CDN 层先一道防盗链直接 403
+    - **典型反模式**：bucket 私签（token）+ CDN referer 防盗链 是**两套独立机制**，私签通过不代表 CDN 让你过。新接入客户端时容易踩 — Web 浏览器自然带正确 referer，但**小程序 / 移动 webview / 第三方 SDK** 的 referer 是平台特定的（`servicewechat.com` / `localhost:54234` / `null`），通常不在初始白名单
+    - **修复（用户在七牛云后台操作）**：CDN → 域名管理 → 配置 → 访问控制 → Referer 防盗链，三选一：
+      * **A 关闭防盗链**（推荐）：私签 token 已 24h 过期 + AK 签名，referer 是冗余防护
+      * **B 加白名单**：补 `servicewechat.com` + `*.servicewechat.com` + 允许空 referer（兜底真机/部分 webview）
+      * **C 全公开** + **私签**：保留 token 鉴权关掉 referer，最稳
+    - **判定原则**：
+      1) **私有 bucket 应该靠 token 私签鉴权，不靠 referer**——referer 易伪造无业务价值
+      2) 新接入客户端类型（小程序 / App / 第三方平台）后**强制对照测试**：4 行 curl 改 `-e` 即可，5 秒诊断
+      3) 同样症状别瞎猜（dist 缓存 / CDN 冷启动 / URL 过期 / token 截断）—— **要 user 给完整失败 URL 直接 curl**，是诊断捷径
+    - **小程序里不同元素的 403 失败表现差异**（让人误诊）：
+      * `<image>` → 完全空白（明确"图片不见了"）
+      * `<audio>` / `InnerAudioContext` → 渲染播放器 UI 框但 `duration=00:00`、点 ▶ 静默无声 / 弹"音频播放失败"
+      * `<video>` → **依旧显示** thumbnail 框 + 本地 metadata 时长（用户截图里的"00:30"是 `chooseMedia` 上传时拿的本地 duration，不是 src 加载结果），**容易误以为视频好了**
+    - **判定建议**：调试七牛/腾讯/阿里 CDN 私有资源在小程序里失效时，先 `curl -e "https://servicewechat.com/..." URL` 一次能省 N 小时
+    - 关联：lessons #146（七牛直签架构 — 当时少做了"加白小程序 referer"这一步）+ #136（CDN 资源在客户端的复杂兼容性，类似多平台兜底意识）
+
+    **补充诊断细节（2026-05-15 续）**：
+    - **referer 拦截在 bucket 层、不在 CDN 层**。七牛云控制台 CDN 域名详情页「访问控制 → Referer 防盗链」显示"未开启"，但实际仍能拦截 — 因为 **bucket 的「空间设置 → Referer 防盗链」开着**，CDN 回源到源站时会透传 Referer 让源站做检查。UI 说明里写"空间 Referer 防盗链设置仅对源站生效"是个**真实但误导性**的描述：源站 = bucket 直链 + CDN 回源都算
+    - **修复路径**：七牛云控制台 → 存储空间 (Kodo) → 选 bucket → 空间设置（不是域名管理）→ Referer 防盗链 → 设置。**不是 CDN 配置页**
+    - **白名单字符串匹配规则（强坑）**：七牛云白名单匹配 **包含端口**：
+      * 写 `127.0.0.1` 只匹配 `http://127.0.0.1/` 或 `http://127.0.0.1:80/`
+      * 不匹配 `http://127.0.0.1:54234/`（微信开发者工具模拟器的 referer）
+      * 想覆盖所有端口需要枚举或者用通配（但七牛不支持端口通配）
+    - **微信开发者工具模拟器特殊行为**（`<video>` 组件加载失败）：
+      * 错误形如 `net::ERR_FAILED https://cdn.../...mp4?...#devtools_no_referrer From server 127.0.0.1`
+      * **不是 HTTP 403**，是网络层 ERR_FAILED。`#devtools_no_referrer` 是 Chromium DevTools 自加标记，表示**该请求被剥除了 referrer**
+      * 仅 `<video>` 组件中此问题，`<image>` 和 `InnerAudioContext` 正常 — 因为前者是 native 包装走本地 127.0.0.1 代理，后者是纯 JS fetch
+      * **真机调试不会有此问题**（真机不走本地代理，referer 是标准 `servicewechat.com`）
+      * 修复方案：开发期间用真机扫码调试视频；或者把 `127.0.0.1:54234` 加进白名单（但开发者工具端口每次启动可能变化），不必为模拟器 bug 妥协 prod 安全配置
+    - **更新后的判定流程**：
+      1) curl 同 URL 测无 referer → 200 ⇒ 七牛云签名机制 OK，问题在 referer
+      2) curl 用 `evil.com` referer → 403 ⇒ 防盗链开着且生效
+      3) curl 用真实业务 referer → 200/403 ⇒ 该 referer 是否在白名单
+      4) 如果 4 个 referer 都 200 但小程序模拟器仍报错 ⇒ **极大概率是模拟器 native 组件 bug，真机调试验证**
+    - **bucket Referer 防盗链的实际意义评估**：私签 token（24h 过期 + AK/SK HMAC）已经是强鉴权，**referer 防盗链作为附加防护意义不大**（任何客户端都可伪造 referer），但保留无害。**关键是别让它意外把合法客户端拒了**
