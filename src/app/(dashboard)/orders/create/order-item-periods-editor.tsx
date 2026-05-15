@@ -85,18 +85,18 @@ export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoin
             )}
           </div>
           {isRolling ? (
-            <div className="col-span-8 text-muted-foreground text-[11px]">
+            <div className="col-span-5 text-muted-foreground text-[11px]">
               共 <strong className="text-foreground">{p.periodHours}</strong> 节课时
             </div>
           ) : isMultiSeasonal ? (
-            <div className="col-span-8 flex items-center gap-2 text-[11px]">
+            <div className="col-span-5 flex items-center gap-2 text-[11px]">
               <Badge variant="secondary" className="text-[10px] px-1.5 font-normal">
                 {p.season ? seasonLabels[p.season] : "—"} / {p.seasonYear ?? "—"}
               </Badge>
             </div>
           ) : (
             <>
-              <div className="col-span-4">
+              <div className="col-span-3">
                 <Select
                   value={p.season ?? ""}
                   onValueChange={(v) => onUpdatePeriod(item.skuId, p.seqNo, { season: v as SeasonCode })}
@@ -109,7 +109,7 @@ export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoin
                   </SelectContent>
                 </Select>
               </div>
-              <div className="col-span-4">
+              <div className="col-span-2">
                 <Input
                   type="number"
                   className="h-7 text-xs"
@@ -122,7 +122,7 @@ export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoin
               </div>
             </>
           )}
-          <div className="col-span-3 text-right text-muted-foreground">
+          <div className="col-span-6 text-right text-muted-foreground whitespace-nowrap">
             {p.periodHours}节 · 学费 {formatMoney(p.tuition)} · {p.textbookPrice === 0 ? "教材 免单" : `教材 ${formatMoney(p.textbookPrice)}`}
           </div>
         </div>
