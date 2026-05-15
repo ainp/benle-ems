@@ -4,6 +4,7 @@ import type { BatchAttendanceInput } from "@/schemas/class";
 import { generateAttendanceNo } from "./schedule.helpers";
 import { checkAndNotifySalesLowBalance, sendRemedialCompleteNotification } from "./wechat-notification.service";
 import * as Balance from "./class-hour-balance.service";
+import { computeClassActiveStatus } from "./class.service";
 
 /** 批量考勤点名（事务：考勤记录 + FIFO 跨多记录扣课时 + Ledger） */
 export async function batchAttendance(input: BatchAttendanceInput) {
@@ -104,6 +105,21 @@ export async function batchAttendance(input: BatchAttendanceInput) {
       where: { id: input.scheduleId },
       data: { status: 1 },
     });
+
+    // 单调推进：首次点名后 status 0→1/2，事务内重读避免并发竞争
+    const cls = await tx.class.findUnique({
+      where: { id: schedule.classId },
+      select: { id: true, status: true, maxStudent: true },
+    });
+    if (cls && cls.status === 0) {
+      const enrolledCount = await tx.classStudent.count({
+        where: { classId: cls.id, status: 1 },
+      });
+      await tx.class.update({
+        where: { id: cls.id },
+        data: { status: computeClassActiveStatus(cls.maxStudent, enrolledCount) },
+      });
+    }
 
     return results;
   });

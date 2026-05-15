@@ -33,6 +33,11 @@ async function resolveCourseSeasonality(
   return { season: null, seasonYear: null };
 }
 
+/** 推进到"开课"态时，按 maxStudent 区分有座 (1) / 无座 (2)。maxStudent=0 视为不限。 */
+export function computeClassActiveStatus(maxStudent: number, enrolledCount: number): 1 | 2 {
+  return maxStudent > 0 && enrolledCount >= maxStudent ? 2 : 1;
+}
+
 /** 生成班级编号 */
 function generateClassNo(): string {
   const d = new Date();
