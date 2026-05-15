@@ -32,7 +32,10 @@ interface AttachmentItem {
   type: "image" | "audio" | "video";
   fileName: string;
   fileKey: string;
+  /** 相对路径，提交给后端持久化（出口由 service 重签 CDN URL） */
   fileUrl: string;
+  /** 七牛 CDN 签名 URL，本地预览用 */
+  previewUrl: string;
   fileSize: number;
   mimeType: string;
   duration?: number;
@@ -202,6 +205,7 @@ export default function HomeworkSubmitPage() {
         fileName,
         fileKey: result.key,
         fileUrl: result.url,
+        previewUrl: result.previewUrl,
         fileSize: 0,
         mimeType: "image/jpeg",
       }]);
@@ -319,6 +323,7 @@ export default function HomeworkSubmitPage() {
         fileName,
         fileKey: result.key,
         fileUrl: result.url,
+        previewUrl: result.previewUrl,
         fileSize: 0,
         mimeType: "audio/mpeg",
         duration,
@@ -377,7 +382,7 @@ export default function HomeworkSubmitPage() {
       abortMapRef.current.set(taskId, cancellable.abort);
       const result = await cancellable.promise;
       updateTask(taskId, { status: "done", percent: 100 });
-      setAttachments((prev) => [...prev, { localId: taskId, type: "audio", fileName, fileKey: result.key, fileUrl: result.url, fileSize: 0, mimeType: "audio/mpeg" }]);
+      setAttachments((prev) => [...prev, { localId: taskId, type: "audio", fileName, fileKey: result.key, fileUrl: result.url, previewUrl: result.previewUrl, fileSize: 0, mimeType: "audio/mpeg" }]);
       setTimeout(() => removeTask(taskId), 1500);
     } catch (e) {
       const msg = (e as Error).message;
@@ -437,6 +442,7 @@ export default function HomeworkSubmitPage() {
         fileName,
         fileKey: result.key,
         fileUrl: result.url,
+        previewUrl: result.previewUrl,
         fileSize: 0,
         mimeType: "audio/mpeg",
       }]);
@@ -565,6 +571,7 @@ export default function HomeworkSubmitPage() {
         fileName,
         fileKey: result.key,
         fileUrl: result.url,
+        previewUrl: result.previewUrl,
         fileSize: 0,
         mimeType: "video/mp4",
       }]);
@@ -700,7 +707,7 @@ export default function HomeworkSubmitPage() {
         <View className="image-grid">
           {images.map((img) => (
             <View key={img.localId} className="image-item">
-              <Image src={img.fileUrl} className="image-thumb" mode="aspectFill" />
+              <Image src={img.previewUrl} className="image-thumb" mode="aspectFill" />
               <View
                 className="remove-btn"
                 onClick={() => handleRemoveAttachment(img.localId)}
@@ -764,7 +771,7 @@ export default function HomeworkSubmitPage() {
         </Text>
         {videos.map((v) => (
           <View key={v.localId} className="video-item">
-            <Video src={v.fileUrl} className="video-preview" />
+            <Video src={v.previewUrl} className="video-preview" />
             <View
               className="video-remove"
               onClick={() => handleRemoveAttachment(v.localId)}

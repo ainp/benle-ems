@@ -139,14 +139,14 @@ export default function HomeworkDetailPage() {
         if (isLink) {
           const href = isLink.attrs?.href || "";
           const text = node.text || "";
-          if (href.match(/\.(mp3|m4a|aac|wav)$/i)) {
+          if (href.match(/\.(mp3|m4a|aac|wav)(\?|$)/i)) {
             return (
               <View key={key}>
                 <AudioPlayer src={href} title={text} />
               </View>
             );
           }
-          if (href.match(/\.(mp4|mov|webm)$/i)) {
+          if (href.match(/\.(mp4|mov|webm)(\?|$)/i)) {
             return (
               <View key={key} className="video-container">
                 <Video src={href} className="video-player" />

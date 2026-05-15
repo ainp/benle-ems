@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
+import { signAttachments, signContentUrls } from "@/lib/qiniu";
 import {
   notifyHomeworkAssigned,
   notifyHomeworkSubmitted,
@@ -282,6 +283,8 @@ export async function queryHomeworks(
 
   const enriched = data.map((h) => ({
     ...h,
+    content: signContentUrls(h.content) ?? null,
+    attachments: signAttachments(h.attachments),
     submittedCount: countMap.get(h.id)?.submitted ?? 0,
     gradedCount: countMap.get(h.id)?.graded ?? 0,
     studentIds: studentIdMap.get(h.id) ?? [],
@@ -292,7 +295,7 @@ export async function queryHomeworks(
 
 /** 获取作业详情 */
 export async function getHomeworkDetail(id: string) {
-  return prisma.homework.findUnique({
+  const homework = await prisma.homework.findUnique({
     where: { id },
     include: {
       creator: { select: { id: true, nickname: true } },
@@ -308,6 +311,18 @@ export async function getHomeworkDetail(id: string) {
       },
     },
   });
+  if (!homework) return null;
+  // 出口统一把 content/fileUrl 中的 /api/file/{key} 转为七牛 CDN 签名 URL，客户端可直连
+  return {
+    ...homework,
+    content: signContentUrls(homework.content) ?? null,
+    attachments: signAttachments(homework.attachments),
+    students: homework.students.map((s) => ({
+      ...s,
+      content: signContentUrls(s.content) ?? null,
+      attachments: signAttachments(s.attachments),
+    })),
+  };
 }
 
 // ======================== 学生提交 ========================
@@ -435,7 +450,19 @@ export async function getStudentHomeworks(
     prisma.homeworkStudent.count({ where }),
   ]);
 
-  return { data, total, page, pageSize };
+  // 出口签名：作业内容 + 作业附件 + 我的提交附件 + 我的提交内容
+  const signed = data.map((hs) => ({
+    ...hs,
+    content: signContentUrls(hs.content) ?? null,
+    homework: {
+      ...hs.homework,
+      content: signContentUrls(hs.homework.content) ?? null,
+      attachments: signAttachments(hs.homework.attachments),
+    },
+    attachments: signAttachments(hs.attachments),
+  }));
+
+  return { data: signed, total, page, pageSize };
 }
 
 // ======================== 内部辅助 ========================

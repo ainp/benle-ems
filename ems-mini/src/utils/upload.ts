@@ -14,8 +14,12 @@ import { getToken } from "./auth";
 const BASE_URL = "https://ems.ben-le.cn";
 
 export interface UploadResult {
+  /** 七牛 bucket 内文件路径 */
   key: string;
+  /** 相对路径 `/api/file/{key}`，提交给后端持久化到 DB（出口会重签） */
   url: string;
+  /** 七牛 CDN 签名 URL，本地预览用（1 小时有效） */
+  previewUrl: string;
 }
 
 export interface UploadProgress {
@@ -52,6 +56,7 @@ interface TokenResponse {
   token: string;
   key: string;
   url: string;
+  previewUrl: string;
   uploadUrl: string;
 }
 
@@ -101,12 +106,12 @@ export async function uploadFile(
   const fileSize = (fileInfo as unknown as { size: number }).size;
 
   // 获取七牛上传 Token
-  const { token, key, url, uploadUrl } = await fetchUploadToken(contentType, folder, fileSize);
+  const { token, key, url, previewUrl, uploadUrl } = await fetchUploadToken(contentType, folder, fileSize);
 
   // 直传到七牛
   await qiniuDirectUpload(filePath, token, key, uploadUrl, onProgress);
 
-  return { key, url };
+  return { key, url, previewUrl };
 }
 
 /**
@@ -134,7 +139,7 @@ export function uploadFileCancellable(
 
     if (aborted) throw new Error("cancelled");
 
-    const { token, key, url, uploadUrl } = await fetchUploadToken(contentType, folder, fileSize);
+    const { token, key, url, previewUrl, uploadUrl } = await fetchUploadToken(contentType, folder, fileSize);
 
     if (aborted) throw new Error("cancelled");
 
@@ -142,7 +147,7 @@ export function uploadFileCancellable(
       currentTask = task;
     }, () => aborted);
 
-    return { key, url };
+    return { key, url, previewUrl };
   })();
 
   return { promise, abort };

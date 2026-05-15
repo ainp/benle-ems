@@ -15,6 +15,12 @@ const config = new qiniu.conf.Config();
 /** BucketManager — 用于服务端删除文件 */
 export const bucketManager = new qiniu.rs.BucketManager(mac, config);
 
+/** 七牛云是否配置完整。`needCdn=false` 时仅检查 AK/SK（用于上传 token 不依赖 CDN 域名的场景） */
+function isQiniuConfigured(needCdn = true): boolean {
+  if (!QINIU_ACCESS_KEY || !QINIU_SECRET_KEY) return false;
+  return needCdn ? Boolean(QINIU_CDN_URL) : true;
+}
+
 /* ───── Token 生成 ───── */
 
 interface TokenOptions {
@@ -39,7 +45,7 @@ interface TokenOptions {
  * - uploadUrl: 客户端应上传到的七牛区域地址
  */
 export function generateUploadToken(options: TokenOptions) {
-  if (!QINIU_ACCESS_KEY || !QINIU_SECRET_KEY) {
+  if (!isQiniuConfigured(false)) {
     throw new Error("七牛云未配置：请在环境变量中设置 QINIU_ACCESS_KEY 和 QINIU_SECRET_KEY");
   }
   const { folder, contentType, fileSize, expires = 1800, callbackUrl } = options;
@@ -85,13 +91,19 @@ export function generateUploadToken(options: TokenOptions) {
   });
 
   const token = putPolicy.uploadToken(mac);
-  // 私有 Bucket：存储相对路径 /api/file/{key}，通过服务端签名 + 302 重定向访问
+  // 私有 Bucket：存储相对路径 /api/file/{key}（持久化到 DB），
+  // 出口由 signAttachmentUrl 现签 CDN 直连 URL 给客户端
   const url = `/api/file/${key}`;
+
+  // 客户端上传完立刻预览用（避免相对路径在小程序里无法加载）
+  // 七牛未配置时回退到相对路径（本地开发场景）
+  const previewUrl = isQiniuConfigured() ? signPrivateUrl(key, expires) : url;
 
   return {
     token,
     key,
     url,
+    previewUrl,
     // 华南区域上传地址（七牛华南节点）
     uploadUrl: "https://up-z2.qiniup.com",
   };
@@ -129,11 +141,53 @@ function getExtFromMime(mime: string): string {
  * @returns 签名后的完整 URL，可直接访问
  */
 export function signPrivateUrl(key: string, expires = 3600): string {
-  if (!QINIU_ACCESS_KEY || !QINIU_SECRET_KEY || !QINIU_CDN_URL) {
+  if (!isQiniuConfigured()) {
     throw new Error("七牛云未配置：无法生成签名 URL");
   }
   const deadline = Math.floor(Date.now() / 1000) + expires;
   return bucketManager.privateDownloadUrl(QINIU_CDN_URL, key, deadline);
+}
+
+/**
+ * 把 HomeworkAttachment.fileUrl 转换为可被客户端直接消费的 URL。
+ *
+ * 数据库里存的是 `/api/file/{key}`（generateUploadToken 出口），但客户端
+ * （小程序 InnerAudioContext / Image / Video，以及 PC 浏览器的 audio/video
+ * Range 请求）需要直接可访问的绝对 URL。这里现签七牛 CDN 私有下载 URL，
+ * 让客户端直连 CDN，性能/Range 都交给七牛处理。
+ *
+ * 兼容：
+ * - 已经是 http(s) 完整 URL → 原样返回（历史 R2 数据或已签名）
+ * - 七牛云未配置（本地无密钥）→ 原样返回相对路径，避免本地崩
+ */
+export function signAttachmentUrl(fileUrl: string, expires = 86400): string {
+  if (!fileUrl) return fileUrl;
+  if (/^https?:\/\//i.test(fileUrl)) return fileUrl;
+  const match = fileUrl.match(/^\/api\/file\/(.+)$/);
+  if (!match) return fileUrl;
+  if (!isQiniuConfigured()) return fileUrl;
+  return signPrivateUrl(match[1], expires);
+}
+
+/** 批量把 attachment 列表里的 fileUrl 全部转 CDN 签名 URL */
+export function signAttachments<T extends { fileUrl: string }>(
+  list: T[],
+  expires = 86400,
+): T[] {
+  return list.map((a) => ({ ...a, fileUrl: signAttachmentUrl(a.fileUrl, expires) }));
+}
+
+/**
+ * 把富文本（Tiptap JSON / 普通文本 / HTML）中所有 `/api/file/{key}` 引用
+ * 整体替换为七牛 CDN 签名 URL。用于 homework.content / 通知内容等场景。
+ *
+ * 用字符串正则而非 JSON 解析的原因：富文本里 URL 出现在 `attrs.src`、`marks[].attrs.href`、
+ * markdown 链接、HTML <img src=> 等多种位置，正则替换天然通用且不依赖 schema。
+ */
+export function signContentUrls(content: string | null | undefined, expires = 86400): string | null | undefined {
+  if (!content) return content;
+  if (!isQiniuConfigured()) return content;
+  return content.replace(/\/api\/file\/([A-Za-z0-9/_.\-]+)/g, (_m, key: string) => signPrivateUrl(key, expires));
 }
 
 /** 支持的 MIME 类型集合（供校验用） */

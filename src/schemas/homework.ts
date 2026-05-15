@@ -7,7 +7,8 @@ export const attachmentSchema = z.object({
   fileName: z.string().min(1).max(500),
   fileKey: z.string().min(1).max(500),
   fileUrl: z.string().min(1).max(1000),
-  fileSize: z.number().int().positive(),
+  // 小程序上传不一定填真实 size（部分入口直接传 0），后端有 ALLOWED_MIME_TYPES + 七牛 fsizeLimit 双重兜底
+  fileSize: z.number().int().nonnegative(),
   mimeType: z.string().min(1).max(100),
   duration: z.number().int().optional(),
   width: z.number().int().optional(),
