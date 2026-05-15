@@ -290,9 +290,11 @@ export async function queryStudentsSimple(opts: {
   courseId?: string;
   season?: string;
   seasonYear?: number;
+  deduct?: number;
 }) {
-  const { campusId, keyword, courseId, season, seasonYear } = opts;
+  const { campusId, keyword, courseId, season, seasonYear, deduct } = opts;
   const isSeasonalQuery = !!season && seasonYear != null;
+  const minRemainPerPeriod = (deduct ?? 0) > 0 ? (deduct as number) : 0;
 
   const where: Record<string, unknown> = { deletedAt: null };
   if (campusId) where.campusId = campusId;
@@ -364,11 +366,11 @@ export async function queryStudentsSimple(opts: {
 
   for (const p of periods ?? []) {
     const sid = p.orderItem.order.studentId;
+    const periodRemain = p.periodHours - p.consumedHours;
+    const baseAvail = p.refundedAt == null && p.classId == null && periodRemain >= minRemainPerPeriod;
     const isMatch = isSeasonalQuery
-      && p.season === season
-      && p.seasonYear === seasonYear
-      && p.refundedAt == null
-      && p.classId == null;
+      ? baseAvail && p.season === season && p.seasonYear === seasonYear
+      : !!courseId && baseAvail;
     if (!periodsMap.has(sid)) periodsMap.set(sid, []);
     periodsMap.get(sid)!.push({
       id: p.id,
@@ -387,7 +389,7 @@ export async function queryStudentsSimple(opts: {
     const sPeriods = periodsMap.get(s.id) ?? [];
     const hasMatch = sPeriods.some((p) => p.isMatch);
     return { ...s, remainHours: remainMap.get(s.id) ?? 0, periods: sPeriods, hasMatch };
-  }).filter((s) => isSeasonalQuery ? s.hasMatch : true);
+  }).filter((s) => courseId ? s.hasMatch : true);
 }
 
 /**

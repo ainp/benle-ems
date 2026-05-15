@@ -970,3 +970,20 @@
     - **prod ssh+psql 驼峰列名地狱**：`oi.\"orderId\"` 在 ssh+psql 三层 shell 转义里几乎不可能正确（`\\\\\"` ≠ 4 个反斜杠），改走 `ssh deploy@host "docker exec app-claude node -e \"...\""` + base64 包裹的 prismaExec —— 与 dev 走的是同一份 PrismaClient，类型安全
     - **types.ts updatePeriod 类型签名要同步收紧**：UI 删 classId 下拉后，`Partial<Pick<OrderPeriodRow, "season" | "seasonYear" | "classId">>` 要改成不含 classId 的 Pick —— 否则 use-order-items.ts、course-items-card.tsx 三处类型签名会"假装"还支持 classId patch，留下 dead path 让下一个改的人困惑
     - 关联：lessons #135（钱到了才入账 ClassHour）+ #138（行级过滤改基于 ClassStudent）+ #141（schema 已铺好但 UI 没接通）
+
+143. **共享 Dialog 组件两种数据模式分支：filter 条件必须由"有 courseId"驱动，而非"有 season"**
+    - 触发：同一个 `EnrollStudentDialog` 组件被 rolling 班级和 seasonal 班级共用。`queryStudentsSimple` 服务端用 `isSeasonalQuery = !!season && seasonYear != null` 决定是否过滤，rolling 班级因 season=null 走"不过滤"分支 → 列表显示所有学生 + 全是 0 课时 + 没匹配徽标。**Bug 本质**：分支条件用错了驱动量，应该是「**有 courseId**」就该按 courseId 过滤可用期（OrderItemPeriod 范围限制 = `orderItem.courseId == X`），seasonal 只是在此基础上再加一个 `season+seasonYear` 维度的额外约束
+    - 修复 1 行（service 层）：`.filter((s) => isSeasonalQuery ? s.hasMatch : true)` → `.filter((s) => courseId ? s.hasMatch : true)`；`isMatch` 改成「rolling: `baseAvail` / seasonal: `baseAvail && season+seasonYear 匹配`」二分支
+    - **rolling 班级的"可用期"判定要带 `deduct` 期粒度过滤**（用户确认 B 方案）：`refundedAt == null && classId == null && (periodHours - consumedHours) >= deduct`。否则前端会显示一堆"看着可选但点了 toast.error"的学生，是反 UX。前端 fetch 时把 `deduct` 透传给后端，后端入参增加 `deduct?: number`，`Number.isFinite(deduct) && deduct > 0 ? deduct : 0` 兜底（不传 deduct 时退化为 0 表示不限）
+    - **Badge/空态文案 rolling 分支**：去掉季节标记、加课程名 `仅显示有「{courseName}」可用期的学生`；空态文案 `该校区暂无有「{courseName}」可用期的学生`。需要把 `courseName` 一路从 `class detail page → StudentList → EnrollStudentDialog` props 透传下来（class 详情 API 已返回 `course.name`，链路 0 改动）
+    - **dev 验证陷阱**：rolling 课程的 OrderItemPeriod `season/seasonYear` 应当是 null（lessons #141 双课程改造时铺好），verify 脚本造数据时显式 `season: null, seasonYear: null`，**不要默认 spring/2026**，否则会假阳性匹配
+    - 关联：lessons #136（PeriodClassPickerDialog null 兜底类似场景）+ #141（同一对话框 UI 已就绪、靠 props 接通）+ #142（rolling 用 deduct 期粒度过滤，与选班守卫语义一致）
+
+144. **rolling 同学生多笔订单 UI 聚合：纯前端聚合 > 后端合并**
+    - 触发：用户买 40 课时和 1 课时两笔 rolling 订单，"添加学生到班级"对话框展开看到两条 OrderItemPeriod 行（40/40 节 + 1/1 节），主诉"rolling 不分季节应统一管理"。**事实回答**：后端 ClassHour 已经按 SUM(periodRemains) 池化（顶部 41 课时），OrderItemPeriod 仍按订单拆行（rolling SKU 1 个 OrderItem = 1 条 period，order-price-builders.ts:83-121 强制汇总单期）。两个维度并存，不矛盾
+    - **OrderItemPeriod 层不能合并**：合并 = 摧毁审计链（Agreement / Payment / Refund 都锚定单 period.id）、按期退费失效（lessons #129 #131）、教材费收入确认错位（lessons #133）、单 period 班级分配能力丧失。这些代价远超 UI 聚合的收益
+    - **解决方案：纯前端聚合 + 二级展开**。`enroll-student-dialog.tsx` 渲染时把 `season==null` 的 period 按 `courseName` 分组，聚合行显示 `课程名 [不分季] [N 笔订单] [匹配] 总余/总课时`；多于 1 笔时聚合行整体 `cursor-pointer` + `onClick toggleRollingExpand`，展开后在左侧 `border-l border-emerald-200` 缩进里列出每个货源订单（`#last6id` + 余额 + 状态徽标）。后端 0 改动、API 0 改动、prod 零数据迁移
+    - **聚合 isMatch 语义**：`row.isMatch = sources.some(p.isMatch)`。这会出现"聚合行匹配但部分子 period 不匹配"的视觉（例如 40 通过、1 不通过 deduct=2 时），子项展开后子 period 各自带状态徽标——这是诚实的呈现，不要为了聚合好看就抹掉子项状态
+    - **隐藏的语义不一致**（已知遗留）：UI 聚合显示"41/41 节"暗示"课时池"语义，但 `enrollStudents` 服务端守卫仍按 OrderItemPeriod 期粒度（`periodHours-consumedHours ≥ cls.deduct`），所以"1 课时单 period"即便聚合视图说总池 41 也无法入 deduct=2 班级，会进 `skippedDetail`。**这是 rolling 课程语义本身的张力**：纯粹"池化"需要改 enrollStudents 守卫 + 选班 PATCH /api/order-item-periods/[id] 守卫两处（lessons #142），是更大的改造，未做。当前妥协：UI 聚合便于浏览，硬守卫保持期粒度防止误用
+    - **测试数据陷阱**：rolling dev 测试必须同时建 `OrderItem + OrderItemPeriod + ClassHour` 三个（lessons #135 status≥5 入账），否则 `remainHours` 返回 0（因为后端按 ClassHour.periodRemains 求和），前端顶部 "X 课时" 显示错误
+    - 关联：lessons #135（钱到了才入账 ClassHour）+ #142（rolling 期粒度守卫的硬限制）+ #143（rolling 可用期判定）

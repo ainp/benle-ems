@@ -18,12 +18,15 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       const { queryStudentsSimple } = await import("@/services/student.service");
       const seasonYearStr = sp.get("seasonYear");
       const seasonYear = seasonYearStr ? Number(seasonYearStr) : undefined;
+      const deductStr = sp.get("deduct");
+      const deduct = deductStr ? Number(deductStr) : undefined;
       const data = await queryStudentsSimple({
         campusId: sp.get("campusId") || undefined,
         keyword: sp.get("keyword") || undefined,
         courseId: sp.get("courseId") || undefined,
         season: sp.get("season") || undefined,
         seasonYear: Number.isFinite(seasonYear) ? seasonYear : undefined,
+        deduct: Number.isFinite(deduct) ? deduct : undefined,
       });
       return success(data);
     }

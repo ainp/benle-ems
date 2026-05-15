@@ -339,7 +339,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
         </TabsContent>
 
         <TabsContent value="students">
-          <StudentList classId={id} campusId={cls?.campus.id || ""} maxStudent={cls?.maxStudent || 0} deduct={cls?.deduct || 0} courseId={cls?.course?.id || ""} season={cls.season} seasonYear={cls.seasonYear} />
+          <StudentList classId={id} campusId={cls?.campus.id || ""} maxStudent={cls?.maxStudent || 0} deduct={cls?.deduct || 0} courseId={cls?.course?.id || ""} courseName={cls?.course?.name || ""} season={cls.season} seasonYear={cls.seasonYear} />
         </TabsContent>
 
         <TabsContent value="homeworks">

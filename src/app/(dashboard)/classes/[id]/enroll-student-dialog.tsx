@@ -32,6 +32,18 @@ interface StudentOption {
   hasMatch: boolean;
 }
 
+function PeriodStatusBadges({ p }: { p: PeriodInfo }) {
+  const refunded = p.refundedAt != null;
+  const usedClass = p.classId != null;
+  return (
+    <>
+      {p.isMatch && <Badge className="text-[10px] px-1.5 bg-emerald-600 hover:bg-emerald-600">匹配</Badge>}
+      {refunded && <Badge variant="secondary" className="text-[10px] px-1.5">已退</Badge>}
+      {!refunded && usedClass && !p.isMatch && <Badge variant="secondary" className="text-[10px] px-1.5">已分班</Badge>}
+    </>
+  );
+}
+
 interface EnrollStudentDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -42,23 +54,26 @@ interface EnrollStudentDialogProps {
   enrolledCount: number;
   deduct: number;
   courseId: string;
+  courseName: string;
   season: string | null;
   seasonYear: number | null;
   onSuccess: () => void;
 }
 
 export function EnrollStudentDialog({
-  open, onOpenChange, classId, campusId, existingStudentIds, maxStudent, enrolledCount, deduct, courseId, season, seasonYear, onSuccess,
+  open, onOpenChange, classId, campusId, existingStudentIds, maxStudent, enrolledCount, deduct, courseId, courseName, season, seasonYear, onSuccess,
 }: EnrollStudentDialogProps) {
   const [keyword, setKeyword] = useState("");
   const [allStudents, setAllStudents] = useState<StudentOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<StudentOption[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [expandedRolling, setExpandedRolling] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(null);
 
   const isSeasonal = !!season && seasonYear != null;
+  const isFiltered = !!courseId;
 
   // 加载学生列表（无关键词时加载全部，有关键词时搜索）
   const fetchStudents = useCallback(async (q?: string) => {
@@ -69,6 +84,7 @@ export function EnrollStudentDialog({
       if (courseId) params.set("courseId", courseId);
       if (season) params.set("season", season);
       if (seasonYear != null) params.set("seasonYear", String(seasonYear));
+      if (deduct > 0) params.set("deduct", String(deduct));
       if (q?.trim()) params.set("keyword", q);
       const res = await fetch(`/api/students?${params}`);
       const j = await res.json();
@@ -76,7 +92,7 @@ export function EnrollStudentDialog({
     } finally {
       setLoading(false);
     }
-  }, [campusId, courseId, season, seasonYear]);
+  }, [campusId, courseId, season, seasonYear, deduct]);
 
   // 弹窗打开时加载该校区的全部学生
   useEffect(() => {
@@ -116,15 +132,18 @@ export function EnrollStudentDialog({
     }
   }
 
-  function toggleExpand(id: string, e: React.MouseEvent) {
-    e.stopPropagation();
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  function makeToggle(setFn: React.Dispatch<React.SetStateAction<Set<string>>>) {
+    return (id: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      setFn((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+      });
+    };
   }
+  const toggleExpand = makeToggle(setExpanded);
+  const toggleRollingExpand = makeToggle(setExpandedRolling);
 
   function removeStudent(id: string) {
     setSelected((prev) => prev.filter((s) => s.id !== id));
@@ -172,12 +191,47 @@ export function EnrollStudentDialog({
       setKeyword("");
       setAllStudents([]);
       setExpanded(new Set());
+      setExpandedRolling(new Set());
     }
     onOpenChange(v);
   }
 
+  /**
+   * rolling 期（season=null）按 courseName 聚合为一行；seasonal 期保留单独一行
+   * 同一学生多笔 rolling 订单（如 40 课时 + 1 课时）合并显示为「课程名 41/41 节」
+   */
+  function groupPeriods(periods: PeriodInfo[]) {
+    const rollingByKey = new Map<string, PeriodInfo[]>();
+    const seasonals: PeriodInfo[] = [];
+    for (const p of periods) {
+      if (p.season == null && p.seasonYear == null) {
+        const key = p.courseName ?? "-";
+        if (!rollingByKey.has(key)) rollingByKey.set(key, []);
+        rollingByKey.get(key)!.push(p);
+      } else {
+        seasonals.push(p);
+      }
+    }
+    const groups = Array.from(rollingByKey.entries()).map(([courseName, sources]) => {
+      let totalHours = 0;
+      let totalRemain = 0;
+      let isMatch = false;
+      for (const p of sources) {
+        totalHours += p.periodHours;
+        totalRemain += p.periodHours - p.consumedHours;
+        if (p.isMatch) isMatch = true;
+      }
+      return { kind: "rolling" as const, key: `roll:${courseName}`, courseName, totalHours, totalRemain, isMatch, sources };
+    });
+    const singles = seasonals.map((p) => ({ kind: "seasonal" as const, key: p.id, period: p }));
+    return [...groups, ...singles];
+  }
+
   // 过滤掉已报名的学生
   const visibleStudents = allStudents.filter((s) => !existingSet.has(s.id));
+
+  const courseLabel = courseName ? `「${courseName}」` : "";
+  const seasonLabel = isSeasonal ? ` ${formatSeasonBadge(season, seasonYear)}` : "";
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -186,10 +240,12 @@ export function EnrollStudentDialog({
           <DialogTitle>添加学生到班级</DialogTitle>
           <p className="text-xs text-muted-foreground">
             {maxStudent > 0 && `班级上限 ${maxStudent} 人，已报名 ${enrolledCount} 人，还可添加 ${Math.max(0, maxStudent - enrolledCount)} 人`}
-            {isSeasonal && (
+            {isFiltered && (
               <span className="ml-2 inline-flex items-center gap-1">
                 <span>·</span>
-                <Badge variant="outline" className="text-[10px] px-1.5">仅显示有 {formatSeasonBadge(season, seasonYear)} 可用期的学生</Badge>
+                <Badge variant="outline" className="text-[10px] px-1.5">
+                  {`仅显示有 ${courseLabel}${seasonLabel} 可用期的学生`}
+                </Badge>
               </span>
             )}
           </p>
@@ -215,8 +271,8 @@ export function EnrollStudentDialog({
           )}
           {!loading && visibleStudents.length === 0 && (
             <p className="text-center text-sm text-muted-foreground py-4">
-              {isSeasonal
-                ? `该校区无符合 ${formatSeasonBadge(season, seasonYear)} 条件的学生`
+              {isFiltered
+                ? `该校区暂无有${courseLabel}${seasonLabel}可用期的学生`
                 : (keyword ? "未找到匹配的学生" : "该校区暂无可添加的学生")}
             </p>
           )}
@@ -256,44 +312,66 @@ export function EnrollStudentDialog({
                   </div>
                 </div>
 
-                {/* 展开的期级明细 */}
+                {/* 展开的期级明细（rolling 同 courseName 多笔订单聚合为单行 + 二级展开看货源） */}
                 {isExpanded && hasPeriods && (
                   <div className="bg-muted/40 px-9 py-2 space-y-1">
-                    {s.periods.map((p) => {
-                      const remain = p.periodHours - p.consumedHours;
-                      const refunded = p.refundedAt != null;
-                      const usedClass = p.classId != null;
-                      return (
-                        <div
-                          key={p.id}
-                          className={`flex items-center gap-2 text-xs py-1 px-2 rounded ${
-                            p.isMatch
-                              ? "bg-emerald-50 border border-emerald-200 text-emerald-900"
-                              : "text-muted-foreground"
-                          }`}
-                        >
-                          <span className="font-medium">{p.courseName ?? "-"}</span>
-                          {p.season && p.seasonYear != null ? (
+                    {groupPeriods(s.periods).map((row) => {
+                      if (row.kind === "seasonal") {
+                        const p = row.period;
+                        return (
+                          <div
+                            key={row.key}
+                            className={`flex items-center gap-2 text-xs py-1 px-2 rounded ${
+                              p.isMatch ? "bg-emerald-50 border border-emerald-200 text-emerald-900" : "text-muted-foreground"
+                            }`}
+                          >
+                            <span className="font-medium">{p.courseName ?? "-"}</span>
                             <Badge
                               variant="outline"
                               className={`text-[10px] px-1.5 ${p.isMatch ? "border-emerald-400 text-emerald-700 bg-white" : ""}`}
                             >
                               {formatSeasonBadge(p.season, p.seasonYear)}
                             </Badge>
-                          ) : (
-                            <Badge variant="outline" className="text-[10px] px-1.5">不分季</Badge>
-                          )}
-                          <span className="ml-auto tabular-nums">
-                            {remain}/{p.periodHours} 节
-                          </span>
-                          {p.isMatch && (
-                            <Badge className="text-[10px] px-1.5 bg-emerald-600 hover:bg-emerald-600">匹配</Badge>
-                          )}
-                          {refunded && (
-                            <Badge variant="secondary" className="text-[10px] px-1.5">已退</Badge>
-                          )}
-                          {!refunded && usedClass && !p.isMatch && (
-                            <Badge variant="secondary" className="text-[10px] px-1.5">已分班</Badge>
+                            <span className="ml-auto tabular-nums">{p.periodHours - p.consumedHours}/{p.periodHours} 节</span>
+                            <PeriodStatusBadges p={p} />
+                          </div>
+                        );
+                      }
+                      // rolling 聚合行
+                      const rowKey = `${s.id}|${row.key}`;
+                      const isRollingExpanded = expandedRolling.has(rowKey);
+                      const multi = row.sources.length > 1;
+                      return (
+                        <div key={row.key}>
+                          <div
+                            className={`flex items-center gap-2 text-xs py-1 px-2 rounded ${
+                              row.isMatch ? "bg-emerald-50 border border-emerald-200 text-emerald-900" : "text-muted-foreground"
+                            } ${multi ? "cursor-pointer hover:brightness-95" : ""}`}
+                            onClick={multi ? (e) => toggleRollingExpand(rowKey, e) : undefined}
+                          >
+                            {multi ? (
+                              isRollingExpanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <span className="w-3 shrink-0" />
+                            )}
+                            <span className="font-medium">{row.courseName}</span>
+                            <Badge variant="outline" className={`text-[10px] px-1.5 ${row.isMatch ? "border-emerald-400 text-emerald-700 bg-white" : ""}`}>不分季</Badge>
+                            {multi && (
+                              <Badge variant="secondary" className="text-[10px] px-1.5">{row.sources.length} 笔订单</Badge>
+                            )}
+                            <span className="ml-auto tabular-nums">{row.totalRemain}/{row.totalHours} 节</span>
+                            {row.isMatch && <Badge className="text-[10px] px-1.5 bg-emerald-600 hover:bg-emerald-600">匹配</Badge>}
+                          </div>
+                          {multi && isRollingExpanded && (
+                            <div className="mt-1 ml-3 pl-3 border-l border-emerald-200 space-y-1">
+                              {row.sources.map((p) => (
+                                <div key={p.id} className="flex items-center gap-2 text-[11px] text-muted-foreground py-0.5 px-2">
+                                  <span className="font-mono opacity-60">#{p.id.slice(-6)}</span>
+                                  <span className="ml-auto tabular-nums">{p.periodHours - p.consumedHours}/{p.periodHours} 节</span>
+                                  <PeriodStatusBadges p={p} />
+                                </div>
+                              ))}
+                            </div>
                           )}
                         </div>
                       );
