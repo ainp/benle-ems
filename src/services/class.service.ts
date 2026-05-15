@@ -78,7 +78,7 @@ export async function queryClasses(input: ClassQueryInput) {
             user: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
           },
         },
-        _count: { select: { schedules: true } },
+        _count: { select: { schedules: { where: { status: { not: 2 }, deletedAt: null } } } },
       },
     }),
     prisma.class.count({ where }),
@@ -104,7 +104,7 @@ export async function getClassById(id: string) {
         },
         _count: {
           select: {
-            schedules: true,
+            schedules: { where: { status: { not: 2 }, deletedAt: null } },
             homeworks: { where: { deletedAt: null } },
           },
         },
@@ -225,7 +225,7 @@ export async function deleteClass(id: string, options?: { isTeacherOnly?: boolea
   }
 
   const count = await prisma.schedule.count({
-    where: { classId: id, status: 0 },
+    where: { classId: id, status: 0, deletedAt: null },
   });
   if (count > 0) throw new Error("该班级有未完成的排课，不能删除");
 

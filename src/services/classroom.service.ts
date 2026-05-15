@@ -11,7 +11,7 @@ export async function queryClassrooms(campusId?: string) {
     orderBy: { sort: "asc" },
     include: {
       campus: { select: { id: true, name: true } },
-      _count: { select: { schedules: true } },
+      _count: { select: { schedules: { where: { status: { not: 2 }, deletedAt: null } } } },
     },
   });
 }
@@ -43,9 +43,8 @@ export async function updateClassroom(id: string, input: UpdateClassroomInput) {
 
 /** 删除教室（软删除） */
 export async function deleteClassroom(id: string) {
-  // 检查是否有关联排课
   const count = await prisma.schedule.count({
-    where: { classroomId: id, status: 0 },
+    where: { classroomId: id, status: 0, deletedAt: null },
   });
   if (count > 0) throw new Error("该教室有未完成的排课，不能删除");
 

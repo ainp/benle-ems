@@ -987,3 +987,18 @@
     - **隐藏的语义不一致**（已知遗留）：UI 聚合显示"41/41 节"暗示"课时池"语义，但 `enrollStudents` 服务端守卫仍按 OrderItemPeriod 期粒度（`periodHours-consumedHours ≥ cls.deduct`），所以"1 课时单 period"即便聚合视图说总池 41 也无法入 deduct=2 班级，会进 `skippedDetail`。**这是 rolling 课程语义本身的张力**：纯粹"池化"需要改 enrollStudents 守卫 + 选班 PATCH /api/order-item-periods/[id] 守卫两处（lessons #142），是更大的改造，未做。当前妥协：UI 聚合便于浏览，硬守卫保持期粒度防止误用
     - **测试数据陷阱**：rolling dev 测试必须同时建 `OrderItem + OrderItemPeriod + ClassHour` 三个（lessons #135 status≥5 入账），否则 `remainHours` 返回 0（因为后端按 ClassHour.periodRemains 求和），前端顶部 "X 课时" 显示错误
     - 关联：lessons #135（钱到了才入账 ClassHour）+ #142（rolling 期粒度守卫的硬限制）+ #143（rolling 可用期判定）
+
+145. **Prisma `_count` 默认无 where：业务计数必须显式按"有效"语义过滤**
+    - 触发：用户报"30课时班A103 班级管理列表显示排课数 45（含我取消的 30 节），但实际只有 15 节有效"。截图：班级列表「排课数」列 = 45 / 班级详情页「排课列表 (45)」tab 计数 = 45 / 但「未开始」筛选下只有 15 条；班级管理列表`_count.schedules` = 45（来自 listClasses）；班级详情页 tab 计数 `cls._count.schedules` = 45（来自 getClassById）；详情页底下的排课列表默认带 `status=0` 过滤显示正确的 15 条 —— **三处计数语义不一致，详情列表与计数自相矛盾**
+    - **根因**：Prisma `_count: { select: { schedules: true } }` 是"全量计数"，不会自动按软删（deletedAt）或业务状态过滤。`class.service.ts:81`（listClasses）和 `:105-110`（getClassById）都用了无 where 形态；`classroom.service.ts:14` 同毛病
+    - **修复一行**：`_count: { select: { schedules: { where: { status: { not: 2 }, deletedAt: null } } } }` × 3 处。Schedule.status：`0=未开始 / 1=已完成 / 2=已取消`（schema.prisma:1512），用 `status != 2` 把已取消剔除；附带 `deletedAt: null` 防软删计入
+    - **配套：教室一并修**（用户拍板）。教室视角"排课数"列含取消课没有运营价值（教室历史使用率应该有，但当前 UI 是教室基础信息字段而非审计页，混淆）。和班级保持一致语义
+    - **判定原则（举一反三）**：所有 `_count` 字段渲染到 UI 上时都要问"包不包括取消/软删/拒绝"——业务侧"有效"语义往往与 DB 全量计数偏离。grep `_count: { select` 是入口；本仓 13 处分布在 6 个 service（course-spu/classroom/student/schedule.queries/class/wechat-mini）——逐一审视场景：
+      * 班级/教室 schedules：剔除取消+软删（本次）
+      * homeworks：已加 `deletedAt: null`（class.service.ts:108）正确
+      * orderItems/classes（CourseSpu）：DELETE 守卫场景，含全量正确
+      * classHours/orders/attendances（Student）：业务侧"学生历史"语义含已退已撤销，不动
+    - **dev 验证脚本范式**：建 1 课程 + 1 班级 + 3 节排课 → status[0]=2（取消）→ status[1].deletedAt=now（软删）→ 期望计数从 3 → 2 → 1。**Schedule 必填字段陷阱**：`no @unique` 必填；模型无 `cancelReason`，取消只是 `status=2`，cancel 备注写到 `remark` 字段
+    - **prod 只读验证范式**：`ssh deploy@ems.ben-le.cn 'docker exec postgres-claude psql -U ems_prod -d ems -t -A -F"|" -c "..."'` 直查 schedules 表 total/cancelled/effective 拿到地面真相，再 Playwright 走 `/api/classes` + `/api/classes/[id]` 验 `_count.schedules` 是否与 effective 一致。**psql 转义陷阱**：`c.no='${VAR}'` 在 ssh+single-quote 里走 `'\''${VAR}'\''` 才能正确闭合
+    - **prod psql 用户名**：`-U ems_prod`（不是 `-U ems` 或 `-U postgres`），从 `/opt/ems/.env.production.local` 读 `POSTGRES_USER`
+    - 关联：lessons #138（行级过滤别用事件型代理键）+ #140（计数 vs 软删的全仓审计）

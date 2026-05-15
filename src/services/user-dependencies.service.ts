@@ -63,10 +63,10 @@ export async function scanUserActiveDependencies(userId: string): Promise<UserDe
       where: { sellerId: userId, status: { in: [0, 10] } },
     }),
     prisma.schedule.count({
-      where: { status: 0, teacherId: userId },
+      where: { status: 0, teacherId: userId, deletedAt: null },
     }),
     prisma.schedule.count({
-      where: { status: 0, assistantId: userId },
+      where: { status: 0, assistantId: userId, deletedAt: null },
     }),
     prisma.classTeacher.count({
       where: { userId, type: 1, class: { status: { in: [0, 1, 2] } } },
