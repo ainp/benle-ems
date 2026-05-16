@@ -33,9 +33,13 @@ info() { echo -e "${CYAN}[信息]${NC} $1"; }
 # 解析环境参数
 ENV="${1:-}"
 CMD="${2:-}"
+SKIP_SEED=0
+for arg in "$@"; do
+  [[ "$arg" == "--skip-seed" ]] && SKIP_SEED=1
+done
 
 if [[ -z "$ENV" || -z "$CMD" ]]; then
-  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|logs|status|deploy|ssh-deploy|db-reset}"
+  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|logs|status|deploy|ssh-deploy|db-reset} [--skip-seed]"
   echo ""
   echo "  环境:"
   echo "    dev   - 本地开发环境（app + postgres + meilisearch + tunnel）"
@@ -235,23 +239,24 @@ cmd_ssh_deploy() {
   docker build --platform linux/amd64 -t "$IMAGE_NAME" .
   log "镜像打包完成"
 
-  # 3. 导出并压缩镜像
+  # 3. 导出镜像为 tar（不压缩，让 rsync 块级 delta 工作；上一版 tar 保留在 VPS 作 basis）
   log "[ssh-deploy] 步骤 3/6: 导出镜像..."
-  local tmp_file="/tmp/ems-app-image.tar.gz"
-  docker save "$IMAGE_NAME" | gzip > "$tmp_file"
+  local tmp_file="/tmp/ems-app-image.tar"
+  docker save "$IMAGE_NAME" -o "$tmp_file"
   local size
   size=$(du -h "$tmp_file" | cut -f1)
   log "镜像已导出: ${size}"
 
-  # 4. 传输到 VPS
+  # 4. rsync 增量传输（保留 VPS 旧 tar 作 basis，相同 layer 字节免传，--compress 边传边 zlib 压缩）
   log "[ssh-deploy] 步骤 4/6: 传输镜像到 VPS (${VPS_HOST})..."
-  scp -P "$VPS_PORT" "$tmp_file" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/ems-app-image.tar.gz"
+  rsync -e "ssh -p $VPS_PORT" --inplace --partial --compress --progress --info=stats2 \
+    "$tmp_file" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/ems-app-image.tar"
   rm -f "$tmp_file"
   log "镜像传输完成"
 
-  # 5. VPS 加载镜像
+  # 5. VPS 加载镜像（保留 .tar 文件以作下次 rsync basis；docker load 自带 dedup 不会重复加载层）
   log "[ssh-deploy] 步骤 5/6: VPS 加载镜像..."
-  ssh_cmd "gunzip -c ${VPS_EMS_DIR}/ems-app-image.tar.gz | docker load && rm -f ${VPS_EMS_DIR}/ems-app-image.tar.gz"
+  ssh_cmd "docker load -i ${VPS_EMS_DIR}/ems-app-image.tar"
   log "镜像加载完成"
 
   # 6. 传输 compose 和 env 文件，重启服务
@@ -264,18 +269,18 @@ cmd_ssh_deploy() {
   ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local up -d"
   log "服务已重启"
 
-  # 等待健康检查
+  # 等待健康检查（短间隔轮询，缩短启动等待）
   log "等待应用就绪..."
   local retries=0
-  while [ $retries -lt 30 ]; do
+  while [ $retries -lt 90 ]; do
     if ssh_cmd "wget -q --spider http://127.0.0.1:21300/api/health" 2>/dev/null; then
       log "应用已就绪 ✅"
       break
     fi
     retries=$((retries + 1))
-    sleep 3
+    sleep 1
   done
-  if [ $retries -ge 30 ]; then
+  if [ $retries -ge 90 ]; then
     warn "应用启动超时，请检查日志: ssh ${VPS_USER}@${VPS_HOST} 'cd ${VPS_EMS_DIR} && docker compose logs -f app-claude'"
     return
   fi
@@ -286,9 +291,13 @@ cmd_ssh_deploy() {
   log "迁移完成"
 
   # 幂等同步种子数据（角色 + admin 已存在则跳过 + 课程级别字典 + 优惠政策）
-  log "同步种子数据（幂等）..."
-  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml exec app-claude node /app/prisma/seed-prod.cjs"
-  log "种子同步完成"
+  if [ "$SKIP_SEED" -eq 1 ]; then
+    info "跳过种子同步（--skip-seed）"
+  else
+    log "同步种子数据（幂等）..."
+    ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml exec app-claude node /app/prisma/seed-prod.cjs"
+    log "种子同步完成"
+  fi
 
   # 清理旧版 dangling 镜像（每次 docker load 都会让上一版 ems-app:latest 失去 tag，
   # 长期不清会塞满系统盘——曾经堆到 91GB / 97% 触发告警）
