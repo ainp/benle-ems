@@ -74,10 +74,40 @@
       gap: 12px;
       margin-bottom: 12px;
 
+      .att-image-wrap {
+        position: relative;
+        width: 200px;
+        height: 200px;
+      }
+
       .att-image {
         width: 200px;
         height: 200px;
         border-radius: 8px;
+      }
+
+      .badge-annotated {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        padding: 4px 10px;
+        background: rgba(7, 193, 96, 0.92);
+        color: #fff;
+        font-size: 20px;
+        border-radius: 8px;
+        line-height: 1.3;
+      }
+
+      .btn-annotate {
+        position: absolute;
+        bottom: 6px;
+        right: 6px;
+        padding: 6px 14px;
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+        font-size: 22px;
+        border-radius: 8px;
+        line-height: 1.3;
       }
     }
 

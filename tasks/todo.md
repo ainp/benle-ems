@@ -1319,3 +1319,60 @@ prod ssh-deploy + 只读验证 + docs/order-operations-guide.md 加"整单退费
 - [x] 8. dev 验证 `scripts/verify-class-season-dev.mjs` 7/7 全绿
 - [x] 9. tsc 0 错 + ssh-deploy prod + `scripts/verify-class-season-prod.mjs` 9 项断言全绿 + 测试数据已清理
 - [x] 10. lessons + MEMORY 同步
+
+
+
+## 2026-05-15 作业图片批注（教师端批改 · 双端可批注）
+
+**背景**：教师批改作业（主要在小程序）时，希望能在学生提交的图片上叠加 ✓勾、✗叉、○圈、手绘笔触作为批注与简单评语（手绘中英文）。现有 `HomeworkAttachment.annotations` 字段 + `/api/homework-attachments/[id]/annotate` PC 接口 + `saveAnnotation` service 早就存在（schema 注释 "Phase 2"），但小程序权限不通、UI 完全没接通——又一例 lessons #141「schema 已铺好但 UI 没接通的半成品」。
+
+**用户决策（2026-05-15 确认）**：
+- 存储方案：**C 双轨**——矢量 JSON（教师可二次编辑）+ 合成 PNG（家长直接看）
+- 入口范围：**双端都可批注**（小程序教师端 + PC 教师端）
+- 标注工具集：**基础版**——✓勾 / ✗叉 / ○圈 / 手绘笔（单色红、固定笔粗）/ 撤销 / 清空。手绘可写中英文。
+
+**关键风险/取舍**：
+1. Taro Canvas 同层渲染密集笔触（>500 points）需要 throttle(16ms)
+2. iOS EXIF orientation 在 PC 端用 `createImageBitmap({imageOrientation: "from-image"})` 兜底
+3. 合成图二次编辑会孤儿化旧合成图，首期不做 GC（3 个月后看 R2/Kodo 占用决定）
+4. 双端互通：同一份 shapes JSON + 同一张合成 PNG，小程序画的标注 PC 能继续编辑（反之亦然）
+
+**数据结构（前后端共享）**：
+```ts
+type AnnotationData = {
+  version: 1; imageWidth: number; imageHeight: number;
+  shapes: Shape[];
+};
+type Shape =
+  | { id; type: "stroke"; color; width; points: [number, number][] }  // 归一化 0-1
+  | { id; type: "tick" | "cross"; x; y; size; color }
+  | { id; type: "circle"; x; y; rx; ry; color };
+```
+
+**任务清单（16 项）**：
+
+### 阶段 1：数据 + 后端
+- [ ] 1.1 schema.prisma `HomeworkAttachment` 加 `annotatedFileKey String? @db.VarChar(500)` + `annotatedFileUrl String? @db.VarChar(1000)`
+- [ ] 1.2 migration `20260515HHMMSS_add_homework_annotated_image`（ADD COLUMN IF NOT EXISTS）
+- [ ] 1.3 `src/schemas/homework.ts` 新增 `annotationDataSchema`（z.discriminatedUnion shapes）；`saveAnnotationSchema` 改三字段
+- [ ] 1.4 `src/services/homework.service.ts` `saveAnnotation` 改三字段；`signAttachments` 同时签 `annotatedFileUrl`
+- [ ] 1.5 PC `/api/homework-attachments/[id]/annotate` 行级权限收紧（super_admin/campus_admin 直通 + teacher 行级校验）
+- [ ] 1.6 新增 `/api/wechat/mini/homework-attachments/[id]/annotate`（withMiniAuth + 教师行级校验）
+- [ ] 1.7 `scripts/verify-annotate-dev.mjs` dev 全绿（PC + mini 双 API 调通 + 三字段写库 + 非本班教师 403）
+
+### 阶段 2：小程序（Taro）
+- [ ] 2.1 `ems-mini/src/utils/annotation.ts` 共享渲染/序列化/撤销栈
+- [ ] 2.2 `ems-mini/src/pages/homework/annotate.tsx` 全屏批注页 + Canvas 2D + 工具栏 + canvasToTempFilePath + 七牛直传 + PUT annotate
+- [ ] 2.3 `grade.tsx` 学生提交图角标按钮跳 `annotate?id={attachmentId}`，已批注图显角标
+- [ ] 2.4 `detail.tsx`（家长视角）优先显示 `annotatedFileUrl`，fallback `fileUrl`
+
+### 阶段 3：PC（Next.js + shadcn）
+- [ ] 3.1 `src/components/homework/annotation-canvas.tsx` 原生 canvas + pointer events，props: imageUrl/initialAnnotations/onSave
+- [ ] 3.2 `src/components/homework/annotate-dialog.tsx` shadcn Dialog 包壳 + 工具栏 + 上传 + PUT annotate
+- [ ] 3.3 `src/app/(dashboard)/classes/[id]/homework-detail-dialog.tsx` 学生图旁加「批注」按钮，弹 annotate-dialog
+
+### 阶段 4：验证 + 部署
+- [ ] 4.1 `scripts/verify-annotate-pc-dev.mjs` Playwright 跑教师登录→批注→保存→刷新闭环
+- [ ] 4.2 `./deploy.sh prod ssh-deploy` + `scripts/verify-annotate-prod.mjs` 全绿 + ssh psql 验 migration 上线
+- [ ] 4.3 lessons.md 沉淀（双轨架构 + 双端 canvas 渲染统一）+ MEMORY.md 进度同步
+

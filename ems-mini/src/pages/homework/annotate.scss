@@ -1,0 +1,100 @@
+.annotate-page {
+  width: 100vw;
+  height: 100vh;
+  background: #1a1a1a;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.canvas-wrap {
+  flex: 1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+
+  .anno-canvas {
+    background: #2a2a2a;
+    display: block;
+  }
+  .loading {
+    position: absolute;
+    color: #fff;
+    font-size: 26rpx;
+  }
+}
+
+.toolbar {
+  background: #2a2a2a;
+  padding: 16rpx 24rpx 36rpx;
+  border-top: 1rpx solid #333;
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.tool-row {
+  display: flex;
+  gap: 12rpx;
+  justify-content: space-around;
+}
+
+.tool-btn {
+  flex: 1;
+  height: 88rpx;
+  background: #3a3a3a;
+  color: #fff;
+  border-radius: 12rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28rpx;
+
+  &.active {
+    background: #ff3b30;
+    color: #fff;
+  }
+  &.disabled {
+    opacity: 0.4;
+  }
+  .icon {
+    font-size: 36rpx;
+  }
+  .label {
+    margin-left: 8rpx;
+    font-size: 26rpx;
+  }
+}
+
+.action-row {
+  display: flex;
+  gap: 12rpx;
+}
+
+.action-btn {
+  flex: 1;
+  height: 80rpx;
+  border-radius: 12rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28rpx;
+
+  &.secondary {
+    background: #444;
+    color: #fff;
+  }
+  &.primary {
+    background: #07c160;
+    color: #fff;
+  }
+  &.danger {
+    background: #444;
+    color: #ff9d9b;
+  }
+  &.disabled {
+    opacity: 0.4;
+  }
+}

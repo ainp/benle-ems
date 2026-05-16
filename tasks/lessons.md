@@ -1106,3 +1106,75 @@
       3) curl 用真实业务 referer → 200/403 ⇒ 该 referer 是否在白名单
       4) 如果 4 个 referer 都 200 但小程序模拟器仍报错 ⇒ **极大概率是模拟器 native 组件 bug，真机调试验证**
     - **bucket Referer 防盗链的实际意义评估**：私签 token（24h 过期 + AK/SK HMAC）已经是强鉴权，**referer 防盗链作为附加防护意义不大**（任何客户端都可伪造 referer），但保留无害。**关键是别让它意外把合法客户端拒了**
+
+151. **半成品 schema + service + API 已铺好但 UI 没接通的「Phase 2」陷阱（再次出现）**
+    - 触发：教师要求小程序作业批改加图片批注，调研发现 `HomeworkAttachment.annotations` 字段 + `/api/homework-attachments/[id]/annotate` PC 路由 + `saveAnnotation` service + `saveAnnotationSchema` 早就存在，schema 注释里赫然写着 "Phase 2"。但小程序权限路径不通（用的 `withAuth` 而非 `withMiniAuth`）+ grade.tsx/detail.tsx UI 完全没有任何 canvas 交互。**第二次撞同款 bug**，第一次是 lessons #141（双课程体系 Class.season）
+    - **判定原则**：动手前 `grep -rn "<目标特性关键词>" src ems-mini` —— DB 字段名、service 函数名、schema 名都要扫一遍。如果**任一层已存在**，先评估"是不是接通这层就行"，再考虑新建
+    - **诊断捷径**：
+      ```bash
+      grep -n "model HomeworkAttachment" prisma/schema.prisma           # 看 DB 字段
+      grep -rn "saveAnnotation\|annotate" src/services src/schemas       # 看 service/zod
+      find src/app/api -name "*.ts" | xargs grep -l "annotate"           # 看路由
+      grep -rn "annotations\|canvas" ems-mini/src                        # 看 UI
+      ```
+      4 行命令告诉你这是「全新建」还是「接通」
+    - **接通方案的工程量分配**（本次实际比例）：
+      | 层 | 已存在 | 需新增/改 | 比例 |
+      |---|---|---|---|
+      | DB 字段 | annotations | annotatedFileKey/annotatedFileUrl 2 个 | 20% |
+      | zod schema | saveAnnotationSchema 弱（仅 string）| 强类型化 annotationDataSchema + 扩展三字段 | 10% |
+      | service | saveAnnotation 单字段 | 改三字段 + 新增行级校验 assertTeacherOwnsAttachment | 10% |
+      | API 路由 | PC withAuth 一条 | 行级校验改造 + 新增 mini withMiniAuth | 15% |
+      | UI 组件 | 0 | 小程序 annotate.tsx + 工具 + scss + utils；PC AnnotationCanvas + AnnotateDialog；两端 grade/detail 接通 | **45%** ← 大头 |
+    - **典型反模式**：看到 schema 有字段就以为"再加一点就好"，实际 UI 永远是接通成本最大头。**预估时优先按 UI 层（含交互/状态/重画/触摸事件/Canvas/dialog/重启容器）分配 50% 工时**
+    - **数据结构强类型化必须补**：原 `saveAnnotationSchema { annotations: z.string() }` 只校验"是字符串"，allows 任何垃圾。Phase 2 落地必须用 `z.discriminatedUnion` 把 shapes 强约束（type + 必填坐标 + 数值范围），归一化坐标限 [0,1]、shapes 最多 500 个、stroke points 最多 2000 点
+    - 关联：lessons #141（双课程体系同款）+ #9（举一反三：动手前先全仓 grep）
+
+152. **prod 容器 node 20 + jose ESM `require()` 错误（dev node 22 偶然能跑遮蔽问题）**
+    - 触发：写 `verify-annotate-prod.mjs` 用 `docker exec ... node -e "...require('jose')..."` 签 mini token，dev 跑通了，prod 报 `ERR_REQUIRE_ESM: require() of ES Module ... not supported`
+    - **根因**：jose 5+ 是纯 ESM 包。Node 20.x 默认 `require()` 不能加载 ESM；Node 22+ 在某些条件下能加载（试验性）。dev 容器 node 22.16 让 `require('jose')` 偶然能跑，**遮蔽了真问题**。prod 容器 node 20.18.3 直接挂
+    - **修复**：所有在容器里跑的 jose 调用统一改 dynamic import：
+      ```js
+      const inner = `
+        (async () => {
+          const { SignJWT } = await import('jose');
+          // ...
+        })();
+      `;
+      ```
+    - **判定原则**：
+      1) prod 与 dev node 版本可能不一致（compose 文件镜像 tag 不同），脚本里**任何动态 import/require 都该用 dynamic import**，与 node 版本解耦
+      2) dev 跑过 ≠ prod 能跑——勉强能跑的代码尤其要警惕"为什么 dev 突然这样也能 work"
+      3) 第三方 ESM-only 包列表（2026 节点的常见）：jose / chalk@5+ / nanoid@5+ / strip-ansi@7+ / execa@8+。在 CommonJS 上下文都要 dynamic import
+    - **dev 容器版本漂移防御**：每次写 prod 验证脚本时，先 ssh 拿一次 `docker exec app-claude node --version` 对照本地 dev `docker exec app-claude node --version`，差异 → 警觉
+    - 关联：lessons #145（dev 容器构建模式细节）+ #9（举一反三：dev 能跑不代表 prod 能跑）
+
+153. **作业图片批注双轨架构（矢量 JSON + 合成 PNG）落地经验**
+    - **架构决策**：教师批注图片，三种存储方案：
+      | 方案 | 教师可二次编辑 | 家长端工程量 | 双端互通 |
+      |---|---|---|---|
+      | A 仅矢量 JSON | ✅ | 高（必须 canvas 叠加渲染） | 一份数据互通 |
+      | B 仅合成 PNG | ❌（要改只能重画） | 0（普通 `<image>` 即可） | 一份数据互通 |
+      | C 双轨（推荐） | ✅ | 0（家长直接看合成图） | 都用一份 shapes JSON + 一份合成 PNG |
+      C 工程量 ≈ A 的 1.5 倍，但产品体验完整，对家长端零改造负担
+    - **矢量坐标必须归一化 [0,1]**：保证不同分辨率/不同端（小程序 750rpx → 实际宽 / PC 任意 cssW）渲染时 shapes 位置完全对齐。`x = clientX / canvasRect.width`，导出/导入对称
+    - **双端 canvas 渲染统一**：
+      - 小程序 `<Canvas type="2d">` + `createSelectorQuery().fields({node:true})` 拿 node，`canvas.createImage()` 载图，dpr 缩放到 `canvas.width = cssW * dpr; ctx.scale(dpr, dpr)`
+      - PC 原生 `<canvas>` + `new Image()` + `crossOrigin = "anonymous"`（CDN 必须支持 CORS 否则 `canvas.toBlob` 会污染抛错），同样 dpr 缩放
+      - 共享渲染函数 `renderShape(ctx, shape, w, h)` 两端字节级一致复制（小程序在 ems-mini/src/utils/annotation.ts，PC 在 annotation-canvas.tsx 内联）
+    - **shapes 数据约束（zod 强校验）**：
+      ```ts
+      norm = z.number().min(0).max(1)
+      colorHex = z.string().regex(/^#[0-9a-fA-F]{6}$/)
+      strokeShape: width <= 0.2, points 长度 1~2000
+      tickShape/crossShape: size <= 0.5
+      circleShape: rx/ry <= 0.5
+      annotationDataSchema: shapes 数组 ≤ 500
+      ```
+      防止恶意/异常前端写入大 JSON（DB Text 字段无大小限制，必须前置校验）
+    - **行级权限统一服务**：抽 `assertTeacherOwnsAttachment(attId, userId)` —— attachment → hwStudent → homework → class.teachers.userId 一条链查询。PC route 和 mini route 都调用，避免双份实现漂移
+    - **dev 验证 `/api/upload` 缺失 mock**：dev 七牛未配置时 `/api/upload` 会失败。PC Playwright 脚本要 `bctx.route("**/api/upload", ...fulfill(fake))` 拦截，否则 UI 链路验证不过。但 API 直调验证（dev 脚本）能跳过上传只测 annotate 端
+    - **小程序 Canvas 触摸事件闭包陷阱**：React + Taro 3 hooks 模式下，`onTouchMove` 回调里读 `shapes` state 会读到陈旧值。**必须用 `shapesRef.current` 同步引用**，每个工具状态切换都同步到 ref（`useEffect(() => { toolRef.current = tool }, [tool])`）
+    - **PC canvas.toBlob 跨域陷阱**：当图源来自七牛 CDN 时，`<img>` 必须设 `crossOrigin="anonymous"`，七牛默认放行 CORS。如果忘了，canvas 被标记 tainted，`toBlob` 抛 SecurityError
+    - **合成图孤儿问题（已知遗留）**：每次教师重新批注会生成新合成 PNG，旧合成图无引用但 R2/Kodo 上仍在。**首期不做 GC**，3 个月后看占用决定是否加扫描脚本（按 `homework/annotated/` 前缀 + 不在 DB annotatedFileKey 集合中 = 孤儿）
+    - 关联：lessons #146（七牛直签架构同源）+ #141（同款半成品接通）+ #151（本次半成品发现路径）

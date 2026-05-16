@@ -1677,9 +1677,11 @@ model HomeworkAttachment {
   height       Int? // 图片/视频高度
   thumbnailUrl String? @db.VarChar(1000) // 视频缩略图
 
-  annotations String? @db.Text // JSON：图片批改标注数据（Phase 2）
-  sort        Int     @default(0) // 排序
-  status      Int     @default(1) // 0=上传中 1=正常
+  annotations      String? @db.Text // 矢量 shapes JSON，教师二次编辑用
+  annotatedFileKey String? @db.VarChar(500) // 合成 PNG（家长直接看）
+  annotatedFileUrl String? @db.VarChar(1000)
+  sort             Int     @default(0) // 排序
+  status           Int     @default(1) // 0=上传中 1=正常
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

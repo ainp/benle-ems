@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
-import { signAttachments, signContentUrls } from "@/lib/qiniu";
+import { signAttachments, signAttachmentUrl, signContentUrls } from "@/lib/qiniu";
+import type { SaveAnnotationInput } from "@/schemas/homework";
 import {
   notifyHomeworkAssigned,
   notifyHomeworkSubmitted,
@@ -404,12 +405,66 @@ export async function gradeSubmission(
   return result;
 }
 
-/** 保存图片批改标注 */
-export async function saveAnnotation(attachmentId: string, annotations: string) {
+/** 保存批注：矢量 JSON + 合成 PNG 双轨（家长看合成图，教师可二次编辑矢量） */
+export async function saveAnnotation(
+  attachmentId: string,
+  input: SaveAnnotationInput,
+) {
   return prisma.homeworkAttachment.update({
     where: { id: attachmentId },
-    data: { annotations },
+    data: {
+      annotations: JSON.stringify(input.annotations),
+      annotatedFileKey: input.annotatedFileKey,
+      annotatedFileUrl: input.annotatedFileUrl,
+    },
   });
+}
+
+export async function getAttachmentForAnnotate(attachmentId: string) {
+  const a = await prisma.homeworkAttachment.findUnique({
+    where: { id: attachmentId },
+    select: {
+      id: true, fileUrl: true, width: true, height: true,
+      annotations: true, annotatedFileUrl: true, annotatedFileKey: true,
+    },
+  });
+  if (!a) return null;
+  return {
+    ...a,
+    fileUrl: signAttachmentUrl(a.fileUrl),
+    annotatedFileUrl: a.annotatedFileUrl ? signAttachmentUrl(a.annotatedFileUrl) : null,
+  };
+}
+
+/** 行级权限：当前 userId 必须是该附件所属班级的在册教师，否则抛错 */
+export async function assertTeacherOwnsAttachment(attachmentId: string, userId: string) {
+  const att = await prisma.homeworkAttachment.findUnique({
+    where: { id: attachmentId },
+    select: {
+      id: true,
+      hwStudent: {
+        select: {
+          homework: {
+            select: {
+              id: true,
+              classId: true,
+              class: {
+                select: {
+                  teachers: { select: { userId: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!att) throw new Error("附件不存在");
+  const cls = att.hwStudent?.homework?.class;
+  if (!cls) throw new Error("附件未关联学生提交");
+  const isTeacher = cls.teachers.some((t) => t.userId === userId);
+  if (!isTeacher) throw new Error("非本班教师，无权批注");
+  return att;
 }
 
 // ======================== 学生视角查询 ========================

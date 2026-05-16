@@ -69,12 +69,12 @@ export function generateUploadToken(options: TokenOptions) {
     expires,
     mimeLimit: contentType,          // 限制 MIME 类型
     fsizeLimit: fileSize || undefined,
+    // 不要加 imageInfo：七牛把它展开为对象字面量，但外层 JSON.stringify 会再包一次引号，导致返回 body 非法 JSON
     returnBody: JSON.stringify({
       key: "$(key)",
       hash: "$(etag)",
       fsize: "$(fsize)",
       mimeType: "$(mimeType)",
-      imageInfo: "$(imageInfo)",
     }),
     ...(callbackUrl
       ? {
@@ -169,12 +169,18 @@ export function signAttachmentUrl(fileUrl: string, expires = 86400): string {
   return signPrivateUrl(match[1], expires);
 }
 
-/** 批量把 attachment 列表里的 fileUrl 全部转 CDN 签名 URL */
-export function signAttachments<T extends { fileUrl: string }>(
+/** 批量把 attachment 列表里的 fileUrl / annotatedFileUrl 全部转 CDN 签名 URL */
+export function signAttachments<T extends { fileUrl: string; annotatedFileUrl?: string | null }>(
   list: T[],
   expires = 86400,
 ): T[] {
-  return list.map((a) => ({ ...a, fileUrl: signAttachmentUrl(a.fileUrl, expires) }));
+  return list.map((a) => ({
+    ...a,
+    fileUrl: signAttachmentUrl(a.fileUrl, expires),
+    annotatedFileUrl: a.annotatedFileUrl
+      ? signAttachmentUrl(a.annotatedFileUrl, expires)
+      : a.annotatedFileUrl,
+  }));
 }
 
 /**

@@ -63,8 +63,53 @@ export const gradeSubmissionSchema = z.object({
 
 // ======================== 标注 ========================
 
+// 归一化坐标 [0,1]：保证不同分辨率/不同端渲染对齐
+const norm = z.number().min(0).max(1);
+const colorHex = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
+const strokeShape = z.object({
+  id: z.string().min(1),
+  type: z.literal("stroke"),
+  color: colorHex,
+  width: z.number().positive().max(0.2),
+  points: z.array(z.tuple([norm, norm])).min(1).max(2000),
+});
+const tickShape = z.object({
+  id: z.string().min(1),
+  type: z.literal("tick"),
+  x: norm, y: norm, size: z.number().positive().max(0.5),
+  color: colorHex,
+});
+const crossShape = z.object({
+  id: z.string().min(1),
+  type: z.literal("cross"),
+  x: norm, y: norm, size: z.number().positive().max(0.5),
+  color: colorHex,
+});
+const circleShape = z.object({
+  id: z.string().min(1),
+  type: z.literal("circle"),
+  x: norm, y: norm,
+  rx: z.number().positive().max(0.5),
+  ry: z.number().positive().max(0.5),
+  color: colorHex,
+});
+
+export const shapeSchema = z.discriminatedUnion("type", [
+  strokeShape, tickShape, crossShape, circleShape,
+]);
+
+export const annotationDataSchema = z.object({
+  version: z.literal(1),
+  imageWidth: z.number().int().positive().max(10000),
+  imageHeight: z.number().int().positive().max(10000),
+  shapes: z.array(shapeSchema).max(500),
+});
+
 export const saveAnnotationSchema = z.object({
-  annotations: z.string().min(1, "标注数据不能为空"),
+  annotations: annotationDataSchema,
+  annotatedFileKey: z.string().min(1).max(500),
+  annotatedFileUrl: z.string().min(1).max(1000),
 });
 
 // ======================== 类型导出 ========================
@@ -74,3 +119,6 @@ export type UpdateHomeworkSchema = z.infer<typeof updateHomeworkSchema>;
 export type SubmitHomeworkSchema = z.infer<typeof submitHomeworkSchema>;
 export type GradeSubmissionSchema = z.infer<typeof gradeSubmissionSchema>;
 export type AttachmentSchema = z.infer<typeof attachmentSchema>;
+export type SaveAnnotationInput = z.infer<typeof saveAnnotationSchema>;
+export type AnnotationData = z.infer<typeof annotationDataSchema>;
+export type AnnotationShape = z.infer<typeof shapeSchema>;

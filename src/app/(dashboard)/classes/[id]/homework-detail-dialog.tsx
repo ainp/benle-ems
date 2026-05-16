@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ContentRenderer } from "@/components/homework/content-renderer";
 import { MediaPlayer } from "@/components/homework/media-player";
+import { AnnotateDialog } from "@/components/homework/annotate-dialog";
 import { Pencil } from "lucide-react";
 import { toast } from "sonner";
 
@@ -21,6 +22,8 @@ interface Attachment {
   fileUrl: string;
   mimeType: string;
   duration?: number;
+  annotations?: string | null;
+  annotatedFileUrl?: string | null;
 }
 
 interface StudentSubmission {
@@ -75,6 +78,7 @@ export function HomeworkDetailDialog({ open, onOpenChange, homeworkId, onUpdated
   const [score, setScore] = useState("");
   const [feedback, setFeedback] = useState("");
   const [grading, setGrading] = useState(false);
+  const [annotateTarget, setAnnotateTarget] = useState<Attachment | null>(null);
 
   const loadDetail = useCallback(() => {
     if (!homeworkId) return;
@@ -233,16 +237,29 @@ export function HomeworkDetailDialog({ open, onOpenChange, homeworkId, onUpdated
             {gradingStudent.attachments.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs text-muted-foreground">提交附件</p>
-                {gradingStudent.attachments.map((a) => (
-                  <div key={a.id}>
-                    {a.type === "image" && (
-                      <img src={a.fileUrl} alt={a.fileName} className="max-w-md rounded" />
-                    )}
-                    {(a.type === "audio" || a.type === "video") && (
-                      <MediaPlayer url={a.fileUrl} type={a.type as "audio" | "video"} fileName={a.fileName} />
-                    )}
-                  </div>
-                ))}
+                {gradingStudent.attachments.map((a) => {
+                  const annotated = !!a.annotatedFileUrl;
+                  const displayUrl = a.annotatedFileUrl || a.fileUrl;
+                  return (
+                    <div key={a.id} className="space-y-1">
+                      {a.type === "image" && (
+                        <div className="space-y-1">
+                          <img src={displayUrl} alt={a.fileName} className="max-w-md rounded" />
+                          <div className="flex items-center gap-2">
+                            {annotated && <Badge variant="secondary" className="text-xs">已批注</Badge>}
+                            <Button variant="outline" size="sm" className="h-7 text-xs"
+                              onClick={() => setAnnotateTarget(a)}>
+                              <Pencil className="h-3 w-3 mr-1" />{annotated ? "修改批注" : "批注图片"}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                      {(a.type === "audio" || a.type === "video") && (
+                        <MediaPlayer url={a.fileUrl} type={a.type as "audio" | "video"} fileName={a.fileName} />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -268,6 +285,36 @@ export function HomeworkDetailDialog({ open, onOpenChange, homeworkId, onUpdated
           </div>
         )}
       </DialogContent>
+
+      {annotateTarget && (
+        <AnnotateDialog
+          open={!!annotateTarget}
+          onOpenChange={(v) => { if (!v) setAnnotateTarget(null); }}
+          attachmentId={annotateTarget.id}
+          imageUrl={annotateTarget.fileUrl}
+          initialAnnotationsRaw={annotateTarget.annotations}
+          onSaved={({ annotatedFileKey, annotatedFileUrl }) => {
+            const targetId = annotateTarget.id;
+            setAnnotateTarget(null);
+            setDetail((prev) => prev ? ({
+              ...prev,
+              students: prev.students.map((s) => ({
+                ...s,
+                attachments: s.attachments.map((a) =>
+                  a.id === targetId ? { ...a, annotatedFileKey, annotatedFileUrl } : a,
+                ),
+              })),
+            }) : prev);
+            setGradingStudent((g) => g ? ({
+              ...g,
+              attachments: g.attachments.map((a) =>
+                a.id === targetId ? { ...a, annotatedFileKey, annotatedFileUrl } : a,
+              ),
+            }) : g);
+            onUpdated();
+          }}
+        />
+      )}
     </Dialog>
   );
 }

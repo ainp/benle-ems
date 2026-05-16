@@ -16,6 +16,7 @@ interface Attachment {
   fileName: string;
   fileUrl: string;
   mimeType: string;
+  annotatedFileUrl?: string | null;
 }
 
 interface Submission {
@@ -184,17 +185,20 @@ export default function HomeworkDetailPage() {
       <View className="attachments-section">
         {images.length > 0 && (
           <View className="attachment-group">
-            {images.map((img) => (
-              <Image
-                key={img.id}
-                src={img.fileUrl}
-                className="attachment-image"
-                mode="aspectFill"
-                onClick={() =>
-                  previewImage(img.fileUrl, images.map((i) => i.fileUrl))
-                }
-              />
-            ))}
+            {images.map((img) => {
+              // 家长视角：优先显示老师批注后的合成图
+              const url = img.annotatedFileUrl || img.fileUrl;
+              const allUrls = images.map((i) => i.annotatedFileUrl || i.fileUrl);
+              return (
+                <Image
+                  key={img.id}
+                  src={url}
+                  className="attachment-image"
+                  mode="aspectFill"
+                  onClick={() => previewImage(url, allUrls)}
+                />
+              );
+            })}
           </View>
         )}
         {audios.map((a) => (

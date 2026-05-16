@@ -75,3 +75,10 @@ export function hasPermission(
 export function isSuperAdmin(roles: RoleCode[]): boolean {
   return roles.includes(ROLES.SUPER_ADMIN);
 }
+
+/** 是否拥有跨班/跨校区行级直通权限（绕过教师"本班教师"行级校验） */
+export function isPrivilegedForRowFilter(roles: readonly string[]): boolean {
+  return roles.some((r) =>
+    r === ROLES.SUPER_ADMIN || r === ROLES.CAMPUS_ADMIN || r === ROLES.RECEPTIONIST,
+  );
+}

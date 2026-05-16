@@ -9,6 +9,7 @@ export default defineAppConfig({
     "pages/homework/teacher-list",
     "pages/homework/teacher-detail",
     "pages/homework/grade",
+    "pages/homework/annotate",
     "pages/login/index",
     "pages/mine/index",
     "pages/agreement/user-service",

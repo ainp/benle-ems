@@ -16,6 +16,7 @@ interface Attachment {
   fileName: string;
   fileUrl: string;
   mimeType: string;
+  annotatedFileUrl?: string | null;
 }
 
 interface Submission {
@@ -157,15 +158,27 @@ export default function GradePage() {
       <View className="attachments">
         {images.length > 0 && (
           <View className="image-grid">
-            {images.map((img) => (
-              <Image
-                key={img.id}
-                src={img.fileUrl}
-                className="att-image"
-                mode="aspectFill"
-                onClick={() => previewImage(img.fileUrl, images.map((i) => i.fileUrl))}
-              />
-            ))}
+            {images.map((img) => {
+              const displayUrl = img.annotatedFileUrl || img.fileUrl;
+              const annotated = !!img.annotatedFileUrl;
+              return (
+                <View key={img.id} className="att-image-wrap">
+                  <Image
+                    src={displayUrl}
+                    className="att-image"
+                    mode="aspectFill"
+                    onClick={() => previewImage(displayUrl, images.map((i) => i.annotatedFileUrl || i.fileUrl))}
+                  />
+                  {annotated && <Text className="badge-annotated">已批注</Text>}
+                  <View
+                    className="btn-annotate"
+                    onClick={() => Taro.navigateTo({ url: `/pages/homework/annotate?attId=${img.id}` })}
+                  >
+                    <Text>{annotated ? "修改批注" : "批注"}</Text>
+                  </View>
+                </View>
+              );
+            })}
           </View>
         )}
         {audios.map((a) => (
