@@ -59,6 +59,9 @@ const PERMISSIONS: Record<string, RoleCode[]> = {
   // 系统设置
   "settings:read": ["super_admin", "campus_admin"],
   "settings:write": ["super_admin", "campus_admin"],
+
+  // 校英 SchoolIn（跨销售/跨校区学生校友查询；显式 bypass 销售行级过滤）
+  "schoolin:read": ["super_admin", "campus_admin", "sales"],
 };
 
 /** 检查用户角色是否有权限 */

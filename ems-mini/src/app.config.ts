@@ -1,8 +1,9 @@
 export default defineAppConfig({
   pages: [
+    "pages/workbench/index",
+    "pages/settings/index",
     "pages/approval/list",
     "pages/approval/detail",
-    "pages/homework/index",
     "pages/homework/list",
     "pages/homework/detail",
     "pages/homework/submit",
@@ -10,8 +11,10 @@ export default defineAppConfig({
     "pages/homework/teacher-detail",
     "pages/homework/grade",
     "pages/homework/annotate",
+    "pages/schoolin/school-picker",
+    "pages/schoolin/class-list",
+    "pages/schoolin/classmates",
     "pages/login/index",
-    "pages/mine/index",
     "pages/agreement/user-service",
     "pages/agreement/privacy-policy",
   ],
@@ -26,12 +29,12 @@ export default defineAppConfig({
     selectedColor: "#333",
     list: [
       {
-        pagePath: "pages/approval/list",
-        text: "审批",
+        pagePath: "pages/workbench/index",
+        text: "工作台",
       },
       {
-        pagePath: "pages/mine/index",
-        text: "我的",
+        pagePath: "pages/settings/index",
+        text: "设置",
       },
     ],
   },

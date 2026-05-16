@@ -5,7 +5,7 @@
 
 import { SignJWT, jwtVerify } from "jose";
 import { NextRequest, NextResponse } from "next/server";
-import { unauthorized } from "./api-response";
+import { unauthorized, forbidden } from "./api-response";
 
 const JWT_SECRET_KEY = new TextEncoder().encode(
   process.env.AUTH_SECRET || "fallback-secret-key"
@@ -100,4 +100,14 @@ export function withMiniAuth(
       return unauthorized("认证令牌无效或已过期");
     }
   };
+}
+
+/** 校英 SchoolIn 角色守卫：仅允许 staff + sales/super_admin/campus_admin
+ *  PC 端走 permission=schoolin:read，Mini 端没有 permission 系统所以直接检查 roles
+ */
+export function assertSchoolInSalesRole(ctx: MiniAuthContext): NextResponse | null {
+  if (ctx.userType !== "staff") return forbidden("校英功能仅对销售开放");
+  const allowed = ["sales", "super_admin", "campus_admin"];
+  if (!ctx.roles.some((r) => allowed.includes(r))) return forbidden("校英功能仅对销售开放");
+  return null;
 }

@@ -10,7 +10,8 @@
   },
   "scripts": {
     "build:weapp": "taro build --type weapp",
-    "dev:weapp": "npm run build:weapp -- --watch"
+    "dev:weapp": "npm run build:weapp -- --watch",
+    "upload:weapp": "node scripts/upload-weapp.mjs"
   },
   "browserslist": [
     "last 3 versions",
@@ -39,6 +40,7 @@
     "@tarojs/webpack5-runner": "4.x",
     "@types/react": "^18.0.0",
     "babel-preset-taro": "^4.1.11",
+    "miniprogram-ci": "^2.1.31",
     "typescript": "^5.0.0"
   }
 }

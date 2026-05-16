@@ -67,7 +67,7 @@ export default function ApprovalDetailPage() {
   const loadDetail = useCallback(async () => {
     if (!orderId) {
       Taro.showToast({ title: "缺少订单参数", icon: "none" });
-      setTimeout(() => Taro.switchTab({ url: "/pages/approval/list" }), 1500);
+      setTimeout(() => Taro.switchTab({ url: "/pages/workbench/index" }), 1500);
       return;
     }
 

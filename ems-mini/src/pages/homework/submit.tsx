@@ -7,6 +7,7 @@ import { useState, useRef, useCallback } from "react";
 import { View, Text, Image, Video } from "@tarojs/components";
 import Taro, { useDidShow } from "@tarojs/taro";
 import { request } from "../../utils/request";
+import AudioPlayer from "../../components/audio-player";
 import { authReady, getToken } from "../../utils/auth";
 import {
   uploadFileCancellable,
@@ -247,8 +248,8 @@ export default function HomeworkSubmitPage() {
           clearInterval(timerRef.current);
           timerRef.current = null;
         }
-
-        const duration = recordingTime;
+        // recorder 实例只创建一次，闭包里读 React state 会陈旧，必须用 res.duration（毫秒）
+        const duration = Math.round(((res as { duration?: number }).duration ?? 0) / 1000);
         if (duration < 1) {
           Taro.showToast({ title: "录音时间太短", icon: "none" });
           return;
@@ -340,60 +341,43 @@ export default function HomeworkSubmitPage() {
     }
   }
 
-  // 添加音频（弹出来源菜单：录音/从相册选择/从微信聊天选择）
+  // 微信小程序限制：相册只装图/视频，没有"选音频"API。事先录好的音频必须通过微信文件中转
   async function handleAddAudio() {
+    if (attachments.filter((a) => a.type === "audio").length >= 9) {
+      Taro.showToast({ title: "最多上传 9 个音频", icon: "none" });
+      return;
+    }
     try {
       const menuRes = await Taro.showActionSheet({
-        itemList: ["录音", "从相册选择", "从微信聊天选择"],
+        itemList: ["录音", "从微信文件传输助手选择", "从微信聊天选择"],
       });
-      if (menuRes.tapIndex === 0) {
-        handleStartRecording();
-      } else if (menuRes.tapIndex === 1) {
-        return handleChooseAudioFromAlbum();
-      } else if (menuRes.tapIndex === 2) {
-        return handleChooseAudioFromChat();
-      }
+      if (menuRes.tapIndex === 0) handleStartRecording();
+      else if (menuRes.tapIndex === 1 || menuRes.tapIndex === 2) return handleChooseAudioFromChat();
     } catch { /* 用户取消 */ }
   }
 
-  // 从相册选择音频（通过 chooseMedia 选择视频中的音频，微信不直接支持音频相册）
-  // 实际使用 chooseMessageFile 因为微信相册不包含纯音频
-  async function handleChooseAudioFromAlbum() {
-    const taskId = `audio_file_${Date.now()}`;
-    try {
-      const res = await Taro.chooseMessageFile({
-        count: 1,
-        type: "file" as "all" | "video" | "image" | "file",
-        extension: ["mp3", "m4a", "aac", "wav", "wma", "flac", "ogg"],
+  // 首次提示：iPhone 用户如何把外部音频送到微信
+  const AUDIO_HINT_KEY = "homework_audio_hint_shown";
+  async function showAudioHintIfFirstTime() {
+    const shown = Taro.getStorageSync(AUDIO_HINT_KEY);
+    if (shown) return true;
+    return new Promise<boolean>((resolve) => {
+      Taro.showModal({
+        title: "如何上传事先录好的音频",
+        content: "微信小程序不支持直接选手机相册音频。请先在手机文件 App / 备忘录 / 录音机 → 分享 → 发送到「微信-文件传输助手」，再回到这里选择。",
+        confirmText: "我知道了",
+        showCancel: false,
+        success: () => {
+          Taro.setStorageSync(AUDIO_HINT_KEY, "1");
+          resolve(true);
+        },
       });
-      const file = res.tempFiles[0];
-      const fileName = file.name;
-
-      addTask({
-        id: taskId, fileName, fileType: "audio",
-        percent: 0, speed: 0, loaded: 0, total: 0,
-        status: "uploading", stage: "uploading",
-      });
-
-      const cancellable = uploadFileCancellable(
-        file.path, "homework/submission",
-        (p) => { updateTask(taskId, { percent: p.percent, speed: p.speed || 0, loaded: p.loaded || 0, total: p.total || 0, stage: "uploading" }); },
-      );
-      abortMapRef.current.set(taskId, cancellable.abort);
-      const result = await cancellable.promise;
-      updateTask(taskId, { status: "done", percent: 100 });
-      setAttachments((prev) => [...prev, { localId: taskId, type: "audio", fileName, fileKey: result.key, fileUrl: result.url, previewUrl: result.previewUrl, fileSize: 0, mimeType: "audio/mpeg" }]);
-      setTimeout(() => removeTask(taskId), 1500);
-    } catch (e) {
-      const msg = (e as Error).message;
-      if (msg?.includes("cancel") || msg?.includes("choose")) return;
-      if (msg?.includes("abort")) { updateTask(taskId, { status: "cancelled" }); }
-      else { updateTask(taskId, { status: "error", error: msg || "上传失败" }); }
-    }
+    });
   }
 
   // 从微信聊天记录选择音频
   async function handleChooseAudioFromChat() {
+    await showAudioHintIfFirstTime();
     const taskId = `audio_file_${Date.now()}`;
 
     try {
@@ -462,7 +446,10 @@ export default function HomeworkSubmitPage() {
   // ==================== 视频 ====================
 
   async function handleAddVideo() {
-    // 弹出来源菜单：拍摄 / 相册 / 微信聊天
+    if (attachments.filter((a) => a.type === "video").length >= 9) {
+      Taro.showToast({ title: "最多上传 9 个视频", icon: "none" });
+      return;
+    }
     let sourceIndex: number;
     try {
       const menuRes = await Taro.showActionSheet({
@@ -484,7 +471,7 @@ export default function HomeworkSubmitPage() {
           count: 1,
           mediaType: ["video"],
           sourceType: sourceIndex === 0 ? ["camera"] : ["album"],
-          maxDuration: 300,
+          maxDuration: 60, // 微信 chooseMedia 上限 60s
         });
       } catch (e) {
         const msg = (e as { errMsg?: string })?.errMsg || String(e);
@@ -596,20 +583,8 @@ export default function HomeworkSubmitPage() {
   // ==================== 提交 ====================
 
   async function handleSubmit() {
-    if (homework?.requireImage && !attachments.some((a) => a.type === "image")) {
-      Taro.showToast({ title: "请上传图片", icon: "none" });
-      return;
-    }
-    if (homework?.requireAudio && !attachments.some((a) => a.type === "audio")) {
-      Taro.showToast({ title: "请上传音频", icon: "none" });
-      return;
-    }
-    if (homework?.requireVideo && !attachments.some((a) => a.type === "video")) {
-      Taro.showToast({ title: "请上传视频", icon: "none" });
-      return;
-    }
     if (attachments.length === 0) {
-      Taro.showToast({ title: "请至少上传一个附件", icon: "none" });
+      Taro.showToast({ title: "请至少上传一项（图片/音频/视频）", icon: "none" });
       return;
     }
 
@@ -679,7 +654,7 @@ export default function HomeworkSubmitPage() {
   const images = attachments.filter((a) => a.type === "image");
   const audios = attachments.filter((a) => a.type === "audio");
   const videos = attachments.filter((a) => a.type === "video");
-  const requirements = [
+  const suggested = [
     homework.requireImage && "图片",
     homework.requireAudio && "音频",
     homework.requireVideo && "视频",
@@ -691,9 +666,9 @@ export default function HomeworkSubmitPage() {
       {/* 作业标题 */}
       <View className="section header-section">
         <Text className="hw-title">{homework.title}</Text>
-        {requirements.length > 0 && (
+        {suggested.length > 0 && (
           <Text className="hw-requirements">
-            提交要求：{requirements.join("、")}
+            建议提交：{suggested.join("、")}（任选一项即可）
           </Text>
         )}
       </View>
@@ -701,7 +676,7 @@ export default function HomeworkSubmitPage() {
       {/* 图片上传 */}
       <View className="section">
         <Text className="section-title">
-          图片{homework.requireImage ? " *" : ""}
+          图片
           <Text className="section-hint">（最多9张，自动压缩）</Text>
         </Text>
         <View className="image-grid">
@@ -728,15 +703,14 @@ export default function HomeworkSubmitPage() {
       {/* 音频 */}
       <View className="section">
         <Text className="section-title">
-          音频{homework.requireAudio ? " *" : ""}
+          音频
+          <Text className="section-hint">（最多9个）</Text>
         </Text>
         {audios.map((a) => (
           <View key={a.localId} className="audio-item">
-            <Text className="audio-icon">🎵</Text>
-            <Text className="audio-name">{a.fileName}</Text>
-            {a.duration != null && a.duration > 0 && (
-              <Text className="audio-duration">{formatDuration(a.duration)}</Text>
-            )}
+            <View className="audio-player-wrap">
+              <AudioPlayer src={a.previewUrl} title={a.fileName} />
+            </View>
             <View
               className="remove-btn-inline"
               onClick={() => handleRemoveAttachment(a.localId)}
@@ -766,8 +740,8 @@ export default function HomeworkSubmitPage() {
       {/* 视频 */}
       <View className="section">
         <Text className="section-title">
-          视频{homework.requireVideo ? " *" : ""}
-          <Text className="section-hint">（自动压缩）</Text>
+          视频
+          <Text className="section-hint">（最多9个，自动压缩）</Text>
         </Text>
         {videos.map((v) => (
           <View key={v.localId} className="video-item">
@@ -780,7 +754,7 @@ export default function HomeworkSubmitPage() {
             </View>
           </View>
         ))}
-        {videos.length < 3 && (
+        {videos.length < 9 && (
           <View className="action-btn" onClick={handleAddVideo}>
             <Text className="action-icon">📹</Text>
             <Text className="action-label">添加视频</Text>

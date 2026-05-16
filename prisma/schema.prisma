@@ -511,6 +511,12 @@ model StudentDetail {
   schoolClass    String?       @db.VarChar(100) // 班级（纯文本）
   grade          String?       @db.VarChar(50)
 
+  // 校英 SchoolIn：班级归一化字段（旁路索引，原 schoolClass/grade 不动）
+  //   normalizedGrade: 幼儿园 -3/-2/-1 / 小学 1-6 / 初中 7-9 / 高中或无法识别 null
+  //   normalizedClassNo: 班号 1-99 / 无法识别 null
+  normalizedGrade   Int?
+  normalizedClassNo Int?
+
   // 家长信息
   parentName       String? @db.VarChar(100)
   parentRelation   String? @db.VarChar(50)
@@ -527,7 +533,37 @@ model StudentDetail {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // 校英 SchoolIn 复合查询主索引（显式 map 短名避免 PG 63 字符截短）
+  @@index([campusSchoolId, normalizedGrade, normalizedClassNo], map: "student_details_schoolin_idx")
   @@map("student_details")
+}
+
+/// 校英 SchoolIn 审计日志
+/// 记录每次销售校友查询（用于合规追踪 + 后续风控告警）
+/// 保留期 1 年；scripts/cron/archive-schoolin-audit.mjs 每周归档
+model SchoolInAuditLog {
+  id                String   @id @default(cuid())
+  userId            String   @db.VarChar(50)
+  /// view_schools / view_classes / view_classmates
+  action            String   @db.VarChar(50)
+  /// 入口（pc / mini）
+  source            String   @db.VarChar(20) @default("pc")
+  /// 目标学校（view_classes / view_classmates 必填）
+  targetSchoolDictId String? @db.VarChar(50)
+  /// 目标年级（view_classmates 时为参照班级 grade，可为 null = 未识别桶）
+  grade             Int?
+  /// 目标班号
+  classNo           Int?
+  /// 返回结果计数（学生数/班级数/学校数）
+  resultCount       Int      @default(0)
+  ip                String?  @db.VarChar(50)
+  ua                String?  @db.VarChar(500)
+  createdAt         DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([targetSchoolDictId, createdAt])
+  @@index([createdAt])
+  @@map("schoolin_audit_logs")
 }
 
 /// 学生标签

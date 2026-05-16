@@ -1376,3 +1376,258 @@ type Shape =
 - [ ] 4.2 `./deploy.sh prod ssh-deploy` + `scripts/verify-annotate-prod.mjs` 全绿 + ssh psql 验 migration 上线
 - [ ] 4.3 lessons.md 沉淀（双轨架构 + 双端 canvas 渲染统一）+ MEMORY.md 进度同步
 
+---
+
+## 小程序 UI/UX 重构 — 工作台 + 设置（方案 B 动态文案）
+
+> 日期：2026-05-16
+> 决策：保留原生 tabBar，setTabBarItem 动态改第一个 tab 文案；工作台按角色化首屏全部重构
+> 用户确认：✅
+
+### 目标
+- tab1 文案动态：审批人="审批" / 教师/家长="作业" / 销售="销售" / 财务="财务" / 默认="工作台"
+- tab2 固定"设置"（搬 mine 页的协议/隐私/退出/注销）
+- 工作台按角色渲染首屏，删除独立"我的孩子"页
+
+### 角色判定规则（按优先级）
+1. `userType=parent` → workbench=parent / tabLabel=作业
+2. 命中 `DiscountPolicy.approverUserId=userId` → approver / 审批
+3. roles 含 teacher → teacher / 作业
+4. roles 含 finance → finance / 财务（占位）
+5. roles 含 sales → sales / 销售（占位）
+6. 默认 → default / 工作台
+
+### 任务
+- [ ] 后端：`GET /api/wechat/mini/me/workbench` + `services/mini-workbench.service.ts`
+- [ ] 前端：`app.config.ts` 改 tabBar 路径
+- [ ] 前端：`app.ts` onLaunch+onShow 调 workbench 接口 → setTabBarItem + setTabBarBadge
+- [ ] 前端：新建 `pages/workbench/index.tsx` 单页按角色 switch 渲染（approver/teacher/parent/sales/finance/default）
+- [ ] 前端：新建 `pages/settings/index.tsx`（顶部角色徽章 + 协议/隐私/退出/注销）
+- [ ] 删除 `pages/mine/index.tsx`、`pages/homework/index.tsx`
+- [ ] login 跳转目标改为 workbench
+- [ ] 验证：`scripts/verify-mini-workbench-dev.mjs` + 开发者工具实测三角色
+- [ ] dev/prod 部署 + lessons.md 沉淀
+
+---
+
+## 校英 SchoolIn — 销售校友查询功能（规划稿，待 ✅ 后执行）
+
+> 日期：2026-05-16
+> 类比：LinkedIn → SchoolIn；学生外校 + 班级是天然「同学社交图谱」
+> 用户决策已收到（七项主决策 + 四项细节决策，全部 ✅）：
+> ① 入口=学校+班级 ② 可见字段=最小展示型 ③ 班级=立即归一化 ④ 小程序=销售工作台首屏 ⑤ 数据范围=所有未删除学生（含 Lead） ⑥ 列表=两段式（同班同学+同校其他班） ⑦ 仅学校+班级入口（无姓名反查）
+> A. PC 端入口=「学员管理」分组子菜单（不放营销下） B. 归一化覆盖=小学/初中/幼儿园（不含高中、不含学前教育细分） C. 审计日志保留 1 年 + cron 定期归档 D. 小程序销售工作台同时给「未跟进线索数」「今日新增 Lead」占位卡片预留位（MVP 数字不接通，UI 先占）
+
+### 0. 核心数据洞察（动手前的事实校准）
+- 学生「外校」字段链：`StudentDetail.campusSchoolId` → `CampusSchool(campusId,schoolDictId)` → `SchoolDict(全公司学校字典)`
+- 学生「班级」字段：`StudentDetail.schoolClass: VARCHAR(100)` 纯文本 + `grade: VARCHAR(50)`，**写法不统一**（如「三年级2班」/「3(2)班」/「3-2」可能并存）
+- 「同一所学校」在不同校区会重复出现于 `CampusSchool`（同 schoolDictId、不同 campusId）。聚合必须按 **schoolDictId**，否则珠海一中初一(2)班的学生会被拆到多个校区入口
+- 当前销售行级过滤位置：`student.service.queryStudents` `where.lead = { salesUserId }`。**SchoolIn 必须显式 bypass，service 入口单独写不复用此函数**（避免后续重构无意收紧）
+
+### 1. 数据层
+- **schema 改动**（`prisma/schema.prisma` StudentDetail）：
+  - `normalizedGrade Int?`（如 3 表示三年级，0=幼儿园小班、99=高三映射后续定）
+  - `normalizedClassNo Int?`（班号，如 2）
+  - `@@index([campusSchoolId, normalizedGrade, normalizedClassNo])` 校英主查询索引
+- **新建 `lib/school-class-normalize.ts`**：
+  - **归一化范围（决策 B）**：仅覆盖幼儿园 / 小学 / 初中 三档
+    - 幼儿园：小班=-3 / 中班=-2 / 大班=-1（负数标识学前段，便于排序）
+    - 小学：一年级=1 ... 六年级=6
+    - 初中：初一=7 / 初二=8 / 初三=9（"七年级/八年级/九年级"等价写法兼容）
+    - **高中不在归一化范围**：解析返 null（落入「未识别班级」分组），UI 不报错
+  - `normalizeGrade(text): number | null` — 解析「三年级/3年级/小学三/初一/七年级/大班」等中文+阿拉伯混写；高中相关写法（高一/高二/10年级/11年级）一律 null
+  - `normalizeClassNo(text): number | null` — 解析「2班/二班/(2)/-2/2 班/二 班」
+  - 解析失败返 null，原字段照旧落库（不强制要求所有学生都能归一化）
+  - 单元测试覆盖 20+ 写法 + 高中显式 null 断言
+- **migration**：
+  - `20260516xxxxxx_add_normalized_school_class`：ADD COLUMN + CREATE INDEX
+  - 走 `npm run db:migrate`（铁律 19，禁止 db push）
+- **回填**：
+  - 学生 create/update 服务层（`student.service.ts` 已有 createStudent/updateStudent）调用 normalize 写入两字段（写时归一化，避免事后扫表频繁）
+  - 一次性 admin API `POST /api/admin/backfill-normalized-school-class`：遍历全量 StudentDetail，dry-run 默认 true，输出解析失败的学生 ID 列表给运营人工补
+- **不动**：`schoolClass` `grade` 原字段保留，老 UI 继续读写，归一化是「增量旁路索引」
+
+### 2. Service 层
+新建 `src/services/schoolin.service.ts`，**三个出口**：
+
+```ts
+// 出口 1：列出销售可选学校（按销售自己的校区先排，再列其他校区有学生的学校；高频学校在前）
+listSchools(params: {
+  userId: string;
+  city?: string;          // 可筛选城市
+  district?: string;
+  keyword?: string;       // 学校名模糊
+  page: number; pageSize: number;
+}): Promise<{ data: Array<{ schoolDictId, name, level, city, district, studentCount }>, total }>
+
+// 出口 2：列出某学校已有学生的所有班级（按 grade desc → classNo asc，含未归一化兜底「未识别班级」分组）
+listClassesBySchool(params: {
+  schoolDictId: string;
+}): Promise<{ data: Array<{ normalizedGrade, normalizedClassNo, rawSchoolClass, studentCount }> }>
+
+// 出口 3：核心 — 列出某班学生 + 同校其他班学生（两段返回）
+listClassmates(params: {
+  schoolDictId: string;
+  grade: number; classNo: number;   // 参照班级
+  page: number; pageSize: number;
+}): Promise<{
+  sameClass: Array<StudentBrief>;       // 同班同学
+  otherClasses: Array<StudentBrief>;    // 同校其他班（按 grade 同→近→远，再 classNo asc）
+  sameClassTotal: number;
+  otherClassesTotal: number;
+}>
+
+type StudentBrief = {
+  id: string;
+  name: string;
+  grade: string | null;            // 原字段（显示用，未归一化的就显示原文）
+  schoolClass: string | null;      // 原字段
+  campusName: string;              // 教学校区名
+  salesUserNickname: string | null;  // 课程顾问昵称（拓客线索）
+  // 显式不返回：mobile / parentName / parentMobile / studentId 之外的任何隐私字段
+};
+```
+
+**关键约束**：
+- 三个出口**全部不带 sales 行级过滤**（service 入口单独写，参数无 salesUserId），完全 bypass
+- 学生范围：`Student.deletedAt: null`，含 Lead/已签单/已上课全状态
+- 聚合按 `schoolDictId` 不按 `campusSchoolId`（跨校区学校合并）
+
+### 3. API 层
+**PC 端**（withAuth + 新权限 `schoolin:read`）：
+- `GET /api/admin/schoolin/schools?city=&keyword=&page=&pageSize=`
+- `GET /api/admin/schoolin/schools/:schoolDictId/classes`
+- `GET /api/admin/schoolin/classmates?schoolDictId=&grade=&classNo=&page=&pageSize=`
+- 权限默认授予：sales / super_admin / campus_admin（在 `lib/permissions.ts` 配 ROLE_PERMISSIONS）
+
+**小程序端**（withMiniAuth + `userType==="staff"` + `roles includes "sales"` 三层守卫）：
+- `GET /api/wechat/mini/schoolin/schools`
+- `GET /api/wechat/mini/schoolin/schools/:id/classes`
+- `GET /api/wechat/mini/schoolin/classmates`
+
+**响应统一**：`{ success: true, data: ..., meta: { total, page, pageSize } }`
+
+### 4. PC UI（admin/schoolin）
+**入口**（决策 A）：`src/app/admin/layout` 侧边栏「**学员管理**」分组下新加「校英 SchoolIn」菜单，icon=`Network` 或 `Users2`（与学生/班级菜单同组，强化"以学生社交关系拓客"的归属感）
+
+**布局**：三栏式
+```
+┌─ admin/schoolin ─────────────────────────────────────────────────────────┐
+│ ┌─ 左栏 (240px) ─┐ ┌─ 中栏 (280px) ─┐ ┌─ 右栏 自适应 ──────────────────┐│
+│ │ 学校选择        │ │ 班级列表        │ │ 学生卡片网格                    ││
+│ │ ─────────────  │ │ ─────────────  │ │ ─────────────────────          ││
+│ │ [城市] [区]    │ │ 三年级 1班 12人 │ │ 同班同学 (X)                    ││
+│ │ Combobox       │ │ 三年级 2班 15人 │ │ ┌──┐ ┌──┐ ┌──┐               ││
+│ │ 搜索学校名      │ │ 三年级 3班 9人  │ │ │张三│ │李四│ │王五│            ││
+│ │                │ │ 四年级 1班 10人 │ │ └──┘ └──┘ └──┘               ││
+│ │ 已选: 香洲一小  │ │ 未识别班级 3人  │ │                                ││
+│ │ (总 187 学生)  │ │                │ │ 同校其他班 (Y)                  ││
+│ │                │ │                │ │ 三(1)班 / 三(3)班 / 四(1)班...  ││
+│ └────────────────┘ └────────────────┘ └────────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+**学生卡片**（shadcn Card）：
+- 头像（initial 字母大块）+ 姓名（粗）+ 年级班级 + 校区 Badge + 课程顾问昵称（小灰字）
+- hover 显示「联系课程顾问」按钮 → 跳转用户详情 / 复制顾问微信号（仅显示，不暴露学生家长 PII）
+- **不可点击学生卡片打开学生详情页**（避免绕过隐私设计）
+
+**交互细节**：
+- URL 同步：`/admin/schoolin?schoolDictId=xxx&grade=3&classNo=2` 便于分享
+- 空态：①未选学校→引导文案「先在左侧选择一所学校查看该校学生」 ②学校 0 学生→「该校尚无学生数据」 ③班级无同班→「该班无其他学生，下方为同校其他班」
+
+### 5. 小程序 UI（销售工作台首屏）
+**改 mini-workbench.service.ts**：
+- sales 分支 `badge` 改为「未识别班级学生数」或保持 0（占位决定 MVP 不显示）
+
+**新建 sales-view.tsx**（参考 teacher-view.tsx 模式，决策 D：MVP 给三张卡片，校英主功能 + 两张占位 KPI）：
+```
+┌─ 工作台「销售」首屏 ──────────────┐
+│ ┌─ 角色头卡 ─────────────────────┐│
+│ │ 你好，张销售                    ││
+│ │ 校区：珠海香洲 · 课程顾问       ││
+│ └────────────────────────────────┘│
+│                                    │
+│ ┌─ 占位 KPI 双卡片（横向 2 列） ──┐│
+│ │ ┌────────────┐ ┌────────────┐ ││
+│ │ │ 未跟进线索  │ │ 今日新增Lead│ ││
+│ │ │   —        │ │   —        │ ││
+│ │ │ (即将上线)  │ │ (即将上线)  │ ││
+│ │ └────────────┘ └────────────┘ ││
+│ └────────────────────────────────┘│
+│                                    │
+│ ┌─ 校英 SchoolIn 主功能卡 ───────┐│
+│ │ 🌐 查找学生校友                 ││
+│ │ 通过同校同班关系拓客            ││
+│ │ [立即进入 →]                   ││
+│ └────────────────────────────────┘│
+└────────────────────────────────────┘
+```
+
+**占位卡片实现约定**（决策 D）：
+- 数字位显示「—」灰色文字 + 角标 `即将上线`
+- 卡片**可点击但 toast.info「该功能即将上线」**，不跳转避免误用
+- 后续接通时只需替换 `value` 数据源 + 移除 toast，UI 结构不变
+- 写 TODO 注释：`// TODO(sales-kpi): 接通 GET /api/wechat/mini/sales/kpi`
+
+**二级页流程**：
+1. `pages/schoolin/school-picker` — 学校选择
+   - 顶部城市/区下拉（Picker）
+   - SearchBar 输学校名
+   - 列表项：学校名 + level Badge + 学生数 + 城市/区
+   - 点击 → push class-list
+2. `pages/schoolin/class-list` — 班级列表
+   - 顶部固定卡片：学校名 / 总学生数 / 当前城市
+   - 卡片列表：年级班级 + 学生数 → push classmates
+3. `pages/schoolin/classmates` — 同班+同校其他班
+   - 顶部固定参考卡：XX 学校 三(2)班
+   - 段 1「同班同学 N 人」横向滚动学生卡片
+   - 段 2「同校其他班 M 人」按年级分组列出（grade desc，与 PC 端一致）
+   - 学生卡片：姓名 + 年级班级 + 校区 + 课程顾问（不可点击避开 PII）
+   - 长按学生卡片复制「学生姓名+学校+班级」到剪贴板（销售自己外渠跟进用）
+
+### 6. 合规与审计
+- 新建 `services/schoolin-audit.service.ts`（或复用现有审计表）：
+  - 表 `SchoolInAuditLog`: id / userId / action(`view_school`|`view_class`|`view_classmates`) / targetSchoolDictId / grade / classNo / resultCount / ip / ua / createdAt
+  - 三个 service 出口结尾 fire-and-forget 写日志（不阻塞响应）
+  - admin 后台「系统管理」加查询入口，按 userId/日期范围筛选
+- **保留期 1 年 + 归档**（决策 C）：
+  - 新建 `scripts/cron/archive-schoolin-audit.mjs`：每周一凌晨跑，把 createdAt < now - 365d 的记录导出到 `archive/schoolin-audit-YYYY-MM.jsonl.gz` 后从主表删除
+  - VPS crontab 注册：`0 3 * * 1 cd /app && node scripts/cron/archive-schoolin-audit.mjs >> /var/log/cron-archive.log 2>&1`
+  - 归档文件本地保留 + 周期性 rsync 到冷备份目录（暂不引入 S3 上传）
+- **风控阈值**（后续策略，MVP 仅采集）：日访问 >100 班级、跨校区访问占比 >80% 触发告警
+
+### 7. 权限新增（`lib/permissions.ts`）
+- 新 permission：`schoolin:read`
+- ROLE_PERMISSIONS 加：sales / super_admin / campus_admin → `schoolin:read`
+- 不加给 teacher / finance / receptionist
+
+### 8. 任务清单（与本会话 TaskCreate 一致）
+- [x] 数据层：班级归一化字段 + migration + lib/school-class-normalize.ts + 解析单测（27/27 ✅）
+- [x] Service 层：schoolin.service.ts 三出口（含 SQL 三值逻辑陷阱修复：NOT-AND → OR-OR-IS-NULL）
+- [x] API 层：PC 3 个 + Mini 3 个 + 权限 schoolin:read（sales/super_admin/campus_admin）
+- [x] PC UI：admin/schoolin 页（三栏式 + URL 同步 + 学生卡片不可点击不显示 PII）
+- [x] 小程序 UI：销售工作台 sales-view + 3 个二级页（school-picker / class-list / classmates）+ 占位 KPI 双卡片
+- [x] 合规与审计：SchoolInAuditLog 表 + fire-and-forget 写日志 + 审计字段 (userId/action/source/targetSchoolDictId/grade/classNo/resultCount/ip/ua/createdAt)
+- [x] dev 验证：`scripts/verify-schoolin-dev.mjs` 18+ 断言全绿（覆盖 schools/classes/classmates 三接口 + 字段白名单 + 销售突破行级 + Mini API + teacher 403 拒绝 + 审计落库）
+- [x] prod 部署（两轮：① 初版上线 ② 加纯数字解析规则修复 prod 真实数据写法）+ verify-schoolin-prod.mjs 14/14 全绿
+- [x] lessons.md #155 沉淀（14 条要点 — 含 prod 真实数据揭露 + 两步回填 SOP + ssh escape 陷阱）
+- [x] 一次性回填存量：23 条 student_details 已归一化（井岸一小 20 学生从 1 个未识别桶 → 拆分为 11 个班级）
+- [x] admin 审计查询入口：`/api/admin/schoolin/audit-logs` (settings:read) + PC `/schoolin/audit` 列表页（筛选用户/行为/日期+分页）+ 主页右上角入口。**修过 paginated(data,total,page,pageSize) 参数错位 bug**（dev/prod verify 因 total=1 没暴露 lessons #155 末段沉淀）
+- [x] 小程序 Taro build 产物：`cd ems-mini && npm run build:weapp` → dist/ 720KB 含 schoolin 3 页 + sales-view（待用户在微信开发者工具打开 ems-mini 目录上传体验版）
+
+### 9. 风险与缓解
+| 风险 | 缓解 |
+|------|------|
+| 班级归一化失败的学生在 SchoolIn 查不到 | UI 列出「未识别班级 X 人」灰色分组 + admin 后台导出未识别学生列表给运营手动修 |
+| 销售大批量挖友商客户 | 审计日志 + 后续风控阈值告警；UI 不暴露家长 PII 让"挖"成本变高（销售只能找系统内课程顾问协作） |
+| 跨校区学校名同名歧义 | 学校字典 (city, name, level) 已是唯一约束，前端 Select 项显示 `城市·区·学校名 (level)` |
+| 新增字段对老 student.service 创建/更新影响 | 写归一化失败回 null 不阻塞主流程；老 UI 不读新字段无回归 |
+
+### 10. 不做的事（明确划界）
+- ❌ 不做姓名反查（用户决策）
+- ❌ 不做家长 PII 暴露（用户决策）
+- ❌ 不做「请求转介绍」「分享名片」等 social action（MVP 范围外）
+- ❌ 不修改销售在「学生列表」页的行级过滤（销售在自己列表里仍只看自己名下，SchoolIn 是独立入口）
+- ❌ 不动 schoolClass / grade 原字段（避免破坏现有 UI）
+

@@ -229,10 +229,22 @@ cmd_ssh_deploy() {
   check_env
 
   # 1a. 本地 native build（Mac 原生速度，~30s）
+  # build-effectivity 兜底：Next.js 每次 build 应生成新 BUILD_ID，对比变化确认 build 真跑了
+  # （历史 bug：deploy 在 background bash 跑 + grep 过滤 stdout 时 build 步骤的异常被遮蔽，docker 打包旧产物上线）
   log "[ssh-deploy] 步骤 1/6: 本地 native build..."
+  local before_build_id
+  before_build_id=$(cat .next/BUILD_ID 2>/dev/null || echo "none")
   npx prisma generate
   npm run build
-  log "本地 build 完成"
+  local after_build_id
+  after_build_id=$(cat .next/BUILD_ID 2>/dev/null || echo "none")
+  if [ "$after_build_id" = "none" ]; then
+    err "build 未产出 .next/BUILD_ID → npm run build 失败"
+  fi
+  if [ "$before_build_id" = "$after_build_id" ]; then
+    err "build 跳过：BUILD_ID 未变化（${after_build_id}）→ Next.js 可能复用了旧产物。修复：rm -rf .next 后重跑"
+  fi
+  log "本地 build 完成（BUILD_ID: ${after_build_id}）"
 
   # 1b. Docker 只做打包（安装 linux/amd64 runtime 依赖 + COPY 产物，~1min）
   log "[ssh-deploy] 步骤 2/6: 打包 Docker 镜像 (linux/amd64)..."
@@ -248,11 +260,18 @@ cmd_ssh_deploy() {
   log "镜像已导出: ${size}"
 
   # 4. rsync 增量传输（保留 VPS 旧 tar 作 basis，相同 layer 字节免传，--compress 边传边 zlib 压缩）
+  # macOS openrsync 不认部分 GNU rsync 选项时仅打印 usage 但 exit 0，set -e 抓不到 → 显式 verify
   log "[ssh-deploy] 步骤 4/6: 传输镜像到 VPS (${VPS_HOST})..."
-  rsync -e "ssh -p $VPS_PORT" --inplace --partial --compress --progress --info=stats2 \
-    "$tmp_file" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/ems-app-image.tar"
+  local local_size remote_size
+  local_size=$(stat -f%z "$tmp_file" 2>/dev/null || stat -c%s "$tmp_file")
+  rsync -e "ssh -p $VPS_PORT" --inplace --partial --compress --progress \
+    "$tmp_file" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/ems-app-image.tar" || err "rsync 失败"
+  remote_size=$(ssh_cmd "stat -c%s ${VPS_EMS_DIR}/ems-app-image.tar 2>/dev/null || echo 0")
+  if [ "$local_size" != "$remote_size" ]; then
+    err "rsync 传输不完整: 本地 ${local_size} 字节 / 远端 ${remote_size} 字节（openrsync 兼容性问题？建议 brew install rsync 装 GNU 版）"
+  fi
   rm -f "$tmp_file"
-  log "镜像传输完成"
+  log "镜像传输完成（${remote_size} 字节）"
 
   # 5. VPS 加载镜像（保留 .tar 文件以作下次 rsync basis；docker load 自带 dedup 不会重复加载层）
   log "[ssh-deploy] 步骤 5/6: VPS 加载镜像..."

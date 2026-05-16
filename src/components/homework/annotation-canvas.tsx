@@ -6,7 +6,7 @@ import { Check, X as XIcon, Circle as CircleIcon, Pencil, Undo2, Trash2 } from "
 import type { AnnotationData, AnnotationShape } from "@/schemas/homework";
 
 export type { AnnotationData, AnnotationShape };
-export type ToolType = "tick" | "cross" | "circle" | "stroke";
+export type ToolType = "tick" | "halftick" | "cross" | "circle" | "stroke";
 
 interface Props {
   imageUrl: string;
@@ -47,6 +47,21 @@ function drawShape(ctx: CanvasRenderingContext2D, s: AnnotationShape, w: number,
       ctx.moveTo(cx - sz * 0.45, cy + sz * 0.05);
       ctx.lineTo(cx - sz * 0.1, cy + sz * 0.4);
       ctx.lineTo(cx + sz * 0.5, cy - sz * 0.4);
+      ctx.stroke();
+      break;
+    }
+    case "halftick": {
+      // 完整对号 + 中部一道短横划线，语义"一半对一半错"
+      const cx = s.x * w, cy = s.y * h, sz = s.size * w;
+      ctx.lineWidth = Math.max(3, sz * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(cx - sz * 0.45, cy + sz * 0.05);
+      ctx.lineTo(cx - sz * 0.1, cy + sz * 0.4);
+      ctx.lineTo(cx + sz * 0.5, cy - sz * 0.4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx + sz * 0.05, cy + sz * 0.1);
+      ctx.lineTo(cx + sz * 0.75, cy + sz * 0.1);
       ctx.stroke();
       break;
     }
@@ -135,8 +150,10 @@ export function AnnotationCanvas({ imageUrl, initialAnnotations, saving, onCance
   function getNormPos(e: React.PointerEvent<HTMLCanvasElement>): [number, number] {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) / rect.width;
-    const y = (e.clientY - rect.top) / rect.height;
+    // offsetX/Y 是浏览器内置算好的相对 target 元素坐标，能正确处理 Dialog transform / 滚动 / 浏览器 zoom
+    const native = e.nativeEvent as PointerEvent;
+    const x = (typeof native.offsetX === "number" ? native.offsetX : e.clientX - rect.left) / rect.width;
+    const y = (typeof native.offsetY === "number" ? native.offsetY : e.clientY - rect.top) / rect.height;
     return [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
   }
 
@@ -148,7 +165,7 @@ export function AnnotationCanvas({ imageUrl, initialAnnotations, saving, onCance
       drawingRef.current = { id: newId(), type: "stroke", color: COLOR, width: STROKE_WIDTH_NORM, points: [[x, y]] };
     } else {
       let s: AnnotationShape;
-      if (cur === "tick" || cur === "cross") s = { id: newId(), type: cur, x, y, size: ICON_SIZE_NORM, color: COLOR };
+      if (cur === "tick" || cur === "halftick" || cur === "cross") s = { id: newId(), type: cur, x, y, size: ICON_SIZE_NORM, color: COLOR };
       else s = { id: newId(), type: "circle", x, y, rx: ICON_SIZE_NORM, ry: ICON_SIZE_NORM, color: COLOR };
       shapesRef.current = [...shapesRef.current, s];
       setShapesCount(shapesRef.current.length);
@@ -200,8 +217,8 @@ export function AnnotationCanvas({ imageUrl, initialAnnotations, saving, onCance
     }
     const data: AnnotationData = {
       version: 1,
-      imageWidth: sizeRef.current.imgW,
-      imageHeight: sizeRef.current.imgH,
+      imageWidth: Math.round(sizeRef.current.imgW),
+      imageHeight: Math.round(sizeRef.current.imgH),
       shapes: shapesRef.current.slice(),
     };
     await onSave(data, blob);
@@ -209,6 +226,7 @@ export function AnnotationCanvas({ imageUrl, initialAnnotations, saving, onCance
 
   const tools: { id: ToolType; icon: React.ReactNode; label: string }[] = [
     { id: "tick", icon: <Check className="h-4 w-4" />, label: "勾" },
+    { id: "halftick", icon: <span className="text-base leading-none">⍻</span>, label: "半对" },
     { id: "cross", icon: <XIcon className="h-4 w-4" />, label: "叉" },
     { id: "circle", icon: <CircleIcon className="h-4 w-4" />, label: "圈" },
     { id: "stroke", icon: <Pencil className="h-4 w-4" />, label: "笔" },

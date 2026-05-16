@@ -136,13 +136,19 @@ export default function AnnotatePage() {
     renderShapes(ctx, [shape], canvasSize.w, canvasSize.h);
   }, [canvasSize]);
 
-  // ====== 触摸事件 ======
+  // 小程序 native canvas 触摸事件 touches[0] 已提供相对 currentTarget 的 x/y，无需再算 rect 偏移
+  function readTouchPos(e: any): [number, number] | null {
+    const t = e.touches?.[0] || e.changedTouches?.[0];
+    if (!t || !canvasSize.w || !canvasSize.h) return null;
+    const x = (typeof t.x === "number" ? t.x : t.clientX) / canvasSize.w;
+    const y = (typeof t.y === "number" ? t.y : t.clientY) / canvasSize.h;
+    return [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
+  }
+
   const onTouchStart = useCallback((e: any) => {
-    const t = e.touches?.[0];
-    if (!t || !canvasSize.w) return;
-    const rect = e.currentTarget?.getBoundingClientRect?.() || { left: 0, top: 0 };
-    const x = ((t.clientX ?? t.x) - (rect.left ?? 0)) / canvasSize.w;
-    const y = ((t.clientY ?? t.y) - (rect.top ?? 0)) / canvasSize.h;
+    const pos = readTouchPos(e);
+    if (!pos) return;
+    const [x, y] = pos;
     const cur = toolRef.current;
     if (cur === "stroke") {
       drawingRef.current = {
@@ -151,7 +157,7 @@ export default function AnnotatePage() {
       };
     } else {
       let shape: AnnotationShape;
-      if (cur === "tick" || cur === "cross") {
+      if (cur === "tick" || cur === "halftick" || cur === "cross") {
         shape = { id: newShapeId(), type: cur, x, y, size: ICON_SIZE_NORM, color: ANNOTATION_COLOR };
       } else {
         shape = { id: newShapeId(), type: "circle", x, y, rx: ICON_SIZE_NORM, ry: ICON_SIZE_NORM, color: ANNOTATION_COLOR };
@@ -170,11 +176,9 @@ export default function AnnotatePage() {
     const now = Date.now();
     if (now - lastMoveAtRef.current < 16) return;
     lastMoveAtRef.current = now;
-    const t = e.touches?.[0];
-    if (!t || !canvasSize.w) return;
-    const rect = e.currentTarget?.getBoundingClientRect?.() || { left: 0, top: 0 };
-    const x = ((t.clientX ?? t.x) - (rect.left ?? 0)) / canvasSize.w;
-    const y = ((t.clientY ?? t.y) - (rect.top ?? 0)) / canvasSize.h;
+    const pos = readTouchPos(e);
+    if (!pos) return;
+    const [x, y] = pos;
     cur.points.push([x, y]);
     // 只画新增的一段，避免每帧全量重绘
     const ctx = ctxRef.current;
@@ -249,8 +253,8 @@ export default function AnnotatePage() {
       const body = {
         annotations: {
           version: 1 as const,
-          imageWidth: att.width || canvasSize.w,
-          imageHeight: att.height || canvasSize.h,
+          imageWidth: Math.round(att.width || canvasSize.w),
+          imageHeight: Math.round(att.height || canvasSize.h),
           shapes: shapesRef.current,
         },
         annotatedFileKey: up.key,
@@ -293,6 +297,7 @@ export default function AnnotatePage() {
 
   const tools: { id: ToolType; icon: string; label: string }[] = [
     { id: "tick", icon: "✓", label: "勾" },
+    { id: "halftick", icon: "⍻", label: "半对" },
     { id: "cross", icon: "✗", label: "叉" },
     { id: "circle", icon: "○", label: "圈" },
     { id: "stroke", icon: "✎", label: "笔" },

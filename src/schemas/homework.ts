@@ -50,8 +50,9 @@ export const updateHomeworkSchema = z.object({
 
 // ======================== 学生提交 ========================
 
+// 小程序 UI 每类上限 9，三类合计 27；多 3 个余量给 PC 富文本场景
 export const submitHomeworkSchema = z.object({
-  attachments: z.array(attachmentSchema).min(1, "请至少上传一个附件"),
+  attachments: z.array(attachmentSchema).min(1, "请至少上传一个附件").max(30, "附件过多"),
 });
 
 // ======================== 批改 ========================
@@ -80,6 +81,12 @@ const tickShape = z.object({
   x: norm, y: norm, size: z.number().positive().max(0.5),
   color: colorHex,
 });
+const halftickShape = z.object({
+  id: z.string().min(1),
+  type: z.literal("halftick"),
+  x: norm, y: norm, size: z.number().positive().max(0.5),
+  color: colorHex,
+});
 const crossShape = z.object({
   id: z.string().min(1),
   type: z.literal("cross"),
@@ -96,7 +103,7 @@ const circleShape = z.object({
 });
 
 export const shapeSchema = z.discriminatedUnion("type", [
-  strokeShape, tickShape, crossShape, circleShape,
+  strokeShape, tickShape, halftickShape, crossShape, circleShape,
 ]);
 
 export const annotationDataSchema = z.object({

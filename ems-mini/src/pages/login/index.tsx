@@ -25,13 +25,9 @@ export default function LoginPage() {
     Taro.navigateTo({ url: "/pages/agreement/privacy-policy" });
   }
 
-  /** 跳转到首页（根据用户类型） */
-  function goHome(userType: string | null) {
-    if (userType === "parent") {
-      Taro.redirectTo({ url: "/pages/homework/index" });
-    } else {
-      Taro.switchTab({ url: "/pages/approval/list" });
-    }
+  /** 跳转到统一的工作台 tab，工作台内部按角色分流渲染 */
+  function goHome(_userType: string | null) {
+    Taro.switchTab({ url: "/pages/workbench/index" });
   }
 
   async function handleStaffLogin() {

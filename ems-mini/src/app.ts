@@ -1,12 +1,15 @@
 import { PropsWithChildren } from "react";
 import { useLaunch } from "@tarojs/taro";
-import { autoLogin } from "./utils/auth";
+import { autoLogin, authReady } from "./utils/auth";
+import { refreshWorkbenchTab } from "./utils/workbench";
 import "./app.scss";
 
 function App({ children }: PropsWithChildren) {
   useLaunch(() => {
-    // 启动时自动登录（authReady promise 会在完成后 resolve）
     autoLogin();
+    authReady.then((ok) => {
+      if (ok) void refreshWorkbenchTab();
+    });
   });
 
   return children;

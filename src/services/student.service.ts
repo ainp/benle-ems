@@ -6,6 +6,7 @@ import type {
   StudentQueryInput,
   StudentFormInput,
 } from "@/schemas/student";
+import { normalizeSchoolClass } from "@/lib/school-class-normalize";
 
 /**
  * 同校区重名校验：在指定校区内查找同名（不区分大小写、忽略首尾空格）的有效学生
@@ -54,6 +55,10 @@ export async function createStudent(
   for (const key of ["campusSchoolId", "schoolClass", "grade", "detailAddress"] as const) {
     if (key in input && (input as Record<string, unknown>)[key]) detailFields[key] = (input as Record<string, unknown>)[key];
   }
+  Object.assign(detailFields, normalizeSchoolClass({
+    grade: detailFields.grade as string | undefined,
+    schoolClass: detailFields.schoolClass as string | undefined,
+  }));
   return prisma.$transaction(async (tx) => {
     const student = await tx.student.create({
       data: {
@@ -255,10 +260,26 @@ export async function updateStudent(id: string, input: UpdateStudentInput) {
 
 /** 更新学生详细信息 */
 export async function updateStudentDetail(studentId: string, input: UpdateStudentDetailInput) {
+  const hasGrade = Object.prototype.hasOwnProperty.call(input, "grade");
+  const hasClass = Object.prototype.hasOwnProperty.call(input, "schoolClass");
+  const data: Record<string, unknown> = { ...input };
+  if (hasGrade || hasClass) {
+    // 仅部分字段被传入时才需查 DB 拼出完整 (grade, schoolClass) 重算
+    const existing = hasGrade && hasClass
+      ? null
+      : await prisma.studentDetail.findUnique({
+          where: { studentId },
+          select: { grade: true, schoolClass: true },
+        });
+    Object.assign(data, normalizeSchoolClass({
+      grade: hasGrade ? input.grade : existing?.grade ?? null,
+      schoolClass: hasClass ? input.schoolClass : existing?.schoolClass ?? null,
+    }));
+  }
   return prisma.studentDetail.upsert({
     where: { studentId },
-    update: input,
-    create: { studentId, ...input },
+    update: data,
+    create: { studentId, ...data },
   });
 }
 

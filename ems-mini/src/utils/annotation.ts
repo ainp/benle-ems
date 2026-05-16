@@ -11,10 +11,11 @@ export interface AnnotationData {
 export type AnnotationShape =
   | { id: string; type: "stroke"; color: string; width: number; points: [number, number][] }
   | { id: string; type: "tick"; x: number; y: number; size: number; color: string }
+  | { id: string; type: "halftick"; x: number; y: number; size: number; color: string }
   | { id: string; type: "cross"; x: number; y: number; size: number; color: string }
   | { id: string; type: "circle"; x: number; y: number; rx: number; ry: number; color: string };
 
-export type ToolType = "stroke" | "tick" | "cross" | "circle";
+export type ToolType = "stroke" | "tick" | "halftick" | "cross" | "circle";
 
 export const ANNOTATION_COLOR = "#ff0000";
 export const STROKE_WIDTH_NORM = 0.005; // 归一化笔粗：canvas 宽 0.5%
@@ -65,6 +66,23 @@ export function renderShape(
       ctx.moveTo(cx - s * 0.45, cy + s * 0.05);
       ctx.lineTo(cx - s * 0.1, cy + s * 0.4);
       ctx.lineTo(cx + s * 0.5, cy - s * 0.4);
+      ctx.stroke();
+      break;
+    }
+    case "halftick": {
+      // 完整对号 + 中部一道短横划线，语义"一半对一半错"
+      const cx = shape.x * w;
+      const cy = shape.y * h;
+      const s = shape.size * w;
+      ctx.lineWidth = Math.max(3, s * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.45, cy + s * 0.05);
+      ctx.lineTo(cx - s * 0.1, cy + s * 0.4);
+      ctx.lineTo(cx + s * 0.5, cy - s * 0.4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx + s * 0.05, cy + s * 0.1);
+      ctx.lineTo(cx + s * 0.75, cy + s * 0.1);
       ctx.stroke();
       break;
     }

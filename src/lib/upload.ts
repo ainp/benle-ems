@@ -14,6 +14,28 @@ import {
   type CompressProgress,
 } from "./compress-audio";
 
+function isHeic(file: File): boolean {
+  const t = (file.type || "").toLowerCase();
+  if (t === "image/heic" || t === "image/heif") return true;
+  const name = file.name.toLowerCase();
+  return name.endsWith(".heic") || name.endsWith(".heif");
+}
+
+// heic2any 体积 ~1.3MB（含 libheif wasm），按需 dynamic import
+// UMD/IIFE 包，webpack ESM interop 下 default 可能在 mod 本身或 mod.default，做兜底
+type Heic2AnyFn = (opts: { blob: Blob; toType?: string; quality?: number }) => Promise<Blob | Blob[]>;
+async function heicToJpeg(file: File): Promise<File> {
+  const mod = await import("heic2any");
+  const candidate = (mod as unknown as { default?: Heic2AnyFn }).default ?? (mod as unknown as Heic2AnyFn);
+  if (typeof candidate !== "function") {
+    throw new Error("heic2any 加载失败：导出非函数（请检查包版本兼容性）");
+  }
+  const out = await candidate({ blob: file, toType: "image/jpeg", quality: 0.9 });
+  const blob = Array.isArray(out) ? out[0] : out;
+  const newName = file.name.replace(/\.(heic|heif)$/i, ".jpg");
+  return new File([blob], newName, { type: "image/jpeg" });
+}
+
 export interface UploadResult {
   key: string;
   url: string;
@@ -61,7 +83,14 @@ export async function uploadImage(
   onProgress?: (p: UploadProgress) => void,
   signal?: AbortSignal,
 ): Promise<UploadResult> {
-  const compressed = await compressImage(file);
+  // iPhone HEIC 浏览器不能解码，先转 JPEG（1-3s）→ Canvas 压缩
+  let normalized = file;
+  if (isHeic(file)) {
+    onProgress?.({ percent: 5, loaded: 0, total: file.size, speed: 0, stage: "compressing" });
+    normalized = await heicToJpeg(file);
+    onProgress?.({ percent: 30, loaded: 0, total: normalized.size, speed: 0, stage: "compressing" });
+  }
+  const compressed = await compressImage(normalized);
   return qiniuDirectUpload(compressed, "image/jpeg", folder, onProgress, signal);
 }
 
@@ -106,8 +135,8 @@ export async function smartUpload(
   onProgress?: (p: UploadProgress) => void,
   signal?: AbortSignal,
 ): Promise<UploadResult> {
-  // 图片：Canvas 压缩后上传
-  if (file.type.startsWith("image/")) {
+  // 图片：Canvas 压缩后上传（HEIC 在 uploadImage 内部统一转 JPEG）
+  if (isHeic(file) || file.type.startsWith("image/")) {
     return uploadImage(file, folder, onProgress, signal);
   }
 

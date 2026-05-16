@@ -1,17 +1,25 @@
 /**
- * 个人中心页 — 根据用户类型显示不同功能入口
- * staff（老师/管理员）：作业管理
- * parent（家长）：我的孩子 / 我的作业
+ * 设置页 — 协议 / 隐私 / 退出 / 注销
+ * 顶部展示角色徽章（从工作台缓存上下文读取）
  */
 
 import { View, Text, Button } from "@tarojs/components";
 import Taro from "@tarojs/taro";
 import { clearToken, getUserType } from "../../utils/auth";
+import {
+  getCachedWorkbench,
+  clearCachedWorkbench,
+  ROLE_BADGE_LABEL,
+} from "../../utils/workbench";
 import { request } from "../../utils/request";
 import "./index.scss";
 
-export default function MinePage() {
+export default function SettingsPage() {
   const userType = getUserType();
+  const ctx = getCachedWorkbench();
+  const roleLabel =
+    (ctx && ROLE_BADGE_LABEL[ctx.workbench]) ||
+    (userType === "parent" ? ROLE_BADGE_LABEL.parent : ROLE_BADGE_LABEL.default);
 
   function handleLogout() {
     Taro.showModal({
@@ -20,6 +28,7 @@ export default function MinePage() {
       success(res) {
         if (res.confirm) {
           clearToken();
+          clearCachedWorkbench();
           Taro.redirectTo({ url: "/pages/login/index" });
         }
       },
@@ -44,6 +53,7 @@ export default function MinePage() {
           Taro.showToast({ title: r.data?.message ?? "已注销", icon: "success", duration: 2000 });
           setTimeout(() => {
             clearToken();
+            clearCachedWorkbench();
             Taro.redirectTo({ url: "/pages/login/index" });
           }, 1200);
         } else {
@@ -58,60 +68,38 @@ export default function MinePage() {
   }
 
   return (
-    <View className="mine-page">
-      <View className="mine-header">
-        <Text className="mine-title">个人中心</Text>
-        <Text className="mine-role">
-          {userType === "parent" ? "家长" : "员工"}
-        </Text>
+    <View className="settings-page">
+      {/* 顶部用户信息卡 */}
+      <View className="profile-card">
+        <View className="profile-avatar">
+          <Text className="avatar-emoji">{userType === "parent" ? "👨‍👩‍👧" : "👤"}</Text>
+        </View>
+        <View className="profile-info">
+          <Text className="profile-title">{roleLabel}</Text>
+          {ctx && ctx.campusNames.length > 0 && (
+            <Text className="profile-subtitle">{ctx.campusNames.join(" · ")}</Text>
+          )}
+        </View>
       </View>
 
-      {/* 功能入口 */}
-      <View className="mine-section">
-        {userType === "staff" && (
-          <View
-            className="menu-item"
-            onClick={() => goTo("/pages/homework/teacher-list")}
-          >
-            <Text className="menu-icon">📝</Text>
-            <Text className="menu-text">作业管理</Text>
-            <Text className="menu-arrow">→</Text>
-          </View>
-        )}
-
-        {userType === "parent" && (
-          <View
-            className="menu-item"
-            onClick={() => goTo("/pages/homework/index")}
-          >
-            <Text className="menu-icon">📚</Text>
-            <Text className="menu-text">我的作业</Text>
-            <Text className="menu-arrow">→</Text>
-          </View>
-        )}
-      </View>
-
-      {/* 协议条款入口 */}
-      <View className="mine-section">
+      {/* 协议条款 */}
+      <View className="menu-section">
         <View className="menu-item" onClick={() => goTo("/pages/agreement/user-service")}>
           <Text className="menu-icon">📄</Text>
           <Text className="menu-text">用户服务协议</Text>
-          <Text className="menu-arrow">→</Text>
+          <Text className="menu-arrow">›</Text>
         </View>
         <View className="menu-item" onClick={() => goTo("/pages/agreement/privacy-policy")}>
           <Text className="menu-icon">🔒</Text>
           <Text className="menu-text">隐私政策</Text>
-          <Text className="menu-arrow">→</Text>
+          <Text className="menu-arrow">›</Text>
         </View>
       </View>
 
-      <View className="mine-section">
-        <Button className="logout-btn" onClick={handleLogout}>
-          退出登录
-        </Button>
-        <Button className="unbind-btn" onClick={handleUnbindAccount}>
-          注销账号
-        </Button>
+      {/* 账号操作 */}
+      <View className="action-section">
+        <Button className="logout-btn" onClick={handleLogout}>退出登录</Button>
+        <Button className="unbind-btn" onClick={handleUnbindAccount}>注销账号</Button>
       </View>
     </View>
   );

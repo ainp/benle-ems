@@ -1178,3 +1178,28 @@
     - **PC canvas.toBlob 跨域陷阱**：当图源来自七牛 CDN 时，`<img>` 必须设 `crossOrigin="anonymous"`，七牛默认放行 CORS。如果忘了，canvas 被标记 tainted，`toBlob` 抛 SecurityError
     - **合成图孤儿问题（已知遗留）**：每次教师重新批注会生成新合成 PNG，旧合成图无引用但 R2/Kodo 上仍在。**首期不做 GC**，3 个月后看占用决定是否加扫描脚本（按 `homework/annotated/` 前缀 + 不在 DB annotatedFileKey 集合中 = 孤儿）
     - 关联：lessons #146（七牛直签架构同源）+ #141（同款半成品接通）+ #151（本次半成品发现路径）
+
+154. **小程序角色化 tabBar 动态文案的实现要点**（工作台 + 设置重构 2026-05-16）
+    - **微信原生 tabBar 的硬限制**：`tabBar.list` 的 `pagePath` 是**静态写死**的，但 `text`/`iconPath` 可以用 `Taro.setTabBarItem({index, text})` 动态改。所以"按角色变 tab 文案"的正确做法不是改 pagePath，而是**统一一个 workbench 页路径，在里面按角色 switch 渲染** + 启动后 setTabBarItem 改文案。如果要更激进（图标/红点/角色级隐藏），上 `custom: true` 自定义 tabBar，但有页面切换闪动风险
+    - **判定角色不要纯依赖 token roles**：项目里"审批人"不是某个 RBAC role 而是 `DiscountPolicy.approverUserId` 字段（数据驱动的指派关系）。判定优先级要按业务语义：parent → designated approver → teacher → finance → sales → default，**不能假设 roles 含某个 code 就是审批人**
+    - **后端 service 集中判定 + 单 API 出口**：`src/services/mini-workbench.service.ts` 一处定义 ROLE→{tabLabel, badge} 映射，路由 `GET /api/wechat/mini/me/workbench` 只调用 service。前端缓存到 storage，`app.onLaunch + onAppShow` 双触发刷新。这样未来扩展销售/财务业务只改一处
+    - **setTabBarItem 在登录页 throw**：登录页未挂载 tabBar 时调用 setTabBarItem 会 reject。**必须 try/catch 吞掉**，否则首次冷启会异常退出。同理 `setTabBarBadge` 在 badge=0 时要走 `removeTabBarBadge` 不要 set 空串
+    - **dev 验证 mini JWT 接口的快捷做法**：mini token 需要 wx code，dev 拿不到。但可以直接用 `jose.SignJWT` 在 Node 脚本里签 token（读 .env.development.local 的 AUTH_SECRET），绕过 binduser 流程直调接口。`verify-mini-workbench-dev.mjs` 就这样实现，4 个角色 / 4 个断言全绿
+    - **prod 验证用 ssh+docker exec 跑 prisma**：prod AUTH_SECRET 不在本地，通过 `ssh deploy@vps 'docker exec app-claude node -e ...'` 跑容器内 prisma 查 admin userId + 一个有 memberUserId 的学生 ID，本地 node 拿 secret + ID 签 token 调 prod 接口，零侵入
+    - **关联**：lessons #141（半成品接通工程量）同源——又一次"schema/能力已有但 UI 没接通"
+
+155. **校英 SchoolIn 校友查询功能落地经验**（2026-05-16）
+    - **跨行级过滤的 service 隔离原则**：销售在 student.service.queryStudents 受 `lead.salesUserId=self` 行级限制，但 SchoolIn 需要全公司视野。**不要复用 queryStudents 加 bypass 开关**，要**全新写 schoolin.service.ts 三个出口**，参数签名根本不接受 salesUserId。这样后续无论 queryStudents 怎么改、bypass 开关怎么演化，SchoolIn 都不会被无意收紧
+    - **VARCHAR 纯文本字段做查询锚点必须从一开始就归一化**：StudentDetail.schoolClass 是 VARCHAR(100)，「三年级2班」「3(2)班」「3-2」可能并存。事后扫表回填代价大、漏掉的学生查不到。正确做法：① schema 加旁路 `normalizedGrade Int? + normalizedClassNo Int?` + 复合索引 ② 写时归一化（createStudent/updateStudentDetail 内部调用） ③ 一次性 admin API 回填存量 ④ 原字段保留不动避免破坏老 UI ⑤ 解析失败显式落入「未识别班级」桶，UI 灰色显示 + 运营导出修
+    - **中文数字归一化的边界用例**：单字段 `normalizeClassNo("初一三班")` 存在歧义（"13班" vs "班号3"）。解法是**组合解析时先剥离 grade 文字再算班号**（"初一三班" - "初一" = "三班" → 3）。低级 API 保持纯粹返 null，让 normalizeSchoolClass 组合层处理歧义。否则强行加规则会让别处的简单场景误命中
+    - **SQL 三值逻辑陷阱 — Prisma NOT-AND 在 null 上的坑**：`NOT (normalizedGrade=3 AND normalizedClassNo=2)` 在 PG 里对 null 值返回 UNKNOWN，被 WHERE 视为 false，未识别学生（grade=null/classNo=null）会被错误地从「同校其他班」过滤掉。**正确写法是显式 OR + IS NULL 兜底**：`OR: [{grade:{not:3}},{grade:null},{classNo:{not:2}},{classNo:null}]`，等价 PG 的 `IS DISTINCT FROM`，Prisma 不直接支持
+    - **Prisma 索引名 63 字符截短陷阱**：默认索引命名 `<table>_<col1>_<col2>_<col3>_idx` 超 PG 63 字符时被静默截短，触发 `db:check-drift` 报"待补 migration"。**必须在 `@@index([...], map: "短名")` 里显式定 ≤ 50 字符短名**，避免漂移。这次踩坑 → 补 rename migration（DO BLOCK 检查老名存在再 rename）
+    - **审计日志 fire-and-forget 不阻塞主响应**：销售查询日志写入失败（DB 异常/磁盘满）不能让查询接口 500。**recordAudit 内部 try/catch 吞错 + 主调用 `void recordAudit(...)` 不 await**。同时跑 cron 归档（每周一凌晨）+ 一年保留期，避免单表无限增长
+    - **PC 学生卡片设计：不可点击 + 不显示 PII**：销售看「非自己名下学生」时只显示姓名+年级+班级+校区+课程顾问昵称，**绝对不要让卡片可点击打开学生详情**（会绕过隐私设计暴露 mobile/parent 信息）。要联系学生家长必须通过卡片显示的"课程顾问"内部协作完成。小程序长按复制只取「姓名·年级·班级」拼串
+    - **小程序销售工作台 = 工作台首屏 + 占位 KPI 卡**：和 `teacher-view`/`approver-view` 同模式，sales-view 内放校英主功能卡 + 2 个占位 KPI（数字「—」+ 「即将上线」角标，可点但 toast.info 不跳）。这样后续接通 KPI 接口只改 value，UI 结构不变
+    - **dev 验证生成测试数据→断言→清理的闭环**：6 个测试学生（4 同班+1 同校其他班+1 高一未识别）覆盖了「同班 4+同校其他班 2（含未识别 1）」全场景。验证脚本 18+ 断言全绿后通过 ssh psql 直查 `schoolin_audit_logs` 计数确认 fire-and-forget 落库。**关键技巧**：sales 登录单独开 `browser.newContext` 避免与 admin cookies 冲突
+    - **prod 真实数据模式 ≠ 开发想象**：dev 用 `schoolClass="2班"` 完整写法测试，prod 实际填写是 `schoolClass="2"` **纯数字**（井岸一小 20 学生 + 全 prod 22/23 个有数据的学生都是这写法）。解析器必须加 `^\s*(\d{1,2})\s*$` 兜底规则。**经验：勿假设用户输入规范，prod dry-run 后必须看 unrecognizedSample 真实模式再补规则，否则归一化命中率会很低**
+    - **prod 回填两步走 SOP**：① `backfill-schoolin-prod.mjs` 默认 dry-run（dryRun=true）报告 wouldUpdate 数 + 未识别样本 ② 看 unrecognizedSample 决定是否补解析规则 ③ 补完重新部署后再用 `--apply` 实际写入。**严禁直接跑 --apply**，未识别样本是判断解析器是否完备的唯一窗口
+    - **ssh + bash + psql 三层 escape 不要嵌大小写敏感字段**：PG 列名 `resultCount` 在多层 escape 后容易丢双引号被解析为小写 `resultcount`。**SQL 简化策略**：脚本只查全小写字段（`action`、`source`），ORDER BY 用 `id`（cuid 单调）代替 `"createdAt"`，避开 escape 地雷
+    - **paginated(data, total, page, pageSize) 参数顺序错位 bug**：写 audit-logs/route.ts 时把 `paginated(result.data, page, pageSize, result.total)` 写反了，但 dev/prod verify 都恰好命中"总数等于页码=1"的情况（dev keyword 过滤后 1 个、prod 真就 1 个学校）→ total 显示为 page 值 1 没暴露。**经验**：① helper 函数的位置参数顺序容易记错，需要参考 helper 定义而非自由组合 ② verify 脚本要覆盖 total > pageSize 的场景，否则 paginated 参数错位永远查不出 ③ 这次 schools/audit-logs 三处全错，批量 sed 修正
+    - **关联**：lessons #138（行级过滤别用事件型代理键）+ #140（schema 漂移 SOP）+ #141（半成品接通工程量）
