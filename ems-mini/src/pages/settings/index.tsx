@@ -20,6 +20,7 @@ export default function SettingsPage() {
   const roleLabel =
     (ctx && ROLE_BADGE_LABEL[ctx.workbench]) ||
     (userType === "parent" ? ROLE_BADGE_LABEL.parent : ROLE_BADGE_LABEL.default);
+  const notificationUnread = ctx?.notificationUnread ?? 0;
 
   function handleLogout() {
     Taro.showModal({
@@ -79,6 +80,18 @@ export default function SettingsPage() {
           {ctx && ctx.campusNames.length > 0 && (
             <Text className="profile-subtitle">{ctx.campusNames.join(" · ")}</Text>
           )}
+        </View>
+      </View>
+
+      {/* 消息中心 */}
+      <View className="menu-section">
+        <View className="menu-item" onClick={() => goTo("/pages/notifications/index")}>
+          <Text className="menu-icon">🔔</Text>
+          <Text className="menu-text">站内消息</Text>
+          {notificationUnread > 0 && (
+            <Text className="menu-badge">{notificationUnread > 99 ? "99+" : notificationUnread}</Text>
+          )}
+          <Text className="menu-arrow">›</Text>
         </View>
       </View>
 

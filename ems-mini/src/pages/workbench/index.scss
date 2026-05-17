@@ -36,6 +36,46 @@
     }
   }
 
+  /* 站内消息未读横幅（仅当 notificationUnread > 0 显示） */
+  .notification-banner {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    background: linear-gradient(135deg, #fff5f5 0%, #fef0e0 100%);
+    border: 1px solid #ffd5b0;
+    border-radius: 16px;
+    padding: 20px;
+    margin-bottom: 20px;
+
+    .notification-banner-icon {
+      font-size: 44px;
+    }
+
+    .notification-banner-text {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+
+      .notification-banner-title {
+        font-size: 28px;
+        font-weight: 600;
+        color: #c0392b;
+        margin-bottom: 4px;
+      }
+
+      .notification-banner-desc {
+        font-size: 22px;
+        color: #888;
+      }
+    }
+
+    .notification-banner-arrow {
+      font-size: 36px;
+      color: #c0392b;
+      font-weight: bold;
+    }
+  }
+
   /* KPI 卡片条 */
   .kpi-row {
     display: flex;

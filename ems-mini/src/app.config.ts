@@ -2,6 +2,7 @@ export default defineAppConfig({
   pages: [
     "pages/workbench/index",
     "pages/settings/index",
+    "pages/notifications/index",
     "pages/approval/list",
     "pages/approval/detail",
     "pages/homework/list",

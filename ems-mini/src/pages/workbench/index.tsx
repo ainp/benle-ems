@@ -49,6 +49,10 @@ export default function WorkbenchPage() {
     );
   }
 
+  const goNotifications = () => {
+    Taro.navigateTo({ url: "/pages/notifications/index" });
+  };
+
   return (
     <View className="workbench-page">
       <View className="page-header">
@@ -60,6 +64,17 @@ export default function WorkbenchPage() {
           <Text className="header-campus">{ctx.campusNames.join(" · ")}</Text>
         )}
       </View>
+
+      {ctx.notificationUnread > 0 && (
+        <View className="notification-banner" onClick={goNotifications}>
+          <View className="notification-banner-icon">🔔</View>
+          <View className="notification-banner-text">
+            <Text className="notification-banner-title">您有 {ctx.notificationUnread} 条未读消息</Text>
+            <Text className="notification-banner-desc">点击查看课时告急 / 续费提醒等通知</Text>
+          </View>
+          <Text className="notification-banner-arrow">›</Text>
+        </View>
+      )}
 
       {ctx.workbench === "parent" && <ParentView ctx={ctx} />}
       {ctx.workbench === "approver" && <ApproverView />}

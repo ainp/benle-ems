@@ -22,6 +22,8 @@ export interface WorkbenchContext {
   workbench: WorkbenchRole;
   tabLabel: string;
   badge: number;
+  /** 站内消息未读数（家长走 memberUserId、员工走 userId；独立于业务 badge） */
+  notificationUnread: number;
   campusNames: string[];
   studentList?: { id: string; name: string; campusName: string | null }[];
 }
