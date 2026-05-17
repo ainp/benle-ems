@@ -6,7 +6,13 @@ import { useState } from "react";
 import { View, Text, ScrollView } from "@tarojs/components";
 import Taro, { useDidShow, useRouter } from "@tarojs/taro";
 import { request } from "../../utils/request";
-import { PROGRESS_LABELS, CONTACT_LABELS, CONTACT_ICONS, formatRelativeTime } from "../../utils/leads";
+import {
+  PROGRESS_LABELS,
+  CONTACT_LABELS,
+  CONTACT_ICONS,
+  formatRelativeTime,
+  getChannelLabel,
+} from "../../utils/leads";
 import "./leads.scss";
 
 interface FollowUp {
@@ -44,6 +50,7 @@ interface LeadDetail {
     gender: number | null;
     birthday: string | null;
   };
+  campus: { id: string; name: string };
   salesUser: { id: string; nickname: string } | null;
   followUps: FollowUp[];
   visits: Visit[];
@@ -89,8 +96,10 @@ export default function LeadDetailPage() {
   }
 
   function gotoFollowUp() {
+    if (!lead) return;
+    // P1-7 必须带 leadCampusId，避免 mini follow-ups route 兜底取 ctx.campusIds[0] 导致跟进记录归错校区
     Taro.navigateTo({
-      url: `/pages/leads/follow-up?leadId=${lead?.id}&studentId=${lead?.student.id}&studentName=${encodeURIComponent(lead?.student.name || "")}`,
+      url: `/pages/leads/follow-up?leadId=${lead.id}&studentId=${lead.student.id}&leadCampusId=${lead.campus.id}&studentName=${encodeURIComponent(lead.student.name || "")}`,
     });
   }
 
@@ -135,7 +144,7 @@ export default function LeadDetailPage() {
           </View>
           <View className="detail-row">
             <Text className="detail-label">来源渠道</Text>
-            <Text className="detail-value">{lead.channel || "-"}</Text>
+            <Text className="detail-value">{getChannelLabel(lead.channel)}</Text>
           </View>
           <View className="detail-row">
             <Text className="detail-label">创建于</Text>

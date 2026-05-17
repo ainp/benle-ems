@@ -25,6 +25,22 @@ export const CONTACT_ICONS: Record<number, string> = {
   4: "👥",
 };
 
+// 来源渠道翻译（与 PC src/app/(dashboard)/marketing/lead-form-fields.tsx 的 CHANNELS 保持一致）
+export const CHANNEL_LABELS: Record<string, string> = {
+  natural: "自然到访",
+  online: "线上推广",
+  offline: "线下活动",
+  referral: "转介绍",
+  partner: "合作渠道",
+  telemarketing: "电销",
+  other: "其他",
+};
+
+export function getChannelLabel(code: string | null | undefined, fallback = "-"): string {
+  if (!code) return fallback;
+  return CHANNEL_LABELS[code] ?? code;
+}
+
 // 与后端 src/lib/lead-sla.ts 保持一致（小程序无法直接 import 主仓代码）
 export const SLA_FIRST_TOUCH_HOURS = 24;
 export const SLA_FOLLOW_UP_DAYS = 7;

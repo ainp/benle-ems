@@ -31,6 +31,7 @@ export default function FollowUpFormPage() {
   const router = useRouter();
   const leadId = router.params.leadId || "";
   const studentId = router.params.studentId || "";
+  const leadCampusId = router.params.leadCampusId || "";
   const studentName = decodeURIComponent(router.params.studentName || "");
 
   const [contactType, setContactType] = useState<number>(1);
@@ -50,12 +51,14 @@ export default function FollowUpFormPage() {
       return;
     }
     setSubmitting(true);
+    // P1-7 显式带 leadCampusId（从 detail.tsx URL 传过来），避免 mini route 兜底取 ctx.campusIds[0] 与 lead.campusId 错位
     const res = await request({
       url: "/api/wechat/mini/follow-ups",
       method: "POST",
       data: {
         studentId,
         leadId: leadId || undefined,
+        campusId: leadCampusId || undefined,
         contactType,
         intention,
         followUpProgress: progress,

@@ -1232,3 +1232,26 @@
     - **副产物经验**：cf-ray 头里的 `-AMS / -IAD` 后缀代表 Cloudflare 数据中心位置（AMS=阿姆斯特丹、IAD=华盛顿），530 还能拿到 cf-ray 说明请求到达了 CF 边缘只是 origin 不可达，可以用来判定故障层（DNS / 出口 / origin）
     - **关联**：与 lessons #87（dev tunnel 架构）+ 微信小程序真机调试（小程序走同一域名）
     - **关联**：lessons #138（行级过滤别用事件型代理键）+ #140（schema 漂移 SOP）+ #141（半成品接通工程量）
+
+157. **PC ↔ Mini API 双端行级过滤必须对称 + ctx 不可下划线偷懒**（2026-05-17）
+    - **背景**：销售线索模块（commit 1876034 引入）走 audit-leads.md 全模块代码审查时，发现 PC 端 API 比 Mini 端少了一整套 sales 行级守卫，造成 4 个 P0：
+      - PC `POST /api/follow-ups` 任何 sales 能给他人 lead 写跟进（污染 firstTouchedAt + lastFollowUpAt 看板 KPI）
+      - PC `GET /api/leads/[id]` 任何 sales 能拿他人 lead 全详情（含手机号+跟进时间线）
+      - PC `DELETE /api/leads/[id]` 任何 sales 能软删他人 lead
+      - PC `PUT /api/leads/[id]` 允许 sales 把 lead 转给任意用户（绕过审批/交接）
+    - **对比 Mini 端**：`getMiniSalesScope(ctx)` + `prisma.lead.findUnique` 守卫完整（mini/leads/[id]/route.ts + mini/follow-ups/route.ts），PC 端漏了同套
+    - **PC 漏的根因**：handler 签名写成 `async function handlePost(request, _ctx)`，**下划线开头的 ctx 意味着开发者主动放弃了权限校验**。Code review 时 reviewer 看不见下划线被忽略的潜在 bug
+    - **修复模式**：抽 `src/lib/lead-access.ts` 导出 `assertSalesOwnsLead(ctx, leadId)`，4 个 PC handler 全部加 `const denied = await assertSalesOwnsLead(ctx, id); if (denied) return denied;`
+    - **PUT 转单防御加码**：除了"是不是本人 lead"校验外，必须在 route 层 `if (ctx.roles.includes("sales") && !isSuperAdmin) delete body.salesUserId`，因为前端的 `<Select disabled={isSales}>` **仅是 UX 提示不是权限边界** —— 任何人删 disabled 属性即可绕过
+    - **反模式 4 条**：
+      1. ❌ `_ctx: AuthContext` 下划线偷懒等价于关掉权限闸口
+      2. ❌ 前端 `disabled={isSales}` 当成后端守卫
+      3. ❌ 「Mini 端有就够了」—— 双端必须各自做一遍行级过滤
+      4. ❌ status=5/6/7 终态可任意改回 0-4 —— 状态机缺出口守卫直接导致 KPI 失真（参考 lessons #127-137 死锁系列）
+    - **service 入口三角校验**：`createFollowUp` 必须校验 `leadId.studentId === input.studentId && leadId.campusId === input.campusId`，否则跟进记录可挂在错的 student 或错校区下污染校区报表（dev 验证 P1-8 实测可拒）
+    - **双端 KPI 聚合一致性**：mini sales-view KPI 卡片必须与 mini-workbench tabBar badge 一致 —— 同样支持「不传 campusId 时按 ctx.campusIds 全聚合」语义。手段：`LeadBoardScope.campusId: string | string[]`，Prisma where 用 `Array.isArray(c) ? { in: c } : c`，零侵入扩展
+    - **小程序 URL 拼参带 campusId**：跨页跳转时如果目标页要写入数据，**显式把 source 的 campusId 拼进 URL**，避免目标页 submit 时让后端兜底 `ctx.campusIds[0]` 与真实 lead.campusId 错位（dev 验证 P1-7 实测错位会被 P1-8 三角校验拒）
+    - **prod 验证脚本只读策略**：standalone build 源码不进 image，文件存在性检查用 `.next/BUILD_ID` 替代；service 层守卫用 dry-run 复现 helper 逻辑断言 wouldThrow 而非真调 service 改库；mini API 用 prod admin 自签 JWT 调只读端点
+    - **验证脚本登录陷阱**：Playwright fill 密码必须用 `input[type="password"]` 不是 `input[name="password"]`（next-auth login 表单 name 可能漂移）；用 `await page.click + await page.waitForURL.catch(()=>{})` 比 `Promise.all([waitForURL, click])` 更稳
+    - **覆盖度**：dev 11/11 + prod 4/4（P1-9 prod 无 progress=5 lead 跳过 + P2-12 小程序需独立发布），audit-leads.md 全部 11 条 fix 入箱
+    - **关联**：lessons #62（各角色数据过滤矩阵）+ #127-137（订单状态机死锁系列同源教训）+ #138（行级过滤别用事件型代理键）+ #141（半成品接通）+ #154（跨行级过滤的 service 隔离原则 / dev 容器重启）+ #155（prod 真实数据 ≠ 开发想象）

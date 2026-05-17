@@ -1,6 +1,8 @@
 /**
  * GET /api/wechat/mini/leads/unfollowed
  * 小程序未跟进线索列表（4 类切换）
+ *
+ * P1-6 不传 campusId 时按 ctx.campusIds 全聚合（与 board/counts 一致）。
  */
 
 import { NextRequest } from "next/server";
@@ -26,8 +28,11 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
     if (denied) return denied;
 
     const sp = request.nextUrl.searchParams;
-    const campusId = sp.get("campusId") || ctx.campusIds[0];
-    if (!campusId) return error("VALIDATION_ERROR", "campusId 必填");
+    const campusIdParam = sp.get("campusId");
+    const campusId: string | string[] = campusIdParam ?? ctx.campusIds;
+    if ((Array.isArray(campusId) && campusId.length === 0) || campusId === "") {
+      return error("VALIDATION_ERROR", "campusId 必填");
+    }
 
     const typeRaw = sp.get("type") || "all";
     const type = (VALID_TYPES as string[]).includes(typeRaw)

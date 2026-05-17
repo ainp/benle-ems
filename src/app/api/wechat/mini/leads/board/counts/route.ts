@@ -1,6 +1,9 @@
 /**
  * GET /api/wechat/mini/leads/board/counts
  * 小程序销售看板 KPI（未跟进总数 + 三种分类 + 今日新增数）
+ *
+ * P1-6 不传 campusId 时按 ctx.campusIds 全聚合（对齐 mini-workbench badge 跨校区求和语义）；
+ *      传了 campusId 走单校区（兼容明确切换场景）。
  */
 
 import { NextRequest } from "next/server";
@@ -18,8 +21,11 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
     const denied = assertMarketingRole(ctx);
     if (denied) return denied;
 
-    const campusId = request.nextUrl.searchParams.get("campusId") || ctx.campusIds[0];
-    if (!campusId) return error("VALIDATION_ERROR", "campusId 必填且用户必须绑定校区");
+    const campusIdParam = request.nextUrl.searchParams.get("campusId");
+    const campusId: string | string[] = campusIdParam ?? ctx.campusIds;
+    if ((Array.isArray(campusId) && campusId.length === 0) || campusId === "") {
+      return error("VALIDATION_ERROR", "campusId 必填且用户必须绑定校区");
+    }
 
     const counts = await getLeadBoardCounts({ campusId, salesUserId: getMiniSalesScope(ctx) });
     return success(counts);

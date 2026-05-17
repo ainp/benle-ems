@@ -139,6 +139,16 @@ export async function updateLead(id: string, input: UpdateLeadInput) {
     const lead = await tx.lead.findFirst({ where: { id, deletedAt: null } });
     if (!lead) throw new Error("线索不存在");
 
+    // P1-9 终态守卫：已成交(5)/无效(6)/流失(7) 不可改回 0-4
+    // 防止 KPI 失真、订单与 lead 状态对不上（见 audit-leads.md）
+    if (
+      input.followUpProgress !== undefined &&
+      [5, 6, 7].includes(lead.followUpProgress) &&
+      input.followUpProgress < 5
+    ) {
+      throw new Error(`线索已处于终态（${lead.followUpProgress}），不可改回进行中`);
+    }
+
     // 更新学生基础信息
     if (input.studentName || input.studentMobile !== undefined || input.studentGender || input.studentBirthday) {
       await tx.student.update({

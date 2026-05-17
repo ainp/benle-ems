@@ -23,7 +23,8 @@ import { SLA_FIRST_TOUCH_HOURS, SLA_FOLLOW_UP_DAYS } from "@/lib/lead-sla";
 export type UnfollowedType = "all" | "overdueFirstTouch" | "overdueFollowUp" | "explicitUntouched";
 
 export interface LeadBoardScope {
-  campusId: string;
+  /** 单校区传 string；跨绑定校区聚合传 string[]（mini sales-view KPI 与 mini-workbench badge 对齐） */
+  campusId: string | string[];
   /** 销售视角传 userId 限制只看自己；其它角色传 null */
   salesUserId?: string | null;
 }
@@ -52,7 +53,7 @@ function startOfTodayShanghai(): Date {
 /** scope 过滤 + 软删除（不含 progress 排除，A/B/C 自带各自的 progress 约束） */
 function buildScopeWhere(scope: LeadBoardScope): Prisma.LeadWhereInput {
   return {
-    campusId: scope.campusId,
+    campusId: Array.isArray(scope.campusId) ? { in: scope.campusId } : scope.campusId,
     deletedAt: null,
     ...(scope.salesUserId ? { salesUserId: scope.salesUserId } : {}),
   };
