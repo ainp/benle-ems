@@ -1631,3 +1631,300 @@ type StudentBrief = {
 - ❌ 不修改销售在「学生列表」页的行级过滤（销售在自己列表里仍只看自己名下，SchoolIn 是独立入口）
 - ❌ 不动 schoolClass / grade 原字段（避免破坏现有 UI）
 
+
+
+---
+
+# 已消耗课时订单 退费/转期完善（2026-05-16 启动）
+
+> **用户决策（已确认）**：C1（教材已确认不退）+ B1（拆期补满）+ D2（rolling/seasonal 统一服务路径）
+> **附加约束**：① 退费金额是谈判结果（理论值 + 实付 + 差额原因，与 refundType=3 整单退一致） ② 退期 = 退班（学生退了某期自动退出该期已加入班级）
+
+## 1. 现状摘要（基于代码调研）
+
+| 退费类型 | 已消耗时 | 算法 | 备注 |
+|---|---|---|---|
+| 整单退 refundType=3 | ✅ **已支持** | 按 (periodHours-consumedHours)/periodHours 折算学费 + 教材按 textbookRevenueRecognized 二值判定 | 已有 plan.actualTotal / theoreticalTotal / difference / differenceReason 谈判机制 |
+| 按期退 refundType=2 | ❌ **硬拒绝** | finance-refund.service.ts:707, 804 守卫 `if (p.consumedHours > 0) throw ...` | 本期改造目标 |
+| 转期 same/upgrade/downgrade | ❌ **硬拒绝** | period-transfer.service.ts:60 守卫 | 本期改造目标 |
+
+教材"已消耗"信号：`OrderItemPeriod.textbookRevenueRecognized` 在该期 consumedHours 首次从 0→>0 时由 `consumePeriodsForOrderItem`（class-hour-balance.service.ts:507-524）一次性置 true。规则不动。
+
+## 2. 新增需求边界
+
+### 需求 A：按期退「未消耗部分」（rolling + multi-seasonal）
+- rolling 单（截图 #1，160/160 消耗 2 节）：单期退 = 退剩余 158 节学费
+- multi-seasonal 单（截图 #4，#2 春期 30 节消耗 4 节）：可单独退该期剩余 26 节学费
+- 教材已确认收入则 0 退（C1）；未确认则全退
+
+### 需求 B：转期补满（multi-seasonal）
+- 例：春期 30 节消耗 4 节，要转秋期
+- 原期保留 4 节（已上课记录留底）+ 新建期承载满 30 节（26 节按原期单价沿用 + 4 节按目标期单价补差）
+- 教材：原期教材已用部分留在原期；如换季同教材沿用；如换教材且原期未确认则 ref 期教材重购
+- 复用 v2.0~v2.3 same/upgrade/downgrade 三分支
+
+### 需求 C：谈判金额（两条路径统一）
+- service 算「理论建议值」
+- 销售/运营在 Dialog 输入「实际金额」+「差额原因」（actual≠theoretical 必填）
+- actual > theoretical（多退）仅 super_admin/campus_admin 可提交
+- 与 refundType=3 完全对齐
+
+### 需求 D：退期 = 退班
+- 退费审批通过后，若该期 classId 非空，自动把学生从该班 ClassStudent.status 1→2
+- 转期审批通过后，若原期 classId 非空，同步退班
+- 守卫：若学生在该班还有「其他订单/期」处于 active（status=1 且 consumedHours<periodHours 且 refundedAt=null）则不退（避免误退）
+
+## 3. 数据模型变更（最小动作）
+
+### 3.1 OrderItemPeriod 新增字段
+```prisma
+model OrderItemPeriod {
+  // ... 现有字段
+  originPeriodHours    Int?      // 拆期前的原始 periodHours（审计；null=从未拆过）
+  splitFromTransferAt  DateTime? // 拆期发生时间（审计；null=未拆）
+  transferredFromPeriodId String? // 仅新建的"补满期"有值，指向源期
+}
+```
+- `periodHours` 字段语义不变：**始终代表当前期的有效课时数**（拆期后原期 periodHours 缩水到 consumedHours）
+- 选班守卫 `periodHours - consumedHours ≥ cls.deduct` 自然兼容（原期缩水后 remain=0 不会再被入班）
+
+### 3.2 PeriodTransfer 新增字段
+```prisma
+model PeriodTransfer {
+  splitMode             String  @default("whole") @db.VarChar(20) // whole | partial
+  consumedHoursAtSplit  Int?    // partial 模式记录拆期时刻的已消耗课时（审计）
+  newPeriodId           String? @unique // partial 模式指向新建的承载期
+}
+```
+
+### 3.3 Refund.plan 字段扩展（refundType=2）
+```typescript
+type PeriodRefundPlanV2 = {
+  mode: "full" | "partial"; // full=未消耗整期退（向后兼容） partial=已消耗按未消耗折算
+  perPeriod: Array<{
+    orderItemPeriodId: string; seqNo: number;
+    periodHours: number; consumedHours: number; remainsHours: number;
+    tuition: number; textbookPaid: number; textbookRevenueRecognized: boolean;
+    theoreticalTuition: number;   // floor(tuition × remains / periodHours)
+    theoreticalTextbook: number;  // textbookRevenueRecognized ? 0 : textbookPaid
+    theoreticalSubtotal: number;
+  }>;
+  theoreticalTotal: number;
+  actualTotal: number;            // 谈判后实付（销售/运营输入）
+  difference: number;             // actualTotal - theoreticalTotal
+  differenceReason?: string;      // actual≠theoretical 必填
+  comment?: string;
+};
+```
+- 与现有 refundType=3 的 `OrderRefundPlan` 结构高度一致，便于审批 UI 复用
+
+### 3.4 Migration
+- `npm run db:migrate` 生成正式 migration（铁律 19）
+- 字段全部可空，无回填风险
+- `db:check-drift` 校验
+
+## 4. Service 层改造点（精确文件:行号）
+
+### 4.1 finance-refund.service.ts
+
+| 函数 | 改造 |
+|---|---|
+| `previewPeriodRefund(input)` **【新增】** | 接 orderItemId + seqNos[]，返回 PeriodRefundPlanV2（不含 actualTotal）+ 校验 rolling/seasonal 统一 |
+| `createPeriodRefundRequest(input + actualTotal + reason)` 行 685-776 | ① 删除 `consumedHours > 0` 守卫（行 707） ② 复用 calcPerPeriod 公式（与整单退一致） ③ 接 actualTotal + differenceReason，actualTotal > theoreticalTotal 抛错（API 路由层判权限） ④ plan 写新结构 |
+| `approvePeriodRefund(refundId)` 行 779-905 | ① 删除二次守卫（行 804） ② 按 actualTotal 折算每期实退（mode=partial 时 OrderItemPeriod.periodHours 缩水到 consumedHours + tuition 缩水到已消耗对应金额） ③ ClassHour 同步扣减（净变化） ④ **新增：调用 `detachStudentFromClassIfNoActivePeriod(tx, period.classId, studentId)`** ⑤ rolling 单期/所有期退完触发 Order.status 10→40 |
+
+### 4.2 period-transfer.service.ts
+
+| 函数 | 改造 |
+|---|---|
+| `previewTransfer(req)` 行 47-115 | ① 删除 `consumedHours > 0` 守卫（行 60） ② consumedHours>0 时返回 splitMode='partial' + 拆期金额预算 ③ rolling 仍拒绝（行 62-64 保留） |
+| `transferPeriod(req)` 行 120-205 | ① settleTransferInTx 接 splitMode 参数 ② partial 模式拆期算法（见 4.4） ③ partial 模式同步退原班 |
+| `activatePendingTransfers(orderId)` 行 281-322 | partial 路径二次校验 consumedHours 未变 |
+| `completeDowngradeTransfer(refundId)` 行 325-362 | partial 路径同步退原班 |
+
+### 4.3 新建 helper `lib/class-student-helpers.ts`
+```typescript
+/**
+ * 学生在指定班级若已无其他 active OrderItemPeriod（status=1 且 consumedHours<periodHours 且 refundedAt=null），
+ * 把 ClassStudent.status 1→2；否则保留。返回 detached 布尔值 + reason。
+ */
+export async function detachStudentFromClassIfNoActivePeriod(
+  tx: Tx, classId: string, studentId: string
+): Promise<{ detached: boolean; reason: string }>;
+```
+
+### 4.4 拆期算法（核心，service 内部）
+设原期 P1: { seqNo:2, season:春, periodHours:30, consumedHours:4, tuition:¥3098, textbookPaid:¥100, textbookRevenueRecognized:true, classId:C1 }
+
+转秋期目标 P2_ref: { tuition:¥3098, periodHours:30, textbookGoodsId:同 }
+
+```
+原期单价 = 3098 / 30 = 103.27 元/节
+待转课时 = 30 - 4 = 26 节
+待转学费 = floor(3098 × 26 / 30) = 2685 元（留在原期的学费 = 3098 - 2685 = 413 元）
+目标期所需 = 3098 元（满 30 节）
+学费补差 = 3098 - 2685 = 413 元
+教材差 = 0（同教材沿用，原教材留原期）
+总差价 = 413 元（upgrade，建议补差订单 ¥413）
+```
+
+DB 操作（事务内）：
+1. **原期 P1 缩水**：
+   - `originPeriodHours = 30`（首次拆才写）
+   - `periodHours: 30 → 4`
+   - `tuition: 3098 → 413`（缩水到 floor(tuition × consumedHours / periodHours)）
+   - `tuitionOriginal: 同比例缩`
+   - `textbookPaid: 100 → 100`（教材已确认收入留原期不动）
+   - `splitFromTransferAt: now`
+   - `classId: null`（已上完原班的课，置 null 防误排）
+
+2. **退出原班**（如 P1.classId 非空）：
+   - `detachStudentFromClassIfNoActivePeriod(tx, C1, studentId)`
+
+3. **新建期 P_new**：
+   - `orderItemId: 同 P1`
+   - `seqNo: 待 reseqOrderItemPeriods 重排`
+   - `season: 秋, seasonYear: 2026, periodHours: 30`
+   - `tuition: 2685 + 413 = 3098`（来自待转 + 补差）
+   - `tuitionOriginal: 同比例`
+   - `textbookGoodsId: 同 P1（同教材）或 ref.textbookGoodsId（换教材）`
+   - `textbookPaid: 0（同教材沿用） 或 ref.textbookPaid（换教材，未确认时补 ref - 0）`
+   - `textbookRevenueRecognized: false`
+   - `consumedHours: 0`
+   - `classId: req.toClassId 或 null`
+   - `transferredFromPeriodId: P1.id`
+
+4. **PeriodTransfer**：
+   - `splitMode: 'partial'`
+   - `consumedHoursAtSplit: 4`
+   - `newPeriodId: P_new.id`
+   - 其余字段同 v2.0 三分支
+
+5. **ClassHour 同步**：
+   - 净 hours 变化 = 4 (新增的补满课时)
+   - 净 tuition 变化 = +priceDeltaCents (补差 413)
+   - 调用现有 `syncClassHourForTransfer(tx, orderItemId, deltaCents, transferId, operatorId, description)`，hours 部分需扩展 helper 入参支持
+
+6. **reseqOrderItemPeriods**：按 (season, seasonYear, createdAt) 重排该 OrderItem 下所有期的 seqNo
+
+7. **合同作废重签**：复用现有 `voidAndReplaceAgreementsForPeriod(tx, newPeriodId)` 给新期生成新合同（复用旧 signatureUrl）
+
+### 4.5 谈判金额机制（service 层接口契约）
+
+| 项 | refundType=2（新） | refundType=3（参考） | refundType=4（转期降差） |
+|---|---|---|---|
+| service 计算 | theoreticalTotal | theoreticalTotal | theoreticalDelta |
+| 销售输入 | actualTotal + reason | actualTotal + reason | **不动（差价是算出来的，不谈判）** |
+| 超额权限 | actual > theoretical 仅高权限 | 同 | N/A |
+| 审批通过后金额 | actualTotal | actualTotal | theoreticalDelta |
+
+注：**转期降差 refundType=4 维持不可谈判**（差价是 SKU 单价计算出来的，谈判会破坏 OrderItem 金额一致性）。如需谈判，走转期撤销 + 走 refundType=2 退期。
+
+## 5. API 路由改造
+
+| 路由 | 改造 |
+|---|---|
+| `GET /api/refunds/by-period/preview?orderItemId=&seqNos=` **【新增】** | 返回 theoreticalTotal + perPeriod 明细 |
+| `POST /api/refunds/by-period` | body 新增 actualTotal + differenceReason；服务端校验：actual > theoretical 时 ctx.role 必须含 super_admin/campus_admin |
+| `PATCH /api/refunds/[id]?action=approve` (refundType=2) | 按 actualTotal 走 approvePeriodRefund，触发退班副作用 |
+| `POST /api/order-item-periods/[id]/transfer?preview=true` | partial 模式返回 splitMode + perPeriod 计算 + 提示「将拆期 + 退原班」 |
+| `POST /api/order-item-periods/[id]/transfer` | 执行 partial（销售/super/campus 都可触发，与 same/upgrade/downgrade 权限一致） |
+
+## 6. UI 改造点
+
+### 6.1 order-items-card.tsx
+| 当前 | 改造后 |
+|---|---|
+| 退费按钮 `disabled={... consumedHours > 0}` 行 183 | 去掉 consumedHours 条件；hover 时 title 显示「将退 X 节剩余」 |
+| 转期按钮 `disabled={... consumedHours > 0}` 行 167 | 去掉 consumedHours 条件；保留 isRollingPeriod / refundedAt 守卫 |
+| 「已消耗 N 节」徽章 行 128-129 | 不动 |
+| Order.status<5 守卫 | 不动（待支付订单仍禁退/禁转） |
+
+### 6.2 PeriodRefundDialog
+- 已消耗时显示双栏：
+  ```
+  ┌──────────────────────────────────────────┐
+  │ 第 2 期（2026 春，30 节）                │
+  │ 已消耗 4 节 / 剩余 26 节                 │
+  │ ─────────────────────────                │
+  │ 理论建议退款：¥2,685.00                  │
+  │   • 学费：3098 × 26/30 = ¥2,685         │
+  │   • 教材：¥0（已确认收入不退）          │
+  │ ─────────────────────────                │
+  │ 实际退款金额 [____________] ¥           │
+  │ 差额原因 [_______________________]       │
+  │ ⚠ actual > 理论值需校管/超管提交         │
+  └──────────────────────────────────────────┘
+  ```
+- 多选期时显示总和 + 每期小计
+- 提交按钮 disabled 直至 actualTotal > 0 + （差额非 0 时 reason 非空）
+
+### 6.3 PeriodTransferDialog（partial 模式）
+- 三栏对照：
+  ```
+  ┌─────────────┬─────────────┬─────────────┐
+  │ 原期 #2 春   │ 新期 #2′ 秋  │ 补差        │
+  ├─────────────┼─────────────┼─────────────┤
+  │ 30 → 4 节   │ 满 30 节    │ ¥413        │
+  │ 学费 ¥413   │ 学费 ¥3098  │ upgrade     │
+  │ 教材 ¥100   │ 教材 ¥0     │ 补差订单     │
+  │ 班级 C1 退  │ 班级 待选   │             │
+  └─────────────┴─────────────┴─────────────┘
+
+  ⚠ 提交后：
+   • 学生 张三 自动退出班级 C202xxx
+   • 创建补差订单 OT202xxx ¥413
+   • 客户支付后立即生效
+  ```
+- toClassId 选项默认空（家长后续再排班）
+- 同 v2.0~v2.3 路径回流
+
+## 7. 测试矩阵（dev verify-partial-refund-transfer-dev.mjs）
+
+| # | 场景 | 预期 |
+|---|---|---|
+| 1 | rolling 单 158/160（消耗 2）按期退未消耗 actual=theoretical | Refund 落库 + 审批后 ClassHour-158 + OrderItemPeriod.periodHours=2 + Order 10→40 |
+| 2 | rolling 单退费 actual < theoretical（少退¥100） | 销售可提交，diff=-100，reason 必填 |
+| 3 | rolling 单退费 actual > theoretical（多退¥100） | sales 提交报 403；super_admin 通过 |
+| 4 | rolling 单退费后学生退班 | ClassStudent.status 1→2 |
+| 5 | multi 春期 30/4 按期退未消耗 | 学费退 2685 + 教材 0；原期缩水 30→4 + tuition→413 |
+| 6 | multi 春期 30/4 转秋期 partial same | 原期 4 节留 + 新期 30 节建 + 教材沿用 + 退原班 + reseq |
+| 7 | multi 春期 30/4 转春期 partial upgrade | 补差订单 ¥413 + 待支付 + pending |
+| 8 | multi 春期 30/4 转暑期 partial downgrade | Refund(refundType=4) 创建 + 待审批 |
+| 9 | multi 学生在原班还有别的 active 期 → 退费 | ClassStudent 保留（detachIfNoActive 守卫） |
+| 10 | multi 转期换教材 + 原期教材已确认 | 报错「已确认收入不可换」 |
+| 11 | 多期全退完 | Order 10→40 |
+
+## 8. 灰度策略
+- 灰度方式：先 dev 全绿 → prod ssh-deploy → 只读 prod 验证（preview API 不落库）→ 真实订单走完整闭环用 verify-prod 脚本，命中后立即用 ssh+psql 二次核对 DB 一致性
+- 回滚预案：所有 schema 字段可空，service 增量；如发现拆期算法错误，立即在 service 入口加 `if (consumedHours > 0 && !FLAG_PARTIAL_REFUND) throw "暂不支持"` 守卫快速回退
+- 不动现有未消耗的 refundType=2/转期路径（mode='full'/'whole' 完全向后兼容）
+
+## 9. 任务清单（与 TaskCreate #1-#9 一致）
+- [x] #1 写完整规划文档（本节）
+- [x] #2 schema 变更 + migration `20260516180000_add_partial_split_for_refund_transfer`（OrderItemPeriod 3 字段 + PeriodTransfer 3 字段）
+- [x] #3 finance-refund.service.ts 改造：plan V2 + actualAmount 谈判 + V1/V2 兼容 + 退班副作用
+- [x] #4 period-transfer.service.ts 改造：previewTransfer 分流 + transferPeriod 6 分支（whole×3 + partial×3）+ settleTransferInTx partial 拆期 + activate/complete 兼容 partial + ref 期守卫
+- [x] #5 detachStudentFromClassIfNoActivePeriod helper（lib/class-student-helpers.ts）
+- [x] #6 order-items-card.tsx 解锁按钮（按钮文案区分「拆期转」「退未消耗」）
+- [x] #7 PeriodRefundDialog 重写（按整单退模板）+ PeriodTransferDialog 加 partial 三栏对照
+- [x] #8 dev verify-partial-refund-transfer-dev.mjs 13/13 全绿 + verify-partial-transfer-dev.mjs 8/8 全绿
+- [x] #9 prod ssh-deploy + verify-partial-refund-transfer-prod.mjs 7/7 全绿（含 ref 期守卫触发证据）+ lessons #158 沉淀
+
+## 10. 不做的事（明确划界）
+- ❌ rolling 课程不支持「转期」（rolling 无 season，period-transfer.service.ts:62-64 守卫保留）
+- ❌ refundType=4（转期降差）的金额不可谈判（差价由 SKU 单价算出，谈判会破坏 OrderItem 金额一致性）
+- ❌ 教材按未消耗比例折算退（C2 方案被否决，统一 C1 与整单退一致）
+- ❌ 拆期时不动原期已上 4 节的 Attendance 记录（历史考勤留底）
+- ❌ 不动 Order/Payment/Refund 主流程状态机（仅扩展 plan 字段语义 + 副作用范围）
+- ❌ 不引入 feature flag（B1 拆期路径是 consumedHours>0 时的唯一新路径，没有 toggle 必要）
+
+## 11. 风险与缓解
+| 风险 | 缓解 |
+|---|---|
+| 拆期后 ClassHour.period 与 sum(OrderItemPeriod.periodHours) 不一致 | service 入口 + 出口断言 sum 校验；ledger 写入 description 明确记录"拆期同步" |
+| 学生在原班还有别的订单期 → 误退班 | detachStudentFromClassIfNoActivePeriod 守卫多查一层；dev 测试用例 #9 验证 |
+| actual 谈判金额录入错误（如人手误输 ¥3098 → ¥30980） | UI 提示「差额 ¥27,882 异常，请确认」+ 服务端 actualTotal > theoreticalTotal × 10 报错 |
+| 教材已确认收入但销售误以为可退 | UI 明确显示「教材 ¥0（已确认收入不退）」灰显且不可改 |
+| 拆期事务时间长（含合同重签 + ClassHour 同步 + ClassStudent 退班 + reseq） | 所有操作在单事务内；PDF 生成 fire-and-forget 出事务（沿用 v2.1 模式） |
+

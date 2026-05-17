@@ -44,10 +44,18 @@ export const classHourRefundExecuteSchema = z.object({
   reason: z.string().max(500).optional(),
 });
 
-// 按期退费（Phase 4 批次 3）
+// 按期退费（Phase 4 批次 3 + Phase 7 拆期支持谈判金额）
 export const periodRefundRequestSchema = z.object({
   orderItemId: z.string().min(1),
   seqNos: z.array(z.number().int().min(1)).min(1, "至少选择 1 期"),
+  /** 谈判后的实际退款金额（分）。与 createOrderRefundSchema 一致 */
+  actualAmount: z.number().int().min(0, "退款金额必须 ≥ 0"),
+  /** actual ≠ theoretical 时必填（后端校验至少 10 字） */
+  differenceReason: z.string().max(500).optional(),
+  comment: z.string().max(500).optional(),
+  /** actual > theoretical 时必须传 "OVER" 二次确认 */
+  confirmText: z.string().optional(),
+  /** 兼容旧字段，向下兼容（迁移期保留） */
   reason: z.string().max(500).optional(),
 });
 

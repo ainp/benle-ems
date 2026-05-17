@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { periodRefundRequestSchema } from "@/schemas/finance";
 import * as Balance from "./class-hour-balance.service";
 import { recycleUnconsumedClassHours } from "./class-hour-generator";
+import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-helpers";
 type PeriodRefundInput = z.infer<typeof periodRefundRequestSchema>;
 
 // ========== 编号生成 ==========
@@ -635,12 +636,90 @@ export async function queryClassHourRefunds(params: {
   return { data, total, page, pageSize };
 }
 
-// ========== 按期退款（Phase 4 批次 3） ==========
+// ========== 按期退款（Phase 4 批次 3 + Phase 7 拆期 / 谈判金额） ==========
 
-/** 预览按期退费（只读）— 返回每期明细 + 合计金额 */
-export async function previewPeriodRefund(input: PeriodRefundInput) {
+/**
+ * 按期退费 plan V2（与整单退 OrderRefundPlan 结构对齐）
+ *  - mode='full'：选中的期都是 consumedHours=0，全额退（向后兼容旧行为）
+ *  - mode='partial'：含 consumedHours>0 的期，按未消耗比例折算 + 教材按 textbookRevenueRecognized 二值判定
+ *                    审批通过时该期 periodHours 缩水到 consumedHours，classId 置 null，自动退原班
+ */
+export interface PeriodRefundPerPeriod {
+  orderItemPeriodId: string;
+  orderItemId: string;
+  seqNo: number;
+  season: string | null;
+  seasonYear: number | null;
+  periodHours: number;
+  consumedHours: number;
+  remainsHours: number;
+  tuition: number;
+  textbookPaid: number;
+  textbookRevenueRecognized: boolean;
+  theoreticalTuition: number;
+  theoreticalTextbook: number;
+  theoreticalSubtotal: number;
+  classId: string | null;
+  /** 该期是否需要拆期处理（true = partial） */
+  needsSplit: boolean;
+}
+
+export interface PeriodRefundPlan {
+  mode: "full" | "partial";
+  orderItemId: string;
+  perPeriod: PeriodRefundPerPeriod[];
+  totalRemainsHours: number;
+  theoreticalTotal: number;
+  actualTotal: number;
+  difference: number;
+  differenceReason?: string;
+  comment?: string;
+}
+
+/** 计算单期理论值：未消耗学费 + 未确认收入教材（口径与 calcOrderRefundPerPeriod 一致） */
+function calcPeriodRefund(
+  p: {
+    id: string;
+    orderItemId: string;
+    seqNo: number;
+    season: string | null;
+    seasonYear: number | null;
+    periodHours: number;
+    consumedHours: number;
+    tuition: number;
+    textbookPaid: number;
+    textbookRevenueRecognized: boolean;
+    classId: string | null;
+  },
+): PeriodRefundPerPeriod {
+  const remains = Math.max(0, p.periodHours - p.consumedHours);
+  const theoreticalTuition = p.periodHours > 0
+    ? Math.floor((p.tuition * remains) / p.periodHours)
+    : 0;
+  const theoreticalTextbook = p.textbookRevenueRecognized ? 0 : p.textbookPaid;
+  return {
+    orderItemPeriodId: p.id,
+    orderItemId: p.orderItemId,
+    seqNo: p.seqNo,
+    season: p.season,
+    seasonYear: p.seasonYear,
+    periodHours: p.periodHours,
+    consumedHours: p.consumedHours,
+    remainsHours: remains,
+    tuition: p.tuition,
+    textbookPaid: p.textbookPaid,
+    textbookRevenueRecognized: p.textbookRevenueRecognized,
+    theoreticalTuition,
+    theoreticalTextbook,
+    theoreticalSubtotal: theoreticalTuition + theoreticalTextbook,
+    classId: p.classId,
+    needsSplit: p.consumedHours > 0,
+  };
+}
+
+/** 预览按期退费（只读）— 返回 V2 plan 结构（含理论值 + 拆期标识） */
+export async function previewPeriodRefund(input: { orderItemId: string; seqNos: number[] }) {
   // 深度防御：仅 Order.status=10（已对账）允许退款
-  // status=5（已扣款待对账）应走"凭证作废 + 取消订单"路径
   const orderItem = await prisma.orderItem.findUnique({
     where: { id: input.orderItemId },
     select: { order: { select: { status: true } } },
@@ -661,28 +740,41 @@ export async function previewPeriodRefund(input: PeriodRefundInput) {
     throw new Error("部分期不存在");
   }
   for (const p of periods) {
-    if (p.consumedHours > 0) throw new Error(`第 ${p.seqNo} 期已消耗课时，不能整期退费`);
     if (p.refundedAt) throw new Error(`第 ${p.seqNo} 期已退费`);
   }
-  const totalTuition = periods.reduce((s, p) => s + p.tuition, 0);
-  const totalTextbook = periods.reduce((s, p) => s + p.textbookPaid, 0);
-  const totalAmount = totalTuition + totalTextbook;
-  const totalHours = periods.reduce((s, p) => s + p.periodHours, 0);
+
+  const perPeriod = periods.map((p) => calcPeriodRefund({
+    id: p.id, orderItemId: p.orderItemId, seqNo: p.seqNo,
+    season: p.season, seasonYear: p.seasonYear,
+    periodHours: p.periodHours, consumedHours: p.consumedHours,
+    tuition: p.tuition, textbookPaid: p.textbookPaid,
+    textbookRevenueRecognized: p.textbookRevenueRecognized,
+    classId: p.classId,
+  }));
+
+  const theoreticalTotal = perPeriod.reduce((s, p) => s + p.theoreticalSubtotal, 0);
+  const totalRemainsHours = perPeriod.reduce((s, p) => s + p.remainsHours, 0);
+  const hasPartial = perPeriod.some((p) => p.needsSplit);
+
   return {
-    periods: periods.map((p) => ({
-      id: p.id, seqNo: p.seqNo, periodHours: p.periodHours,
-      tuition: p.tuition, textbookPaid: p.textbookPaid,
-      season: p.season, seasonYear: p.seasonYear,
-    })),
-    totalAmount,
-    totalHours,
-    totalTuition,
-    totalTextbook,
+    orderItemId: input.orderItemId,
+    perPeriod,
+    theoreticalTotal,
+    totalRemainsHours,
+    mode: hasPartial ? "partial" as const : "full" as const,
   };
 }
 
-/** 创建按期退费申请（事务）— 生成 Refund(refundType=2) */
-export async function createPeriodRefundRequest(input: PeriodRefundInput, operatorId?: string) {
+/**
+ * 创建按期退费申请（事务）— 生成 Refund(refundType=2) V2 plan
+ * - 支持 consumedHours>0 的拆期退费（mode='partial'）
+ * - 接 actualAmount + differenceReason，与整单退一致的谈判机制
+ * - actualAmount > theoreticalTotal 仅 super_admin/campus_admin 可提交
+ */
+export async function createPeriodRefundRequest(
+  input: PeriodRefundInput,
+  ctx: { userId: string; isSuperAdmin: boolean; roles: string[] },
+) {
   return prisma.$transaction(async (tx) => {
     // 守卫：仅 Order.status=10 允许（与整单退费一致；防 UI 绕过）
     const guardItem = await tx.orderItem.findUnique({
@@ -704,7 +796,6 @@ export async function createPeriodRefundRequest(input: PeriodRefundInput, operat
     });
     if (periods.length !== input.seqNos.length) throw new Error("部分期不存在");
     for (const p of periods) {
-      if (p.consumedHours > 0) throw new Error(`第 ${p.seqNo} 期已消耗课时，不能整期退费`);
       if (p.refundedAt) throw new Error(`第 ${p.seqNo} 期已退费`);
     }
 
@@ -714,22 +805,23 @@ export async function createPeriodRefundRequest(input: PeriodRefundInput, operat
       where: {
         refundType: 2,
         approvalStatus: 0,
-        // 通过 plan JSON 反查命中目标期（postgres jsonb 不能直接 in，先粗筛再 JS 过滤）
         studentId: { not: null },
       },
       select: { plan: true, no: true },
     });
     for (const r of pendingRefunds) {
-      const plan = r.plan as unknown as Array<{ orderItemPeriodId: string; seqNo: number }> | null;
-      if (!plan) continue;
-      const hit = plan.find((p) => pendingPeriodIds.has(p.orderItemPeriodId));
+      // 同时兼容 V1（plan 是数组）和 V2（plan 是 { perPeriod: [...] }）
+      const planRaw = r.plan as unknown;
+      const planArray: Array<{ orderItemPeriodId: string; seqNo: number }> | null =
+        Array.isArray(planRaw)
+          ? (planRaw as Array<{ orderItemPeriodId: string; seqNo: number }>)
+          : (planRaw as { perPeriod?: Array<{ orderItemPeriodId: string; seqNo: number }> } | null)?.perPeriod ?? null;
+      if (!planArray) continue;
+      const hit = planArray.find((p) => pendingPeriodIds.has(p.orderItemPeriodId));
       if (hit) {
         throw new Error(`第 ${hit.seqNo} 期已有待审批的退费申请（${r.no}），请等待财务审批后再操作`);
       }
     }
-
-    const totalAmount = periods.reduce((s, p) => s + p.tuition + p.textbookPaid, 0);
-    const totalHours = periods.reduce((s, p) => s + p.periodHours, 0);
 
     // 从 OrderItem → Order 拿 campus / student / payment
     const orderItem = await tx.orderItem.findUnique({
@@ -746,13 +838,48 @@ export async function createPeriodRefundRequest(input: PeriodRefundInput, operat
     });
     if (!orderItem) throw new Error("订单项不存在");
 
-    // plan 结构：每期的 id + 金额（供审批时精确记账）
-    const plan = periods.map((p) => ({
-      orderItemPeriodId: p.id, seqNo: p.seqNo,
-      periodHours: p.periodHours,
+    // 计算 V2 plan：每期理论值（已消耗按未消耗比例折算）
+    const perPeriod = periods.map((p) => calcPeriodRefund({
+      id: p.id, orderItemId: p.orderItemId, seqNo: p.seqNo,
+      season: p.season, seasonYear: p.seasonYear,
+      periodHours: p.periodHours, consumedHours: p.consumedHours,
       tuition: p.tuition, textbookPaid: p.textbookPaid,
-      amount: p.tuition + p.textbookPaid,
+      textbookRevenueRecognized: p.textbookRevenueRecognized,
+      classId: p.classId,
     }));
+    const theoreticalTotal = perPeriod.reduce((s, p) => s + p.theoreticalSubtotal, 0);
+    const totalRemainsHours = perPeriod.reduce((s, p) => s + p.remainsHours, 0);
+    const hasPartial = perPeriod.some((p) => p.needsSplit);
+
+    // 校验金额（与 createOrderRefundRequest 同口径）
+    if (!Number.isInteger(input.actualAmount) || input.actualAmount < 0) {
+      throw new Error("退款金额必须是非负整数（分）");
+    }
+    const diff = input.actualAmount - theoreticalTotal;
+    if (diff !== 0) {
+      if (!input.differenceReason || input.differenceReason.trim().length < 10) {
+        throw new Error("实际金额与理论值不一致时，必须填写差额说明（至少 10 字）");
+      }
+    }
+    if (diff > 0) {
+      const isHighPriv = ctx.isSuperAdmin || ctx.roles.includes("campus_admin");
+      if (!isHighPriv) throw new Error("仅超管/校区管理员可提交超过理论值的退款");
+      if (input.confirmText !== "OVER") {
+        throw new Error("超过理论值的退款必须输入 OVER 确认");
+      }
+    }
+
+    const plan: PeriodRefundPlan = {
+      mode: hasPartial ? "partial" : "full",
+      orderItemId: input.orderItemId,
+      perPeriod,
+      totalRemainsHours,
+      theoreticalTotal,
+      actualTotal: input.actualAmount,
+      difference: diff,
+      differenceReason: input.differenceReason,
+      comment: input.comment ?? input.reason,
+    };
 
     return tx.refund.create({
       data: {
@@ -762,20 +889,31 @@ export async function createPeriodRefundRequest(input: PeriodRefundInput, operat
         studentId: orderItem.order.studentId,
         courseId: orderItem.courseId,
         campusId: orderItem.order.campusId,
-        refundPeriods: totalHours,
+        refundPeriods: totalRemainsHours,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         plan: plan as any,
-        refundPrice: totalAmount,
-        reason: input.reason,
+        refundPrice: input.actualAmount,
+        reason: input.comment ?? input.reason ?? `按期退费 ¥${(input.actualAmount / 100).toFixed(2)}`,
         approvalStatus: 0,
-        operatorId,
+        operatorId: ctx.userId,
         status: 0,
       },
     });
   });
 }
 
-/** 审批通过按期退费（事务）— 减 ClassHour、标记期已退、写 Ledger */
+/**
+ * 审批通过按期退费（事务）— 兼容 V1 / V2 plan
+ *  - V1（旧）：plan 是数组 [{orderItemPeriodId, seqNo, periodHours, tuition, textbookPaid, amount}]
+ *  - V2（新）：plan 是对象 { mode, perPeriod, theoreticalTotal, actualTotal, ... }
+ *
+ * 副作用：
+ *  - mode=full：OrderItemPeriod 直接标 refundedAt，ClassHour 减整期 hours/tuition
+ *  - mode=partial：OrderItemPeriod periodHours 缩水到 consumedHours + tuition 缩水 + classId 置 null + 标 refundedAt；
+ *                  ClassHour 仅减 remains 部分（已消耗的课时已花掉）
+ *  - 退班：调用 detachStudentFromClassIfNoActivePeriod（只要该期 classId 非空）
+ *  - 全期退完 → Order.status 10→40
+ */
 export async function approvePeriodRefund(refundId: string, approverId: string, comment?: string) {
   return prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({ where: { id: refundId } });
@@ -784,64 +922,154 @@ export async function approvePeriodRefund(refundId: string, approverId: string, 
     if (refund.approvalStatus !== 0) throw new Error("仅待审批状态可操作");
     if (!refund.plan) throw new Error("退款 plan 数据缺失");
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const plan = refund.plan as any as Array<{
-      orderItemPeriodId: string; seqNo: number; periodHours: number;
-      tuition: number; textbookPaid: number; amount: number;
-    }>;
+    // 兼容 V1 / V2 plan 结构
+    const planRaw = refund.plan as unknown;
+    const isV2 = !Array.isArray(planRaw) && typeof planRaw === "object" && planRaw !== null
+      && "perPeriod" in (planRaw as Record<string, unknown>);
 
-    let totalHours = 0, totalAmount = 0;
-    // 按 orderItem 归集 ClassHour 扣减（一个 OrderItem 一条 ClassHour）
-    const byOrderItem = new Map<string, { hours: number; amount: number }>();
+    type V1Item = { orderItemPeriodId: string; seqNo: number; periodHours: number; tuition: number; textbookPaid: number; amount: number };
+    let normalizedPlan: PeriodRefundPlan;
 
-    for (const p of plan) {
-      // 重新校验（并发安全）
-      const cur = await tx.orderItemPeriod.findUnique({
-        where: { id: p.orderItemPeriodId },
-        select: { orderItemId: true, consumedHours: true, refundedAt: true, tuition: true, textbookPaid: true },
-      });
-      if (!cur) throw new Error(`期 ${p.orderItemPeriodId} 不存在`);
-      if (cur.consumedHours > 0) throw new Error(`第 ${p.seqNo} 期已消耗课时，不能退`);
-      if (cur.refundedAt) throw new Error(`第 ${p.seqNo} 期已退费`);
-
-      await tx.orderItemPeriod.update({
-        where: { id: p.orderItemPeriodId },
-        data: { refundedAt: new Date(), refundAmount: p.amount },
-      });
-
-      const agg = byOrderItem.get(cur.orderItemId) ?? { hours: 0, amount: 0 };
-      agg.hours += p.periodHours;
-      agg.amount += p.amount;
-      byOrderItem.set(cur.orderItemId, agg);
-
-      totalHours += p.periodHours;
-      totalAmount += p.amount;
+    if (isV2) {
+      normalizedPlan = planRaw as PeriodRefundPlan;
+    } else {
+      // V1 → 转 V2 视图（视为 mode='full'，actualTotal = sum(amount)）
+      const v1 = planRaw as V1Item[];
+      const v1ActualTotal = v1.reduce((s, p) => s + p.amount, 0);
+      normalizedPlan = {
+        mode: "full",
+        orderItemId: "", // V1 不带，不影响后续逻辑
+        perPeriod: v1.map((p) => ({
+          orderItemPeriodId: p.orderItemPeriodId,
+          orderItemId: "",
+          seqNo: p.seqNo,
+          season: null,
+          seasonYear: null,
+          periodHours: p.periodHours,
+          consumedHours: 0,
+          remainsHours: p.periodHours,
+          tuition: p.tuition,
+          textbookPaid: p.textbookPaid,
+          textbookRevenueRecognized: false,
+          theoreticalTuition: p.tuition,
+          theoreticalTextbook: p.textbookPaid,
+          theoreticalSubtotal: p.amount,
+          classId: null,
+          needsSplit: false,
+        })),
+        totalRemainsHours: v1.reduce((s, p) => s + p.periodHours, 0),
+        theoreticalTotal: v1ActualTotal,
+        actualTotal: v1ActualTotal,
+        difference: 0,
+      };
     }
 
-    // 按 OrderItem 减 ClassHour 余额 + 写 REFUND Ledger
+    const plan = normalizedPlan;
+
+    // 第一遍：并发安全校验（refundedAt 未变 + consumedHours 未变）
+    const liveStates = new Map<string, { orderItemId: string; consumedHours: number; periodHours: number; tuition: number; textbookPaid: number; classId: string | null; textbookRevenueRecognized: boolean }>();
+    for (const p of plan.perPeriod) {
+      const cur = await tx.orderItemPeriod.findUnique({
+        where: { id: p.orderItemPeriodId },
+        select: { orderItemId: true, consumedHours: true, periodHours: true, tuition: true, textbookPaid: true, refundedAt: true, classId: true, textbookRevenueRecognized: true },
+      });
+      if (!cur) throw new Error(`期 ${p.seqNo} 不存在`);
+      if (cur.refundedAt) throw new Error(`第 ${p.seqNo} 期已退费`);
+      if (cur.consumedHours !== p.consumedHours) {
+        throw new Error(`第 ${p.seqNo} 期消耗课时已变化（plan ${p.consumedHours} vs current ${cur.consumedHours}），请重新发起退费`);
+      }
+      liveStates.set(p.orderItemPeriodId, cur);
+    }
+
+    // 按 OrderItem 归集 ClassHour 净扣减（仅 remains 部分；已消耗的课时不冲销）
+    const byOrderItem = new Map<string, { hours: number; amount: number }>();
+    let totalHours = 0;
+
+    // 第二遍：按 actualTotal 比例分摊到每期 + 写每期更新 + 退班
+    for (const p of plan.perPeriod) {
+      const live = liveStates.get(p.orderItemPeriodId)!;
+      const ratio = plan.theoreticalTotal > 0
+        ? p.theoreticalSubtotal / plan.theoreticalTotal
+        : (1 / plan.perPeriod.length);
+      const periodActualRefund = Math.round(plan.actualTotal * ratio);
+
+      if (p.needsSplit) {
+        // partial 模式：拆期 — 原期 periodHours 缩水到 consumedHours，classId 置 null
+        const originPeriodHours = live.periodHours;
+        const newPeriodHours = live.consumedHours;
+        // 缩水后的 tuition = 已消耗部分对应的学费（与理论退款互补）
+        const tuitionAfter = originPeriodHours > 0
+          ? Math.floor((live.tuition * newPeriodHours) / originPeriodHours)
+          : 0;
+        const textbookAfter = live.textbookRevenueRecognized ? live.textbookPaid : 0;
+
+        await tx.orderItemPeriod.update({
+          where: { id: p.orderItemPeriodId },
+          data: {
+            originPeriodHours,
+            periodHours: newPeriodHours,
+            tuition: tuitionAfter,
+            textbookPaid: textbookAfter,
+            classId: null,
+            refundedAt: new Date(),
+            refundAmount: periodActualRefund,
+            splitFromTransferAt: new Date(),
+          },
+        });
+
+        // 退班（仅 partial 模式 + 原 classId 非空）
+        if (live.classId && refund.studentId) {
+          await detachStudentFromClassIfNoActivePeriod(tx, live.classId, refund.studentId, p.orderItemPeriodId);
+        }
+      } else {
+        // full 模式：整期退（未消耗），保持旧行为
+        await tx.orderItemPeriod.update({
+          where: { id: p.orderItemPeriodId },
+          data: {
+            refundedAt: new Date(),
+            refundAmount: periodActualRefund,
+          },
+        });
+
+        // full 模式也需要退班（如果该期已选班）
+        if (live.classId && refund.studentId) {
+          await detachStudentFromClassIfNoActivePeriod(tx, live.classId, refund.studentId, p.orderItemPeriodId);
+        }
+      }
+
+      const agg = byOrderItem.get(live.orderItemId) ?? { hours: 0, amount: 0 };
+      agg.hours += p.remainsHours;
+      agg.amount += periodActualRefund;
+      byOrderItem.set(live.orderItemId, agg);
+      totalHours += p.remainsHours;
+    }
+
+    // 按 OrderItem 减 ClassHour 余额（仅减 remains 部分）+ 写 REFUND Ledger
     for (const [orderItemId, { hours, amount }] of byOrderItem) {
       const ch = await tx.classHour.findFirst({
         where: { orderItemId, deprecated: false },
       });
       if (!ch) continue;
+      const periodDecrement = Math.min(hours, ch.periodRemains);
+      const tuitionDecrement = Math.min(amount, ch.tuitionRemains);
       await tx.classHour.update({
         where: { id: ch.id },
         data: {
-          period: { decrement: hours },
-          periodRemains: { decrement: hours },
-          tuition: { decrement: amount },
-          tuitionRemains: { decrement: amount },
+          period: { decrement: periodDecrement },
+          periodRemains: { decrement: periodDecrement },
+          tuition: { decrement: tuitionDecrement },
+          tuitionRemains: { decrement: tuitionDecrement },
         },
       });
       await tx.classHourLedger.create({
         data: {
           classHourId: ch.id,
           entryType: "REFUND",
-          delta: -hours,
-          balanceAfter: Math.max(0, ch.periodRemains - hours),
+          delta: -periodDecrement,
+          balanceAfter: Math.max(0, ch.periodRemains - periodDecrement),
           sourceType: "refund",
           sourceId: refund.id,
-          description: `按期退费：${hours} 课时 ¥${(amount / 100).toFixed(2)}`,
+          description: `按期退费${plan.mode === "partial" ? "（拆期）" : ""}：${periodDecrement} 课时 ¥${(amount / 100).toFixed(2)}`,
           operatorId: approverId,
         },
       });
@@ -857,7 +1085,7 @@ export async function approvePeriodRefund(refundId: string, approverId: string, 
       },
     });
 
-    // 全期退完检测：若该订单所有 OrderItemPeriod.refundedAt 都已设 → Order.status: 10→40 + 写 OrderStatusLog
+    // 全期退完检测：若该订单所有 OrderItemPeriod.refundedAt 都已设 → Order.status: 10→40
     if (refund.paymentId) {
       const payment = await tx.payment.findUnique({
         where: { id: refund.paymentId },
@@ -891,7 +1119,8 @@ export async function approvePeriodRefund(refundId: string, approverId: string, 
                 metadata: {
                   refundId,
                   totalHours,
-                  totalAmount,
+                  totalAmount: plan.actualTotal,
+                  mode: plan.mode,
                 },
               },
             });
@@ -900,7 +1129,7 @@ export async function approvePeriodRefund(refundId: string, approverId: string, 
       }
     }
 
-    return { refundId, refundPeriods: totalHours, refundAmount: totalAmount };
+    return { refundId, refundPeriods: totalHours, refundAmount: plan.actualTotal, mode: plan.mode };
   });
 }
 

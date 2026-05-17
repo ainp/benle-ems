@@ -47,7 +47,11 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
     const access = await checkOrderItemAccess(parsed.data.orderItemId, ctx);
     if (access.error) return access.error;
 
-    const refund = await createPeriodRefundRequest(parsed.data, ctx.userId);
+    const refund = await createPeriodRefundRequest(parsed.data, {
+      userId: ctx.userId,
+      isSuperAdmin: ctx.isSuperAdmin,
+      roles: ctx.roles,
+    });
     return success(refund);
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "创建退费申请失败", 500);

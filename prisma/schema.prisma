@@ -970,16 +970,28 @@ model OrderItemPeriod {
   refundedAt   DateTime? // 已整期退费的时间戳（null = 未退）
   refundAmount Int? // 退款金额（分，冗余字段便于财务审计）
 
+  // 拆期审计（Phase 7 已消耗退费/转期）
+  /// 拆期前的原始 periodHours（null = 从未拆过；非空 = 该期被拆过，当前 periodHours 仅含已消耗部分）
+  originPeriodHours       Int?
+  /// 拆期发生的时间戳（审计，null = 未拆）
+  splitFromTransferAt     DateTime?
+  /// 仅"补满期"有值，指向被拆出的源期（审计 + 历史追溯）
+  transferredFromPeriodId String?
+  transferredFromPeriod   OrderItemPeriod?  @relation("PeriodSplitFromTo", fields: [transferredFromPeriodId], references: [id])
+  splitChildren           OrderItemPeriod[] @relation("PeriodSplitFromTo")
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   agreements    Agreement[]
   transfersFrom PeriodTransfer[] @relation("TransferFromPeriod")
+  transfersTo   PeriodTransfer[] @relation("TransferNewPeriod")
 
   @@unique([orderItemId, seqNo])
   @@index([classId])
   @@index([textbookGoodsId])
   @@index([season, seasonYear])
+  @@index([transferredFromPeriodId])
   @@map("order_item_periods")
 }
 
@@ -1035,6 +1047,18 @@ model PeriodTransfer {
   voidedAgreementIds Json?
   newAgreementIds    Json?
 
+  /**
+   * 拆期模式（Phase 7 已消耗退费/转期）：
+   *  - whole：未消耗课时的整期转期（v2.0~v2.3 原路径）
+   *  - partial：已消耗课时的拆期转期（原期保留已消耗 + 新建期承载满课时）
+   */
+  splitMode            String  @default("whole") @db.VarChar(20)
+  /// partial 模式：拆期时刻 fromPeriod 已消耗课时数（审计）
+  consumedHoursAtSplit Int?
+  /// partial 模式：新建的"补满期" id（unique，一次拆期对应一条新期）
+  newPeriodId          String?          @unique
+  newPeriod            OrderItemPeriod? @relation("TransferNewPeriod", fields: [newPeriodId], references: [id])
+
   operatorId String?
   operator   User?   @relation("PeriodTransferOperator", fields: [operatorId], references: [id])
 
@@ -1046,6 +1070,7 @@ model PeriodTransfer {
   @@index([fromPeriodId])
   @@index([upgradeOrderId])
   @@index([status])
+  @@index([splitMode])
   @@map("period_transfers")
 }
 

@@ -105,7 +105,9 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                         ? "该期已退费"
                         : isRollingPeriod
                           ? "滚动开课课程不支持转期"
-                          : "";
+                          : p.consumedHours > 0
+                            ? `已消耗 ${p.consumedHours} 节，将拆期补满到目标期`
+                            : "";
                       return (
                       <div key={p.id}>
                       <div className="flex items-center justify-between text-xs">
@@ -164,7 +166,7 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                             variant="ghost"
                             size="sm"
                             className="h-6 px-2 text-[11px]"
-                            disabled={!!p.refundedAt || p.consumedHours > 0 || isRollingPeriod}
+                            disabled={!!p.refundedAt || isRollingPeriod}
                             title={transferDisabledReason}
                             onClick={() => {
                               if (!seasonGuarded || p.seasonYear == null) return;
@@ -176,20 +178,26 @@ export function OrderItemsCard({ items, discountLogs, onChanged, orderStatus, ha
                               });
                             }}
                           >
-                            转期
+                            {p.consumedHours > 0 ? "拆期转" : "转期"}
                           </Button>
                           {!hasPendingOrderRefund && (() => {
                             const isPending = pendingPeriodIds.has(p.id);
-                            const disabled = !!p.refundedAt || isPending || p.consumedHours > 0 || !refundAllowedByStatus;
-                            const label = p.refundedAt ? "已退费" : isPending ? "待审批" : "退费";
+                            const disabled = !!p.refundedAt || isPending || !refundAllowedByStatus;
+                            const label = p.refundedAt
+                              ? "已退费"
+                              : isPending
+                                ? "待审批"
+                                : p.consumedHours > 0
+                                  ? "退未消耗"
+                                  : "退费";
                             const title = p.refundedAt
                               ? "该期已退费"
                               : isPending
                                 ? "该期已提交退费申请，等待财务审批"
-                                : p.consumedHours > 0
-                                  ? "已消耗课时，不能整期退费"
-                                  : !refundAllowedByStatus
-                                    ? "订单凭证待对账，请联系财务先完成对账（或作废凭证后取消订单）"
+                                : !refundAllowedByStatus
+                                  ? "订单凭证待对账，请联系财务先完成对账（或作废凭证后取消订单）"
+                                  : p.consumedHours > 0
+                                    ? `已消耗 ${p.consumedHours} 节，将按未消耗部分折算退款`
                                     : "";
                             return (
                               <Button

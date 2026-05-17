@@ -1255,3 +1255,44 @@
     - **验证脚本登录陷阱**：Playwright fill 密码必须用 `input[type="password"]` 不是 `input[name="password"]`（next-auth login 表单 name 可能漂移）；用 `await page.click + await page.waitForURL.catch(()=>{})` 比 `Promise.all([waitForURL, click])` 更稳
     - **覆盖度**：dev 11/11 + prod 4/4（P1-9 prod 无 progress=5 lead 跳过 + P2-12 小程序需独立发布），audit-leads.md 全部 11 条 fix 入箱
     - **关联**：lessons #62（各角色数据过滤矩阵）+ #127-137（订单状态机死锁系列同源教训）+ #138（行级过滤别用事件型代理键）+ #141（半成品接通）+ #154（跨行级过滤的 service 隔离原则 / dev 容器重启）+ #155（prod 真实数据 ≠ 开发想象）
+
+158. **已消耗课时订单 退费/转期 B1 拆期补满架构落地（Phase 7 — 2026-05-17）**
+    - **核心需求**：rolling/multi-seasonal 订单已消耗课时后，应允许「退未消耗部分」+「拆期转期补满到目标期」。半年前的转期 v2.0~v2.3 仅支持整期未消耗的 same/upgrade/downgrade 三分支，已消耗一律硬拒绝（参考 lessons #141 半成品规律）
+    - **架构关键决策（用户确认）**：
+      - C1 **教材已确认收入就不退**（与整单退 refundType=3 完全对齐）
+      - B1 **拆期补满**（原期 periodHours 缩水到 consumedHours + 新建期承载满目标课时；非 B2 退后重购）
+      - D2 **rolling/seasonal 统一服务路径**（去掉 service 守卫 + UI 按钮文案区分「退未消耗」/「拆期转」）
+      - 谈判金额机制 plan V2（理论值 + actualAmount + differenceReason + OVER 二次确认；actual > theoretical 仅 super_admin/campus_admin 可提交）
+      - 退期=退班（detachStudentFromClassIfNoActivePeriod helper：仅当学生在该班无其他 active OrderItemPeriod 时才 ClassStudent.status 1→2）
+    - **数据模型最小动作（无回填风险）**：
+      - OrderItemPeriod 加 3 字段：originPeriodHours（拆期前原值审计）、splitFromTransferAt（审计时间戳）、transferredFromPeriodId（新期指向源期 + 自关联 onDelete SET NULL）
+      - PeriodTransfer 加 3 字段：splitMode（whole|partial，默认 whole 向后兼容）、consumedHoursAtSplit（snapshot）、newPeriodId（unique → 新建补满期）
+      - Refund.plan 扩展 V2 结构 { mode, perPeriod[{...theoretical}], theoreticalTotal, actualTotal, difference, differenceReason }，approve 时兼容 V1（数组）和 V2（对象）双格式
+    - **partial 模式核心算法**（拆期补满，settleTransferInTx 内）：
+      ```
+      原期 periodHours: 30 → consumedHours: 4
+      原期 tuition: 3098 → floor(3098 × 4/30) = 413
+      原期 classId: 现有值 → null（防误排）
+      原期 splitFromTransferAt = now（审计）
+      
+      新期满 periodHours: 30, tuition: ref.tuition（满期 spring 3098）
+      新期 textbookPaid: 0（同教材沿用，原教材留原期已确认收入）
+      新期 classId: req.toClassId（或 null 待选）
+      新期 transferredFromPeriodId: 原期.id
+      
+      ClassHour 净变化：hours = newPeriodHours - remainsHours = +4, tuition = +priceDeltaCents
+      退原班：detachStudentFromClassIfNoActivePeriod(tx, originalClassId, studentId, 原期.id)
+      合同：作废原期旧合同 status=2 + 给新期生成新合同（沿用 snapshot + reuseSignature）
+      reseqOrderItemPeriods：按时间线重排 seqNo
+      ```
+    - **partial 模式下 same 必须走 upgrade 路径**：partial 拆期后即使「春→秋」同档，因 transferredTuition < newPeriodTuition（迁移过来的金额 < 满期金额），priceDelta 必然 > 0 → 走 upgrade 补差订单流（非"立即生效"）。这是 v2.0 的 same/up/down 三分类无法直接套用 partial 的原因 — 新加 settlementKind 字段按 priceDeltaCents 符号决定结算路径（与 archetype kind 解耦）
+    - **partial 转期 ref 期守卫陷阱（差点踩 bug）**：previewTransfer/activatePendingTransfers/completeDowngradeTransfer 三处查找 toSeason 参考期时，必须排除 refundedAt + splitFromTransferAt 已设的期。否则用"已缩水"的 ref 期会算错满期金额（典型陷阱：用 P1 退费缩水后 tuition=413 作 ref，算出新期满期 = 413 而非 3098）。dev 跑过一次 ⑤ 跳过的诊断揭露了这个隐患，prod 验证脚本 ② 反而验证了守卫有效（"未找到完整未动的 autumn 期"恰好证明 service 层守卫生效）
+    - **谈判金额 plan V2 与整单退完全对齐**：复用 `useAuth` + `isSuperAdmin || roles.includes("campus_admin")` 高权限判定 + `confirmText === "OVER"` 二次确认。Dialog 复用 order-refund-dialog 模板，PerPeriod 表格 + 理论值小计 + 实付输入框 + 差额徽章 + 差额原因（≥10 字必填）+ 多退危险确认面板
+    - **退费/转期对班级关系的扩展副作用**：退费 audit 通过后调 detach；转期 partial 同样调 detach。helper 共用 + `excludePeriodId` 参数避免对自身二次校验；判定"该班还有没有别的 active 期"用 `refundedAt: null` + order.status ∈ {5, 10}（与 enrollStudents 一致），不引 consumedHours < periodHours 条件（已上完的期也算"在班")
+    - **dev migration 漂移 SOP 复用**：lessons #139/#140 的 "手动建 migration 文件夹 + DO BLOCK 兜外键 + INSERT _prisma_migrations + 跑 prisma generate" 这套已经成熟，本次新增 6 字段 0 错应用；db:check-drift 全绿是必经卡点
+    - **dev 容器 standalone build 节奏**：service + UI 改完后 `docker restart app-claude` 会触发完整重新 build（~3-5min），用 `until curl -sf http://localhost:20300/login -o /dev/null` 等真就绪后再跑 verify，不能光看 logs "Ready" 字样（前次 Ready 残留会误判）
+    - **验证矩阵**：
+      - dev verify-partial-refund-transfer-dev.mjs 13/13 全绿（preview mode=partial / V2 perPeriod 字段 / actualAmount 谈判 / 教材 C1 不退 / approve 后 periodHours 30→4 缩水 + originPeriodHours 审计 + classId 置 null + refundedAt 设 + refundAmount = actualAmount + ClassStudent.status 1→2 退班 + ClassHour.period 净减 26）
+      - dev verify-partial-transfer-dev.mjs 8/8 全绿（自建 4 季完整 SKU clone 订单 + P2 prep consumed=2 + partial transfer preview 算 priceDelta 准确 + execute 创建 PeriodTransfer + upgradeOrder + 未激活前 P2 不变 + 测试数据自动清理）
+      - prod verify-partial-refund-transfer-prod.mjs 7/7 全绿（preview refund V2 字段 + service 守卫触发）
+    - **关联**：lessons #62（行级过滤）+ #127-137（订单状态机死锁系列）+ #138（行级过滤别用事件型代理键）+ #133（教材已确认不退口径起源）+ #139-140（schema 漂移 SOP）+ #141（半成品接通）+ v2.0~v2.3 转期系列（period-transfer service 重用基底）+ #157（PC↔Mini 对称原则同源）

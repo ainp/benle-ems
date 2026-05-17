@@ -224,26 +224,32 @@ export async function syncClassHourForTransfer(
   transferId: string,
   operatorId: string | null,
   description: string,
+  hoursDelta = 0,
 ): Promise<void> {
-  if (deltaCents === 0) return;
+  if (deltaCents === 0 && hoursDelta === 0) return;
   const ch = await tx.classHour.findFirst({
     where: { orderItemId, deprecated: false },
     select: { id: true, periodRemains: true },
   });
   if (!ch) return;
-  await tx.classHour.update({
-    where: { id: ch.id },
-    data: {
-      tuition: { increment: deltaCents },
-      tuitionRemains: { increment: deltaCents },
-    },
-  });
+
+  const update: Prisma.ClassHourUpdateInput = {};
+  if (deltaCents !== 0) {
+    update.tuition = { increment: deltaCents };
+    update.tuitionRemains = { increment: deltaCents };
+  }
+  if (hoursDelta !== 0) {
+    update.period = { increment: hoursDelta };
+    update.periodRemains = { increment: hoursDelta };
+  }
+  await tx.classHour.update({ where: { id: ch.id }, data: update });
+
   await tx.classHourLedger.create({
     data: {
       classHourId: ch.id,
-      entryType: deltaCents > 0 ? "PURCHASE" : "REFUND",
-      delta: 0,
-      balanceAfter: ch.periodRemains,
+      entryType: (deltaCents > 0 || hoursDelta > 0) ? "PURCHASE" : "REFUND",
+      delta: hoursDelta,
+      balanceAfter: Math.max(0, ch.periodRemains + hoursDelta),
       sourceType: "period_transfer",
       sourceId: transferId,
       description,
