@@ -1114,6 +1114,7 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    let pdfIds: string[] = [];
     const payment = await tx.payment.findFirst({ where: { no: out_trade_no } });
     if (!payment) {
       console.error(`[支付宝回调] 找不到支付单: ${out_trade_no}`);
@@ -1207,12 +1208,12 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
         // 转期补差订单：支付即激活（v3.7.1 一致性修复）
         const r = await tryActivateTransfersForOrder(tx, payment.orderId);
-        if (r.newAgreementIds.length > 0) return { pdfIds: r.newAgreementIds };
+        pdfIds = r.newAgreementIds;
       }
     }
 
     console.log(`[支付宝回调] 处理成功: ${out_trade_no} → ${trade_no}`);
-    return { pdfIds: [] as string[] };
+    return { pdfIds };
   });
 
   if (result?.pdfIds.length) triggerAgreementPdfGenerationAsync(result.pdfIds);
@@ -1228,6 +1229,7 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    let pdfIds: string[] = [];
     // 根据商户订单号查找支付单
     const payment = await tx.payment.findFirst({
       where: { no: out_trade_no },
@@ -1325,12 +1327,12 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
         // 转期补差订单：支付即激活（v3.7.1 一致性修复）
         const r = await tryActivateTransfersForOrder(tx, payment.orderId);
-        if (r.newAgreementIds.length > 0) return { pdfIds: r.newAgreementIds };
+        pdfIds = r.newAgreementIds;
       }
     }
 
     console.log(`[微信支付回调] 处理成功: ${out_trade_no} → ${transaction_id}`);
-    return { pdfIds: [] as string[] };
+    return { pdfIds };
   });
 
   if (result?.pdfIds.length) triggerAgreementPdfGenerationAsync(result.pdfIds);
