@@ -1,8 +1,19 @@
 # 订单操作与维护手册
 
-> **版本：** v3.6.1（offline 三出口闭环 + 标记异常自动切面板，2026-05-13）
+> **版本：** v3.7（Phase 7 已消耗课时拆期补满 — 退费 partial / 转期 partial / 谈判金额对齐 / 退期退班，2026-05-17）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
 > **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v3.7（2026-05-17）Phase 7 已消耗课时拆期补满**
+>
+> 解除「已消耗课时不能按期退/转期」P0：
+> 1. **partial 退费**：按未消耗比例折算（rolling + multi-seasonal 共用一套；plan V2 谈判金额对齐整单退）
+> 2. **partial 拆期转期**：原期 periodHours 缩水到 consumedHours + 新建"补满期"承载满目标课时（迁移 + 补差订单 / 退差审批）
+> 3. **退期 = 退班**：审批通过后自动调 `detachStudentFromClassIfNoActivePeriod` helper — 学生在原班无其他活动期才 ClassStudent.status 1→2
+> 4. **教材规则不变**：textbookRevenueRecognized=true 的期教材不退（C1，与整单退一致）
+> 5. **守卫**：rolling 仍不支持转期；partial 模式 ref 期排除 refundedAt + splitFromTransferAt 已设的期；partial 模式强制同教材沿用
+>
+> 详见 §10.9（退费）+ §十一（转期）+ Changelog v3.7。
 
 > **v3.6（2026-05-13）offline 扩展三出口闭环 — 凭证拒绝不再是 offline 的唯一异常出口**
 >
@@ -222,14 +233,24 @@
   - [9.2 三种支付方式统一对账 SOP](#92-三种支付方式统一对账-sop)
   - [9.3 在途资金看板](#93-在途资金看板)
   - [9.4 异常事件处理（延迟回调 / 对账异常）](#94-异常事件处理延迟回调--对账异常)
-- [十、退费操作完整指南（Phase 4，2026-05-07；v3.1 含审批拒退）](#十退费操作完整指南phase-42026-05-07v31-含审批拒退)
+- [十、退费操作完整指南（Phase 4 / v3.1 / v3.2 / v3.7）](#十退费操作完整指南phase-42026-05-07v31-含审批拒退v32-含-status40-终态--按期退两步审批v37-phase-7-含已消耗课时拆期补满)
   - [10.1 退费触发条件矩阵](#101-退费触发条件矩阵)
-  - [10.2 单期退费 SOP](#102-单期退费-sop)
+  - [10.2 单期退费 SOP](#102-单期退费-sopv32-两步审批--终态升级)
   - [10.3 整单退费 SOP](#103-整单退费-sop)
   - [10.4 教材退还规则](#104-教材退还规则)
   - [10.5 谈判型退款（实际值 vs 理论值）](#105-谈判型退款实际值-vs-理论值)
   - [10.6 审批拒退 SOP（refundType=5，v3.1）](#106-审批拒退-soprefundtype5v31-新增)
   - [10.7 退费 SQL 速查](#107-退费-sql-速查)
+  - [10.8 status=40 终态数据修复（v3.2）](#108-status40-终态数据修复v32一次性)
+  - [10.9 已消耗课时按期退（v3.7 partial 拆期）](#109-已消耗课时按期退v37-phase-7-partial-拆期)
+- [十一、转期操作完整指南（v2.0~v2.3 + v3.7 拆期补满）](#十一转期操作完整指南v20v23--v37-phase-7-拆期补满)
+  - [11.1 转期触发条件矩阵](#111-转期触发条件矩阵)
+  - [11.2 三种结算路径（whole 与 partial 共用）](#112-三种结算路径whole-与-partial-共用)
+  - [11.3 partial 拆期算法（v3.7 核心）](#113-partial-拆期算法v37-核心)
+  - [11.4 操作 SOP](#114-操作-sop)
+  - [11.5 撤销 pending transfer](#115-撤销-pending-transfer)
+  - [11.6 转期 SQL 速查](#116-转期-sql-速查)
+  - [11.7 禁忌与边界](#117-禁忌与边界)
 
 ---
 
@@ -1775,9 +1796,10 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 
 ---
 
-## 十、退费操作完整指南（Phase 4，2026-05-07；v3.1 含审批拒退；v3.2 含 status=40 终态 + 按期退两步审批）
+## 十、退费操作完整指南（Phase 4，2026-05-07；v3.1 含审批拒退；v3.2 含 status=40 终态 + 按期退两步审批；v3.7 Phase 7 含已消耗课时拆期补满）
 
 > **状态**：全量上线（不灰度）。退费规则收紧到唯一入口 `Order.status=10`，全期退完后进入终态 `status=40`。
+> **v3.7（2026-05-17）**：解除「已消耗课时不能按期退/转期」P0 — 引入拆期补满（partial）模式，按未消耗比例折算 + 自动退原班，详见 10.9。
 
 ### 10.1 退费触发条件矩阵
 
@@ -1786,15 +1808,25 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 | `Order.status = 0` | ❌ 客户从未扣款，没钱可退（走"取消订单"）| ❌ 同左 | ❌ 不适用 |
 | `Order.status = 5` + `approvalStatus ≠ 3` | ❌ 凭证待对账（v3.0 新加守卫）| ❌ 同左 | ❌ 不适用 |
 | **`Order.status = 5` + `approvalStatus = 3`**（v3.1 死锁）| ❌ 走 refundType=5 | ❌ 走 refundType=5 | ✅ **rejectOrder 自动建工单** — 财务在退款审批通过 |
-| `Order.status = 10` + rolling SKU | ✅ 仅 1 期，单期按钮可点 | ❌ 不显示（rolling 永远只有 1 期）| ❌ 不适用（不会从 status=10 触发）|
+| `Order.status = 10` + rolling SKU + 未消耗 | ✅ 单期按钮「退费」可点（仅 1 期） | ❌ 不显示（rolling 永远只有 1 期）| ❌ 不适用（不会从 status=10 触发）|
+| **`Order.status = 10` + rolling SKU + 已消耗（v3.7）** | ✅ **单期按钮「退未消耗」可点 — 按比例折算（partial 模式）** | ❌ 同上 | ❌ 同上 |
 | `Order.status = 10` + seasonal 单期 | ✅ 单期按钮可点 | ❌ 不显示（仅 1 期，没必要）| ❌ 同上 |
-| `Order.status = 10` + seasonal 多期 | ✅ 每期可独立退（仅未消耗 + 未退费的期）| ✅ 顶部"整单退费"按钮可点 | ❌ 同上 |
+| `Order.status = 10` + seasonal 多期 + 未消耗 | ✅ 每期可独立退 | ✅ 顶部"整单退费"按钮可点 | ❌ 同上 |
+| **`Order.status = 10` + seasonal 多期 + 已消耗（v3.7）** | ✅ **该期按钮「退未消耗」可点（partial 拆期）** | ✅ 整单退已支持按比例折算（v3.0） | ❌ 同上 |
 | `Order.status = 10` + 已发起整单退（待审批/已通过）| ❌ 期级按钮全部隐藏 | ❌ 顶部按钮隐藏，显示"整单退费审批中"Badge | ❌ 同上 |
 | `Order.status = 10` + 该期已退（`refundedAt` 已设）| ❌ 期级按钮变「已退费」+ disabled（v3.2）| — | ❌ 同上 |
 | **`Order.status = 40`（已退费终态，v3.2）** | ❌ 所有退费入口拒绝「订单已退费完成」| ❌ 同左 | ❌ 同左 |
 | `Order.status = 30` | ❌ 已取消订单不存在退费（取消时已经处理过 Coupon/Deposit/Payment）| ❌ 同左 | ❌ 同左 |
 
-**期级按钮额外约束（v3.2）**：仅当 `OrderItemPeriod.consumedHours === 0 && refundedAt === null` 时按钮可点，否则 disabled（已消耗课时不能整期退；已退费的期按钮文案变「已退费」）。同样规则也应用到该期的「选班/改班」「转期」按钮 — 已退费的期不再允许任何变更操作。
+**期级按钮约束更新（v3.7）**：
+- ❌ **`refundedAt` 已设**（按钮变「已退费」disabled）
+- ❌ **`Order.status ≠ 10`**（按钮 disabled，提示订单凭证待对账或已退费）
+- ✅ **`consumedHours === 0`**（按钮文案「退费」，走 full 模式整期退）
+- ✅ **`consumedHours > 0`**（按钮文案「退未消耗」，走 partial 拆期模式 — v3.7 解锁）
+
+「选班/改班」「转期」按钮独立约束：
+- 选班/改班：`Order.status >= 5` + `refundedAt = null` 才可点（v3.0）
+- 转期：`refundedAt = null` + 非 rolling 课程 才可点；`consumedHours > 0` 时按钮文案变「拆期转」（v3.7）
 
 **refundType=5 守卫**：必须 `Order.status=5 && approvalStatus=3 && Payment.status=10 && 所有 ClassHour 未消耗`，否则财务点"通过"会报错。如果学生已经消耗过课时（消极概率事件，因为通常审批被拒到财务通过只需几个工作日），需先走按课时退款（refundType=1）冲销课时再处理 refundType=5。
 
@@ -2118,6 +2150,181 @@ console.log(await r.json());
 
 或直接用 Playwright 脚本：`node scripts/verify-order-status-40-prod.mjs`（自动登录 + 调 API + 验证 UI）。
 
+### 10.9 已消耗课时按期退（v3.7 Phase 7 partial 拆期）
+
+**适用场景**：rolling 单已消耗 N 节但客户要退剩余的；或 seasonal 某期已消耗 N 节客户退学/缺时只想退未消耗那部分。
+
+**核心算法（partial 模式）**：
+```
+理论退款学费 = floor(tuition × (periodHours - consumedHours) / periodHours)
+理论退款教材 = textbookRevenueRecognized ? 0 : textbookPaid（C1，与整单退一致）
+```
+
+**审批通过后副作用**（拆期，与 full 整期退不同）：
+1. **原期缩水**：`OrderItemPeriod` `periodHours: 30 → consumedHours(如 4)`，`tuition` 按比例缩到已消耗对应金额，`tuitionOriginal/tuitionDiscount` 同比例
+2. **审计字段**：`originPeriodHours = 30`（原值保留）+ `splitFromTransferAt = now()`
+3. **classId 置 null**：原期已上完不再排班
+4. **refundedAt + refundAmount = actualAmount** 标已退
+5. **ClassHour 同步**：`period/periodRemains` 净减 `remainsHours`；`tuition/tuitionRemains` 同步减 actualAmount；写 `ClassHourLedger(REFUND, description: "按期退费（拆期）...")`
+6. **自动退原班**：调用 `detachStudentFromClassIfNoActivePeriod(tx, classId, studentId)` — 仅当学生在该班无其他活动期（refundedAt=null + order.status ∈ {5,10}）时 `ClassStudent.status: 1 → 2`
+7. **教材**：已确认收入的期教材 `textbookPaid` 保留原值（财务上"已收"不退）
+
+**操作步骤（销售/校管/前台）**：
+1. 订单详情页 → 找到目标期 → 点「退未消耗」按钮（按钮文案在 `consumedHours > 0` 时自动变；未消耗仍是「退费」）
+2. Dialog 显示：
+   - **partial 黄色提示 banner**：「该期已消耗 N 节，将走拆期模式」+ 列出副作用清单
+   - **每期理论值表格**：期号 / 已消耗 X/Y · 剩余 Z / 退学费（按比例） / 退教材（已确认时显示「已确认 不退」灰显） / 小计
+   - **实际金额输入框**（默认 = 理论值，可改）
+   - 差额规则与整单退完全一致（参考 10.5）
+3. 提交 → 财务审批通过后副作用 1-7 全部执行
+
+**禁忌**：
+- ❌ 同期已有 pending refundType=2 工单（service 幂等守卫拒绝）
+- ❌ `consumedHours === periodHours`（全消耗 → theoretical = 0，提交无意义；service 允许但金额 0）
+- ❌ 已退过的期再退（refundedAt 已设）
+
+**财务对账要点**：
+- partial 模式 plan V2 结构：`{ mode: 'partial', perPeriod: [{ ...theoretical, needsSplit: true }], theoreticalTotal, actualTotal, difference, differenceReason }`
+- 与整单退 OrderRefundPlan 字段对齐，财务审批 Dialog UI 可复用同样的表格 + 谈判金额渲染
+
+**全期退完的连锁**：partial 退一个已消耗期 + 后续未消耗期全部 full 退 → 触发 `Order.status: 10 → 40` 终态（与 v3.2 全期退完口径一致）
+
+---
+
+## 十一、转期操作完整指南（v2.0~v2.3 + v3.7 Phase 7 拆期补满）
+
+> **状态**：全量上线。v2.0~v2.3 支持未消耗整期转期（whole 模式）；v3.7（2026-05-17）解锁已消耗课时的拆期转期（partial 模式）。
+
+### 11.1 转期触发条件矩阵
+
+| 场景 | whole 转期 | partial 拆期转期（v3.7）|
+|---|---|---|
+| `Order.status ≠ 10` | ❌ 「订单未对账，无法发起转期」 | ❌ 同左 |
+| `refundedAt` 已设 | ❌ 「已退费的期不可转」 | ❌ 同左 |
+| **rolling 课程**（season=null） | ❌ 「rolling 不支持换季转期，仅可手动改班」 | ❌ 同左（v3.7 守卫保留） |
+| 同期已有 pending transfer | ❌ 「该期已有待处理转期，请先撤销」 | ❌ 同左 |
+| 目标 season + year 与源相同 | ❌ 「目标与源一致，无需转期」 | ❌ 同左 |
+| 目标班级课程与订单课程不一致 | ❌ 「班级课程与订单课程不一致」 | ❌ 同左 |
+| **教材换货 + 源期 textbookRevenueRecognized=true** | ❌ 「该期教材已确认收入，无法换季」 | ❌ 同左（partial 模式必然如此 → 强制同教材） |
+| **未消耗（consumedHours = 0）**| ✅ **走 whole 路径（v2.0~v2.3）** | — |
+| **已消耗（consumedHours > 0）+ 订单有完整目标季 ref 期** | — | ✅ **走 partial 路径（v3.7）** |
+| 已消耗 + 订单内目标季无完整 ref 期 | — | ❌ 「未找到完整未动的 X 期作差价参考（已退/已拆的期不能作 ref）」 |
+
+### 11.2 三种结算路径（whole 与 partial 共用）
+
+| 档位（按 toSeason 推断） | 学费差价 priceDelta | 结算方式 |
+|---|---|---|
+| **same**（春↔秋 / 暑↔寒，同档）| 0（whole 整期不变价） | 立即生效 |
+| **upgrade**（暑/寒 → 春/秋，便宜→贵）| > 0 | 创建金额锁定的"补差订单 OT*"（fake item，不污染 ClassHour），待客户支付后 cron 激活转期 |
+| **downgrade**（春/秋 → 暑/寒，贵→便宜）| < 0 | 创建 `Refund(refundType=4)` 待财务审批，通过后激活转期 |
+
+**v3.7 partial 模式的关键差异**：
+- 按"待转金额" vs "新期满期金额"算 delta，而非按整期单价差
+- **same 在 partial 模式下通常仍走 upgrade 路径**（因 transferredTuition < newPeriodTuition，必然需要补差）
+
+### 11.3 partial 拆期算法（v3.7 核心）
+
+设原期 P1：spring 30 节 ¥309.8 已消耗 4 节，目标 → autumn（ref P3：autumn 30 节 ¥309.8 未动）
+
+**金额公式**：
+```
+keptTuition       = floor(309.8 × 4/30) ≈ ¥41.3      （留原期，已消耗对应学费）
+transferredTuition = 309.8 - 41.3 = ¥268.5            （迁移到新期的学费）
+newPeriodTuition  = 309.8                              （目标满期金额 = ref.tuition）
+priceDelta        = 309.8 - 268.5 = ¥41.3              （补差，需客户付）
+                  → settlementKind = upgrade
+```
+
+**审批通过后执行**（settleTransferInTx partial 分支）：
+1. **原期 P1 缩水**：periodHours 30→4 + tuition→¥41.3 + classId 置 null + 写 originPeriodHours/splitFromTransferAt 审计
+2. **新建补满期 P_new**：seqNo 临时大号待 reseq + season=autumn + periodHours=30（满）+ tuition=¥309.8 + textbookPaid=0（同教材沿用，原教材留原期）+ transferredFromPeriodId 指向 P1
+3. **退原班**：调 `detachStudentFromClassIfNoActivePeriod`（仅学生在原班无其他活动期才 ClassStudent 1→2）
+4. **ClassHour 同步**：净增 `newPeriodHours - remainsHours = 30-26 = +4` 节；净增 priceDelta；写 PURCHASE Ledger
+5. **合同处理**：作废 P1 旧合同（status=2）+ 给 P_new 生成新合同（沿用 snapshot 家长信息 + reuseSignature，已签字则新合同 status=1 直接生效，否则待客户重签）
+6. **reseqOrderItemPeriods**：按时间线重排该 OrderItem 下所有期 seqNo
+
+### 11.4 操作 SOP
+
+**销售/校管/前台**：
+1. 订单详情页 → 找到目标期 → 点「转期」按钮（partial 模式按钮文案变「拆期转」）
+2. Dialog 三栏对照（partial 模式）：
+   ```
+   ┌──────────┬──────────┬──────────┐
+   │ 原期保留 │ 新期补满 │ 迁移+补差 │
+   ├──────────┼──────────┼──────────┤
+   │  4 节    │  30 节    │ ¥41.3    │
+   │ ¥41.3   │ ¥309.8   │ upgrade   │
+   └──────────┴──────────┴──────────┘
+   ⚠ 学生将自动退出原班级 cls_xxx
+   ```
+3. 选择目标季节 + 学年 + 目标班级（可空，事后再选）
+4. 提交：
+   - upgrade → 跳转补差订单详情页自动弹支付方式选择
+   - downgrade → toast「退差金额已提交财务审批」
+   - same partial 通常不会触发 — 见 11.2 备注
+5. 客户支付补差订单 → cron 自动激活转期；或财务审批退差通过 → 立即激活
+
+**财务审批 partial downgrade**：
+- 进「财务管理 → 退款审批」tab，看到 `refundType=4` 工单
+- plan JSON 显示 partial 字段（consumedHours/remainsHours/keptTuition/transferredTuition）便于审计
+- 通过后系统自动执行 settleTransferInTx + 触发新合同 PDF
+
+### 11.5 撤销 pending transfer
+
+仅 status=pending 可撤销（v2.1）：
+- `upgrade`：将补差订单 status 改为 30 已取消
+- `downgrade`：拒绝关联 Refund（approvalStatus=2）
+
+调用：`/api/order-item-periods/[id]/transfer/cancel`，权限同发起。
+
+### 11.6 转期 SQL 速查
+
+```sql
+-- 1) 查某订单的转期历史
+SELECT pt.id, pt."splitMode", pt."transferKind", pt.status,
+       pt."fromSeason" || pt."fromSeasonYear" AS "from",
+       pt."toSeason" || pt."toSeasonYear" AS "to",
+       pt."priceDeltaCents",
+       pt."consumedHoursAtSplit",
+       pt."newPeriodId",
+       pt."createdAt"
+FROM period_transfers pt
+JOIN order_item_periods oip ON oip.id = pt."fromPeriodId"
+JOIN order_items oi ON oi.id = oip."orderItemId"
+WHERE oi."orderId" = '<order-id>'
+ORDER BY pt."createdAt" DESC;
+
+-- 2) 查所有 pending 转期（运维用）
+SELECT pt.id, pt."splitMode", pt."transferKind", pt.status,
+       pt."upgradeOrderId", pt."refundId", pt."createdAt"
+FROM period_transfers pt
+WHERE pt.status = 'pending'
+ORDER BY pt."createdAt" DESC LIMIT 50;
+
+-- 3) 找 partial 拆期后被缩水的原期（审计）
+SELECT id, "orderItemId", "seqNo", season, "seasonYear",
+       "periodHours", "originPeriodHours",
+       "consumedHours", "refundedAt", "splitFromTransferAt"
+FROM order_item_periods
+WHERE "originPeriodHours" IS NOT NULL
+ORDER BY "splitFromTransferAt" DESC LIMIT 50;
+
+-- 4) 找 partial 转期建立的"补满期"
+SELECT id, "orderItemId", "seqNo", season, "seasonYear",
+       "periodHours", tuition, "transferredFromPeriodId"
+FROM order_item_periods
+WHERE "transferredFromPeriodId" IS NOT NULL
+ORDER BY "createdAt" DESC LIMIT 50;
+```
+
+### 11.7 禁忌与边界
+
+- ❌ **rolling 课程不支持转期**（仅可手动改班；service 层 + UI 双重守卫）
+- ❌ **refundType=4（转期降差金额）不可谈判**（差价由 SKU 单价算出，谈判会破坏 OrderItem 金额一致性；如需谈判走撤销 transfer + 走 refundType=2 退期）
+- ❌ **partial 模式不支持换教材**（原期教材已确认收入无法转出，强制同教材沿用）
+- ❌ **partial 模式 ref 期必须是"完整未动"的期**（refundedAt + splitFromTransferAt 都为 null），否则金额算错
+- ❌ **原班还有该学生其他活动期时不会退班**（detach helper 守卫）
+
 ---
 
 ## 文档维护
@@ -2130,6 +2337,19 @@ console.log(await r.json());
   - `docs/user-manual.md` —— 全功能用户手册（订单模块为本手册的子集）
   - `docs/deploy-guide.md` —— 部署/Cron/迁移操作指南
 - **Changelog**：
+  - **v3.7（2026-05-17）** Phase 7 已消耗课时拆期补满 — 退费/转期 + 谈判金额对齐 + 退期退班：
+    - **partial 退费**：refundType=2 plan V2（含 mode='partial' / perPeriod 理论值 / actualAmount 谈判 / OVER 二次确认 / 差额原因 ≥10 字），与整单退 refundType=3 完全对齐；rolling 和 multi-seasonal 共用同一服务路径
+    - **partial 拆期转期**：previewTransfer + transferPeriod 加 partial 分支：原期 periodHours 缩水到 consumedHours（写 originPeriodHours 审计）+ tuition 缩水 + classId 置 null + 新建"补满期"承载满目标课时（迁移 + 补差）+ ClassHour 净增 + 合同作废重签 + reseq seqNo
+    - **退期=退班**：退费/转期审批通过后自动调 `detachStudentFromClassIfNoActivePeriod` helper — 仅当学生在该班无其他活动期才 ClassStudent.status 1→2（避免误退）
+    - **教材规则不变**：已确认收入的期 textbookPaid 留原期（C1，与整单退完全一致）
+    - **partial ref 期守卫**：previewTransfer / activatePendingTransfers / completeDowngradeTransfer 三处查 ref 期都排除 refundedAt + splitFromTransferAt 已设的期（防止用缩水后 ref 算错满期金额）
+    - **partial 模式下 same 必走 upgrade**：拆期算法下 transferredTuition < newPeriodTuition 必然成立 → priceDelta > 0 → upgrade（与 archetype kind 解耦，按 priceDelta 符号决定结算）
+    - **不支持的场景**：rolling 课程仍不支持转期；refundType=4 转期降差金额不可谈判；partial 模式不支持换教材
+    - **schema 变更**：OrderItemPeriod 加 3 字段（originPeriodHours/splitFromTransferAt/transferredFromPeriodId）+ PeriodTransfer 加 3 字段（splitMode/consumedHoursAtSplit/newPeriodId），migration `20260516180000_add_partial_split_for_refund_transfer` 全部可空无回填风险
+    - **UI 改造**：order-items-card 按钮文案区分「拆期转」「退未消耗」+ PeriodRefundDialog 按整单退模板重写 + PeriodTransferDialog 加 partial 三栏对照
+    - **验证**：vitest unit 29/29 + integration 11/11 + prod E2E 18/18 全绿（含 DB 层断言 P1 缩水 + 退班 + ClassHour 净减 + PeriodTransfer.splitMode=partial + 新期建立 + transferredFromPeriodId 链）
+    - **重构后续**：去重了 calcOrderRefundPerPeriod / approvePeriodRefund 退班调用 / transferPeriod upgrade-downgrade helper / negotiableRefundFields 公共 zod 字段
+    - lessons sink: #158「partial 模式 same 必走 upgrade 算法陷阱 + ref 期守卫差点踩 bug」
   - **v3.2（2026-05-12）** Order.status=40「已退费」终态 + 按期退两步审批：
     - **按期退两步审批**：Dialog 删「立即审批」第 2 步改单步「提交申请」；财务在 `/finance?tab=refunds` 看到 refundType=2 工单（橙色「按期退」Badge）+ 期数明细表格；PATCH `/api/refunds/[id]?action=approve` 加 refundType=2 分支分发到 `approvePeriodRefund`。修复 sales/campus_admin/finance 三角色权限组合死锁
     - **status=40 终态**：approveOrderRefund 直接 10→40；approvePeriodRefund 聚合 `count refundedAt is null = 0` 才 10→40（否则保持 10 = 部分退）；4 处退费入口 + cancelOrder + deleteOrder 都加 40 拒绝守卫；STATUS_MAP 全仓加 40
