@@ -58,6 +58,12 @@ export interface PriceCalcItem {
    * 商品项 / rolling 已合并 / 无期模板项 = 1。
    */
   periodCount: number;
+  /**
+   * SKU 是否年报（CourseSku.isAnnualPlan）。
+   * 决定 scope=1 类政策（如总经理优惠）能否享受。
+   * 商品项 / 非课程项 = false。
+   */
+  isAnnualPlan: boolean;
   /** 期明细：课程项带期模板时生成；商品项为空数组 */
   periods: PriceCalcPeriod[];
 }
@@ -128,7 +134,12 @@ export async function calculatePrice(
   if (discountPolicyIds.length > 0) {
     const customAmounts = input.discountPolicyAmounts ?? {};
     const result = await applyDiscountPolicies(
-      calcItems, discountPolicyIds, currentPrice, discountLogs, customAmounts
+      calcItems,
+      discountPolicyIds,
+      currentPrice,
+      discountLogs,
+      customAmounts,
+      { priceTier, businessType: input.businessType ?? "new" },
     );
     currentPrice = result.currentPrice;
     policyEntries = result.policyEntries;

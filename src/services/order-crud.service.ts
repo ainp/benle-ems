@@ -4,6 +4,7 @@ import { calculatePrice } from "./order-price.service";
 import { createOrderApproval } from "./order-approval.service";
 import { sendApprovalNotification } from "./wechat-notification.service";
 import { activatePendingTransfers } from "./period-transfer.service";
+import { autoJudgeOrderBusinessType } from "./discount-eligibility";
 
 // ========== 订单号生成 ==========
 
@@ -22,13 +23,25 @@ function generateOrderNo(): string {
 // ========== 创建订单 ==========
 
 /** 创建订单（事务：订单 + 订单项 + 优惠日志 + 课时记录 + Ledger） */
-export async function createOrder(input: CreateOrderInput) {
-  // 先计算价格
+export async function createOrder(input: CreateOrderInput, ctx?: { userId?: string }) {
+  // 自动判定业务类型（招新 / 续费） + 计算覆盖审计
+  const { businessType: autoBusinessType } = await autoJudgeOrderBusinessType(
+    input.studentId,
+    input.items.map((i) => i.skuId),
+  );
+  const finalBusinessType: "new" | "renew" = input.businessType ?? autoBusinessType;
+  const isOverride = input.businessType != null && input.businessType !== autoBusinessType;
+  if (isOverride && (!input.businessTypeOverrideReason || input.businessTypeOverrideReason.trim().length < 10)) {
+    throw new Error("手动覆盖订单业务类型必须填写覆盖原因（≥10 字）");
+  }
+
+  // 先计算价格（businessType 透传给政策可见性过滤）
   const priceResult = await calculatePrice({
     items: input.items,
     goodsItems: input.goodsItems,
     studentId: input.studentId,
     campusId: input.campusId,
+    businessType: finalBusinessType,
     discountPolicyIds: input.discountPolicyIds,
     discountPolicyAmounts: input.discountPolicyAmounts,
     combinationId: input.combinationId,
@@ -77,6 +90,14 @@ export async function createOrder(input: CreateOrderInput) {
         remark: input.remark,
         status: 0, // 待支付
         approvalStatus: needApproval ? 1 : 0, // 1=待审批 0=不需审批
+        // 业务类型 + 覆盖审计（自动判定 OR 手动覆盖）
+        businessType: finalBusinessType,
+        businessTypeOverride: isOverride,
+        ...(isOverride ? {
+          businessTypeOverrideById: ctx?.userId ?? null,
+          businessTypeOverrideAt: new Date(),
+          businessTypeOverrideReason: input.businessTypeOverrideReason ?? null,
+        } : {}),
       },
     });
 

@@ -9,6 +9,7 @@ import type {
   DiscountPolicyCalcEntry,
 } from "./order-price.service";
 import { SEASON_TUITION_WEIGHT, type SeasonCode } from "@/lib/season";
+import { pickRenewTier } from "./discount-eligibility";
 
 // ========== 优惠政策（新版） ==========
 
@@ -82,28 +83,31 @@ function distributeDiscountAcrossPeriods(
 }
 
 /**
- * 应用优惠政策折扣（Phase 3 按期分摊版 + applyTo=all 跨学费教材）
+ * 应用优惠政策折扣（v2：招新/续费 + 校区档位 + 显式年报标记 + 续费阶梯）
  *
- * 语义：
- *  - applyTo = "textbook"（如二胎年报）：将所有符合 scope 的课程项中，所有期的 textbookPaid 置为 0
- *      → 减免额 = 清零前 sum(textbookPaid)
- *  - applyTo = "tuition"（默认）：减免仅摊到学费（按季节权重 2:1）
- *  - applyTo = "all"（自定义金额类政策，如特殊类别/总经理优惠）：先按季节权重摊学费，溢出按教材原价比例摊教材
- *      → 解决"减免金额 > 学费总和"被封顶的 bug（教材费在订单未消耗时本就可退）
+ * v2 关键变化（plan §3）：
+ *  - 加 priceTier 参数：type=1/2 按档位取 value/valueB；type=3 按档位 + 阶梯子表选金额
+ *  - 加 businessType 参数：政策 businessType ≠ ctx.businessType 整条政策被过滤
+ *  - scope=1 年报判定改为 sku.isAnnualPlan === true（替代旧 period >= 160 硬编码）
+ *  - 新增 type=3 续费阶梯分支：按本订单总课时（sum item.period）+ priceTier 命中 DiscountPolicyTier
  *
- *  type=1 固定减免：value > 0 用 value，否则取 customAmounts[id]
- *  type=2 特殊定价：value 是单季价格（如员工子女 ¥800/季）。按 item.periodCount × item.quantity 计季数算保底价，
- *      超出部分为减免；分摊到期使用上面的 distributeDiscountAcrossPeriods（includeTextbook=true，避免期级求和不一致）
+ * applyTo 语义（不变，沿用 v1）：
+ *  - "textbook"（如二胎年报）：所有符合 scope 的课程项中所有期的 textbookPaid 置为 0
+ *  - "tuition"（默认）：减免仅摊到学费（按季节权重 2:1）
+ *  - "all"（自定义金额类政策）：先按季节权重摊学费、溢出按教材原价比例摊教材（lessons #133）
  *
- *  scope=1（仅年报）：过滤 period ≥ 160 的 items（type=2 不受此限制）
- *  多个政策可累加，按 sort 顺序依次应用
+ * pricingType 语义：
+ *  - type=1 固定减免：标准档 value / 优惠档 valueB（valueB=null 表示该档不可用，整条政策跳过）
+ *  - type=2 特殊定价：标准档 value / 优惠档 valueB（单季价格×季数=保底价，超出部分=减免）
+ *  - type=3 续费阶梯：按 (本单课时总数, priceTier) 在 policy.tiers 中查命中档；多档命中取 minHours 最大者
  */
 export async function applyDiscountPolicies(
   calcItems: PriceCalcItem[],
   discountPolicyIds: string[],
   currentPrice: number,
   discountLogs: DiscountLogEntry[],
-  customAmounts: Record<string, number> = {}
+  customAmounts: Record<string, number> = {},
+  ctx: { priceTier: number; businessType: "new" | "renew" } = { priceTier: 1, businessType: "new" },
 ): Promise<{
   currentPrice: number;
   policyEntries: DiscountPolicyCalcEntry[];
@@ -111,18 +115,26 @@ export async function applyDiscountPolicies(
   const policies = await prisma.discountPolicy.findMany({
     where: { id: { in: discountPolicyIds }, status: 1 },
     orderBy: [{ sort: "asc" }, { createdAt: "asc" }],
+    include: { tiers: true },
   });
 
   const policyEntries: DiscountPolicyCalcEntry[] = [];
+  // 本订单总课时（仅课程项）— type=3 阶梯命中用
+  const totalCourseHours = calcItems
+    .filter((i) => i.skuId !== null)
+    .reduce((s, i) => s + i.period, 0);
 
   for (const policy of policies) {
     const applyTo = (policy as { applyTo?: string }).applyTo ?? "tuition";
 
-    // 按 scope 过滤可用 item
-    // 注意：type=2（特殊定价，如员工子女按季比例计算）不受 scope=1「仅年报可用」限制——
-    // 它本身就是按"季数"等比缩放的，单期 SKU 也能算（quarters=1 → ¥800）
-    const eligibleItems = (policy.scope === 1 && policy.type !== 2)
-      ? calcItems.filter((i) => i.skuId !== null && i.period >= 160)
+    // 业务类型必须匹配（招新单不能用续费政策、续费单不能用招新政策）
+    const policyBizType = (policy as { businessType?: string }).businessType ?? "new";
+    if (policyBizType !== ctx.businessType) continue;
+
+    // 按 scope 过滤可用 item（v2: scope=1 改用 isAnnualPlan 显式标记）
+    // 注意：type=2 / type=3 不受 scope=1「仅年报可用」限制
+    const eligibleItems = (policy.scope === 1 && policy.type !== 2 && policy.type !== 3)
+      ? calcItems.filter((i) => i.skuId !== null && i.isAnnualPlan)
       : calcItems.filter((i) => i.skuId !== null);
 
     // ===== 分支 1：教材整额减免（如二胎年报）=====
@@ -160,7 +172,13 @@ export async function applyDiscountPolicies(
 
     // ===== 分支 2：固定减免 type=1（applyTo=tuition / all）=====
     if (policy.type === 1) {
-      const amount = policy.value > 0 ? policy.value : (customAmounts[policy.id] || 0);
+      // 按校区档位取减免金额（valueB=null 表示该政策在优惠档不可用，整条跳过）
+      const policyValueB = (policy as { valueB?: number | null }).valueB ?? null;
+      const tierValue = ctx.priceTier === 2
+        ? policyValueB
+        : policy.value;
+      if (tierValue == null) continue; // 优惠档未配置 valueB → 跳过
+      const amount = tierValue > 0 ? tierValue : (customAmounts[policy.id] || 0);
       if (amount <= 0) continue;
 
       // 收集所有符合条件的期 + 季节权重
@@ -203,15 +221,19 @@ export async function applyDiscountPolicies(
 
     // ===== 分支 3：特殊定价 type=2（单季价×季数 的保底价）=====
     if (policy.type === 2) {
+      // 按校区档位取单季价（valueB=null 表示该政策在优惠档不可用，整条跳过）
+      const policyValueB = (policy as { valueB?: number | null }).valueB ?? null;
+      const seasonPrice = ctx.priceTier === 2 ? policyValueB : policy.value;
+      if (seasonPrice == null || seasonPrice <= 0) continue;
       // 季数由 buildCourseItems 计算后放入 item.periodCount（按 template.periodHours / 40 求和）
       // 例：30课时1期=1季；160课时1期=4季；4×40课时 rolling=4季；240课时8期=8季
       const calcQuarters = (item: PriceCalcItem) =>
         (item.periodCount || 1) * item.quantity;
 
-      // 按 item 计算 "期望价格" = value × quarters（已含 quantity），超出部分为减免
+      // 按 item 计算 "期望价格" = seasonPrice × quarters（已含 quantity），超出部分为减免
       let totalCourseDiscount = 0;
       for (const item of eligibleItems) {
-        const fixedPrice = Math.round(policy.value * calcQuarters(item));
+        const fixedPrice = Math.round(seasonPrice * calcQuarters(item));
         const itemDiscount = Math.max(0, item.payPrice - fixedPrice);
         totalCourseDiscount += itemDiscount;
       }
@@ -222,7 +244,7 @@ export async function applyDiscountPolicies(
       let remaining = discount;
       for (const item of eligibleItems) {
         if (remaining <= 0) break;
-        const fixedPrice = Math.round(policy.value * calcQuarters(item));
+        const fixedPrice = Math.round(seasonPrice * calcQuarters(item));
         const itemDiscount = Math.min(Math.max(0, item.payPrice - fixedPrice), remaining);
         if (itemDiscount <= 0) continue;
 
@@ -254,6 +276,49 @@ export async function applyDiscountPolicies(
         discountAmount: appliedTotal,
       });
       currentPrice -= appliedTotal;
+      continue;
+    }
+
+    // ===== 分支 4：续费阶梯 type=3（按本订单总课时 × priceTier 命中 tiers 子表）=====
+    if (policy.type === 3) {
+      const tiers = (policy as { tiers?: { priceTier: number; minHours: number; maxHours: number | null; value: number }[] }).tiers ?? [];
+      const tier = pickRenewTier(tiers, totalCourseHours, ctx.priceTier);
+      if (tier == null || tier.value <= 0) continue;
+
+      // 续费阶梯减免按 applyTo 复用 type=1 的分摊路径（all=学费+教材；tuition=仅学费；textbook 不适用）
+      const entries: { item: PriceCalcItem; period: PriceCalcPeriod; weight: number }[] = [];
+      for (const item of eligibleItems) {
+        for (const p of item.periods) {
+          const w = SEASON_TUITION_WEIGHT[p.season as SeasonCode] ?? 1;
+          entries.push({ item, period: p, weight: w });
+        }
+      }
+      if (entries.length === 0) continue;
+
+      const includeTextbook = applyTo === "all";
+      const tuitionTotal = entries.reduce((s, x) => s + x.period.tuition, 0);
+      const textbookTotal = includeTextbook
+        ? entries.reduce((s, x) => s + x.period.textbookPaid, 0)
+        : 0;
+      const cap = Math.min(tuitionTotal + textbookTotal, currentPrice);
+      const discount = Math.min(tier.value, cap);
+      if (discount <= 0) continue;
+
+      const applied = distributeDiscountAcrossPeriods(entries, discount, { includeTextbook });
+      discountLogs.push({
+        discountType: 6,
+        discountName: policy.name,
+        discountId: policy.id,
+        beforePrice: currentPrice,
+        discountPrice: applied,
+        afterPrice: currentPrice - applied,
+      });
+      policyEntries.push({
+        policyId: policy.id,
+        policyName: policy.name,
+        discountAmount: applied,
+      });
+      currentPrice -= applied;
     }
   }
 

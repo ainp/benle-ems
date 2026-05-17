@@ -204,6 +204,7 @@ export async function buildCourseItems(
       periodCount: templates.length === 0
         ? Math.max(1, Math.round(sku.period / 40))
         : templates.reduce((s, t) => s + Math.max(1, Math.round(t.periodHours / 40)), 0),
+      isAnnualPlan: sku.isAnnualPlan,
       periods,
     };
   });
@@ -245,6 +246,7 @@ export async function buildGoodsItems(
       adjustPrice: 0,
       payPrice: originalPrice,
       periodCount: 1,
+      isAnnualPlan: false,
       periods: [],
     };
   });

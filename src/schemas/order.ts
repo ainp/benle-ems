@@ -35,6 +35,10 @@ export const createOrderSchema = z.object({
   sellerId: z.string().optional(),
   items: z.array(orderItemInputSchema).default([]),
   goodsItems: z.array(goodsItemInputSchema).default([]),
+  // 业务类型（招新/续费）。可省略——省略时 service 层调 isRenewEligible 自动判定
+  businessType: z.enum(["new", "renew"]).optional(),
+  /** 销售/运营手动覆盖业务类型时的原因（≥10 字）。仅当与自动判定结果不同 → 视为 override */
+  businessTypeOverrideReason: z.string().min(10, "覆盖业务类型必须填写原因 ≥10 字").optional(),
   // 优惠（新版：优惠政策）
   discountPolicyIds: z.array(z.string()).default([]), // 选中的优惠政策 ID
   discountPolicyAmounts: z.record(z.string(), z.number().int().min(1)).default({}), // 自定义金额（分）：policyId → amount
@@ -78,6 +82,8 @@ export const priceCalcSchema = z.object({
   goodsItems: z.array(goodsItemInputSchema).default([]),
   studentId: z.string().min(1),
   campusId: z.string().min(1),
+  /** 业务类型：决定政策可见性范围 + 续费阶梯命中。省略时默认按 'new' 算（前端通常 + GET renew-eligibility 决定后再传） */
+  businessType: z.enum(["new", "renew"]).optional(),
   discountPolicyIds: z.array(z.string()).default([]),
   discountPolicyAmounts: z.record(z.string(), z.number().int().min(1)).default({}), // 自定义金额（分）
   combinationId: z.string().optional(),

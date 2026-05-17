@@ -136,6 +136,8 @@ model User {
   // 订单取消（作为操作人）
   ordersCancelled                Order[]                 @relation("OrderCancelledBy")
   orderStatusLogsOperated        OrderStatusLog[]        @relation("OrderStatusLogOperator")
+  // 订单业务类型覆盖（作为操作人）
+  ordersBusinessTypeOverridden   Order[]                 @relation("OrderBusinessTypeOverrideBy")
 
   // 微信绑定字段（同一微信可绑定多个用户，如一人兼任管理员+课程顾问）
   wechatUnionId    String? @db.VarChar(100)
@@ -703,6 +705,11 @@ model CourseSku {
    * rolling=不分季节（如四期 160 课时，可滚动开课，期次仅作计费/消课单位）
    */
   seasonality        String  @default("seasonal") @db.VarChar(20)
+  /**
+   * 年报标记：true=年报（享受 scope=1 年报类优惠政策的门槛）
+   * 默认 false；rolling≥160 课时或 seasonal 全季覆盖+总课时≥120 的 SKU 可由管理员勾选 / admin 回填脚本自动推断
+   */
+  isAnnualPlan       Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -839,6 +846,14 @@ model Order {
   cancelledById    String?
   cancelledBy      User?     @relation("OrderCancelledBy", fields: [cancelledById], references: [id])
 
+  // 业务类型（决定可享受的优惠政策范围；整单单一类型互斥）
+  businessType               String    @default("new") @db.VarChar(10) // new=招新 renew=续费
+  businessTypeOverride       Boolean   @default(false)                  // true=销售/运营手动覆盖系统判定
+  businessTypeOverrideById   String?
+  businessTypeOverrideBy     User?     @relation("OrderBusinessTypeOverrideBy", fields: [businessTypeOverrideById], references: [id])
+  businessTypeOverrideAt     DateTime?
+  businessTypeOverrideReason String?   @db.Text                         // 覆盖原因（≥10 字必填）
+
   createdById String?   @db.VarChar(100)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -865,6 +880,7 @@ model Order {
   @@index([approvalStatus])
   @@index([no])
   @@index([cancelledAt])
+  @@index([businessType])
   @@map("orders")
 }
 
@@ -2194,10 +2210,16 @@ model AuditRule {
 model DiscountPolicy {
   id             String  @id @default(cuid())
   name           String  @db.VarChar(100) // 政策名称
-  type           Int     @default(1) // 1=固定减免 2=特殊定价
-  value          Int     @default(0) // type=1:减免金额(分) type=2:特殊单季价格(分)
-  scope          Int     @default(1) // 1=仅年报(160课时)
+  type           Int     @default(1) // 1=固定减免 2=特殊定价 3=续费阶梯（按本单课时数分档）
+  value          Int     @default(0) // type=1:减免金额(分,标准档) type=2:特殊单季价格(分,标准档) type=3:此字段不使用,实际值在 tiers 子表
+  /// 优惠档减免金额（分）。null=该政策在优惠档校区不可用；type=3 时不使用此字段
+  valueB         Int?
+  scope          Int     @default(1) // 1=仅年报（type=1 时按 sku.isAnnualPlan 判断；type=2/3 不受 scope 限制）
   applyTo        String  @default("tuition") @db.VarChar(20) // tuition=作用于学费 textbook=作用于教材（如二胎年报） all=学费+教材都减（自定义金额类政策）
+  /// 业务类型：new=招新政策 renew=续费政策（与 Order.businessType 1:1 匹配）
+  businessType   String  @default("new") @db.VarChar(10)
+  /// 可扩展资格规则（jsonb）：{ maxMonthsSinceLastOrder?: int } 等。v1 暂不使用，预留扩展位
+  eligibilityRule Json?
   needApproval   Boolean @default(true) // 是否需要审批
   approverType   Int     @default(1) // 1=campus_admin 2=designated(指定用户)
   approverUserId String? // approverType=2 时的指定审批人
@@ -2208,10 +2230,31 @@ model DiscountPolicy {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  approverUser   User?           @relation("PolicyApprover", fields: [approverUserId], references: [id])
+  approverUser   User?                 @relation("PolicyApprover", fields: [approverUserId], references: [id])
   orderDiscounts OrderDiscount[]
+  tiers          DiscountPolicyTier[]
 
+  @@index([businessType])
   @@map("discount_policies")
+}
+
+/// 优惠政策阶梯（仅 type=3 续费阶梯使用：按 priceTier × minHours 维度配置不同减免金额）
+model DiscountPolicyTier {
+  id        String         @id @default(cuid())
+  policyId  String
+  policy    DiscountPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  priceTier Int  // 1=标准档 2=优惠档
+  minHours  Int  // 区间下限（含）
+  maxHours  Int? // 区间上限（含，null=上不封顶）
+  value     Int  // 减免金额（分）
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([policyId, priceTier, minHours], map: "uq_policy_tier_lower")
+  @@index([policyId])
+  @@map("discount_policy_tiers")
 }
 
 /// 订单-优惠政策关联（记录每笔订单使用的优惠政策及实际减免）
@@ -2372,4 +2415,17 @@ model MetricsDaily {
   @@unique([metric, date, campusId])
   @@index([metric, date])
   @@map("metrics_daily")
+}
+
+/// 系统配置（k-v 通用配置表）
+/// 当前用途：renew_threshold_rolling / renew_threshold_seasonal 等业务阈值
+model SystemConfig {
+  key         String   @id @db.VarChar(100)
+  value       String   @db.Text
+  description String?  @db.Text
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+
+  @@map("system_configs")
 }
