@@ -617,6 +617,30 @@ async function getMaxSeqNoForOrderItem(tx: TxClient, orderItemId: string): Promi
 }
 
 /**
+ * 通用激活 hook：检测某订单是否为补差订单（含 pending PeriodTransfer.upgradeOrderId=orderId），有则激活全部
+ *
+ * 调用时机（事务内）：
+ *  - Order.status 0→5（支付即激活，v3.7.1 lessons #135 一致性修复）：
+ *    createOfflinePayment / handleWechatNotify / handleAlipayNotify / simulatePaymentSuccess
+ *  - Order.status 5→10（财务对账通过，保留作幂等兜底）：
+ *    reviewOfflinePayment / reapproveReconcileAnomaly
+ *
+ * 幂等性：pending → active 后再调用不做事（activatePendingTransfers 内 where status='pending' 过滤）
+ * 返回 newAgreementIds 给调用方在事务外 fire-and-forget 触发 PDF
+ */
+export async function tryActivateTransfersForOrder(
+  tx: TxClient | Prisma.TransactionClient,
+  orderId: string,
+): Promise<{ activated: number; newAgreementIds: string[] }> {
+  const pending = await tx.periodTransfer.findMany({
+    where: { upgradeOrderId: orderId, status: "pending" },
+    select: { id: true },
+  });
+  if (pending.length === 0) return { activated: 0, newAgreementIds: [] };
+  return activatePendingTransfers(tx, pending.map((t) => t.id), orderId);
+}
+
+/**
  * 激活 pending upgrade（补差订单付款成功后调用，或订单创建时 upgrade flow）
  * 兼容 whole 模式（v2.0~v2.3）和 partial 模式（Phase 7 拆期）
  */

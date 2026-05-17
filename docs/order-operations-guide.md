@@ -1,8 +1,18 @@
 # 订单操作与维护手册
 
-> **版本：** v3.7（Phase 7 已消耗课时拆期补满 — 退费 partial / 转期 partial / 谈判金额对齐 / 退期退班，2026-05-17）
+> **版本：** v3.7.1（v3.7 + 补差订单支付即激活转期，2026-05-17）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
 > **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v3.7.1（2026-05-17）补差订单支付即激活转期 — lessons #159 一致性修复**
+>
+> 修复 v3.5（lessons #135）课时入账推前到 status=5 时遗漏的转期激活路径：补差订单已支付（status=5）但 PeriodTransfer 仍 pending → 课时账户没增加、新期没建立、合同没更新、转期历史没显示。
+>
+> 4 处 `Order.status 进入 5` 路径（createOfflinePayment / handleWechatNotify / handleAlipayNotify / simulatePaymentSuccess）统一接入 `tryActivateTransfersForOrder` hook；原 status=10 路径（reviewOfflinePayment / reapproveReconcileAnomaly）保留作幂等兜底。
+>
+> prod 存量修复入口：`POST /api/admin/repair-pending-transfers`（settings:write）+ 脚本 `scripts/repair-pending-transfers-on-pay-prod.mjs --apply`。
+>
+> 影响：whole + partial 两路径都受益；客户支付补差订单后**立即**看到转期生效 + 课时到账 + 合同更新，不再等 T+1。
 
 > **v3.7（2026-05-17）Phase 7 已消耗课时拆期补满**
 >
@@ -2337,6 +2347,13 @@ ORDER BY "createdAt" DESC LIMIT 50;
   - `docs/user-manual.md` —— 全功能用户手册（订单模块为本手册的子集）
   - `docs/deploy-guide.md` —— 部署/Cron/迁移操作指南
 - **Changelog**：
+  - **v3.7.1（2026-05-17）** 补差订单支付即激活转期（一致性修复 + lessons #159）：
+    - **bug 根因**：v3.5 lessons #135 把课时入账推前到 status=5 但漏改转期激活路径；补差订单支付（status=5）后 PeriodTransfer 仍 pending，须等 T+1 财务对账才生效，导致用户看到课时账户没增加 + 新期没建立 + 合同没更新
+    - **修复**：抽 `tryActivateTransfersForOrder(tx, orderId)` helper，4 处 status 进入 5 路径统一接入（createOfflinePayment / handleWechatNotify / handleAlipayNotify / simulatePaymentSuccess），原 status=10 路径保留作幂等兜底
+    - **prod 存量修复**：admin API `POST /api/admin/repair-pending-transfers`（settings:write）扫所有 PeriodTransfer.status=pending && upgradeOrder.status≥5 主动激活；脚本 `scripts/repair-pending-transfers-on-pay-prod.mjs` 支持 DRY_RUN + --apply 二段确认
+    - **影响**：whole + partial 两路径都受益
+    - **验证**：vitest 13/13 integration（新增 transfer-activate-on-pay 2 case：T1 offline 支付即激活 partial transfer 8 项 DB 副作用 + T3 幂等性）
+    - lessons sink: #159
   - **v3.7（2026-05-17）** Phase 7 已消耗课时拆期补满 — 退费/转期 + 谈判金额对齐 + 退期退班：
     - **partial 退费**：refundType=2 plan V2（含 mode='partial' / perPeriod 理论值 / actualAmount 谈判 / OVER 二次确认 / 差额原因 ≥10 字），与整单退 refundType=3 完全对齐；rolling 和 multi-seasonal 共用同一服务路径
     - **partial 拆期转期**：previewTransfer + transferPeriod 加 partial 分支：原期 periodHours 缩水到 consumedHours（写 originPeriodHours 审计）+ tuition 缩水 + classId 置 null + 新建"补满期"承载满目标课时（迁移 + 补差）+ ClassHour 净增 + 合同作废重签 + reseq seqNo

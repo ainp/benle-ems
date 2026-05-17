@@ -1296,3 +1296,24 @@
       - dev verify-partial-transfer-dev.mjs 8/8 全绿（自建 4 季完整 SKU clone 订单 + P2 prep consumed=2 + partial transfer preview 算 priceDelta 准确 + execute 创建 PeriodTransfer + upgradeOrder + 未激活前 P2 不变 + 测试数据自动清理）
       - prod verify-partial-refund-transfer-prod.mjs 7/7 全绿（preview refund V2 字段 + service 守卫触发）
     - **关联**：lessons #62（行级过滤）+ #127-137（订单状态机死锁系列）+ #138（行级过滤别用事件型代理键）+ #133（教材已确认不退口径起源）+ #139-140（schema 漂移 SOP）+ #141（半成品接通）+ v2.0~v2.3 转期系列（period-transfer service 重用基底）+ #157（PC↔Mini 对称原则同源）
+
+159. **v3.5 课时入账推前到 status=5 但转期激活漏推前的一致性 bug（v3.7.1 修复 — 2026-05-17）**
+    - **背景**：v3.5（2026-05-13 lessons #135）改造把课时入账时机从 `Order.status=10`（财务对账通过）**推前**到 `status=5`（凭证已提交 / 在线支付成功）。理由是"钱已到客户口袋，课时也应该立即可用"，避免学生苦等 T+1 财务对账才能排班上课
+    - **bug**：v3.5 改造时只改了 `generateClassHoursForOrder` 调用点，**漏改 `activatePendingTransfers` 调用点**。转期激活时机仍停留在 `status=10`，导致补差订单已支付（status=5）但 PeriodTransfer 仍 pending — 客户/学生看到:
+      - 课时账户没增加（因为 transfer 没 settle, hoursDelta 没生效）
+      - 订单详情没出现新建的"补满期"
+      - 合同没作废重签
+      - 转期历史 UI 也无展示（pending 未显示）
+    - **触发场景**：补差订单走 offline 凭证（须 T+1 财务对账才推到 status=10）→ 转期生效时差从客户体验上的"立即"变成"次日"
+    - **现象同步影响 v2.0~v2.3 whole 转期**（不是 Phase 7 引入）：whole upgrade 同样卡 T+1，但因为现有 whole 测试用 wechat/alipay status=10 路径所以没暴露这个 bug
+    - **修复**：抽 `tryActivateTransfersForOrder(tx, orderId)` helper（period-transfer.service.ts），4 处 `Order.status 进入 5` 路径统一接入：
+      - `createOfflinePayment`（offline 凭证提交）
+      - `handleAlipayNotify`（支付宝回调）
+      - `handleWechatNotify`（微信回调）
+      - `simulatePaymentSuccess`（dev/test 用）
+    - 原 `reviewOfflinePayment` / `reapproveReconcileAnomaly` 的 status=10 路径**保留作幂等兜底**（pending → active 后再调不做事，因 `activatePendingTransfers` 内 `where status='pending'` 过滤）
+    - **事务外触发 PDF**：4 个调用点统一用 `return { ...result, pdfIds }` 模式，事务外 `triggerAgreementPdfGenerationAsync(pdfIds)`
+    - **prod 存量修复**：新建 admin API `POST /api/admin/repair-pending-transfers`（permission: settings:write）扫所有 `PeriodTransfer.status=pending && upgradeOrder.status≥5` 主动激活；脚本 `scripts/repair-pending-transfers-on-pay-prod.mjs` 支持 `--apply` 二段确认 + 详细审计
+    - **验证**：vitest unit 29/29 + integration 13/13（新增 transfer-activate-on-pay 2 case：T1 offline 支付即激活 partial transfer + 验证 8 项 DB 副作用；T3 reviewOfflinePayment 再调幂等不重复处理）
+    - **教训**：**一次性时机改造必须扫描所有相关 hook 调用点**。v3.5 当时只看了 ClassHour 调用点没扫 PeriodTransfer，下次类似改动须列出"所有 status==X 时触发的 hook 清单"再批量改
+    - **关联**：lessons #135（v3.5 推前的原始改造）+ #158（Phase 7 partial 拆期，本次 bug 在 partial 场景下暴露）+ v2.0~v2.3 转期系列（whole 同样受益）

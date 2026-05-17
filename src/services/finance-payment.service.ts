@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import type { PaymentQueryInput, OfflinePaymentInput, OfflineDepositPaymentInput, ReviewPaymentInput } from "@/schemas/finance";
 import { generateClassHoursForOrder, recycleUnconsumedClassHours } from "./class-hour-generator";
 import { assertReconcileAnomalyState } from "@/lib/payment-state";
-import { activatePendingTransfers } from "./period-transfer.service";
+import { activatePendingTransfers, tryActivateTransfersForOrder } from "./period-transfer.service";
 import { triggerAgreementPdfGenerationAsync } from "@/lib/period-transfer-helpers";
 import { createNativeOrder, closeOrder as closeWechatOrder } from "@/lib/wechat-pay";
 import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
@@ -116,7 +116,7 @@ export async function queryPayments(input: PaymentQueryInput) {
 
 /** 提交线下支付凭证（Order.status 0→5，Payment.status 直接 5：已支付待对账） */
 export async function createOfflinePayment(input: OfflinePaymentInput) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId } });
     if (!order) throw new Error("订单不存在");
     // 仅"待支付"或"凭证被拒后回到 0"的订单允许重新提交凭证；审批已拒绝的订单不许付款
@@ -173,8 +173,16 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
     // 课时入账（lessons #135）：钱已到客户口袋（凭证已提交）→ 生成 ClassHour
     await generateClassHoursForOrder(tx, input.orderId, "payment", payment.id);
 
-    return payment;
+    // 转期补差订单：支付即激活转期（v3.7.1 lessons #159 一致性修复）
+    //   不等 T+1 财务对账，与 ClassHour 入账时机一致
+    const r = await tryActivateTransfersForOrder(tx, input.orderId);
+    return { payment, pdfIds: r.newAgreementIds };
   });
+
+  if (result.pdfIds.length > 0) {
+    triggerAgreementPdfGenerationAsync(result.pdfIds);
+  }
+  return result.payment;
 }
 
 /** 提交定金线下支付凭证 */
@@ -1105,7 +1113,7 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
     return;
   }
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findFirst({ where: { no: out_trade_no } });
     if (!payment) {
       console.error(`[支付宝回调] 找不到支付单: ${out_trade_no}`);
@@ -1197,11 +1205,17 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
           },
         });
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
+        // 转期补差订单：支付即激活（v3.7.1 一致性修复）
+        const r = await tryActivateTransfersForOrder(tx, payment.orderId);
+        if (r.newAgreementIds.length > 0) return { pdfIds: r.newAgreementIds };
       }
     }
 
     console.log(`[支付宝回调] 处理成功: ${out_trade_no} → ${trade_no}`);
+    return { pdfIds: [] as string[] };
   });
+
+  if (result?.pdfIds.length) triggerAgreementPdfGenerationAsync(result.pdfIds);
 }
 
 /** 处理微信支付回调（幂等 + 已取消订单防复活） */
@@ -1213,7 +1227,7 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
     return;
   }
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // 根据商户订单号查找支付单
     const payment = await tx.payment.findFirst({
       where: { no: out_trade_no },
@@ -1309,11 +1323,17 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
           },
         });
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
+        // 转期补差订单：支付即激活（v3.7.1 一致性修复）
+        const r = await tryActivateTransfersForOrder(tx, payment.orderId);
+        if (r.newAgreementIds.length > 0) return { pdfIds: r.newAgreementIds };
       }
     }
 
     console.log(`[微信支付回调] 处理成功: ${out_trade_no} → ${transaction_id}`);
+    return { pdfIds: [] as string[] };
   });
+
+  if (result?.pdfIds.length) triggerAgreementPdfGenerationAsync(result.pdfIds);
 }
 
 /** 查询单个支付单状态（用于前端轮询） */
@@ -1330,7 +1350,7 @@ export async function getPaymentStatus(paymentId: string) {
 
 /** 模拟支付成功回调（开发用，对齐微信/支付宝路径：→ status=5） */
 export async function simulatePaymentSuccess(paymentId: string) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     if (payment.status !== 0) throw new Error("支付单状态不允许");
@@ -1371,7 +1391,7 @@ export async function simulatePaymentSuccess(paymentId: string) {
             metadata: { paymentId: payment.id, payMethod: "mock", channelOrderNo: mockTradeNo },
           },
         });
-        return { success: true };
+        return { success: true, pdfIds: [] as string[] };
       }
     }
 
@@ -1411,9 +1431,17 @@ export async function simulatePaymentSuccess(paymentId: string) {
           },
         });
         await generateClassHoursForOrder(tx, payment.orderId, "payment", payment.id);
+        // 转期补差订单：支付即激活（v3.7.1 一致性修复）
+        const r = await tryActivateTransfersForOrder(tx, payment.orderId);
+        return { success: true, pdfIds: r.newAgreementIds };
       }
     }
 
-    return { success: true };
+    return { success: true, pdfIds: [] as string[] };
   });
+
+  if (result.pdfIds.length > 0) {
+    triggerAgreementPdfGenerationAsync(result.pdfIds);
+  }
+  return { success: result.success };
 }
