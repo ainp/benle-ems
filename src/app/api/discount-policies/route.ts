@@ -20,13 +20,18 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
     const sp = request.nextUrl.searchParams;
 
     // simple=true: 返回所有启用政策（供订单创建选择，仅登录即可）
+    // 可叠加 businessType=new|renew 过滤
     if (sp.get("simple") === "true") {
-      const data = await getActiveDiscountPolicies();
+      const bt = sp.get("businessType");
+      const data = await getActiveDiscountPolicies(
+        bt === "new" || bt === "renew" ? bt : undefined,
+      );
       return success(data);
     }
 
     const parsed = discountPolicyQuerySchema.safeParse({
       status: sp.get("status") ?? undefined,
+      businessType: sp.get("businessType") ?? undefined,
       page: sp.get("page") ?? undefined,
       pageSize: sp.get("pageSize") ?? undefined,
     });

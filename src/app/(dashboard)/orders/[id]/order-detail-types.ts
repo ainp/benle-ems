@@ -5,6 +5,10 @@ export interface OrderDetail {
   no: string;
   status: number;
   approvalStatus: number; // 0=不需审批 1=待审批 2=已通过 3=已拒绝
+  /** 业务类型：new=招新 renew=续费（v2） */
+  businessType: "new" | "renew";
+  businessTypeOverride: boolean;
+  businessTypeOverrideReason: string | null;
   totalPrice: number;
   discountPrice: number;
   adjustPrice: number;

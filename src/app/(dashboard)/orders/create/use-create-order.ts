@@ -9,6 +9,21 @@ import { useOrderDraft } from "@/hooks/use-order-draft";
 import type { CourseOption, GoodsOption, DepositRow, DiscountPolicyOption, PriceResult } from "./types";
 import { useOrderItems } from "./use-order-items";
 
+export interface RenewEligibilityState {
+  autoBusinessType: "new" | "renew";
+  perCategory: Array<{
+    categoryId: string;
+    result: {
+      eligible: boolean;
+      rollingHours: number;
+      seasonalHours: number;
+      rollingThreshold: number;
+      seasonalThreshold: number;
+      triggeredBy: "rolling" | "seasonal" | null;
+    };
+  }>;
+}
+
 export function useCreateOrder() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -30,6 +45,13 @@ export function useCreateOrder() {
   const [priceResult, setPriceResult] = useState<PriceResult | null>(null);
   const [calcLoading, setCalcLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // 业务类型（招新/续费）：系统自动判定 + 销售可手动覆盖
+  const [renewEligibility, setRenewEligibility] = useState<RenewEligibilityState | null>(null);
+  const [businessTypeOverride, setBusinessTypeOverride] = useState<"new" | "renew" | null>(null);
+  const [businessTypeOverrideReason, setBusinessTypeOverrideReason] = useState("");
+  const effectiveBusinessType: "new" | "renew" = businessTypeOverride
+    ?? renewEligibility?.autoBusinessType
+    ?? "new";
 
   const clearPrice = useCallback(() => setPriceResult(null), []);
   // 从草稿恢复课程项和商品项（通过 useState 初始值，无闪烁）
@@ -112,10 +134,57 @@ export function useCreateOrder() {
     fetch("/api/goods?simple=true").then((r) => r.json()).then((j) => {
       if (j.success) setGoodsList(j.data);
     });
-    fetch("/api/discount-policies?simple=true").then((r) => r.json()).then((j) => {
-      if (j.success) setDiscountPolicies(j.data);
-    });
   }, []);
+
+  // 业务类型变化时重新加载政策列表（仅展示当前业务类型对应的政策）
+  useEffect(() => {
+    fetch(`/api/discount-policies?simple=true&businessType=${effectiveBusinessType}`)
+      .then((r) => r.json())
+      .then((j) => { if (j.success) setDiscountPolicies(j.data); });
+    // 切换业务类型时清空已选政策（避免跨类型残留）
+    setSelectedPolicyIds([]);
+    setCustomPolicyAmounts({});
+    setPriceResult(null);
+  }, [effectiveBusinessType]);
+
+  // 学生 + items 变化时自动判定业务类型（系统侧）
+  useEffect(() => {
+    const skuIds = orderItems.items.map((i) => i.skuId).filter(Boolean);
+    if (!studentId || skuIds.length === 0) {
+      setRenewEligibility(null);
+      setBusinessTypeOverride(null);
+      setBusinessTypeOverrideReason("");
+      return;
+    }
+    const qs = new URLSearchParams({ studentId });
+    skuIds.forEach((id) => qs.append("skuIds", id));
+    fetch(`/api/orders/renew-eligibility?${qs.toString()}`)
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.success) {
+          setRenewEligibility({
+            autoBusinessType: j.data.businessType,
+            perCategory: j.data.perCategory,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [studentId, orderItems.items]);
+
+  function overrideBusinessType(target: "new" | "renew" | null, reason: string) {
+    if (target == null) {
+      setBusinessTypeOverride(null);
+      setBusinessTypeOverrideReason("");
+      return;
+    }
+    if (target === renewEligibility?.autoBusinessType) {
+      setBusinessTypeOverride(null);
+      setBusinessTypeOverrideReason("");
+      return;
+    }
+    setBusinessTypeOverride(target);
+    setBusinessTypeOverrideReason(reason);
+  }
 
   function toggleDeposit(depositId: string) {
     setSelectedDepositIds((prev) =>
@@ -172,6 +241,9 @@ export function useCreateOrder() {
       discountPolicyIds: selectedPolicyIds.length > 0 ? selectedPolicyIds : [],
       discountPolicyAmounts: Object.keys(amountsInFen).length > 0 ? amountsInFen : undefined,
       transferIds: transferId ? [transferId] : undefined,
+      // 业务类型 + 覆盖原因（仅手动覆盖时随单提交）
+      businessType: effectiveBusinessType,
+      businessTypeOverrideReason: businessTypeOverride != null ? businessTypeOverrideReason : undefined,
     };
   }
 
@@ -239,5 +311,8 @@ export function useCreateOrder() {
     addGoodsItem: orderItems.addGoodsItem, removeGoodsItem: orderItems.removeGoodsItem,
     updateGoodsQuantity: orderItems.updateGoodsQuantity,
     toggleDeposit, togglePolicy, updateCustomAmount, calcPrice, handleSubmit,
+    // 业务类型
+    renewEligibility, effectiveBusinessType,
+    businessTypeOverride, businessTypeOverrideReason, overrideBusinessType,
   };
 }

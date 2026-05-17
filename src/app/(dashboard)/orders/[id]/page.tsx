@@ -104,6 +104,16 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             <p className="text-sm text-muted-foreground font-mono">{order.no}</p>
           </div>
           <Badge variant={st.variant} className="ml-2">{st.label}</Badge>
+          <Badge
+            variant={order.businessType === "renew" ? "default" : "outline"}
+            className="ml-1"
+            title={order.businessTypeOverride
+              ? `销售手动覆盖为「${order.businessType === "renew" ? "续费" : "招新"}」\n原因：${order.businessTypeOverrideReason ?? "-"}`
+              : "系统自动判定"}
+          >
+            {order.businessType === "renew" ? "续费" : "招新"}
+            {order.businessTypeOverride && <span className="ml-1">⚠️</span>}
+          </Badge>
           {order.status === 40 && (
             <Badge variant="outline" className="ml-1 text-destructive border-destructive/40">
               {isOrderFullRefund ? "整单退" : "按期退（全）"}

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -12,8 +14,16 @@ import {
 } from "@/components/ui/alert-dialog";
 import { formatMoney } from "@/lib/money";
 import type { DiscountPolicyRow } from "./settings-types";
-import { discountPolicyTypeLabels, discountPolicyApplyToLabels, approverTypeLabels } from "./settings-types";
+import {
+  discountPolicyTypeLabels, discountPolicyApplyToLabels,
+  approverTypeLabels, businessTypeLabels,
+} from "./settings-types";
 import { DiscountPolicyFormDialog } from "./discount-policy-form-dialog";
+
+interface RenewThresholds {
+  rollingThreshold: number;
+  seasonalThreshold: number;
+}
 
 export function DiscountPoliciesTab() {
   const [policies, setPolicies] = useState<DiscountPolicyRow[]>([]);
@@ -21,6 +31,11 @@ export function DiscountPoliciesTab() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<DiscountPolicyRow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DiscountPolicyRow | null>(null);
+  const [activeTab, setActiveTab] = useState<"new" | "renew">("new");
+
+  const [thresholds, setThresholds] = useState<RenewThresholds | null>(null);
+  const [thresholdEdit, setThresholdEdit] = useState<RenewThresholds | null>(null);
+  const [savingThreshold, setSavingThreshold] = useState(false);
 
   const loadPolicies = useCallback(() => {
     setLoading(true);
@@ -30,7 +45,13 @@ export function DiscountPoliciesTab() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { loadPolicies(); }, [loadPolicies]);
+  const loadThresholds = useCallback(() => {
+    fetch("/api/admin/system-configs/renew-thresholds")
+      .then((r) => r.json())
+      .then((j) => { if (j.success) setThresholds(j.data); });
+  }, []);
+
+  useEffect(() => { loadPolicies(); loadThresholds(); }, [loadPolicies, loadThresholds]);
 
   function openCreate() { setEditing(null); setDialogOpen(true); }
   function openEdit(p: DiscountPolicyRow) { setEditing(p); setDialogOpen(true); }
@@ -39,11 +60,10 @@ export function DiscountPoliciesTab() {
     if (!deleteTarget) return;
     const res = await fetch(`/api/discount-policies?id=${deleteTarget.id}`, { method: "DELETE" });
     const json = await res.json();
+    const { toast } = await import("sonner");
     if (json.success) {
-      const { toast } = await import("sonner");
       toast.success("优惠政策已删除"); setDeleteTarget(null); loadPolicies();
     } else {
-      const { toast } = await import("sonner");
       toast.error(json.error?.message || "删除失败");
     }
   }
@@ -62,15 +82,89 @@ export function DiscountPoliciesTab() {
     }
   }
 
+  async function handleSaveThreshold() {
+    if (!thresholdEdit) return;
+    setSavingThreshold(true);
+    const res = await fetch("/api/admin/system-configs/renew-thresholds", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(thresholdEdit),
+    });
+    const json = await res.json();
+    const { toast } = await import("sonner");
+    if (json.success) {
+      setThresholds(json.data); setThresholdEdit(null); toast.success("续费门槛已更新");
+    } else {
+      toast.error(json.error?.message || "更新失败（仅 super_admin 可调）");
+    }
+    setSavingThreshold(false);
+  }
+
+  // 当前 Tab 过滤 + 优惠档未配置统计
+  const filtered = useMemo(() =>
+    policies.filter((p) => (p.businessType ?? "new") === activeTab),
+    [policies, activeTab]);
+  const missingValueBCount = useMemo(() =>
+    policies.filter((p) => (p.businessType ?? "new") === "new" && p.type === 1 && p.value > 0 && p.valueB == null).length,
+    [policies]);
+
   return (
     <div className="h-full flex flex-col gap-4">
-      <div className="shrink-0 flex justify-end">
-        <Button size="sm" onClick={openCreate}>新增政策</Button>
+      {/* 续费门槛配置卡片 */}
+      <div className="shrink-0 rounded-md border bg-muted/30 p-3">
+        <div className="flex items-center gap-4 flex-wrap">
+          <span className="text-sm font-medium">续费资格门槛（OR 关系任一满足即激活）：</span>
+          <label className="flex items-center gap-2 text-sm">
+            rolling 历史课时 ≥
+            <Input type="number" min={0} className="w-20 h-8"
+              value={thresholdEdit?.rollingThreshold ?? thresholds?.rollingThreshold ?? ""}
+              onChange={(e) => setThresholdEdit({
+                rollingThreshold: parseInt(e.target.value || "0", 10),
+                seasonalThreshold: thresholdEdit?.seasonalThreshold ?? thresholds?.seasonalThreshold ?? 30,
+              })} />
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            或 multi-seasonal 历史课时 ≥
+            <Input type="number" min={0} className="w-20 h-8"
+              value={thresholdEdit?.seasonalThreshold ?? thresholds?.seasonalThreshold ?? ""}
+              onChange={(e) => setThresholdEdit({
+                rollingThreshold: thresholdEdit?.rollingThreshold ?? thresholds?.rollingThreshold ?? 40,
+                seasonalThreshold: parseInt(e.target.value || "0", 10),
+              })} />
+          </label>
+          {thresholdEdit && (
+            <Button size="sm" disabled={savingThreshold} onClick={handleSaveThreshold}>
+              {savingThreshold ? "保存中..." : "保存"}
+            </Button>
+          )}
+          {thresholdEdit && (
+            <Button size="sm" variant="ghost" onClick={() => setThresholdEdit(null)}>取消</Button>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground mt-1">仅 super_admin 可修改；门槛按同 CourseCategory 累计的历史已购课时（已支付未全退订单）判定</p>
       </div>
+
+      {/* 优惠档未配置 banner */}
+      {missingValueBCount > 0 && (
+        <div className="shrink-0 rounded-md border border-red-300 bg-red-50 text-red-900 px-3 py-2 text-sm">
+          ⚠️ 有 {missingValueBCount} 条招新政策未配置优惠档金额（valueB），优惠档校区下单时这些政策不可见。点击政策右侧「编辑」补填。
+        </div>
+      )}
+
+      <div className="shrink-0 flex items-center justify-between gap-3">
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "new" | "renew")}>
+          <TabsList>
+            <TabsTrigger value="new">招新政策</TabsTrigger>
+            <TabsTrigger value="renew">续费政策</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <Button size="sm" onClick={openCreate}>新增{activeTab === "new" ? "招新" : "续费"}政策</Button>
+      </div>
+
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : (
-        <div className="rounded-md border flex-1 min-h-0 overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
+        <div className="rounded-md border flex-1 min-h-0 overflow-y-auto" style={{ maxHeight: "calc(100vh - 380px)" }}>
           <Table>
             <TableHeader className="sticky top-0 z-10 bg-background">
               <TableRow>
@@ -78,17 +172,17 @@ export function DiscountPoliciesTab() {
                 <TableHead>名称</TableHead>
                 <TableHead>类型</TableHead>
                 <TableHead>作用对象</TableHead>
-                <TableHead>金额</TableHead>
-                <TableHead>需审批</TableHead>
+                <TableHead>标准档金额</TableHead>
+                <TableHead>优惠档金额</TableHead>
                 <TableHead>审批人</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {policies.length === 0 ? (
-                <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">暂无优惠政策</TableCell></TableRow>
-              ) : policies.map((p) => (
+              {filtered.length === 0 ? (
+                <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">暂无{businessTypeLabels[activeTab]}政策</TableCell></TableRow>
+              ) : filtered.map((p) => (
                 <TableRow key={p.id}>
                   <TableCell>{p.sort}</TableCell>
                   <TableCell className="font-medium">{p.name}</TableCell>
@@ -96,16 +190,8 @@ export function DiscountPoliciesTab() {
                   <TableCell>
                     <Badge variant="secondary">{discountPolicyApplyToLabels[p.applyTo ?? "tuition"]}</Badge>
                   </TableCell>
-                  <TableCell>
-                    {p.type === 1
-                      ? formatMoney(p.value)
-                      : `${formatMoney(p.value)}/季`}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={p.needApproval ? "default" : "secondary"}>
-                      {p.needApproval ? "需审批" : "免审批"}
-                    </Badge>
-                  </TableCell>
+                  <TableCell>{renderPolicyValue(p, p.value, false)}</TableCell>
+                  <TableCell>{renderPolicyValue(p, p.valueB, true)}</TableCell>
                   <TableCell>
                     {p.needApproval ? (
                       <>
@@ -115,7 +201,7 @@ export function DiscountPoliciesTab() {
                         )}
                       </>
                     ) : (
-                      <span className="text-muted-foreground">—</span>
+                      <span className="text-muted-foreground">免审批</span>
                     )}
                   </TableCell>
                   <TableCell>
@@ -140,7 +226,12 @@ export function DiscountPoliciesTab() {
         </div>
       )}
 
-      <DiscountPolicyFormDialog open={dialogOpen} onOpenChange={setDialogOpen} editing={editing} onSuccess={loadPolicies} />
+      <DiscountPolicyFormDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        editing={editing}
+        defaultBusinessType={activeTab}
+        onSuccess={loadPolicies} />
 
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
         <AlertDialogContent>
@@ -156,4 +247,22 @@ export function DiscountPoliciesTab() {
       </AlertDialog>
     </div>
   );
+}
+
+function renderPolicyValue(p: DiscountPolicyRow, value: number | null, isB: boolean) {
+  if (p.type === 3) {
+    const tiers = (p.tiers ?? []).filter((t) => t.priceTier === (isB ? 2 : 1));
+    if (tiers.length === 0) return <span className="text-muted-foreground text-xs">未配置阶梯</span>;
+    return (
+      <div className="text-xs leading-tight space-y-0.5">
+        {tiers.map((t, idx) => (
+          <div key={idx}>{t.minHours}-{t.maxHours ?? "∞"} 课时 → {formatMoney(t.value)}</div>
+        ))}
+      </div>
+    );
+  }
+  if (value == null) return <span className="text-muted-foreground text-xs">未配置</span>;
+  if (p.type === 1) return formatMoney(value);
+  if (p.type === 2) return `${formatMoney(value)}/季`;
+  return formatMoney(value);
 }

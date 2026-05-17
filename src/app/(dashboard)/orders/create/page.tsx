@@ -10,6 +10,7 @@ import { GoodsItemsCard } from "./goods-items-card";
 import { DepositCard } from "./deposit-card";
 import { DiscountPolicyCard } from "./discount-policy-card";
 import { PriceSummaryCard } from "./price-summary-card";
+import { BusinessTypeCard } from "./business-type-card";
 import { useCreateOrder } from "./use-create-order";
 
 export default function CreateOrderPage() {
@@ -27,6 +28,8 @@ export default function CreateOrderPage() {
     addItem, removeItem, updateItemQuantity, updatePeriod, updateItemStartPoint,
     addGoodsItem, removeGoodsItem, updateGoodsQuantity,
     toggleDeposit, togglePolicy, updateCustomAmount, calcPrice, handleSubmit,
+    renewEligibility, effectiveBusinessType,
+    businessTypeOverride, businessTypeOverrideReason, overrideBusinessType,
   } = useCreateOrder();
 
   // 未选择校区时提示
@@ -55,6 +58,14 @@ export default function CreateOrderPage() {
           🔁 此订单为「升档转期补差订单」（transferId: {transferId.slice(0, 12)}...），请选择「暑寒转春秋」类型的课程规格补差，提交后系统会自动激活转期。
         </div>
       )}
+
+      <BusinessTypeCard
+        renewEligibility={renewEligibility}
+        effectiveBusinessType={effectiveBusinessType}
+        override={businessTypeOverride}
+        overrideReason={businessTypeOverrideReason}
+        onOverride={overrideBusinessType}
+      />
 
       <div className="grid gap-4 md:grid-cols-3">
         {/* 左侧：表单 */}
