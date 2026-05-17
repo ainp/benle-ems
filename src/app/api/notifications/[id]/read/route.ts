@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { prisma } from "@/lib/prisma";
-import { success, error } from "@/lib/api-response";
+import { success, serverError } from "@/lib/api-response";
+import { markNotificationRead } from "@/services/notification.service";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -9,16 +9,9 @@ type RouteParams = { params: Promise<{ id: string }> };
 async function handlePatch(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const n = await prisma.notification.findUnique({ where: { id }, select: { userId: true, readAt: true } });
-    if (!n) return error("NOT_FOUND", "消息不存在", 404);
-    if (n.userId !== ctx.userId) return error("FORBIDDEN", "无权操作他人的消息", 403);
-    if (n.readAt) return success({ updated: false }); // 已读幂等
-
-    await prisma.notification.update({ where: { id }, data: { readAt: new Date() } });
-    return success({ updated: true });
+    return success(await markNotificationRead(id, { userId: ctx.userId }));
   } catch (e) {
-    const message = e instanceof Error ? e.message : "操作失败";
-    return error("INTERNAL_ERROR", message, 500);
+    return serverError(e, "操作失败");
   }
 }
 

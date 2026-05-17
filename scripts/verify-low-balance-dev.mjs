@@ -150,11 +150,11 @@ async function main() {
   info("\n===== Step 5: 静态源码改造标记扫描 =====");
   const aSrc = await fs.readFile("src/services/schedule-attendance.ts", "utf-8");
   for (const [feature, marker] of [
-    ["batchAttendance 当期判定", "currentPeriod.periodHours - currentPeriod.consumedHours < schedule.class.deduct"],
-    ["batchAttendance detach helper", "detachStudentFromClassIfNoActivePeriod(tx, schedule.classId"],
-    ["batchAttendance sales 调用", "void checkAndNotifySalesLowBalance(id)"],
-    ["batchAttendance parent 调用", "void checkAndNotifyParentLowBalance(id)"],
-    ["affectedClassHourIds 收集", "affectedClassHourIds.add(a.classHourId)"],
+    ["共用 helper checkAndDetachIfPeriodLow", "async function checkAndDetachIfPeriodLow"],
+    ["helper 当期判定", "remaining >= args.classDeduct"],
+    ["helper detach 调用", "detachStudentFromClassIfNoActivePeriod(tx, args.classId, args.studentId)"],
+    ["modifyAttendance sales 兜底", "void checkAndNotifySalesLowBalance(id)"],
+    ["modifyAttendance parent 兜底", "void checkAndNotifyParentLowBalance(id)"],
   ]) {
     if (aSrc.includes(marker)) ok(feature);
     else fail(`${feature} 未发现标记: ${marker.slice(0, 50)}`);
@@ -179,8 +179,8 @@ async function main() {
   const bSrc = await fs.readFile("src/services/class-hour-balance.service.ts", "utf-8");
   if (bSrc.includes("export async function getBalanceByDeliveryMode") &&
       bSrc.includes("DeliveryModeBalance") &&
-      bSrc.includes('seasonality === "rolling" ? "rolling" : "seasonal"')) {
-    ok("getBalanceByDeliveryMode helper 实现就位");
+      bSrc.includes("seasonality === SEASONALITY.ROLLING")) {
+    ok("getBalanceByDeliveryMode helper 实现就位（用 SEASONALITY 常量）");
   } else fail("getBalanceByDeliveryMode helper 缺失");
 
   const cSrc = await fs.readFile("src/services/class-hour-adjust.service.ts", "utf-8");

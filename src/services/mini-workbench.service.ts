@@ -46,26 +46,25 @@ const LABEL_MAP: Record<WorkbenchRole, string> = {
 export async function resolveWorkbenchContext(input: ResolveInput): Promise<WorkbenchContext> {
   const { userId, userType, roles, campusIds, studentIds } = input;
 
-  // 未读站内消息数（家长走 memberUserId，员工走 userId）
-  const notificationUnread = await prisma.notification.count({
-    where:
-      userType === "parent"
-        ? { memberUserId: userId, readAt: null }
-        : { userId, readAt: null },
-  });
+  const notificationCountWhere = userType === "parent"
+    ? { memberUserId: userId, readAt: null }
+    : { userId, readAt: null };
 
   // ① 家长视角
   if (userType === "parent") {
-    const students = studentIds?.length
-      ? await prisma.student.findMany({
-          where: { id: { in: studentIds }, deletedAt: null },
-          select: {
-            id: true,
-            name: true,
-            campus: { select: { name: true } },
-          },
-        })
-      : [];
+    const [students, notificationUnread] = await Promise.all([
+      studentIds?.length
+        ? prisma.student.findMany({
+            where: { id: { in: studentIds }, deletedAt: null },
+            select: {
+              id: true,
+              name: true,
+              campus: { select: { name: true } },
+            },
+          })
+        : Promise.resolve([] as Array<{ id: string; name: string; campus: { name: string } | null }>),
+      prisma.notification.count({ where: notificationCountWhere }),
+    ]);
     // TODO: 引入"家长已读"标记后改算未读已批改数；当前先 0 避免数字永不归零误导用户
     return {
       workbench: "parent",
@@ -83,8 +82,8 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
     };
   }
 
-  // 员工视角：先并行拉「校区名称」+「是否审批人」，再按分支补查 badge
-  const [campuses, designatedApprover] = await Promise.all([
+  // 员工视角：并行拉「校区名称」+「是否审批人」+「站内未读」，再按分支补查 badge
+  const [campuses, designatedApprover, notificationUnread] = await Promise.all([
     campusIds.length
       ? prisma.campus.findMany({
           where: { id: { in: campusIds }, deletedAt: null },
@@ -95,6 +94,7 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
       where: { approverUserId: userId, status: 1 },
       select: { id: true },
     }),
+    prisma.notification.count({ where: notificationCountWhere }),
   ]);
   const campusNames = campuses.map((c) => c.name);
 

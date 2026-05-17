@@ -19,6 +19,7 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { SLA_FIRST_TOUCH_HOURS, SLA_FOLLOW_UP_DAYS } from "@/lib/lead-sla";
+import { startOfTodayShanghai } from "@/lib/date-utils";
 
 export type UnfollowedType = "all" | "overdueFirstTouch" | "overdueFollowUp" | "explicitUntouched";
 
@@ -40,15 +41,6 @@ export interface LeadBoardCounts {
 }
 
 const EXCLUDED_PROGRESSES = [5, 6, 7]; // 已成交 / 无效 / 流失
-
-function startOfTodayShanghai(): Date {
-  // 取 UTC 时间换算到 Shanghai (UTC+8)，再取该日 00:00 的 UTC 时刻
-  const offset = 8 * 60 * 60 * 1000;
-  const shanghai = new Date(Date.now() + offset);
-  return new Date(
-    Date.UTC(shanghai.getUTCFullYear(), shanghai.getUTCMonth(), shanghai.getUTCDate()) - offset,
-  );
-}
 
 /** scope 过滤 + 软删除（不含 progress 排除，A/B/C 自带各自的 progress 约束） */
 function buildScopeWhere(scope: LeadBoardScope): Prisma.LeadWhereInput {

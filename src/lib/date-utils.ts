@@ -25,3 +25,15 @@ export function formatDateUTC(date: Date | string): string {
   const d = typeof date === "string" ? new Date(date) : date;
   return d.toISOString().split("T")[0];
 }
+
+/**
+ * 北京时间（Asia/Shanghai）今日 00:00 对应的 UTC Date
+ * 用于自然日去重 / 当日聚合等场景
+ */
+export function startOfTodayShanghai(): Date {
+  const offset = 8 * 60 * 60 * 1000;
+  const shanghai = new Date(Date.now() + offset);
+  return new Date(
+    Date.UTC(shanghai.getUTCFullYear(), shanghai.getUTCMonth(), shanghai.getUTCDate()) - offset,
+  );
+}

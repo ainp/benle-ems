@@ -9,6 +9,7 @@
  */
 
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { SEASONALITY, type DeliveryMode } from "@/lib/course-mode";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 type Client = TxClient | PrismaClient;
@@ -51,15 +52,11 @@ export type RefundQuote = {
 };
 
 /** 按交付模式分桶的余额（rolling / seasonal 各算一桶） */
-export type DeliveryModeBalance = {
-  rolling: { totalRemains: number; totalTuitionRemains: number };
-  seasonal: { totalRemains: number; totalTuitionRemains: number };
-};
+export type DeliveryModeBalance = Record<DeliveryMode, { totalRemains: number; totalTuitionRemains: number }>;
 
 /**
  * 学生某课程的余额按 sku.seasonality 分桶（rolling / seasonal）
  * 孤儿 ClassHour（orderItemId=null）兜底归 seasonal 桶（保守策略，避免漏报）
- * 用于低课时提醒分形态判定
  */
 export async function getBalanceByDeliveryMode(
   client: Client,
@@ -76,11 +73,11 @@ export async function getBalanceByDeliveryMode(
   });
 
   const result: DeliveryModeBalance = {
-    rolling: { totalRemains: 0, totalTuitionRemains: 0 },
-    seasonal: { totalRemains: 0, totalTuitionRemains: 0 },
+    [SEASONALITY.ROLLING]: { totalRemains: 0, totalTuitionRemains: 0 },
+    [SEASONALITY.SEASONAL]: { totalRemains: 0, totalTuitionRemains: 0 },
   };
   for (const r of records) {
-    const mode = r.orderItem?.sku?.seasonality === "rolling" ? "rolling" : "seasonal";
+    const mode: DeliveryMode = r.orderItem?.sku?.seasonality === SEASONALITY.ROLLING ? SEASONALITY.ROLLING : SEASONALITY.SEASONAL;
     result[mode].totalRemains += r.periodRemains;
     result[mode].totalTuitionRemains += r.tuitionRemains;
   }
