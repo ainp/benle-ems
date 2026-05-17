@@ -677,7 +677,7 @@ export interface PeriodRefundPlan {
 }
 
 /** 计算单期理论值：未消耗学费 + 未确认收入教材（口径与 calcOrderRefundPerPeriod 一致） */
-function calcPeriodRefund(
+export function calcPeriodRefund(
   p: {
     id: string;
     orderItemId: string;

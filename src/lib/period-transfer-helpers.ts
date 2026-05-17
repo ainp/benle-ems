@@ -31,6 +31,62 @@ export function classifyTransfer(from: SeasonCode, to: SeasonCode): TransferKind
   return "upgrade";
 }
 
+/**
+ * partial 拆期转期金额公式（纯函数，可单元测试）
+ *
+ * 输入：源期 (periodHours, consumedHours, tuition) + 目标参考期 (periodHours, tuition)
+ * 输出：留原期/迁移/新期/补差 4 个金额
+ *
+ * 公式：
+ *   keptTuition       = floor(fromTuition × consumedHours / fromPeriodHours)
+ *   transferredTuition = fromTuition - keptTuition
+ *   newPeriodTuition  = refTuition（满期金额）
+ *   delta             = newPeriodTuition - transferredTuition
+ *
+ * 不变式：keptTuition + transferredTuition === fromTuition（精度保证）
+ */
+export interface PartialTransferAmounts {
+  consumedHours: number;
+  remainsHours: number;
+  keptTuition: number;
+  transferredTuition: number;
+  newPeriodTuition: number;
+  newPeriodHours: number;
+  tuitionDeltaCents: number;
+  settlementKind: TransferKind; // 按 delta 符号判定（partial 模式与 archetype kind 解耦）
+}
+
+export function calcPartialTransferAmounts(
+  fromPeriod: { periodHours: number; consumedHours: number; tuition: number },
+  refPeriod: { periodHours: number; tuition: number },
+): PartialTransferAmounts {
+  if (fromPeriod.periodHours <= 0) {
+    throw new Error("fromPeriod.periodHours 必须 > 0");
+  }
+  if (fromPeriod.consumedHours < 0 || fromPeriod.consumedHours > fromPeriod.periodHours) {
+    throw new Error(`consumedHours 越界：${fromPeriod.consumedHours} 不在 [0, ${fromPeriod.periodHours}]`);
+  }
+  if (refPeriod.periodHours <= 0) {
+    throw new Error("refPeriod.periodHours 必须 > 0");
+  }
+  const consumedHours = fromPeriod.consumedHours;
+  const remainsHours = fromPeriod.periodHours - consumedHours;
+  const keptTuition = Math.floor((fromPeriod.tuition * consumedHours) / fromPeriod.periodHours);
+  const transferredTuition = fromPeriod.tuition - keptTuition;
+  const newPeriodTuition = refPeriod.tuition;
+  const newPeriodHours = refPeriod.periodHours;
+  const tuitionDeltaCents = newPeriodTuition - transferredTuition;
+  const settlementKind: TransferKind =
+    tuitionDeltaCents > 0 ? "upgrade" : tuitionDeltaCents < 0 ? "downgrade" : "same";
+
+  return {
+    consumedHours, remainsHours,
+    keptTuition, transferredTuition,
+    newPeriodTuition, newPeriodHours,
+    tuitionDeltaCents, settlementKind,
+  };
+}
+
 export interface TransferDelta {
   tuitionDeltaCents: number;
   textbookDeltaCents: number;
