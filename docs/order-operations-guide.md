@@ -30,7 +30,7 @@
 >
 > 解除「已消耗课时不能按期退/转期」P0：
 > 1. **partial 退费**：按未消耗比例折算（rolling + multi-seasonal 共用一套；plan V2 谈判金额对齐整单退）
-> 2. **partial 拆期转期**：原期 periodHours 缩水到 consumedHours + 新建"补满期"承载满目标课时（迁移 + 补差订单 / 退差审批）
+> 2. **partial 拆期转期**：直接改原期 season + 满期金额（v3.7.2 重构后，跟整期转 whole 一致不新建期 — 详见 §11.3 + lessons #160）
 > 3. **退期 = 退班**：审批通过后自动调 `detachStudentFromClassIfNoActivePeriod` helper — 学生在原班无其他活动期才 ClassStudent.status 1→2
 > 4. **教材规则不变**：textbookRevenueRecognized=true 的期教材不退（C1，与整单退一致）
 > 5. **守卫**：rolling 仍不支持转期；partial 模式 ref 期排除 refundedAt + splitFromTransferAt 已设的期；partial 模式强制同教材沿用
@@ -2244,47 +2244,60 @@ console.log(await r.json());
 - 按"待转金额" vs "新期满期金额"算 delta，而非按整期单价差
 - **same 在 partial 模式下通常仍走 upgrade 路径**（因 transferredTuition < newPeriodTuition，必然需要补差）
 
-### 11.3 partial 拆期算法（v3.7 核心）
+### 11.3 partial 拆期算法（v3.7.2 重构 — 对齐整期转，不新建期）
 
 设原期 P1：spring 30 节 ¥309.8 已消耗 4 节，目标 → autumn（ref P3：autumn 30 节 ¥309.8 未动）
 
-**金额公式**：
+**金额公式（preview 阶段）**：
 ```
-keptTuition       = floor(309.8 × 4/30) ≈ ¥41.3      （留原期，已消耗对应学费）
-transferredTuition = 309.8 - 41.3 = ¥268.5            （迁移到新期的学费）
-newPeriodTuition  = 309.8                              （目标满期金额 = ref.tuition）
-priceDelta        = 309.8 - 268.5 = ¥41.3              （补差，需客户付）
+transferredTuition = floor(309.8 × (30-4)/30) = ¥268.5    （未消耗部分对应学费）
+newPeriodTuition  = 309.8                                  （目标满期金额 = ref.tuition）
+priceDelta        = 309.8 - 268.5 = ¥41.3                  （补差，需客户付）
                   → settlementKind = upgrade
 ```
 
-**审批通过后执行**（settleTransferInTx partial 分支）：
-1. **原期 P1 缩水**：periodHours 30→4 + tuition→¥41.3 + classId 置 null + 写 originPeriodHours/splitFromTransferAt 审计
-2. **新建补满期 P_new**：seqNo 临时大号待 reseq + season=autumn + periodHours=30（满）+ tuition=¥309.8 + textbookPaid=0（同教材沿用，原教材留原期）+ transferredFromPeriodId 指向 P1
-3. **退原班**：调 `detachStudentFromClassIfNoActivePeriod`（仅学生在原班无其他活动期才 ClassStudent 1→2）
-4. **ClassHour 同步**：净增 `newPeriodHours - remainsHours = 30-26 = +4` 节；净增 priceDelta；写 PURCHASE Ledger
-5. **合同处理**：作废 P1 旧合同（status=2）+ 给 P_new 生成新合同（沿用 snapshot 家长信息 + reuseSignature，已签字则新合同 status=1 直接生效，否则待客户重签）
-6. **reseqOrderItemPeriods**：按时间线重排该 OrderItem 下所有期 seqNo
+> **v3.7 → v3.7.2 设计修正**：v3.7 原方案是「原期缩水到 4 节 + 新建满 30 节补满期」，导致订单期数 +1 + 转期历史断链。v3.7.2 重构为**直接修改原期**（跟整期转 whole 完全一致），期数恒定。设计依据见 lessons #160。
+
+**激活后执行**（settleTransferInTx — whole/partial 共用同一流程）：
+1. **直接改原期 P1**（不缩水、不新建期）：
+   - `P1.season = autumn / seasonYear = 2027`
+   - `P1.periodHours = 30`（满期，不动）
+   - `P1.tuition = 309.8`（满期金额 = ref.tuition）
+   - `P1.consumedHours = 4`（**保留不动**，历史消耗）
+   - `P1.classId = null`（退原班 + 待重选目标季班级）
+   - `P1.splitFromTransferAt = now`（审计：标记本期发生过 partial 转期）
+   - 教材保留原期不动（partial 模式必然 textbookRevenueRecognized=true）
+2. **退原班**：调 `detachStudentFromClassIfNoActivePeriod`（学生在该班无其他活动期才 ClassStudent.status 1→2）
+3. **ClassHour 同步**：仅 priceDeltaCents 净变化（periodHours 没变 → hoursDelta=0）
+4. **合同处理**：复用 `voidAndReplaceAgreementsForPeriod` helper — 作废 P1 旧合同 + 给 P1 重生成新合同（与整期转一致）
+5. **reseqOrderItemPeriods**：按时间线重排该 OrderItem 下所有期 seqNo（让 P1 自动排到 autumn 2027 的正确位置）
+6. **转期历史**：PeriodTransfer 记录挂在 fromPeriodId=P1 上，UI 显示在 P1 当前位置
+
+**财务 quirk（运营需理解）**：partial 拆期后 P1 的 `season` 已改为 autumn，已上 4 节 attendance 历史不动（仍指向 P1），但账面上看是"秋期消耗了 4 节"。这与整期转 whole 的财务归属一致。
+
+**为什么不新建"补满期"？**整期转 whole 早就解决了「期数恒定 + reseq + 转期历史挂原期」三件事，partial 应该复用同一语义。v3.7 设计 P_new 是为了让账面"已消耗 vs 满期"分两条记录，但破坏了上述三件事。v3.7.2 选择跟整期转一致的简化路径 + 接受历史归属转移的 quirk。
 
 ### 11.4 操作 SOP
 
 **销售/校管/前台**：
 1. 订单详情页 → 找到目标期 → 点「转期」按钮（partial 模式按钮文案变「拆期转」）
-2. Dialog 三栏对照（partial 模式）：
+2. Dialog 三栏对照（partial 模式 — 仅 UI 展示口径，**不代表实际拆 DB**）：
    ```
-   ┌──────────┬──────────┬──────────┐
-   │ 原期保留 │ 新期补满 │ 迁移+补差 │
-   ├──────────┼──────────┼──────────┤
-   │  4 节    │  30 节    │ ¥41.3    │
-   │ ¥41.3   │ ¥309.8   │ upgrade   │
-   └──────────┴──────────┴──────────┘
+   ┌──────────────────┬──────────────────┬──────────────────┐
+   │ 原期已上         │ 转后满期         │ 迁移 + 补差      │
+   ├──────────────────┼──────────────────┼──────────────────┤
+   │  4 节（保留）    │ autumn 30 节      │ 迁移 ¥268.5      │
+   │ （历史不动）     │ 学费 ¥309.8       │ 补差 ¥41.3       │
+   └──────────────────┴──────────────────┴──────────────────┘
    ⚠ 学生将自动退出原班级 cls_xxx
+   ⚠ 转期后原期会直接变为 autumn 2027（不新建期，期数不变）
    ```
 3. 选择目标季节 + 学年 + 目标班级（可空，事后再选）
 4. 提交：
    - upgrade → 跳转补差订单详情页自动弹支付方式选择
    - downgrade → toast「退差金额已提交财务审批」
    - same partial 通常不会触发 — 见 11.2 备注
-5. 客户支付补差订单 → cron 自动激活转期；或财务审批退差通过 → 立即激活
+5. **客户支付补差订单（status 0→5）→ 立即激活转期**（v3.7.1 修复 lessons #159，原期 P1 即刻改 season + 课时账户即时增减 + 合同更新）；或财务审批退差通过 → 立即激活
 
 **财务审批 partial downgrade**：
 - 进「财务管理 → 退款审批」tab，看到 `refundType=4` 工单
