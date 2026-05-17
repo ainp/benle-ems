@@ -1340,3 +1340,17 @@
     - **测试更新**：transfer-activate-on-pay.test.ts T1 断言从 "新期 newPeriodId 非空 + transferredFromPeriodId 链" 改为 "原期 season=autumn + periodHours=30 + consumedHours=4 保留 + classId=null + splitFromTransferAt 已设"；partial-refund-transfer.test.ts T7 newPeriodId 仍是 null（未激活），不需要改
     - **教训**：**做新功能时如果原有功能（整期转）已解决了类似问题（期数恒定/排序/历史链），新功能应该首先调研复用，不要发明新机制**。v3.7 我为了"账面分开"引入新期，结果破坏了 3 件 v2 早解决的事，2 天后回滚到方案 A
     - **关联**：lessons #158（partial 退费实现，partial 退费的缩水是对的因为是"退掉一部分"语义；只有 partial 转期不该缩水/新建期）+ #159（v3.5 推前一致性 bug 也是"漏 hook"导致）+ v2.0~v2.3（整期转复用基底）
+
+161. **优惠政策 v2 — 招新/续费 + 校区档位 + 续费阶梯 + 显式年报标记（2026-05-17 prod 已上线）**
+    - **背景**：旧 DiscountPolicy 单值不区分档位 + scope=1 硬编码 period>=160 + 无续费业务概念，3 处症状级补丁（lessons #103/#133）后已不可维护
+    - **核心建模**：v1 不动 type/value/scope 字段，扩 valueB (Int?) + businessType ("new"|"renew") + eligibilityRule (jsonb 预留) + DiscountPolicyTier 子表（仅 type=3 续费阶梯用：priceTier × minHours × maxHours × value）+ CourseSku.isAnnualPlan 显式标记 + Order 加 4 个 override 审计字段 + SystemConfig 表存续费门槛 k-v（rolling=40/seasonal=30 默认）
+    - **续费资格 OR 语义**（关键决策）：`rolling历史课时 >= 阈值 OR seasonal历史课时 >= 阈值`，**同 CourseCategory 累计**（不是同 SKU 也不是全校累计）；本次买什么形态都享受（rolling 80 历史 + 本次买 seasonal SKU 也算续费）。lessons #155 销售跨校区跨学生的 OR 兜底语义类似
+    - **整单业务类型互斥**：一笔订单要么全招新要么全续费，不允许混合 SKU。createOrder 内自动判定（多 SKU 跨 category 时所有 category 都 eligible 才判 renew，否则 new），销售可手动覆盖但必填 ≥10 字原因 + 写 businessTypeOverride/By/At/Reason 4 字段审计
+    - **schema 漂移修复**：第一稿 DiscountPolicyTier/SystemConfig 给 updatedAt 列加了 DEFAULT CURRENT_TIMESTAMP，被 `db:check-drift` 检出（Prisma @updatedAt 不带 DEFAULT，应用层在 UPDATE 时手动设置）。**SOP：migration 自检前 = npm run db:check-drift；不绿就在同一 migration 末尾加 DROP DEFAULT 而非新建 migration**
+    - **新表索引名提前考虑 63 字符限制**：DiscountPolicyTier 的 `@@unique([policyId, priceTier, minHours])` 默认名 `discount_policy_tiers_policyId_priceTier_minHours_key` 超 63 字符被 PG 截断必触发漂移（lessons #155 踩过），主动 `map:"uq_policy_tier_lower"` 短名
+    - **价格引擎改造点**：① PriceCalcItem 加 isAnnualPlan 字段（从 sku 直接透传到 calc 项）② applyDiscountPolicies 加 ctx = { priceTier, businessType } 参数，scope=1 过滤改用 sku.isAnnualPlan ③ type=1/2 按 priceTier 取 value/valueB，valueB=null 整条政策跳过（与 lessons #103 SKU 未配优惠档同款机制）④ type=3 续费阶梯按本订单总课时 + priceTier 命中 tiers 子表（多档命中取 minHours 最大者），减免摊分复用 lessons #133 的 distributeDiscountAcrossPeriods 不动
+    - **UI 设计**：政策列表/表单按 businessType Tab 切分（招新 Tab 只选 type=1/2，续费 Tab 只选 type=3 + 动态 tiers 行），续费门槛配置卡顶部独立（仅 super_admin 可写），优惠档未配置 banner 提示管理员补填；下单页业务类型卡片自动调 GET /api/orders/renew-eligibility 拿判定，覆盖时强制 ≥10 字原因弹窗
+    - **回填策略**（plan §0 F 决策）：现有 7 条政策 valueB 留空 + 全部 businessType='new'（migration DEFAULT 自动）；isAnnualPlan 通过 admin API `/api/admin/backfill-sku-annual-plan` dry-run（默认）+ execute 双模式回填，规则=rolling≥160 OR seasonal 全季覆盖+总课时≥120
+    - **prod 实测结果**：扫 19 SKU 5 条候选年报（160课时/2 个 240 课时多季 SKU 等），管理员需登 settings 页手动逐条勾选 isAnnualPlan + 给 7 条招新政策补 valueB
+    - **dev verify 14/14 全绿 + prod 8/8 全绿**：续费 OR 语义 / Category 隔离 / 跨形态享受 / isAnnualPlan 过滤 / 档位 valueB / 续费阶梯命中 / businessType 互斥 / override 审计 / API 通路 / UI banner + Tab + 续费门槛卡。verify-discount-policy-v2-dev.mjs 用 docker exec npx tsx 直调 service 函数（不走 HTTP，比 Playwright 快 10×）— 后端纯函数测试推荐套路
+    - **关联**：lessons #103（SKU 优惠档机制）+ #133（applyTo=all 跨学费教材减免）+ #139（schema 漂移检测机制 db:check-drift）+ #155（schoolin 索引名截断 + 多 OR 语义）+ #158（partial 退费 plan V2 + actualAmount 谈判模式）
