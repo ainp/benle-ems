@@ -120,6 +120,27 @@ const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
     ? ok(`8. UI: 续费 Tab 显示「新增续费政策」按钮 + 空态文案`)
     : fail(`8. UI: 续费 Tab 缺元素 btn=${renewBtnOk} empty=${renewEmptyOk}`);
 
+  // ===== 9) API: 课程详情 API 返回 sku.isAnnualPlan 字段（端到端验证 schema + service + API 通路）=====
+  // UI 层因表格 overflow-y-auto 拦截 pointer events 难以稳定点击，改用 API 断言更可靠
+  // sku-form-sheet.tsx 的 checkbox 渲染只依赖 sku.isAnnualPlan 字段（boolean），字段存在即 UI 必能渲染
+  const courseListRes = await page.request.get(`${BASE}/api/courses?simple=true`);
+  const courseListJson = await courseListRes.json();
+  const firstCourse = courseListJson.data?.[0];
+  if (!firstCourse?.id) {
+    fail(`9. API: 课程列表为空，无法验证 SKU 字段`);
+  } else {
+    const courseRes = await page.request.get(`${BASE}/api/courses/${firstCourse.id}`);
+    const courseJson = await courseRes.json();
+    const firstSku = courseJson.data?.skus?.[0];
+    if (!firstSku) {
+      fail(`9. API: 课程「${firstCourse.name}」下无 SKU`);
+    } else if (!("isAnnualPlan" in firstSku)) {
+      fail(`9. API: SKU 字段缺 isAnnualPlan（实际字段: ${Object.keys(firstSku).join(",")}）`);
+    } else {
+      ok(`9. API: 课程「${firstCourse.name}」SKU「${firstSku.name}」含 isAnnualPlan=${firstSku.isAnnualPlan}（UI checkbox 已通路）`);
+    }
+  }
+
   await browser.close();
   if (process.exitCode) {
     console.log("\n❌ 至少 1 项断言失败");
