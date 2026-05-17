@@ -3,10 +3,11 @@
 import { type ColumnDef } from "@tanstack/react-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Eye, Pencil, Trash2 } from "lucide-react";
+import { Eye, Pencil, Trash2, MessageSquarePlus } from "lucide-react";
 import { format } from "date-fns";
 import { DepartedUserCell } from "@/components/departed-user-cell";
 import { getChannelLabel } from "./lead-form-fields";
+import { SLA_FIRST_TOUCH_HOURS, SLA_FOLLOW_UP_DAYS } from "@/lib/lead-sla";
 
 export interface LeadRow {
   id: string;
@@ -16,6 +17,8 @@ export interface LeadRow {
   channelDetail: string | null;
   achievementStatus: string | null;
   createdAt: string;
+  firstTouchedAt: string | null;
+  lastFollowUpAt: string | null;
   student: {
     id: string;
     name: string;
@@ -30,6 +33,25 @@ export interface LeadRow {
     deletedAt?: string | null;
     successor?: { id: string; nickname: string } | null;
   } | null;
+}
+
+function describeFollowUpAge(lead: LeadRow): { label: string; overdue: boolean } | null {
+  if ([5, 6, 7].includes(lead.followUpProgress)) return null;
+
+  if (!lead.firstTouchedAt) {
+    const hours = (Date.now() - new Date(lead.createdAt).getTime()) / (60 * 60 * 1000);
+    if (hours < 1) return { label: "刚创建", overdue: false };
+    if (hours < 24) return { label: `未首触 ${Math.floor(hours)}h`, overdue: hours >= SLA_FIRST_TOUCH_HOURS };
+    return { label: `未首触 ${Math.floor(hours / 24)}天`, overdue: true };
+  }
+
+  if (lead.lastFollowUpAt) {
+    const days = (Date.now() - new Date(lead.lastFollowUpAt).getTime()) / (24 * 60 * 60 * 1000);
+    if (days < 1) return { label: "今天跟进", overdue: false };
+    return { label: `已 ${Math.floor(days)} 天`, overdue: days >= SLA_FOLLOW_UP_DAYS };
+  }
+
+  return null;
 }
 
 const PROGRESS_MAP: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
@@ -47,6 +69,7 @@ export function getLeadColumns(actions: {
   onView: (lead: LeadRow) => void;
   onEdit: (lead: LeadRow) => void;
   onDelete: (lead: LeadRow) => void;
+  onAddFollowUp?: (lead: LeadRow) => void;
   /** 课程顾问列表头文案（默认 "课程顾问"，由调用方注入 useRoleName("sales") 后传入） */
   salesRoleName?: string;
 }): ColumnDef<LeadRow>[] {
@@ -90,6 +113,19 @@ export function getLeadColumns(actions: {
       cell: ({ row }) => <DepartedUserCell user={row.original.salesUser} />,
     },
     {
+      id: "followUpAge",
+      header: "跟进状态",
+      cell: ({ row }) => {
+        const age = describeFollowUpAge(row.original);
+        if (!age) return <span className="text-muted-foreground">-</span>;
+        return (
+          <Badge variant={age.overdue ? "destructive" : "outline"} className="font-normal">
+            {age.label}
+          </Badge>
+        );
+      },
+    },
+    {
       accessorKey: "createdAt",
       header: "创建时间",
       cell: ({ row }) => format(new Date(row.original.createdAt), "yyyy-MM-dd HH:mm"),
@@ -99,6 +135,17 @@ export function getLeadColumns(actions: {
       header: "操作",
       cell: ({ row }) => (
         <div className="flex items-center gap-1">
+          {actions.onAddFollowUp && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-primary"
+              title="快速记录跟进"
+              onClick={() => actions.onAddFollowUp?.(row.original)}
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+            </Button>
+          )}
           <Button variant="ghost" size="icon" className="h-8 w-8" title="查看详情" onClick={() => actions.onView(row.original)}>
             <Eye className="h-4 w-4" />
           </Button>

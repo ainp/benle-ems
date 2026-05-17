@@ -321,6 +321,10 @@ model Lead {
 
   remark String? @db.Text
 
+  // 跟进时间戳（冗余字段，用于看板 SLA 判定，由 FollowUp 写入时同步）
+  firstTouchedAt   DateTime? // 首次跟进时间（NULL 表示从未跟进）
+  lastFollowUpAt   DateTime? // 最近一次跟进时间
+
   createdById String?   @db.VarChar(100)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -336,6 +340,8 @@ model Lead {
   @@index([campusId])
   @@index([salesUserId])
   @@index([followUpProgress])
+  @@index([campusId, salesUserId, lastFollowUpAt], map: "leads_board_lastfollowup_idx")
+  @@index([campusId, salesUserId, createdAt], map: "leads_board_created_idx")
   @@map("leads")
 }
 

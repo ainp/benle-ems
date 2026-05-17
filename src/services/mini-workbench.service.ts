@@ -6,6 +6,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { ROLES } from "@/lib/permissions";
+import { getLeadBoardCounts } from "./lead-board.service";
 
 export type WorkbenchRole =
   | "parent"
@@ -125,12 +126,21 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
     };
   }
 
-  // ⑤ 销售视角（占位）
+  // ⑤ 销售视角：badge = 未跟进线索总数（自己名下，跨绑定校区求和）
   if (roles.includes(ROLES.SALES)) {
+    let badge = 0;
+    if (campusIds.length > 0) {
+      const perCampus = await Promise.all(
+        campusIds.map((cid) =>
+          getLeadBoardCounts({ campusId: cid, salesUserId: userId }).then((c) => c.unfollowedTotal),
+        ),
+      );
+      badge = perCampus.reduce((a, b) => a + b, 0);
+    }
     return {
       workbench: "sales",
       tabLabel: LABEL_MAP.sales,
-      badge: 0,
+      badge,
       campusNames,
     };
   }

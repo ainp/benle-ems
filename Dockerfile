@@ -13,6 +13,10 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY prisma ./prisma/
 
+# 切到淘宝 npm 镜像避免境外 registry.npmjs.org 在 docker 内 ECONNRESET（CN 网络）
+# 仅影响 build 阶段下载，不影响运行时
+RUN npm config set registry https://registry.npmmirror.com
+
 # 只安装 production 依赖（含 prisma client 的 linux native binding）
 RUN npm ci --omit=dev && npx prisma generate
 

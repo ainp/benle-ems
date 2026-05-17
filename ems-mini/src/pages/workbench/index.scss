@@ -127,7 +127,7 @@
     .empty-hint { display: block; font-size: 24px; color: #bbb; }
   }
 
-  /* 销售视角：占位 KPI 双卡片 + 校英主功能卡 */
+  /* 销售视角：KPI 双卡片 + 校英主功能卡 */
   .sales-view {
     .kpi-row {
       display: flex;
@@ -143,8 +143,11 @@
       text-align: center;
 
       .kpi-label { display: block; font-size: 24px; color: #999; margin-bottom: 12px; }
-      .kpi-value { display: block; font-size: 48px; font-weight: 600; color: #ccc; margin-bottom: 8px; }
-      .kpi-hint { display: block; font-size: 20px; color: #bbb; }
+      .kpi-value { display: block; font-size: 56px; font-weight: 700; color: #333; margin-bottom: 8px; }
+      .kpi-hint { display: block; font-size: 22px; color: #1890ff; }
+
+      &.kpi-card-warn .kpi-value { color: #e74c3c; }
+      &.kpi-card-primary .kpi-value { color: #1890ff; }
     }
     .schoolin-card {
       display: flex;

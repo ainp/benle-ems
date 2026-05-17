@@ -19,6 +19,7 @@ import { useRoleName } from "@/hooks/use-role-names";
 import { getLeadColumns, type LeadRow } from "./lead-columns";
 import dynamic from "next/dynamic";
 const LeadFormDialog = dynamic(() => import("./lead-form-dialog").then(m => m.LeadFormDialog), { ssr: false });
+const FollowUpFormDialog = dynamic(() => import("./[id]/follow-up-form-dialog").then(m => m.FollowUpFormDialog), { ssr: false });
 import { toast } from "sonner";
 import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
 
@@ -33,6 +34,26 @@ const PROGRESS_OPTIONS = [
   { label: "流失", value: "7" },
 ];
 
+type BoardFilter = "all" | "unfollowed" | "today";
+type UnfollowedType = "all" | "overdueFirstTouch" | "overdueFollowUp" | "explicitUntouched";
+
+const UNFOLLOWED_TYPE_OPTIONS: { label: string; value: UnfollowedType }[] = [
+  { label: "全部未跟进", value: "all" },
+  { label: "超时未首触 (>24h)", value: "overdueFirstTouch" },
+  { label: "逾期未续触 (>7天)", value: "overdueFollowUp" },
+  { label: "显式标记", value: "explicitUntouched" },
+];
+
+interface BoardCounts {
+  unfollowedTotal: number;
+  unfollowedByType: {
+    overdueFirstTouch: number;
+    overdueFollowUp: number;
+    explicitUntouched: number;
+  };
+  newLeadsToday: number;
+}
+
 const PAGE_KEY = "/marketing";
 
 export default function MarketingPage() {
@@ -45,13 +66,21 @@ export default function MarketingPage() {
   const [pageSize, setPageSize] = useState(() => getPageState(PAGE_KEY, "pageSize", 20));
   const [keyword, setKeyword] = useState(() => getPageState(PAGE_KEY, "keyword", ""));
   const [progress, setProgress] = useState(() => getPageState(PAGE_KEY, "progress", "all"));
+  const [boardFilter, setBoardFilter] = useState<BoardFilter>(
+    () => getPageState(PAGE_KEY, "boardFilter", "all") as BoardFilter,
+  );
+  const [unfollowedType, setUnfollowedType] = useState<UnfollowedType>(
+    () => getPageState(PAGE_KEY, "unfollowedType", "all") as UnfollowedType,
+  );
 
-  // 弹窗状态
+  const [counts, setCounts] = useState<BoardCounts | null>(null);
+
   const [formOpen, setFormOpen] = useState(false);
   const [editLead, setEditLead] = useState<LeadRow | null>(null);
+  const [followUpLead, setFollowUpLead] = useState<LeadRow | null>(null);
 
-  const stateRef = useRef({ page, pageSize, keyword, progress });
-  stateRef.current = { page, pageSize, keyword, progress };
+  const stateRef = useRef({ page, pageSize, keyword, progress, boardFilter, unfollowedType });
+  stateRef.current = { page, pageSize, keyword, progress, boardFilter, unfollowedType };
   useEffect(() => {
     return () => { usePageStateStore.getState().save(PAGE_KEY, stateRef.current); };
   }, []);
@@ -63,18 +92,43 @@ export default function MarketingPage() {
       page: String(page),
       pageSize: String(pageSize),
     });
-    if (keyword) params.set("keyword", keyword);
-    if (progress !== "all") params.set("followUpProgress", progress);
-    fetchData(`/api/leads?${params}`);
-  }, [campusId, page, pageSize, keyword, progress, fetchData]);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let endpoint = "/api/leads";
+    if (boardFilter === "unfollowed") {
+      endpoint = "/api/leads/unfollowed";
+      params.set("type", unfollowedType);
+    } else if (boardFilter === "today") {
+      endpoint = "/api/leads/today";
+    } else {
+      if (keyword) params.set("keyword", keyword);
+      if (progress !== "all") params.set("followUpProgress", progress);
+    }
+    fetchData(`${endpoint}?${params}`);
+  }, [campusId, page, pageSize, keyword, progress, boardFilter, unfollowedType, fetchData]);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  const loadCounts = useCallback(async () => {
+    if (!campusId) return;
+    try {
+      const res = await fetch(`/api/leads/board/counts?campusId=${campusId}`);
+      const json = await res.json();
+      if (res.ok && json.success) setCounts(json.data);
+    } catch {
+      // KPI 失败不阻塞主流程，列表仍可用
+    }
+  }, [campusId]);
+
+  useEffect(() => { loadCounts(); }, [loadCounts]);
 
   function handleSearch() {
     setPage(1);
-    // page 变化会通过 useEffect → loadData 自动触发请求
+  }
+
+  function switchBoardFilter(filter: BoardFilter) {
+    setBoardFilter(filter);
+    setPage(1);
+    if (filter !== "unfollowed") setUnfollowedType("all");
   }
 
   function handleView(lead: LeadRow) {
@@ -86,12 +140,17 @@ export default function MarketingPage() {
     setFormOpen(true);
   }
 
+  function handleAddFollowUp(lead: LeadRow) {
+    setFollowUpLead(lead);
+  }
+
   async function handleDelete(lead: LeadRow) {
     if (!confirm(`确定删除线索「${lead.student.name}」吗？`)) return;
     const result = await deleteMutate(`/api/leads/${lead.id}`, "DELETE");
     if (!result) return;
     toast.success("删除成功");
     loadData();
+    loadCounts();
   }
 
   const salesRoleName = useRoleName("sales");
@@ -99,6 +158,7 @@ export default function MarketingPage() {
     onView: handleView,
     onEdit: handleEdit,
     onDelete: handleDelete,
+    onAddFollowUp: handleAddFollowUp,
     salesRoleName,
   });
 
@@ -110,9 +170,17 @@ export default function MarketingPage() {
     );
   }
 
+  function chipClasses(active: boolean) {
+    return [
+      "inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-sm transition-colors cursor-pointer border",
+      active
+        ? "bg-primary text-primary-foreground border-primary"
+        : "bg-background hover:bg-accent border-border text-foreground",
+    ].join(" ");
+  }
+
   return (
     <div className="space-y-4">
-      {/* 页面标题 + 操作按钮 */}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold">线索管理</h1>
@@ -131,36 +199,95 @@ export default function MarketingPage() {
         </Button>
       </div>
 
-      {/* 搜索筛选栏 */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder="搜索姓名或手机号..."
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-            className="pl-9"
-          />
-        </div>
-        <Select value={progress} onValueChange={(v) => { setProgress(v); setPage(1); }}>
-          <SelectTrigger className="w-[140px]">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PROGRESS_OPTIONS.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Button variant="outline" onClick={handleSearch}>
-          搜索
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={chipClasses(boardFilter === "all")}
+          onClick={() => switchBoardFilter("all")}
+        >
+          全部线索
+        </button>
+        <button
+          type="button"
+          className={chipClasses(boardFilter === "unfollowed")}
+          onClick={() => switchBoardFilter("unfollowed")}
+        >
+          未跟进
+          {counts && (
+            <span className="ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-xs text-destructive-foreground">
+              {counts.unfollowedTotal}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className={chipClasses(boardFilter === "today")}
+          onClick={() => switchBoardFilter("today")}
+        >
+          今日新增
+          {counts && (
+            <span className="ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-xs text-primary-foreground">
+              {counts.newLeadsToday}
+            </span>
+          )}
+        </button>
+
+        {boardFilter === "unfollowed" && (
+          <Select
+            value={unfollowedType}
+            onValueChange={(v) => {
+              setUnfollowedType(v as UnfollowedType);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-[200px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {UNFOLLOWED_TYPE_OPTIONS.map((opt) => {
+                const cnt =
+                  opt.value === "all"
+                    ? counts?.unfollowedTotal
+                    : counts?.unfollowedByType[opt.value];
+                return (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label} {cnt !== undefined ? `(${cnt})` : ""}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
+        )}
       </div>
 
-      {/* 数据表格 */}
+      {boardFilter === "all" && (
+        <div className="flex items-center gap-3">
+          <div className="relative flex-1 max-w-sm">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              placeholder="搜索姓名或手机号..."
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+              className="pl-9"
+            />
+          </div>
+          <Select value={progress} onValueChange={(v) => { setProgress(v); setPage(1); }}>
+            <SelectTrigger className="w-[140px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {PROGRESS_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button variant="outline" onClick={handleSearch}>搜索</Button>
+        </div>
+      )}
+
       <DataTable
         columns={columns}
         data={data}
@@ -172,14 +299,24 @@ export default function MarketingPage() {
         loading={loading}
       />
 
-      {/* 创建/编辑弹窗 */}
       <LeadFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
         campusId={campusId}
         editData={editLead}
-        onSuccess={loadData}
+        onSuccess={() => { loadData(); loadCounts(); }}
       />
+
+      {followUpLead && (
+        <FollowUpFormDialog
+          open={!!followUpLead}
+          onOpenChange={(open) => { if (!open) setFollowUpLead(null); }}
+          leadId={followUpLead.id}
+          studentId={followUpLead.student.id}
+          campusId={campusId}
+          onSuccess={() => { setFollowUpLead(null); loadData(); loadCounts(); }}
+        />
+      )}
     </div>
   );
 }

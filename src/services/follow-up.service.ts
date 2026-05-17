@@ -1,10 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateFollowUpInput } from "@/schemas/follow-up";
 
-/** 创建沟通记录 */
 export async function createFollowUp(input: CreateFollowUpInput, createdById?: string) {
   return prisma.$transaction(async (tx) => {
-    // 创建沟通记录
+    const now = new Date();
+
     const followUp = await tx.followUp.create({
       data: {
         studentId: input.studentId,
@@ -23,13 +23,20 @@ export async function createFollowUp(input: CreateFollowUpInput, createdById?: s
       },
     });
 
-    // 同步更新线索的意向度和跟进阶段
-    if (input.leadId && (input.intention || input.followUpProgress)) {
+    // 同步线索：意向度 / 跟进阶段 + 看板冗余时间戳。
+    // firstTouchedAt 用 updateMany + where firstTouchedAt: null 一次原子写入（仅首次命中）；
+    // 其它字段（lastFollowUpAt / intention / progress）用 update 总是覆盖。
+    if (input.leadId) {
+      await tx.lead.updateMany({
+        where: { id: input.leadId, firstTouchedAt: null },
+        data: { firstTouchedAt: now },
+      });
       await tx.lead.update({
         where: { id: input.leadId },
         data: {
           ...(input.intention && { intention: input.intention }),
           ...(input.followUpProgress && { followUpProgress: input.followUpProgress }),
+          lastFollowUpAt: now,
         },
       });
     }

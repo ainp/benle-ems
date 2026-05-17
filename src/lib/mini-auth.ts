@@ -111,3 +111,23 @@ export function assertSchoolInSalesRole(ctx: MiniAuthContext): NextResponse | nu
   if (!ctx.roles.some((r) => allowed.includes(r))) return forbidden("校英功能仅对销售开放");
   return null;
 }
+
+/** 销售线索看板角色守卫：对齐 PC 端 marketing:read（sales/super_admin/campus_admin/receptionist）。
+ *  教师/财务/家长不能访问。
+ */
+export function assertMarketingRole(ctx: MiniAuthContext): NextResponse | null {
+  if (ctx.userType !== "staff") return forbidden("仅员工可访问销售线索");
+  const allowed = ["sales", "super_admin", "campus_admin", "receptionist"];
+  if (!ctx.roles.some((r) => allowed.includes(r))) return forbidden("您的角色无权访问销售线索");
+  return null;
+}
+
+/** Mini 数据范围：纯销售看自己（返回 userId），其它角色返回 null（不过滤）。
+ *  对齐 PC 端 getDataScope() 但适配 mini ctx 形态。
+ */
+export function getMiniSalesScope(ctx: MiniAuthContext): string | null {
+  const r = ctx.roles;
+  const isPureSales =
+    r.includes("sales") && !r.includes("super_admin") && !r.includes("campus_admin");
+  return isPureSales ? ctx.userId : null;
+}
