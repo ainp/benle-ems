@@ -44,28 +44,28 @@ export const classHourRefundExecuteSchema = z.object({
   reason: z.string().max(500).optional(),
 });
 
+// 谈判金额公共字段（按期退 + 整单退共用）
+//   actual ≠ theoretical 时 differenceReason 必填 ≥10 字（后端校验）
+//   actual > theoretical 时 confirmText 必须 = "OVER" + 仅 super_admin/campus_admin 可提交
+const negotiableRefundFields = {
+  actualAmount: z.number().int().min(0, "退款金额必须 ≥ 0"),
+  differenceReason: z.string().max(500).optional(),
+  comment: z.string().max(500).optional(),
+  confirmText: z.string().optional(),
+};
+
 // 按期退费（Phase 4 批次 3 + Phase 7 拆期支持谈判金额）
 export const periodRefundRequestSchema = z.object({
   orderItemId: z.string().min(1),
   seqNos: z.array(z.number().int().min(1)).min(1, "至少选择 1 期"),
-  /** 谈判后的实际退款金额（分）。与 createOrderRefundSchema 一致 */
-  actualAmount: z.number().int().min(0, "退款金额必须 ≥ 0"),
-  /** actual ≠ theoretical 时必填（后端校验至少 10 字） */
-  differenceReason: z.string().max(500).optional(),
-  comment: z.string().max(500).optional(),
-  /** actual > theoretical 时必须传 "OVER" 二次确认 */
-  confirmText: z.string().optional(),
-  /** 兼容旧字段，向下兼容（迁移期保留） */
-  reason: z.string().max(500).optional(),
+  ...negotiableRefundFields,
+  reason: z.string().max(500).optional(), // 旧字段向下兼容（迁移期保留）
 });
 
 // 整单退费（Phase 4 — 多期 SKU 一键退）
 export const createOrderRefundSchema = z.object({
   orderId: z.string().min(1, "请选择订单"),
-  actualAmount: z.number().int().min(0, "退款金额必须 ≥ 0"),
-  differenceReason: z.string().max(500).optional(), // actual !== theoretical 时由后端校验 ≥10 字
-  comment: z.string().max(500).optional(),
-  confirmText: z.string().optional(), // actual > theoretical 时必须 = "OVER"
+  ...negotiableRefundFields,
 });
 
 export type CreateOrderRefundInput = z.infer<typeof createOrderRefundSchema>;

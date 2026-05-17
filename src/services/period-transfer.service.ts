@@ -209,6 +209,52 @@ export async function previewTransfer(req: TransferRequest) {
 
 const SEASON_TAG_CN: Record<SeasonCode, string> = { spring: "春", summer: "暑", autumn: "秋", winter: "寒" };
 
+/** 创建升档补差 fake 订单（whole/partial 共用；fake item: 无 courseId/skuId/goodsId → ClassHour 不生成） */
+async function createUpgradeOrder(
+  tx: TxClient,
+  preview: { period: { id: string; studentId: string; campusId: string; sellerId: string | null }; priceDeltaCents: number },
+  seasonTag: string,
+) {
+  return tx.order.create({
+    data: {
+      no: genNo("OT"),
+      studentId: preview.period.studentId, campusId: preview.period.campusId,
+      sellerId: preview.period.sellerId,
+      totalPrice: preview.priceDeltaCents, payPrice: preview.priceDeltaCents,
+      status: 0, approvalStatus: 0,
+      remark: `${seasonTag}（来源期 ${preview.period.id}）`,
+      items: { create: [{ courseName: seasonTag, period: 0, quantity: 1, originalPrice: preview.priceDeltaCents, payPrice: preview.priceDeltaCents }] },
+    },
+    select: { id: true, no: true },
+  });
+}
+
+/** 创建降档退差 Refund(refundType=4)（whole/partial 共用，plan 由调用方提供） */
+async function createDowngradeRefund(
+  tx: TxClient,
+  preview: { period: { orderId: string; courseId: string | null }; priceDeltaCents: number },
+  plan: Prisma.InputJsonValue,
+  reason: string,
+  operatorId: string | undefined,
+) {
+  const orderInfo = await tx.order.findUnique({
+    where: { id: preview.period.orderId },
+    select: { studentId: true, campusId: true, payment: { select: { id: true } } },
+  });
+  if (!orderInfo) throw new Error("订单不存在");
+  return tx.refund.create({
+    data: {
+      no: genNo("R"), refundType: 4,
+      studentId: orderInfo.studentId, courseId: preview.period.courseId, campusId: orderInfo.campusId,
+      paymentId: orderInfo.payment?.id ?? null,
+      plan,
+      refundPrice: -preview.priceDeltaCents,
+      reason,
+      approvalStatus: 0, operatorId, status: 0,
+    },
+  });
+}
+
 /**
  * 执行转期：分两条主线
  * - whole（未消耗）：v2.0~v2.3 旧路径，按 kind 分 same/upgrade/downgrade
@@ -248,50 +294,24 @@ export async function transferPeriod(req: TransferRequest) {
 
       if (preview.kind === "upgrade") {
         const seasonTag = `转期补差: ${preview.period.seasonYear}${SEASON_TAG_CN[preview.period.season as SeasonCode]} → ${preview.target.seasonYear}${SEASON_TAG_CN[preview.target.season as SeasonCode]}`;
-        const order = await tx.order.create({
-          data: {
-            no: genNo("OT"),
-            studentId: preview.period.studentId, campusId: preview.period.campusId,
-            sellerId: preview.period.sellerId,
-            totalPrice: preview.priceDeltaCents, payPrice: preview.priceDeltaCents,
-            status: 0, approvalStatus: 0,
-            remark: `${seasonTag}（来源期 ${preview.period.id}）`,
-            items: { create: [{ courseName: seasonTag, period: 0, quantity: 1, originalPrice: preview.priceDeltaCents, payPrice: preview.priceDeltaCents }] },
-          },
-          select: { id: true, no: true },
-        });
+        const order = await createUpgradeOrder(tx, preview, seasonTag);
         const transfer = await tx.periodTransfer.create({
           data: { ...baseTransferData, status: "pending", upgradeOrderId: order.id },
         });
         return { kind: preview.kind, splitMode: "whole" as const, status: "pending" as const, transfer, priceDeltaCents: preview.priceDeltaCents, upgradeOrder: order };
       }
 
-      // downgrade：创建 Refund(refundType=4)
-      const orderInfo = await tx.order.findUnique({
-        where: { id: preview.period.orderId },
-        select: { studentId: true, campusId: true, payment: { select: { id: true } } },
-      });
-      if (!orderInfo) throw new Error("订单不存在");
-      const refund = await tx.refund.create({
-        data: {
-          no: genNo("R"), refundType: 4,
-          studentId: orderInfo.studentId, courseId: preview.period.courseId, campusId: orderInfo.campusId,
-          paymentId: orderInfo.payment?.id ?? null,
-          plan: {
-            source: "period_transfer",
-            splitMode: "whole",
-            fromPeriodId: preview.period.id,
-            fromSeason: preview.period.season, fromSeasonYear: preview.period.seasonYear,
-            toSeason: preview.target.season, toSeasonYear: preview.target.seasonYear,
-            periodHours: preview.period.periodHours,
-            tuitionDeltaCents: preview.tuitionDeltaCents,
-            textbookDeltaCents: preview.textbookDeltaCents,
-          } as Prisma.InputJsonValue,
-          refundPrice: -preview.priceDeltaCents,
-          reason: req.note ?? `转期退差：${preview.period.season} → ${preview.target.season}`,
-          approvalStatus: 0, operatorId: req.operatorId, status: 0,
-        },
-      });
+      // whole downgrade：创建 Refund(refundType=4)
+      const refund = await createDowngradeRefund(tx, preview, {
+        source: "period_transfer",
+        splitMode: "whole",
+        fromPeriodId: preview.period.id,
+        fromSeason: preview.period.season, fromSeasonYear: preview.period.seasonYear,
+        toSeason: preview.target.season, toSeasonYear: preview.target.seasonYear,
+        periodHours: preview.period.periodHours,
+        tuitionDeltaCents: preview.tuitionDeltaCents,
+        textbookDeltaCents: preview.textbookDeltaCents,
+      }, req.note ?? `转期退差：${preview.period.season} → ${preview.target.season}`, req.operatorId);
       const transfer = await tx.periodTransfer.create({
         data: { ...baseTransferData, status: "pending", refundId: refund.id },
       });
@@ -319,55 +339,29 @@ export async function transferPeriod(req: TransferRequest) {
 
     if (settlementKind === "upgrade") {
       const seasonTag = `拆期转期补差: ${preview.period.seasonYear}${SEASON_TAG_CN[preview.period.season as SeasonCode]}(剩${preview.partial.remainsHours}节) → ${preview.target.seasonYear}${SEASON_TAG_CN[preview.target.season as SeasonCode]}(满${preview.partial.newPeriodHours}节)`;
-      const order = await tx.order.create({
-        data: {
-          no: genNo("OT"),
-          studentId: preview.period.studentId, campusId: preview.period.campusId,
-          sellerId: preview.period.sellerId,
-          totalPrice: preview.priceDeltaCents, payPrice: preview.priceDeltaCents,
-          status: 0, approvalStatus: 0,
-          remark: `${seasonTag}（来源期 ${preview.period.id}）`,
-          items: { create: [{ courseName: seasonTag, period: 0, quantity: 1, originalPrice: preview.priceDeltaCents, payPrice: preview.priceDeltaCents }] },
-        },
-        select: { id: true, no: true },
-      });
+      const order = await createUpgradeOrder(tx, preview, seasonTag);
       const transfer = await tx.periodTransfer.create({
         data: { ...baseTransferData, status: "pending", upgradeOrderId: order.id },
       });
       return { kind: preview.kind, splitMode: "partial" as const, status: "pending" as const, transfer, priceDeltaCents: preview.priceDeltaCents, upgradeOrder: order };
     }
 
-    // partial downgrade：创建 Refund(refundType=4)
-    const orderInfo = await tx.order.findUnique({
-      where: { id: preview.period.orderId },
-      select: { studentId: true, campusId: true, payment: { select: { id: true } } },
-    });
-    if (!orderInfo) throw new Error("订单不存在");
-    const refund = await tx.refund.create({
-      data: {
-        no: genNo("R"), refundType: 4,
-        studentId: orderInfo.studentId, courseId: preview.period.courseId, campusId: orderInfo.campusId,
-        paymentId: orderInfo.payment?.id ?? null,
-        plan: {
-          source: "period_transfer",
-          splitMode: "partial",
-          fromPeriodId: preview.period.id,
-          fromSeason: preview.period.season, fromSeasonYear: preview.period.seasonYear,
-          toSeason: preview.target.season, toSeasonYear: preview.target.seasonYear,
-          consumedHours: preview.partial.consumedHours,
-          remainsHours: preview.partial.remainsHours,
-          keptTuition: preview.partial.keptTuition,
-          transferredTuition: preview.partial.transferredTuition,
-          newPeriodTuition: preview.partial.newPeriodTuition,
-          newPeriodHours: preview.partial.newPeriodHours,
-          tuitionDeltaCents: preview.tuitionDeltaCents,
-          textbookDeltaCents: preview.textbookDeltaCents,
-        } as Prisma.InputJsonValue,
-        refundPrice: -preview.priceDeltaCents,
-        reason: req.note ?? `拆期转期退差：${preview.period.season} → ${preview.target.season}`,
-        approvalStatus: 0, operatorId: req.operatorId, status: 0,
-      },
-    });
+    // partial downgrade
+    const refund = await createDowngradeRefund(tx, preview, {
+      source: "period_transfer",
+      splitMode: "partial",
+      fromPeriodId: preview.period.id,
+      fromSeason: preview.period.season, fromSeasonYear: preview.period.seasonYear,
+      toSeason: preview.target.season, toSeasonYear: preview.target.seasonYear,
+      consumedHours: preview.partial.consumedHours,
+      remainsHours: preview.partial.remainsHours,
+      keptTuition: preview.partial.keptTuition,
+      transferredTuition: preview.partial.transferredTuition,
+      newPeriodTuition: preview.partial.newPeriodTuition,
+      newPeriodHours: preview.partial.newPeriodHours,
+      tuitionDeltaCents: preview.tuitionDeltaCents,
+      textbookDeltaCents: preview.textbookDeltaCents,
+    }, req.note ?? `拆期转期退差：${preview.period.season} → ${preview.target.season}`, req.operatorId);
     const transfer = await tx.periodTransfer.create({
       data: { ...baseTransferData, status: "pending", refundId: refund.id },
     });

@@ -994,10 +994,8 @@ export async function approvePeriodRefund(refundId: string, approverId: string, 
       const periodActualRefund = Math.round(plan.actualTotal * ratio);
 
       if (p.needsSplit) {
-        // partial 模式：拆期 — 原期 periodHours 缩水到 consumedHours，classId 置 null
         const originPeriodHours = live.periodHours;
         const newPeriodHours = live.consumedHours;
-        // 缩水后的 tuition = 已消耗部分对应的学费（与理论退款互补）
         const tuitionAfter = originPeriodHours > 0
           ? Math.floor((live.tuition * newPeriodHours) / originPeriodHours)
           : 0;
@@ -1016,25 +1014,16 @@ export async function approvePeriodRefund(refundId: string, approverId: string, 
             splitFromTransferAt: new Date(),
           },
         });
-
-        // 退班（仅 partial 模式 + 原 classId 非空）
-        if (live.classId && refund.studentId) {
-          await detachStudentFromClassIfNoActivePeriod(tx, live.classId, refund.studentId, p.orderItemPeriodId);
-        }
       } else {
-        // full 模式：整期退（未消耗），保持旧行为
         await tx.orderItemPeriod.update({
           where: { id: p.orderItemPeriodId },
-          data: {
-            refundedAt: new Date(),
-            refundAmount: periodActualRefund,
-          },
+          data: { refundedAt: new Date(), refundAmount: periodActualRefund },
         });
+      }
 
-        // full 模式也需要退班（如果该期已选班）
-        if (live.classId && refund.studentId) {
-          await detachStudentFromClassIfNoActivePeriod(tx, live.classId, refund.studentId, p.orderItemPeriodId);
-        }
+      // 退班：full / partial 模式共用（仅当该期已选班）
+      if (live.classId && refund.studentId) {
+        await detachStudentFromClassIfNoActivePeriod(tx, live.classId, refund.studentId, p.orderItemPeriodId);
       }
 
       const agg = byOrderItem.get(live.orderItemId) ?? { hours: 0, amount: 0 };
@@ -1165,7 +1154,7 @@ export interface OrderRefundPlan {
   comment?: string;
 }
 
-/** 计算订单的整单退费理论值（每期未消耗学费 + 未确认收入教材）*/
+/** 计算订单的整单退费理论值（复用 calcPeriodRefund，过滤 refundedAt 期，strip 仅 partial 字段） */
 function calcOrderRefundPerPeriod(order: {
   items: Array<{
     id: string;
@@ -1180,28 +1169,19 @@ function calcOrderRefundPerPeriod(order: {
   const perPeriod: OrderRefundPerPeriod[] = [];
   for (const item of order.items) {
     for (const p of item.periods) {
-      if (p.refundedAt) continue; // 已退过的不计
-      const remains = Math.max(0, p.periodHours - p.consumedHours);
-      const theoreticalTuition = p.periodHours > 0
-        ? Math.floor((p.tuition * remains) / p.periodHours)
-        : 0;
-      const theoreticalTextbook = p.textbookRevenueRecognized ? 0 : p.textbookPaid;
-      perPeriod.push({
-        orderItemPeriodId: p.id,
-        orderItemId: item.id,
-        seqNo: p.seqNo,
-        season: p.season,
-        seasonYear: p.seasonYear,
-        periodHours: p.periodHours,
-        consumedHours: p.consumedHours,
-        remainsHours: remains,
-        tuition: p.tuition,
-        textbookPaid: p.textbookPaid,
+      if (p.refundedAt) continue;
+      const calc = calcPeriodRefund({
+        id: p.id, orderItemId: item.id, seqNo: p.seqNo,
+        season: p.season, seasonYear: p.seasonYear,
+        periodHours: p.periodHours, consumedHours: p.consumedHours,
+        tuition: p.tuition, textbookPaid: p.textbookPaid,
         textbookRevenueRecognized: p.textbookRevenueRecognized,
-        theoreticalTuition,
-        theoreticalTextbook,
-        theoreticalSubtotal: theoreticalTuition + theoreticalTextbook,
+        classId: null,
       });
+      // OrderRefundPerPeriod 不带 classId / needsSplit
+      const { classId: _c, needsSplit: _n, ...rest } = calc;
+      void _c; void _n;
+      perPeriod.push(rest);
     }
   }
   return perPeriod;
