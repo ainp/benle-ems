@@ -1,8 +1,20 @@
 # 订单操作与维护手册
 
-> **版本：** v3.7.1（v3.7 + 补差订单支付即激活转期，2026-05-17）
+> **版本：** v3.7.2（partial 转期对齐整期转，不新建期，2026-05-17）
 > **适用对象：** 本乐戏剧教育所有涉及订单操作的人员（销售/前台/校管/财务/超管/运维）
 > **特别强调：** 取消订单与退费规则、对**钱**和**各类实体**的具体走向、灰度运维 SOP
+
+> **v3.7.2（2026-05-17）partial 转期不再新建期 — 对齐整期转语义**
+>
+> 修复 v3.7 设计 bug：partial 拆期转期后订单期数 +1（原期缩水 + 新期承载满课时），破坏整期转 v2.2 早就解决的「期数恒定 + 按时间线 reseq + 转期历史挂原期位置」三件事。
+>
+> v3.7.2 起 partial 转期 settle 算法跟整期转 whole 完全对齐：直接修改原期 P1.season / periodHours / tuition（满期金额）+ consumedHours 保留 + classId 置 null + 退原班，不新建期。
+>
+> 存量数据迁移：`POST /api/admin/migrate-partial-merge-back`（settings:write）+ 脚本 `scripts/migrate-partial-merge-back-prod.mjs --apply`。
+>
+> 财务 quirk：partial 拆期后已消耗课时在账面上"归属转移"到新季节（attendance 历史不动），与整期转一致。
+>
+> 详见 lessons #160。
 
 > **v3.7.1（2026-05-17）补差订单支付即激活转期 — lessons #159 一致性修复**
 >
@@ -2347,6 +2359,14 @@ ORDER BY "createdAt" DESC LIMIT 50;
   - `docs/user-manual.md` —— 全功能用户手册（订单模块为本手册的子集）
   - `docs/deploy-guide.md` —— 部署/Cron/迁移操作指南
 - **Changelog**：
+  - **v3.7.2（2026-05-17）** partial 转期对齐整期转，不新建期（lessons #160）：
+    - **bug 现象**：partial 拆期转期后订单期数 +1 — 原期 #1 缩水到 4 节还在，新期 #6 满 30 节单独存在，转期历史无反向链
+    - **根因**：v3.7 设计 partial 算法时引入"补满期"P_new，破坏整期转 v2.2 早就解决的「期数恒定 + reseq + 转期历史挂原期」
+    - **修复**：settleTransferInTx partial 分支重写跟 whole 完全对齐 — 直接 update 原期 (season + periodHours 满期 + tuition 满期金额 + consumedHours 保留 + classId null + splitFromTransferAt 审计) + 复用 voidAndReplaceAgreementsForPeriod helper + reseq；不再新建期
+    - **存量迁移**：admin API `POST /api/admin/migrate-partial-merge-back`（settings:write）扫 `splitMode=partial && newPeriodId != null` 把新期字段 merge 回原期 + 迁移合同 + 删除新期 + reseq；脚本 `migrate-partial-merge-back-prod.mjs`
+    - **schema 字段保留**：originPeriodHours / transferredFromPeriodId / newPeriodId 不 drop（保留作 v3.7 数据审计），新代码不写入
+    - **验证**：vitest 42/42（含 transfer-activate-on-pay T1 断言改为原期 season 已转）；prod 存量 1 单（O20260514690946）成功合并 → 6 期回到 5 期 + 时间线排序正确
+    - lessons sink: #160
   - **v3.7.1（2026-05-17）** 补差订单支付即激活转期（一致性修复 + lessons #159）：
     - **bug 根因**：v3.5 lessons #135 把课时入账推前到 status=5 但漏改转期激活路径；补差订单支付（status=5）后 PeriodTransfer 仍 pending，须等 T+1 财务对账才生效，导致用户看到课时账户没增加 + 新期没建立 + 合同没更新
     - **修复**：抽 `tryActivateTransfersForOrder(tx, orderId)` helper，4 处 status 进入 5 路径统一接入（createOfflinePayment / handleWechatNotify / handleAlipayNotify / simulatePaymentSuccess），原 status=10 路径保留作幂等兜底

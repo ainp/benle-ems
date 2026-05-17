@@ -426,7 +426,13 @@ interface PreviewLike {
 }
 
 /**
- * settle：whole 模式改原期 / partial 模式拆期 + ClassHour 同步 + 合同处理 + （partial）退原班
+ * settle：whole/partial 共用同一流程（v3.7.2 重构 — partial 不再新建期，直接改原期对齐整期转）
+ *
+ * whole / partial 差异仅在 period update 数据：
+ *  - whole: 改 season + tuition increment priceDelta + 可换教材
+ *  - partial: 改 season + tuition 改为满期金额 + textbook 保留 + consumedHours 保留 + 标 splitFromTransferAt 审计
+ *
+ * 末尾共用：退原班（仅 partial 且 classId 非空）+ ClassHour 同步 + 合同作废重签 + reseq seqNo
  */
 async function settleTransferInTx(
   tx: TxClient,
@@ -436,12 +442,34 @@ async function settleTransferInTx(
   description: string,
   splitMode: "whole" | "partial" = "whole",
 ) {
-  // ============ whole 模式（v2.0~v2.3 旧路径）============
-  if (splitMode === "whole") {
-    const periodUpdate: Prisma.OrderItemPeriodUpdateInput = {
-      season: ctx.target.season, seasonYear: ctx.target.seasonYear,
-      class: ctx.target.classId ? { connect: { id: ctx.target.classId } } : { disconnect: true },
-    };
+  // 查源期 + studentId / classId（partial 退原班用）
+  const fromPeriod = await tx.orderItemPeriod.findUnique({
+    where: { id: ctx.period.id },
+    select: {
+      orderItemId: true, classId: true,
+      orderItem: { select: { order: { select: { studentId: true } } } },
+    },
+  });
+  if (!fromPeriod) throw new Error("源期不存在");
+  const originalClassId = fromPeriod.classId;
+  const studentId = fromPeriod.orderItem.order.studentId;
+
+  // 构造 period update：whole / partial 分支
+  const periodUpdate: Prisma.OrderItemPeriodUpdateInput = {
+    season: ctx.target.season,
+    seasonYear: ctx.target.seasonYear,
+    class: ctx.target.classId ? { connect: { id: ctx.target.classId } } : { disconnect: true },
+  };
+  if (splitMode === "partial") {
+    if (!ctx.partial) throw new Error("内部错误：partial settle 缺少 partial 数据");
+    // 直接把原期改为满期目标 — periodHours 不变（newPeriodHours = ref periodHours，通常等于 fromPeriod.periodHours）
+    // tuition 换为目标期满金额；consumedHours / textbook 保留原期不动
+    periodUpdate.periodHours = ctx.partial.newPeriodHours;
+    periodUpdate.tuition = ctx.partial.newPeriodTuition;
+    periodUpdate.tuitionOriginal = ctx.partial.newPeriodTuition;
+    periodUpdate.tuitionDiscount = 0;
+    periodUpdate.splitFromTransferAt = new Date();
+  } else {
     if (priceDeltaCents !== 0) periodUpdate.tuition = { increment: priceDeltaCents };
     if (ctx.refTextbook) {
       periodUpdate.textbookGoods = ctx.refTextbook.goodsId
@@ -449,171 +477,29 @@ async function settleTransferInTx(
       periodUpdate.textbookPaid = ctx.refTextbook.paid;
       periodUpdate.textbookOriginalPrice = ctx.refTextbook.originalPrice;
     }
-    await tx.orderItemPeriod.update({ where: { id: ctx.period.id }, data: periodUpdate });
-
-    if (priceDeltaCents !== 0) {
-      await syncClassHourForTransfer(tx, ctx.period.orderItemId, priceDeltaCents, ctx.period.id, operatorId, description);
-    }
-    const ag = await voidAndReplaceAgreementsForPeriod(tx, ctx.period.id);
-    await reseqOrderItemPeriods(tx, ctx.period.orderItemId);
-    return {
-      voidedAgreementIds: ag.voidedIds as unknown as Prisma.InputJsonValue,
-      newAgreementIds: (ag.newId ? [ag.newId] : []) as unknown as Prisma.InputJsonValue,
-      pdfPending: ag.pdfPending,
-      newAgreementId: ag.newId,
-      newPeriodId: null as string | null,
-    };
   }
+  await tx.orderItemPeriod.update({ where: { id: ctx.period.id }, data: periodUpdate });
 
-  // ============ partial 模式（Phase 7 拆期路径）============
-  if (!ctx.partial) throw new Error("内部错误：partial settle 缺少 partial 数据");
-  const {
-    consumedHours, remainsHours,
-    keptTuition, newPeriodTuition, newPeriodHours,
-  } = ctx.partial;
-
-  // 1. 查源期完整数据 + 当前 originPeriodHours / classId / studentId（防 stale）
-  const fromPeriod = await tx.orderItemPeriod.findUnique({
-    where: { id: ctx.period.id },
-    select: {
-      orderItemId: true, periodHours: true, tuition: true, tuitionOriginal: true,
-      classId: true, textbookGoodsId: true, textbookOriginalPrice: true,
-      orderItem: { select: { order: { select: { studentId: true } } } },
-    },
-  });
-  if (!fromPeriod) throw new Error("源期不存在");
-  const originPeriodHours = fromPeriod.periodHours;
-  const studentId = fromPeriod.orderItem.order.studentId;
-  const originalClassId = fromPeriod.classId;
-
-  // 2. 缩水原期：periodHours 缩到 consumedHours，tuition 缩到已消耗对应金额，classId 置 null
-  const tuitionOriginalAfter = originPeriodHours > 0
-    ? Math.floor((fromPeriod.tuitionOriginal * consumedHours) / originPeriodHours)
-    : 0;
-  await tx.orderItemPeriod.update({
-    where: { id: ctx.period.id },
-    data: {
-      originPeriodHours,
-      periodHours: consumedHours,
-      tuition: keptTuition,
-      tuitionOriginal: tuitionOriginalAfter,
-      tuitionDiscount: Math.max(0, tuitionOriginalAfter - keptTuition),
-      class: { disconnect: true },
-      splitFromTransferAt: new Date(),
-      // 教材保留原期不动（partial 模式必然 textbookRevenueRecognized=true）
-    },
-  });
-
-  // 3. 退原班（如有）
-  if (originalClassId && studentId) {
+  // partial 模式 + 原 classId 非空：退原班
+  if (splitMode === "partial" && originalClassId && studentId) {
     await detachStudentFromClassIfNoActivePeriod(tx, originalClassId, studentId, ctx.period.id);
   }
 
-  // 4. 新建"补满期"：满 newPeriodHours，承载 transferred + 补差
-  // seqNo 用临时大号（避免 unique 冲突），之后 reseqOrderItemPeriods 重排
-  const tempSeqNo = await getMaxSeqNoForOrderItem(tx, fromPeriod.orderItemId) + 1000;
-  const newPeriod = await tx.orderItemPeriod.create({
-    data: {
-      orderItemId: fromPeriod.orderItemId,
-      seqNo: tempSeqNo,
-      season: ctx.target.season,
-      seasonYear: ctx.target.seasonYear,
-      periodHours: newPeriodHours,
-      tuition: newPeriodTuition,
-      tuitionOriginal: newPeriodTuition,
-      tuitionDiscount: 0,
-      textbookGoodsId: fromPeriod.textbookGoodsId, // 同教材沿用
-      textbookOriginalPrice: fromPeriod.textbookOriginalPrice,
-      textbookPaid: 0, // 同教材沿用，无额外教材费
-      textbookRevenueRecognized: false,
-      consumedHours: 0,
-      classId: ctx.target.classId ?? null,
-      transferredFromPeriodId: ctx.period.id,
-    },
-    select: { id: true, seqNo: true },
-  });
-
-  // 5. ClassHour 同步：净 hours 变化 = newPeriodHours - remainsHours；净 tuition 变化 = priceDeltaCents
-  const hoursDelta = newPeriodHours - remainsHours;
-  await syncClassHourForTransfer(tx, fromPeriod.orderItemId, priceDeltaCents, ctx.period.id, operatorId, description, hoursDelta);
-
-  // 6. 合同处理：作废原期旧合同 + 给新期生成合同（沿用 snapshot + signature）
-  const oldAgreements = await tx.agreement.findMany({
-    where: { orderItemPeriodId: ctx.period.id, status: { in: [0, 1] } },
-    orderBy: { sequenceNo: "desc" },
-  });
-  const voidedIds = oldAgreements.map((a) => a.id);
-  if (voidedIds.length > 0) {
-    await tx.agreement.updateMany({
-      where: { id: { in: voidedIds } },
-      data: { status: 2 },
-    });
-  }
-  const snapshot = oldAgreements[0];
-  const reuseSignature = snapshot?.status === 1
-    && snapshot.signatureUrl != null
-    && snapshot.signatureUrl !== ""
-    && !snapshot.signatureUrl.startsWith("pending://");
-
-  let newAgreementId: string | null = null;
-  let pdfPending = false;
-  if (snapshot) {
-    const { generateAgreementNo } = await import("@/lib/period-transfer-helpers");
-    const SEASON_TAG: Record<SeasonCode, string> = { spring: "春", summer: "暑", autumn: "秋", winter: "寒" };
-    const seasonLabel = SEASON_TAG[ctx.target.season as SeasonCode] ?? "";
-    const seasonTag = `${ctx.target.seasonYear}${seasonLabel}`;
-    const newAg = await tx.agreement.create({
-      data: {
-        orderId: snapshot.orderId,
-        orderItemId: snapshot.orderItemId,
-        orderItemPeriodId: newPeriod.id,
-        agreementNo: generateAgreementNo(),
-        sequenceNo: snapshot.sequenceNo + 1,
-        status: reuseSignature ? 1 : 0,
-        studentName: snapshot.studentName,
-        studentGender: snapshot.studentGender,
-        studentBirthday: snapshot.studentBirthday,
-        studentGrade: snapshot.studentGrade,
-        studentSchool: snapshot.studentSchool,
-        parentName: snapshot.parentName,
-        parentIdNo: snapshot.parentIdNo,
-        parentMobile: snapshot.parentMobile,
-        parentAddress: snapshot.parentAddress,
-        parentRelation: snapshot.parentRelation,
-        courseName: snapshot.courseName,
-        seasonTag,
-        totalPeriod: newPeriodHours,
-        totalAmount: newPeriodTuition,
-        materialFee: 0,
-        signatureUrl: reuseSignature ? snapshot.signatureUrl : null,
-        signedAt: reuseSignature ? snapshot.signedAt : null,
-      },
-      select: { id: true },
-    });
-    newAgreementId = newAg.id;
-    pdfPending = reuseSignature;
+  // ClassHour 同步：whole/partial 都按 priceDeltaCents 净变化（partial periodHours 没变所以 hoursDelta=0）
+  if (priceDeltaCents !== 0) {
+    await syncClassHourForTransfer(tx, fromPeriod.orderItemId, priceDeltaCents, ctx.period.id, operatorId, description);
   }
 
-  // 7. reseq seqNo
+  const ag = await voidAndReplaceAgreementsForPeriod(tx, ctx.period.id);
   await reseqOrderItemPeriods(tx, fromPeriod.orderItemId);
 
   return {
-    voidedAgreementIds: voidedIds as unknown as Prisma.InputJsonValue,
-    newAgreementIds: (newAgreementId ? [newAgreementId] : []) as unknown as Prisma.InputJsonValue,
-    pdfPending,
-    newAgreementId,
-    newPeriodId: newPeriod.id,
+    voidedAgreementIds: ag.voidedIds as unknown as Prisma.InputJsonValue,
+    newAgreementIds: (ag.newId ? [ag.newId] : []) as unknown as Prisma.InputJsonValue,
+    pdfPending: ag.pdfPending,
+    newAgreementId: ag.newId,
+    newPeriodId: null as string | null, // v3.7.2 起 partial 不再新建期；字段保留 schema 兼容
   };
-}
-
-/** 取 OrderItem 下当前最大 seqNo（用于新建期取临时值） */
-async function getMaxSeqNoForOrderItem(tx: TxClient, orderItemId: string): Promise<number> {
-  const row = await tx.orderItemPeriod.findFirst({
-    where: { orderItemId },
-    orderBy: { seqNo: "desc" },
-    select: { seqNo: true },
-  });
-  return row?.seqNo ?? 0;
 }
 
 /**

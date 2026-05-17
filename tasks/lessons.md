@@ -1317,3 +1317,26 @@
     - **验证**：vitest unit 29/29 + integration 13/13（新增 transfer-activate-on-pay 2 case：T1 offline 支付即激活 partial transfer + 验证 8 项 DB 副作用；T3 reviewOfflinePayment 再调幂等不重复处理）
     - **教训**：**一次性时机改造必须扫描所有相关 hook 调用点**。v3.5 当时只看了 ClassHour 调用点没扫 PeriodTransfer，下次类似改动须列出"所有 status==X 时触发的 hook 清单"再批量改
     - **关联**：lessons #135（v3.5 推前的原始改造）+ #158（Phase 7 partial 拆期，本次 bug 在 partial 场景下暴露）+ v2.0~v2.3 转期系列（whole 同样受益）
+
+160. **partial 拆期不该新建期 — 必须跟整期转一致直改原期（v3.7.2 重构 — 2026-05-17）**
+    - **bug 现象（用户反馈）**：partial 拆期转期后订单从 5 期变成 6 期 — 原期 #1 春缩水到 4 节还在；新建期 #6 秋 2027 满 30 节单独存在；转期历史无反向链。用户原话："这个问题在整期转的时候已经解决了，怎么这里出现了新问题"
+    - **根因**：v3.7 设计 partial 拆期算法时引入"补满期"P_new — 把原期 P1 缩水到 consumedHours、新建 P_new 承载满 30 节。设计初衷是为了让账面上"已消耗 4 节 vs 满 30 节"分别归属不同 period 记录。但破坏了整期转 v2.0~v2.3 早就解决的三件事：**期数恒定 + 按时间线 reseq + 转期历史挂在原期位置**
+    - **整期转 whole 的对照**：v2.0 实现 settleTransferInTx whole 路径直接 `tx.orderItemPeriod.update({ id: ctx.period.id, data: { season: ctx.target.season, ... } })`，原地修改原期 → 期数不变、reseq 自动按时间线、转期历史天然挂在原期 seqNo 上
+    - **修复方案 A（用户确认）**：partial 跟 whole 完全对齐，**不新建期**直接改原期：
+      - P1.season = 目标季节 / P1.seasonYear = 目标年
+      - P1.periodHours = ref.periodHours（满期）  ← 不缩水
+      - P1.tuition = ref.tuition（满期金额）
+      - P1.consumedHours 不动（保留历史消耗）
+      - P1.classId = null（退原班 + 待重选目标季班级）
+      - splitFromTransferAt = now（审计：标记发生过 partial 转期）
+      - textbook 保留原期（partial 模式必然 textbookRevenueRecognized=true，无法换教材）
+      - 合同：复用 `voidAndReplaceAgreementsForPeriod` helper（与整期转一致）
+      - ClassHour 同步：仅 priceDeltaCents 净变化（periodHours 不变 → hoursDelta=0）
+      - reseq 自动按时间线（v2.2 helper 不变）
+    - **代码简化效果**：settleTransferInTx partial 分支从 ~100 行手写合同处理 + 新建期，简化为「构造 update data + 共用 whole 末尾流程」（whole/partial 仅在 period update 数据上分支，末尾全部共用）
+    - **财务 quirk（需运营接受）**：partial 拆期后已消耗 4 节"账面归属"转移到新季节（attendance 历史本身不动，但 P1 的 season 字段已变） — 与整期转的财务归属处理一致
+    - **存量数据迁移**：新建 admin API `POST /api/admin/migrate-partial-merge-back`（settings:write）扫所有 `PeriodTransfer.splitMode=partial && newPeriodId != null` 把新期字段 merge 回原期 + 迁移合同 + 删除新期 + reseq；脚本 `scripts/migrate-partial-merge-back-prod.mjs --apply`。prod 实测：1 条命中（O20260514690946 #1 春拆 #6 秋2027 → 合并为 #5 秋2027 30节消耗4 + 原期 #1 春位置消失 + 期数 6→5）
+    - **schema 保留兼容**：OrderItemPeriod.originPeriodHours / splitFromTransferAt / transferredFromPeriodId + PeriodTransfer.newPeriodId 字段不 drop（保留作 v3.7 老数据审计），但 service 不再写入 newPeriodId
+    - **测试更新**：transfer-activate-on-pay.test.ts T1 断言从 "新期 newPeriodId 非空 + transferredFromPeriodId 链" 改为 "原期 season=autumn + periodHours=30 + consumedHours=4 保留 + classId=null + splitFromTransferAt 已设"；partial-refund-transfer.test.ts T7 newPeriodId 仍是 null（未激活），不需要改
+    - **教训**：**做新功能时如果原有功能（整期转）已解决了类似问题（期数恒定/排序/历史链），新功能应该首先调研复用，不要发明新机制**。v3.7 我为了"账面分开"引入新期，结果破坏了 3 件 v2 早解决的事，2 天后回滚到方案 A
+    - **关联**：lessons #158（partial 退费实现，partial 退费的缩水是对的因为是"退掉一部分"语义；只有 partial 转期不该缩水/新建期）+ #159（v3.5 推前一致性 bug 也是"漏 hook"导致）+ v2.0~v2.3（整期转复用基底）

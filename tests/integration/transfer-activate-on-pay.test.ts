@@ -147,19 +147,17 @@ describe("v3.7.1 status=5 支付即激活转期", () => {
       orderBy: { createdAt: "desc" },
     });
     expect(transfer?.status).toBe("active"); // 关键断言：支付即激活
-    expect(transfer?.newPeriodId).not.toBeNull(); // 新期已建立
+    expect(transfer?.splitMode).toBe("partial");
+    // v3.7.2 起 partial 不再新建期，直接改原期 season → newPeriodId 永远 null
+    expect(transfer?.newPeriodId).toBeNull();
 
-    // 4. 验证原期 P1 已缩水
+    // 4. 验证原期 P1 已直接转 season（不缩水，期数恒定）
     const p1After = await prisma.orderItemPeriod.findUnique({ where: { id: p1Id } });
-    expect(p1After?.periodHours).toBe(4); // 30→4
-    expect(p1After?.originPeriodHours).toBe(30);
-    expect(p1After?.classId).toBeNull();
-
-    // 5. 验证新期已建立 + 合同
-    const newPeriod = await prisma.orderItemPeriod.findUnique({ where: { id: transfer!.newPeriodId! } });
-    expect(newPeriod?.season).toBe("autumn");
-    expect(newPeriod?.periodHours).toBe(30);
-    expect(newPeriod?.transferredFromPeriodId).toBe(p1Id);
+    expect(p1After?.season).toBe("autumn"); // spring → autumn 已转
+    expect(p1After?.periodHours).toBe(30);  // 保持满期不变
+    expect(p1After?.consumedHours).toBe(4); // 已消耗保留
+    expect(p1After?.classId).toBeNull(); // 退原班 → null
+    expect(p1After?.splitFromTransferAt).not.toBeNull(); // 审计标志
 
     // 补差订单仍是 status=5（已支付待对账）— 这条不变
     const upOrder = await prisma.order.findUnique({ where: { id: upgradeOrderId } });
