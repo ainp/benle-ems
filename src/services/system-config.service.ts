@@ -3,6 +3,7 @@ import {
   RENEW_THRESHOLD_ROLLING_KEY,
   RENEW_THRESHOLD_SEASONAL_KEY,
   getRenewThresholds,
+  invalidateRenewThresholdsCache,
 } from "./discount-eligibility";
 
 /**
@@ -53,5 +54,6 @@ export async function updateRenewThresholds(
       },
     }),
   ]);
+  invalidateRenewThresholdsCache();
   return readRenewThresholds();
 }

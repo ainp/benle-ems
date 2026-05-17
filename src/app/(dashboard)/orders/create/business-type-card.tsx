@@ -65,7 +65,7 @@ export function BusinessTypeCard({
         <span className="text-xs text-muted-foreground ml-auto">
           {renewEligibility.perCategory.map((c, i) => (
             <span key={c.categoryId} className="mr-3">
-              {i > 0 && "・"}category #{c.categoryId.slice(0, 6)} {c.result.eligible ? "✓ 续费" : "✗ 招新"}
+              {i > 0 && "・"}{c.categoryName ?? c.categoryId} {c.result.eligible ? "✓ 续费" : "✗ 招新"}
               <span className="ml-1">
                 (rolling {c.result.rollingHours}/{c.result.rollingThreshold}・seasonal {c.result.seasonalHours}/{c.result.seasonalThreshold})
               </span>

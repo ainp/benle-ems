@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
@@ -13,6 +13,7 @@ export interface RenewEligibilityState {
   autoBusinessType: "new" | "renew";
   perCategory: Array<{
     categoryId: string;
+    categoryName: string;
     result: {
       eligible: boolean;
       rollingHours: number;
@@ -49,9 +50,10 @@ export function useCreateOrder() {
   const [renewEligibility, setRenewEligibility] = useState<RenewEligibilityState | null>(null);
   const [businessTypeOverride, setBusinessTypeOverride] = useState<"new" | "renew" | null>(null);
   const [businessTypeOverrideReason, setBusinessTypeOverrideReason] = useState("");
-  const effectiveBusinessType: "new" | "renew" = businessTypeOverride
-    ?? renewEligibility?.autoBusinessType
-    ?? "new";
+  const effectiveBusinessType: "new" | "renew" = useMemo(
+    () => businessTypeOverride ?? renewEligibility?.autoBusinessType ?? "new",
+    [businessTypeOverride, renewEligibility],
+  );
 
   const clearPrice = useCallback(() => setPriceResult(null), []);
   // 从草稿恢复课程项和商品项（通过 useState 初始值，无闪烁）
@@ -148,16 +150,17 @@ export function useCreateOrder() {
   }, [effectiveBusinessType]);
 
   // 学生 + items 变化时自动判定业务类型（系统侧）
+  // 用 skuKey（稳定字符串）做依赖，避免 items 数组对象引用每次新建触发死循环 effect
+  const skuKey = orderItems.items.map((i) => i.skuId).filter(Boolean).sort().join(",");
   useEffect(() => {
-    const skuIds = orderItems.items.map((i) => i.skuId).filter(Boolean);
-    if (!studentId || skuIds.length === 0) {
+    if (!studentId || skuKey === "") {
       setRenewEligibility(null);
       setBusinessTypeOverride(null);
       setBusinessTypeOverrideReason("");
       return;
     }
     const qs = new URLSearchParams({ studentId });
-    skuIds.forEach((id) => qs.append("skuIds", id));
+    skuKey.split(",").forEach((id) => qs.append("skuIds", id));
     fetch(`/api/orders/renew-eligibility?${qs.toString()}`)
       .then((r) => r.json())
       .then((j) => {
@@ -169,7 +172,7 @@ export function useCreateOrder() {
         }
       })
       .catch(() => {});
-  }, [studentId, orderItems.items]);
+  }, [studentId, skuKey]);
 
   function overrideBusinessType(target: "new" | "renew" | null, reason: string) {
     if (target == null) {

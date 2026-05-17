@@ -5,7 +5,6 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 export const RENEW_THRESHOLD_ROLLING_KEY = "renew_threshold_rolling";
 export const RENEW_THRESHOLD_SEASONAL_KEY = "renew_threshold_seasonal";
 
-// Default 兜底（应与 migration 中的默认行同步；仅在 SystemConfig 表被人为清空时使用）
 const DEFAULT_THRESHOLD_ROLLING = 40;
 const DEFAULT_THRESHOLD_SEASONAL = 30;
 
@@ -14,10 +13,17 @@ export const RENEW_HISTORY_ORDER_STATUSES = [5, 10, 20] as const;
 
 type Tx = PrismaClient | Prisma.TransactionClient;
 
-/**
- * 读续费门槛（从 system_configs 表，缺则用 default）
- */
+// 续费门槛进程内缓存（calculatePrice 是预览/下单热路径，避免每次查 DB）
+// PATCH /api/admin/system-configs/renew-thresholds 写入后会调 invalidateRenewThresholdsCache 主动失效
+const CACHE_TTL_MS = 5 * 60 * 1000;
+let thresholdCache: { value: { rollingThreshold: number; seasonalThreshold: number }; expiresAt: number } | null = null;
+
+export function invalidateRenewThresholdsCache() {
+  thresholdCache = null;
+}
+
 export async function getRenewThresholds(tx: Tx = prisma) {
+  if (thresholdCache && thresholdCache.expiresAt > Date.now()) return thresholdCache.value;
   const rows = await tx.systemConfig.findMany({
     where: { key: { in: [RENEW_THRESHOLD_ROLLING_KEY, RENEW_THRESHOLD_SEASONAL_KEY] } },
   });
@@ -27,38 +33,12 @@ export async function getRenewThresholds(tx: Tx = prisma) {
     const n = v == null ? NaN : parseInt(v, 10);
     return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
-  return {
+  const value = {
     rollingThreshold: parse(RENEW_THRESHOLD_ROLLING_KEY, DEFAULT_THRESHOLD_ROLLING),
     seasonalThreshold: parse(RENEW_THRESHOLD_SEASONAL_KEY, DEFAULT_THRESHOLD_SEASONAL),
   };
-}
-
-/**
- * 累计学生在某 CourseCategory 下指定 seasonality 的历史已购课时
- * - 仅看 status ∈ {5,10,20} 的订单（已支付且未全退）
- * - 仅看课程项（skuId 非空 + course 在目标 category 内）
- * - 课时取 OrderItem.period（订单创建时的快照，与 SKU.period 保持一致）
- */
-async function sumPurchasedHoursByCategory(
-  studentId: string,
-  courseCategoryId: string,
-  seasonality: "rolling" | "seasonal",
-  tx: Tx,
-): Promise<number> {
-  const items = await tx.orderItem.findMany({
-    where: {
-      order: {
-        studentId,
-        status: { in: [...RENEW_HISTORY_ORDER_STATUSES] },
-        deletedAt: null,
-      },
-      skuId: { not: null },
-      course: { categoryId: courseCategoryId },
-      sku: { seasonality },
-    },
-    select: { period: true },
-  });
-  return items.reduce((sum, i) => sum + (i.period ?? 0), 0);
+  thresholdCache = { value, expiresAt: Date.now() + CACHE_TTL_MS };
+  return value;
 }
 
 export type RenewEligibilityResult = {
@@ -71,37 +51,78 @@ export type RenewEligibilityResult = {
 };
 
 /**
- * 续费资格判定（OR 语义：rolling 或 seasonal 历史课时任一达标即激活）
- *
- * 关键决策（plan §0）：
- *   - A: 累计范围 = 同 CourseCategory
- *   - C: 历史口径 = 已支付未全退（status ∈ {5,10,20}）
- *   - D': OR 语义，本次买什么形态都享续费政策
- *   - G: v1 不限时间窗口（未来用 eligibilityRule.maxMonthsSinceLastOrder 接入）
+ * 单 category 续费资格判定。底层走批量 helper 复用同一条聚合 SQL。
  */
 export async function isRenewEligible(
   studentId: string,
   courseCategoryId: string,
   tx: Tx = prisma,
 ): Promise<RenewEligibilityResult> {
-  const [{ rollingThreshold, seasonalThreshold }, rollingHours, seasonalHours] = await Promise.all([
-    getRenewThresholds(tx),
-    sumPurchasedHoursByCategory(studentId, courseCategoryId, "rolling", tx),
-    sumPurchasedHoursByCategory(studentId, courseCategoryId, "seasonal", tx),
-  ]);
-
-  const rollingOk = rollingHours >= rollingThreshold;
-  const seasonalOk = seasonalHours >= seasonalThreshold;
-  const eligible = rollingOk || seasonalOk;
-
+  const { thresholds, perCategory } = await aggregateRenewHours(studentId, [courseCategoryId], tx);
+  const hit = perCategory.find((c) => c.categoryId === courseCategoryId);
+  const rollingHours = hit?.rollingHours ?? 0;
+  const seasonalHours = hit?.seasonalHours ?? 0;
+  const rollingOk = rollingHours >= thresholds.rollingThreshold;
+  const seasonalOk = seasonalHours >= thresholds.seasonalThreshold;
   return {
-    eligible,
-    rollingHours,
-    seasonalHours,
-    rollingThreshold,
-    seasonalThreshold,
+    eligible: rollingOk || seasonalOk,
+    rollingHours, seasonalHours,
+    rollingThreshold: thresholds.rollingThreshold,
+    seasonalThreshold: thresholds.seasonalThreshold,
     triggeredBy: rollingOk ? "rolling" : seasonalOk ? "seasonal" : null,
   };
+}
+
+/**
+ * 批量聚合：一次 groupBy 查所有 (category × seasonality) 的历史课时
+ * 避免 N+1（旧版每 category 跑 2 次 findMany + JS reduce）
+ */
+async function aggregateRenewHours(
+  studentId: string,
+  courseCategoryIds: string[],
+  tx: Tx,
+) {
+  const thresholds = await getRenewThresholds(tx);
+  if (courseCategoryIds.length === 0) {
+    return { thresholds, perCategory: [] as Array<{ categoryId: string; categoryName: string; rollingHours: number; seasonalHours: number }> };
+  }
+  // 一次拿所有相关 orderItem，按 category + seasonality 聚合
+  const items = await tx.orderItem.findMany({
+    where: {
+      order: {
+        studentId,
+        status: { in: [...RENEW_HISTORY_ORDER_STATUSES] },
+        deletedAt: null,
+      },
+      skuId: { not: null },
+      course: { categoryId: { in: courseCategoryIds } },
+    },
+    select: {
+      period: true,
+      course: { select: { categoryId: true, category: { select: { name: true } } } },
+      sku: { select: { seasonality: true } },
+    },
+  });
+  // 按 category 聚合
+  const map = new Map<string, { categoryId: string; categoryName: string; rollingHours: number; seasonalHours: number }>();
+  // 先填空（即使没历史也要返回行，避免 UI 区分 undefined vs 0）
+  const categoryNames = await tx.courseCategory.findMany({
+    where: { id: { in: courseCategoryIds } },
+    select: { id: true, name: true },
+  });
+  for (const c of categoryNames) {
+    map.set(c.id, { categoryId: c.id, categoryName: c.name, rollingHours: 0, seasonalHours: 0 });
+  }
+  for (const it of items) {
+    const cid = it.course?.categoryId;
+    if (!cid) continue;
+    const entry = map.get(cid);
+    if (!entry) continue;
+    const hours = it.period ?? 0;
+    if (it.sku?.seasonality === "rolling") entry.rollingHours += hours;
+    else if (it.sku?.seasonality === "seasonal") entry.seasonalHours += hours;
+  }
+  return { thresholds, perCategory: Array.from(map.values()) };
 }
 
 /**
@@ -117,11 +138,13 @@ export async function autoJudgeOrderBusinessType(
   studentId: string,
   skuIds: string[],
   tx: Tx = prisma,
-): Promise<{ businessType: "new" | "renew"; perCategory: Array<{ categoryId: string; result: RenewEligibilityResult }> }> {
+): Promise<{
+  businessType: "new" | "renew";
+  perCategory: Array<{ categoryId: string; categoryName: string; result: RenewEligibilityResult }>;
+}> {
   const validSkuIds = skuIds.filter((id) => !!id);
-  if (validSkuIds.length === 0) {
-    return { businessType: "new", perCategory: [] };
-  }
+  if (validSkuIds.length === 0) return { businessType: "new", perCategory: [] };
+
   const skus = await tx.courseSku.findMany({
     where: { id: { in: validSkuIds } },
     select: { course: { select: { categoryId: true } } },
@@ -129,14 +152,24 @@ export async function autoJudgeOrderBusinessType(
   const categoryIds = Array.from(new Set(skus.map((s) => s.course.categoryId)));
   if (categoryIds.length === 0) return { businessType: "new", perCategory: [] };
 
-  const perCategory = await Promise.all(
-    categoryIds.map(async (categoryId) => ({
-      categoryId,
-      result: await isRenewEligible(studentId, categoryId, tx),
-    })),
-  );
-  const businessType = perCategory.every((c) => c.result.eligible) ? "renew" : "new";
-  return { businessType, perCategory };
+  const { thresholds, perCategory } = await aggregateRenewHours(studentId, categoryIds, tx);
+  const enriched = perCategory.map((c) => {
+    const rollingOk = c.rollingHours >= thresholds.rollingThreshold;
+    const seasonalOk = c.seasonalHours >= thresholds.seasonalThreshold;
+    return {
+      categoryId: c.categoryId,
+      categoryName: c.categoryName,
+      result: {
+        eligible: rollingOk || seasonalOk,
+        rollingHours: c.rollingHours, seasonalHours: c.seasonalHours,
+        rollingThreshold: thresholds.rollingThreshold,
+        seasonalThreshold: thresholds.seasonalThreshold,
+        triggeredBy: (rollingOk ? "rolling" : seasonalOk ? "seasonal" : null) as "rolling" | "seasonal" | null,
+      },
+    };
+  });
+  const businessType = enriched.every((c) => c.result.eligible) ? "renew" : "new";
+  return { businessType, perCategory: enriched };
 }
 
 /**
