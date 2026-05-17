@@ -1202,4 +1202,33 @@
     - **prod 回填两步走 SOP**：① `backfill-schoolin-prod.mjs` 默认 dry-run（dryRun=true）报告 wouldUpdate 数 + 未识别样本 ② 看 unrecognizedSample 决定是否补解析规则 ③ 补完重新部署后再用 `--apply` 实际写入。**严禁直接跑 --apply**，未识别样本是判断解析器是否完备的唯一窗口
     - **ssh + bash + psql 三层 escape 不要嵌大小写敏感字段**：PG 列名 `resultCount` 在多层 escape 后容易丢双引号被解析为小写 `resultcount`。**SQL 简化策略**：脚本只查全小写字段（`action`、`source`），ORDER BY 用 `id`（cuid 单调）代替 `"createdAt"`，避开 escape 地雷
     - **paginated(data, total, page, pageSize) 参数顺序错位 bug**：写 audit-logs/route.ts 时把 `paginated(result.data, page, pageSize, result.total)` 写反了，但 dev/prod verify 都恰好命中"总数等于页码=1"的情况（dev keyword 过滤后 1 个、prod 真就 1 个学校）→ total 显示为 page 值 1 没暴露。**经验**：① helper 函数的位置参数顺序容易记错，需要参考 helper 定义而非自由组合 ② verify 脚本要覆盖 total > pageSize 的场景，否则 paginated 参数错位永远查不出 ③ 这次 schools/audit-logs 三处全错，批量 sed 修正
+
+156. **Cloudflare Tunnel × Clash fake-ip 兼容性陷阱**（2026-05-17）
+    - **症状**：`https://ems-dev-claude.ben-le.net` 返回 CF 530（origin unreachable）；`docker logs tunnel-claude` 持续 `TLS handshake with edge error: EOF` + `there are no free edge addresses left to resolve to`，连接的 edge IP 显示为 `198.18.0.45/46`
+    - **根因**：本机 Clash Verge 用 fake-ip DNS 模式，把所有未在 `fake-ip-filter` 里的域名都解析成 `198.18.0.0/15` 网段假 IP（这是 RFC 6890 benchmark/CGNAT 段，Clash 用来识别 "这个连接要走代理"）。cloudflared 容器查询 `*.argotunnel.com` 时 → docker bridge → host DNS → Clash TUN → 返回假 IP。流量发到 198.18.x.x 后走 Clash 代理出口，出口节点不稳定时 cloudflared 就 TLS 握手 EOF
+    - **修复**：在 Clash Verge profile 的 `fake-ip-filter` 加：
+      ```yaml
+      - '+.ben-le.net'        # dev 自有域名
+      - '+.ben-le.cn'         # prod 自有域名
+      - '+.argotunnel.com'    # cloudflared edge 域名
+      - '+.cftunnel.com'      # CF tunnel 备用域名
+      ```
+      然后 `docker restart tunnel-claude` 清掉容器内 DNS 缓存
+    - **Clash glob 语法陷阱（关键）**：
+      - `*.argotunnel.com` 只匹配**一级子域名**（如 `region1.argotunnel.com`），**不匹配** `region1.v2.argotunnel.com` 二级
+      - `+.argotunnel.com` 匹配所有子域名 + 根域名自身 — **始终用 `+` 而不是 `*`**
+      - cloudflared 实际查的是 `iad07.argotunnel.com / sin19.argotunnel.com / region1.v2.argotunnel.com` 等多级，写错 glob 会漏覆盖
+    - **诊断三件套**（再遇 530 直接跑）：
+      ```bash
+      # 1. 看 cloudflared 日志里 edge IP 是不是 198.18.x.x（假 IP 信号）
+      docker logs tunnel-claude --tail 20
+      # 2. host 直接查真实 IP（应为 198.41.192.x 等公网 IP）
+      dig +short region1.v2.argotunnel.com
+      # 3. fake-ip-filter 改完后必须重启 tunnel 清容器内 DNS 缓存
+      docker restart tunnel-claude
+      ```
+    - **为何修 Clash 配置不立即生效**：cloudflared 容器内有 DNS 缓存 + 重连退避（最长 1m4s），即使 host DNS 已返回真实 IP，容器还在用旧 fake IP。**必须 `docker restart tunnel-claude`** 才能立即恢复
+    - **为何 fake-ip-filter 是首选而非 redir-host 模式**：fake-ip 对国内分流性能更好（不需要每次 DNS 都同步查上游），只要把跨境/隧道相关域名加 filter 让它走真实 IP 即可，其他流量保持 fake-ip
+    - **副产物经验**：cf-ray 头里的 `-AMS / -IAD` 后缀代表 Cloudflare 数据中心位置（AMS=阿姆斯特丹、IAD=华盛顿），530 还能拿到 cf-ray 说明请求到达了 CF 边缘只是 origin 不可达，可以用来判定故障层（DNS / 出口 / origin）
+    - **关联**：与 lessons #87（dev tunnel 架构）+ 微信小程序真机调试（小程序走同一域名）
     - **关联**：lessons #138（行级过滤别用事件型代理键）+ #140（schema 漂移 SOP）+ #141（半成品接通工程量）
