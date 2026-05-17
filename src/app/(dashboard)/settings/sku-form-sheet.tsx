@@ -84,6 +84,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
   const [templates, setTemplates] = useState<FormTemplate[]>([]);
   const [textbooks, setTextbooks] = useState<TextbookOption[]>([]);
   const [availableCampusIds, setAvailableCampusIds] = useState<string[]>([]);
+  const [isAnnualPlan, setIsAnnualPlan] = useState(false);
   const [campusList, setCampusList] = useState<{ id: string; name: string; priceTier: number }[]>([]);
   const [saving, setSaving] = useState(false);
   const { mutate } = useMutation();
@@ -107,6 +108,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       setPriceB(sku.priceB != null ? String(sku.priceB / 100) : "");
       setSeasonality((sku.seasonality === "rolling" ? "rolling" : "seasonal") as Seasonality);
       setAvailableCampusIds(sku.availableCampusIds ?? []);
+      setIsAnnualPlan(sku.isAnnualPlan ?? false);
       setTemplates(sku.periodTemplates.length > 0
         ? sku.periodTemplates.map(fromRow)
         : [emptyTemplate(1)]);
@@ -117,6 +119,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       setPriceB("");
       setSeasonality("seasonal");
       setAvailableCampusIds([]);
+      setIsAnnualPlan(false);
       setTemplates([emptyTemplate(1)]);
     }
   }, [sku, open]);
@@ -237,6 +240,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       price: tierAEnabled ? priceAFen : null,
       priceB: tierBEnabled ? priceBFen : null,
       seasonality,
+      isAnnualPlan,
       availableCampusIds: availableCampusIds.length > 0 ? availableCampusIds : null,
       periodTemplates: templates.map((t, i) => ({
         seqNo: i + 1,
@@ -343,6 +347,23 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
               </button>
             </div>
           </div>
+
+          {/* 年报标记（享受 scope=1 类优惠政策） */}
+          <label className="flex items-start gap-2 rounded-md border p-3 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isAnnualPlan}
+              onChange={(e) => setIsAnnualPlan(e.target.checked)}
+              className="mt-0.5"
+            />
+            <div className="space-y-0.5">
+              <div className="font-medium">标记为年报 SKU</div>
+              <div className="text-xs text-muted-foreground">
+                勾选后，该规格可享受「仅年报」类优惠政策（如总经理优惠 / 教师子女 / 大客户优惠等）。
+                典型场景：rolling ≥160 课时（4 × 40），或 seasonal 覆盖全部 4 季的多期 SKU。
+              </div>
+            </div>
+          </label>
 
           {/* 期模板列表 */}
           <div className="space-y-3">

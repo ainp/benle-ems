@@ -92,6 +92,8 @@ export const createSkuSchema = applySkuRules(z.object({
   sort: z.number().int().min(0).default(0),
   /** 精准可售校区白名单。null/空数组 = 按 price/priceB 推导；非空 = 仅这些校区可售 */
   availableCampusIds: z.array(z.string().min(1)).nullable().optional(),
+  /** 年报标记：享受 scope=1 类优惠政策（如总经理优惠的年报门槛） */
+  isAnnualPlan: z.boolean().default(false),
   periodTemplates: z.array(periodTemplateSchema).min(1, "至少需要 1 期"),
 }));
 
@@ -104,6 +106,7 @@ export const updateSkuSchema = applySkuRules(z.object({
   seasonality: seasonalitySchema,
   sort: z.number().int().min(0).default(0),
   availableCampusIds: z.array(z.string().min(1)).nullable().optional(),
+  isAnnualPlan: z.boolean().default(false),
   periodTemplates: z.array(periodTemplateSchema).min(1, "至少需要 1 期"),
 }));
 

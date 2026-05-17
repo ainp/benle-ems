@@ -9,7 +9,7 @@ import type {
 
 const SKU_WITH_TEMPLATES_SELECT = {
   id: true, name: true, price: true, priceB: true, period: true, kind: true, seasonality: true, sort: true,
-  availableCampusIds: true,
+  availableCampusIds: true, isAnnualPlan: true,
   periodTemplates: {
     orderBy: { seqNo: "asc" as const },
     select: {
@@ -123,6 +123,7 @@ export async function createSku(input: CreateSkuInput) {
         priceB: input.priceB ?? null,
         kind: input.kind ?? "normal",
         seasonality: input.seasonality ?? "seasonal",
+        isAnnualPlan: input.isAnnualPlan ?? false,
         sort: input.sort ?? 0,
         availableCampusIds: input.availableCampusIds && input.availableCampusIds.length > 0
           ? input.availableCampusIds
@@ -150,6 +151,7 @@ export async function updateSku(id: string, input: UpdateSkuInput) {
         priceB: input.priceB ?? null,
         kind: input.kind ?? "normal",
         seasonality: input.seasonality ?? "seasonal",
+        isAnnualPlan: input.isAnnualPlan ?? false,
         sort: input.sort ?? 0,
         availableCampusIds: input.availableCampusIds && input.availableCampusIds.length > 0
           ? input.availableCampusIds

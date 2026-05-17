@@ -120,6 +120,8 @@ export interface CourseSkuRow {
   sort?: number;
   /** 精准可售校区白名单；null/空 = 按 price/priceB 推导 */
   availableCampusIds?: string[] | null;
+  /** 年报标记：享受 scope=1 优惠政策 */
+  isAnnualPlan?: boolean;
   periodTemplates: PeriodTemplateRow[];
 }
 
