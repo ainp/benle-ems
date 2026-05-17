@@ -50,6 +50,43 @@ export type RefundQuote = {
   plan: RefundPlanItem[];
 };
 
+/** 按交付模式分桶的余额（rolling / seasonal 各算一桶） */
+export type DeliveryModeBalance = {
+  rolling: { totalRemains: number; totalTuitionRemains: number };
+  seasonal: { totalRemains: number; totalTuitionRemains: number };
+};
+
+/**
+ * 学生某课程的余额按 sku.seasonality 分桶（rolling / seasonal）
+ * 孤儿 ClassHour（orderItemId=null）兜底归 seasonal 桶（保守策略，避免漏报）
+ * 用于低课时提醒分形态判定
+ */
+export async function getBalanceByDeliveryMode(
+  client: Client,
+  studentId: string,
+  courseId: string | null,
+): Promise<DeliveryModeBalance> {
+  const records = await client.classHour.findMany({
+    where: { studentId, courseId: courseId ?? undefined, deprecated: false },
+    select: {
+      periodRemains: true,
+      tuitionRemains: true,
+      orderItem: { select: { sku: { select: { seasonality: true } } } },
+    },
+  });
+
+  const result: DeliveryModeBalance = {
+    rolling: { totalRemains: 0, totalTuitionRemains: 0 },
+    seasonal: { totalRemains: 0, totalTuitionRemains: 0 },
+  };
+  for (const r of records) {
+    const mode = r.orderItem?.sku?.seasonality === "rolling" ? "rolling" : "seasonal";
+    result[mode].totalRemains += r.periodRemains;
+    result[mode].totalTuitionRemains += r.tuitionRemains;
+  }
+  return result;
+}
+
 /** 查询学生某课程的总余额 + 各记录明细（FIFO 排序） */
 export async function getBalance(
   client: Client,

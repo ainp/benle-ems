@@ -20,6 +20,8 @@ export interface WorkbenchContext {
   workbench: WorkbenchRole;
   tabLabel: string;
   badge: number;
+  /** 站内消息未读数（家长走 memberUserId、员工走 userId；独立于业务 badge） */
+  notificationUnread: number;
   campusNames: string[];
   studentList?: { id: string; name: string; campusName: string | null }[];
 }
@@ -44,6 +46,14 @@ const LABEL_MAP: Record<WorkbenchRole, string> = {
 export async function resolveWorkbenchContext(input: ResolveInput): Promise<WorkbenchContext> {
   const { userId, userType, roles, campusIds, studentIds } = input;
 
+  // 未读站内消息数（家长走 memberUserId，员工走 userId）
+  const notificationUnread = await prisma.notification.count({
+    where:
+      userType === "parent"
+        ? { memberUserId: userId, readAt: null }
+        : { userId, readAt: null },
+  });
+
   // ① 家长视角
   if (userType === "parent") {
     const students = studentIds?.length
@@ -61,6 +71,7 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
       workbench: "parent",
       tabLabel: LABEL_MAP.parent,
       badge: 0,
+      notificationUnread,
       campusNames: Array.from(
         new Set(students.map((s) => s.campus?.name).filter((n): n is string => !!n)),
       ),
@@ -96,6 +107,7 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
       workbench: "approver",
       tabLabel: LABEL_MAP.approver,
       badge,
+      notificationUnread,
       campusNames,
     };
   }
@@ -112,6 +124,7 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
       workbench: "teacher",
       tabLabel: LABEL_MAP.teacher,
       badge,
+      notificationUnread,
       campusNames,
     };
   }
@@ -122,6 +135,7 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
       workbench: "finance",
       tabLabel: LABEL_MAP.finance,
       badge: 0,
+      notificationUnread,
       campusNames,
     };
   }
@@ -141,6 +155,7 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
       workbench: "sales",
       tabLabel: LABEL_MAP.sales,
       badge,
+      notificationUnread,
       campusNames,
     };
   }
@@ -150,6 +165,7 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
     workbench: "default",
     tabLabel: LABEL_MAP.default,
     badge: 0,
+    notificationUnread,
     campusNames,
   };
 }

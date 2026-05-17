@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarClock, GraduationCap } from "lucide-react";
+import { Bell, CalendarClock, GraduationCap } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useCampusStore } from "@/hooks/use-campus";
 import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
@@ -20,6 +20,7 @@ export default function HomePage() {
   const userName = session?.user?.name || "用户";
 
   const [pendingRemedial, setPendingRemedial] = useState<number>(0);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
 
   useEffect(() => {
     if (!can("classes:read")) return;
@@ -31,6 +32,13 @@ export default function HomePage() {
       .catch(() => { /* ignore */ });
   }, [campusId, can]);
 
+  useEffect(() => {
+    fetch(`/api/notifications/unread-count`)
+      .then((r) => r.json())
+      .then((j) => { if (j.success) setUnreadCount(j.data?.unreadCount ?? 0); })
+      .catch(() => { /* ignore */ });
+  }, []);
+
   const roleNameMap = useRoleNamesStore((s) => s.map);
   const displayRoles = roles.map((r) => roleNameMap[r] || r).join("、");
 
@@ -38,6 +46,12 @@ export default function HomePage() {
     openTab("/remedials", getTabTitle("/remedials"));
     setActive("/remedials");
     router.push("/remedials");
+  }
+
+  function goNotifications() {
+    openTab("/notifications", getTabTitle("/notifications") || "站内消息");
+    setActive("/notifications");
+    router.push("/notifications");
   }
 
   return (
@@ -53,8 +67,8 @@ export default function HomePage() {
         </div>
       </div>
 
-      {can("classes:read") && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {can("classes:read") && (
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
@@ -76,8 +90,28 @@ export default function HomePage() {
               </div>
             </CardContent>
           </Card>
-        </div>
-      )}
+        )}
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+              <Bell className="h-4 w-4" />
+              站内消息
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-end justify-between">
+              <div>
+                <div className="text-3xl font-semibold">{unreadCount}</div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {unreadCount > 0 ? "条未读消息" : "暂无未读"}
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={goNotifications}>查看</Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

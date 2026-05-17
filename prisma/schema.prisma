@@ -127,6 +127,7 @@ model User {
   homeworksCreated               Homework[]              @relation("HomeworkCreator")
   homeworksGraded                HomeworkStudent[]       @relation("HomeworkGrader")
   wechatNotifications            WechatNotification[]
+  notifications                  Notification[]
   periodTransfers                PeriodTransfer[]        @relation("PeriodTransferOperator")
   // 转岗记录（作为离职者 / 操作人）
   transfersFrom                  UserTransfer[]          @relation("UserTransferFrom")
@@ -2141,6 +2142,7 @@ model MemberUser {
 
   students            Student[]
   wechatNotifications WechatNotification[]
+  notifications       Notification[]
 
   @@index([mobile])
   @@index([wechatMpOpenId])
@@ -2313,6 +2315,36 @@ model WechatNotification {
   @@index([memberUserId])
   @@index([relatedId])
   @@map("wechat_notifications")
+}
+
+/// 站内消息中心（与 WechatNotification 解耦：后者只存微信推送日志，本表存"收件箱"语义）
+/// 任一消息至少绑定 userId（员工）或 memberUserId（家长）其中一个，便于过滤
+/// readAt 为 null 表示未读，工作台 badge / 列表页未读数统计基于该字段
+model Notification {
+  id String @id @default(cuid())
+
+  // 两类收件人之一必须有值
+  userId       String?
+  user         User?       @relation(fields: [userId], references: [id])
+  memberUserId String?
+  memberUser   MemberUser? @relation(fields: [memberUserId], references: [id])
+
+  // 业务类型：sales_low_balance / parent_renewal_urgent / 后续可扩展
+  type     String  @db.VarChar(50)
+  title    String  @db.VarChar(200)
+  body     Json    // 结构化字段：{ studentName, deliveryMode, remainingHours, courseName, ... }
+  // 跨业务关联（便于"点击查看学生"等跳转）
+  relatedType String? @db.VarChar(50)
+  relatedId   String? @db.VarChar(100)
+
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt], map: "idx_notif_user_read")
+  @@index([memberUserId, readAt], map: "idx_notif_member_read")
+  @@index([type, createdAt], map: "idx_notif_type_created")
+  @@index([relatedType, relatedId], map: "idx_notif_related")
+  @@map("notifications")
 }
 
 /// 假期（用于排课时自动跳过或警告）

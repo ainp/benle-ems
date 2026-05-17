@@ -1928,3 +1928,97 @@ DB 操作（事务内）：
 | 教材已确认收入但销售误以为可退 | UI 明确显示「教材 ¥0（已确认收入不退）」灰显且不可改 |
 | 拆期事务时间长（含合同重签 + ClassHour 同步 + ClassStudent 退班 + reseq） | 所有操作在单事务内；PDF 生成 fire-and-forget 出事务（沿用 v2.1 模式） |
 
+
+---
+
+## 课时余额提醒闭环（2026-05-17 启动，等待用户审批）
+
+**背景**：用户三需求 — ① SDA 学生总课时 ≤24 提醒销售续费 ② 学生总课时 ≤4 提醒家长续费 ③ 入班/扣课时校验余额，余额不足自动退班。覆盖 rolling + multi-seasonal 双形态。
+
+**勘察结论**（来自 Explore agent + 三大文件 Read）：
+- ✅ `checkAndNotifySalesLowBalance(classHourId)` 已存在，阈值 env=24，同日去重，模板已配
+- ❌ **批量点名 `batchAttendance` 漏调销售提醒**（生产 bug！只在 modifyAttendance/class-hour-adjust 调用）
+- ⚠️ `sendLowBalanceNotification` 家长版函数已存在但**无调用方**（孤儿）
+- ✅ `batchAttendance:84-101` 已实现自动退班 `totalRemains ≤ deduct → ClassStudent 1→2`，但口径是 Course 维度（非当期）
+- ❌ 站内消息中心 + PC 工作台徽标完全缺失
+- ✅ `detachStudentFromClassIfNoActivePeriod` helper 已有但 batchAttendance 没用
+
+**用户决策**：
+1. 聚合口径 = 按形态分桶（rolling/seasonal 各算）
+2. 触发 = 实时（扣课时时检查）
+3. 通知载体 = 微信订阅消息 + 站内消息中心（新建 Notification 表）+ PC 工作台徽标
+4. 入班校验 = 保持现状（跳过+toast 警告，lessons #142 设计）
+5. 自动退课口径 = 升级为「当期 periodHours - consumedHours < class.deduct」+ 走 detach helper
+6. 多形态去重 = 任一桶 ≤ 阈值都发，去重按「学生+sales+形态」
+
+### 实施清单（待用户批准）
+
+#### Phase A：schema + env（基础设施）
+- [ ] A1: 新建 `Notification` 表：`id / userId? / memberUserId? / type / title / body(Json) / relatedType / relatedId / readAt / createdAt`，加复合索引 `[userId,readAt]` + `[memberUserId,readAt]`
+- [ ] A2: migration `add_notification_table`（npm run db:migrate）
+- [ ] A3: env 加 `PARENT_RENEWAL_URGENT_THRESHOLD=4`（.env.development + .env.production）
+
+#### Phase B：service 改造（核心）
+- [ ] B1: `class-hour-balance.service.ts` 加 `getBalanceByDeliveryMode(client, studentId, courseId)`：join `OrderItem.sku.seasonality` 分桶 `{ rolling: BalanceSummary, seasonal: BalanceSummary }`；孤儿 ClassHour（orderItemId=null）兜底归 seasonal 桶
+- [ ] B2: 重写 `checkAndNotifySalesLowBalance`：分桶判定，任一桶 ≤24 触发；去重键加 `deliveryMode` 维度（`type='sales_low_balance', relatedId='${studentId}:${mode}'`）；消息文本「春秋班/暑期班/滚动班 剩余 X 课时」
+- [ ] B3: 新增 `checkAndNotifyParentRenewalUrgent(classHourId)`：仿 sales 版本，阈值 4，走 MemberUser；去重 `type='parent_renewal_urgent', relatedId='${studentId}:${mode}'`
+- [ ] B4: 两函数都额外写 Notification 表（站内消息），同事务发微信 + 写站内 + 自然日去重共用
+- [ ] B5: `schedule-attendance.ts: batchAttendance` 末尾参照 `modifyAttendance`，收集 affected classHourIds，跨学生统一调用 sales + parent 检查
+- [ ] B6: `modifyAttendance:204` 补 parent 检查
+- [ ] B7: `class-hour-adjust.service.ts:177/183` 补 parent 检查
+
+#### Phase C：自动退课升级
+- [ ] C1: `batchAttendance:84-101` 重写：
+  - 找当前班对应那期：`ClassHour.orderItemId → OrderItem.orderItemPeriods.where(classId=currentClassId)` 取 seqNo 升序第一条 active 期
+  - 判定 `period.periodHours - period.consumedHours < class.deduct`
+  - 调 `detachStudentFromClassIfNoActivePeriod(tx, classId, studentId)` 退班（自带跨期保护）
+- [ ] C2: `modifyAttendance:185-200` 同步升级
+- [ ] C3: ⚠️ 评估 prod 影响面：跑只读 SQL 找当前已被退班但「当期还有余额」的学生数 → 报用户决定是否「复活」
+
+#### Phase D：UI 工作台徽标 + 站内消息中心
+- [ ] D1: 扩展 `mini-workbench.service.ts` 销售视角 badge：在「未跟进线索数」基础上加「低课时学生数」（未读 Notification 计数）
+- [ ] D2: PC `(dashboard)/page.tsx` 加「我的待办」卡片：含「N 个学生课时告急」红点 + 跳转 `/notifications?type=sales_low_balance`
+- [ ] D3: PC 顶部 NavBar 加铃铛图标 + 未读 badge（轮询或 Server Action 取数）→ 跳转 `/notifications`
+- [ ] D4: 新建 PC `/notifications` 页面（shadcn Table，type filter，行内「已读」按钮，批量已读，分页）
+- [ ] D5: 新建 API `GET /api/notifications` + `PATCH /api/notifications/[id]/read` + `POST /api/notifications/mark-all-read`
+- [ ] D6: 小程序工作台扩展「站内消息」入口（badge=未读数）+ 新建 `pages/notifications/index.tsx` 列表页
+
+#### Phase E：验证
+- [ ] E1: `verify-low-balance-dev.mjs`：12 断言（销售触发分形态各一条 + 家长触发分形态各一条 + 自动退课新口径触发 + 跨期保护不误退 + 同日去重 + Notification 表落库 + 未读 badge 数 + tsc 0 错）
+- [ ] E2: tsc + lint pass，部署 dev 跑一遍真实考勤场景
+- [ ] E3: ssh-deploy + `verify-low-balance-prod.mjs`：只读 + 业务断言（不破坏现有数据）
+
+### 风险与回滚
+| 风险 | 缓解 |
+|------|------|
+| 自动退课口径升级 → prod 存量学生行为变化 | C3 先跑只读 SQL 评估影响面再决定 |
+| Notification 表与 WechatNotification 数据冗余 | 明确分工：WechatNotification=微信推送日志，Notification=站内消息中心，两者独立 |
+| 微信模板字段限制（thing 20 字符 / character_string 12 字符） | 复用现有 WECHAT_LOW_BALANCE_TEMPLATE_ID，字段映射已验证（lessons #146） |
+| 同学生多形态触发 → 销售一天收两条提醒 | 用户已确认接受（去重按学生+sales+形态） |
+
+### 实施收尾（2026-05-17 19:00 完成）
+- [x] A1-A3: schema + migration `20260517100000_add_notification_table` + env 已就绪（CLASS_HOUR_LOW_THRESHOLD=4 + SALES_LOW_BALANCE_THRESHOLD=24 早已配置）
+- [x] B1: `getBalanceByDeliveryMode` helper（class-hour-balance.service.ts:54）
+- [x] B2: `checkAndNotifySalesLowBalance` 按形态分桶 + 写 Notification 表 + 去重含形态
+- [x] B3: `sendAttendanceNotifications` 家长 modeBalanceMap 分桶判定
+- [x] B4: `sendLowBalanceNotification` 改 params 对象签名 + 加 deliveryMode + 写 Notification 表
+- [x] B5: `batchAttendance` 末尾补 sales + parent 检查（bug 修复）
+- [x] B6: `modifyAttendance` 末尾补 parent 检查
+- [x] B7: `class-hour-adjust.service.ts` 补 parent 检查 + 新增 `checkAndNotifyParentLowBalance` 对称函数
+- [x] C1: `batchAttendance` 自动退课改"当期 periodHours - consumedHours < deduct" + detach helper
+- [x] C2: `modifyAttendance` 自动退课同步升级
+- [x] C3: ⚠️ prod 影响面评估 — **会复活 0 / 会误退 0**（零风险）
+- [x] D1: PC `NotificationBell` 顶栏组件 + 60s 轮询未读数
+- [x] D2: PC `/notifications` 列表页（分页 + 类型 filter + 仅看未读 + 全部已读）
+- [x] D3: dashboard 首页加「站内消息」卡片（未读数 + 跳转）
+- [x] D4: 4 个 PC API（list/unread-count/[id]/read/mark-all-read）
+- [x] D5: 小程序 workbench badge 扩展 `notificationUnread` 字段 + 2 个 mini API
+- [x] E1: `verify-low-balance-dev.mjs` dev 19 项断言全绿 + `verify-low-balance-ui-dev.mjs` UI 端到端 8/8
+- [x] E2: tsc 0 错 + lint 通过
+- [x] E3: ssh-deploy prod 部署成功 + migration 已落库 prod
+- [x] E4: `verify-low-balance-prod.mjs` Playwright 5/5 全绿
+- [x] E5: prod 影响面 SQL（ssh deploy@ems.ben-le.cn）— 4 索引齐全 + 0/0 风险
+
+**Follow-up**：
+- ⏳ 小程序前端代码（workbench notificationUnread badge 展示 + notifications 页面）尚未发版，需 `cd ems-mini && npx taro build --type weapp` + 微信开发者工具上传体验版（lessons #154 同款流程）
+- ⏳ prod 等待第一波真实低课时学生触发通知后做端到端闭环 smoke

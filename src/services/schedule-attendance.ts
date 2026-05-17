@@ -2,9 +2,10 @@ import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import type { BatchAttendanceInput } from "@/schemas/class";
 import { generateAttendanceNo } from "./schedule.helpers";
-import { checkAndNotifySalesLowBalance, sendRemedialCompleteNotification } from "./wechat-notification.service";
+import { checkAndNotifySalesLowBalance, checkAndNotifyParentLowBalance, sendRemedialCompleteNotification } from "./wechat-notification.service";
 import * as Balance from "./class-hour-balance.service";
 import { computeClassActiveStatus } from "./class.service";
+import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-helpers";
 
 /** 批量考勤点名（事务：考勤记录 + FIFO 跨多记录扣课时 + Ledger） */
 export async function batchAttendance(input: BatchAttendanceInput) {
@@ -16,6 +17,7 @@ export async function batchAttendance(input: BatchAttendanceInput) {
 
   return prisma.$transaction(async (tx) => {
     const results: { studentId: string; attendanceId: string; deducted: number; status: number; isRemedial: boolean }[] = [];
+    const affectedClassHourIds = new Set<string>();
 
     for (const record of input.records) {
       let deduct = 0;
@@ -61,6 +63,7 @@ export async function batchAttendance(input: BatchAttendanceInput) {
         deduct = result.totalDeducted;
         snapPeriodRemains = result.snapPeriodRemainsBefore;
         snapTuitionRemains = result.snapTuitionRemainsBefore;
+        result.affected.forEach((a) => affectedClassHourIds.add(a.classHourId));
 
         // 回写实际扣课时和快照
         await tx.attendance.update({
@@ -81,21 +84,24 @@ export async function batchAttendance(input: BatchAttendanceInput) {
         void sendRemedialCompleteNotification(pr.id);
       }
 
-      // 扣课时后检查：该学生该课程所有在读班级，余额不足的全部移除
+      // 扣课时后按当期判定自动退班：当前班对应那期 periodHours - consumedHours < class.deduct → 退班
+      // 注：用 detachStudentFromClassIfNoActivePeriod 跨期保护（学生在该班还有其他 active 期则不退）
       if (deduct > 0) {
-        const { totalRemains } = await Balance.getBalance(tx, record.studentId, schedule.class.courseId);
-        // 查询该学生该课程所有在读班级（含当前班级和其他同课程班级）
-        const activeEnrollments = await tx.classStudent.findMany({
-          where: { studentId: record.studentId, status: 1, class: { courseId: schedule.class.courseId } },
-          include: { class: { select: { id: true, name: true, deduct: true } } },
+        const currentPeriod = await tx.orderItemPeriod.findFirst({
+          where: {
+            classId: schedule.classId,
+            refundedAt: null,
+            orderItem: {
+              order: { studentId: record.studentId, deletedAt: null, status: { in: [5, 10] } },
+            },
+          },
+          orderBy: { seqNo: "asc" },
+          select: { id: true, periodHours: true, consumedHours: true },
         });
-        for (const enrollment of activeEnrollments) {
-          if (totalRemains <= enrollment.class.deduct) {
-            await tx.classStudent.update({
-              where: { id: enrollment.id },
-              data: { status: 2 },
-            });
-            console.log(`[自动退课] 学生 ${record.studentId} 剩余课时 ${totalRemains} <= 扣课时 ${enrollment.class.deduct}，已从班级 ${enrollment.class.name} 移除`);
+        if (currentPeriod && currentPeriod.periodHours - currentPeriod.consumedHours < schedule.class.deduct) {
+          const detached = await detachStudentFromClassIfNoActivePeriod(tx, schedule.classId, record.studentId);
+          if (detached.detached) {
+            console.log(`[自动退课] 学生 ${record.studentId} 当期余额 ${currentPeriod.periodHours - currentPeriod.consumedHours} < 扣课时 ${schedule.class.deduct}，已从班级 ${schedule.class.name} 移除`);
           }
         }
       }
@@ -119,6 +125,14 @@ export async function batchAttendance(input: BatchAttendanceInput) {
         where: { id: cls.id },
         data: { status: computeClassActiveStatus(cls.maxStudent, enrolledCount) },
       });
+    }
+
+    // 事务提交后异步检查 Sales + Parent 余额通知（与 modifyAttendance 对齐 — bug 修复）
+    // 注：batchAttendance 的家长侧"考勤通知 + 低课时合并提醒"由路由层 sendAttendanceNotifications 触发；
+    // 这里 checkAndNotifyParentLowBalance 是兜底（同自然日去重避免重复发）。
+    for (const id of affectedClassHourIds) {
+      void checkAndNotifySalesLowBalance(id);
+      void checkAndNotifyParentLowBalance(id);
     }
 
     return results;
@@ -181,27 +195,31 @@ export async function modifyAttendance(
       data: { status: newStatus, deduct: newDeduct },
     });
 
-    // 补扣后检查：该学生该课程所有在读班级，余额不足的全部移除
+    // 补扣后按当期判定自动退班：当前班对应那期 periodHours - consumedHours < class.deduct → 退班
     if (!oldDeducted && newDeducted) {
-      const { totalRemains } = await Balance.getBalance(tx, attendance.studentId, schedule.class.courseId);
-      const activeEnrollments = await tx.classStudent.findMany({
-        where: { studentId: attendance.studentId, status: 1, class: { courseId: schedule.class.courseId } },
-        include: { class: { select: { id: true, name: true, deduct: true } } },
+      const currentPeriod = await tx.orderItemPeriod.findFirst({
+        where: {
+          classId: schedule.classId,
+          refundedAt: null,
+          orderItem: {
+            order: { studentId: attendance.studentId, deletedAt: null, status: { in: [5, 10] } },
+          },
+        },
+        orderBy: { seqNo: "asc" },
+        select: { id: true, periodHours: true, consumedHours: true },
       });
-      for (const enrollment of activeEnrollments) {
-        if (totalRemains <= enrollment.class.deduct) {
-          await tx.classStudent.update({
-            where: { id: enrollment.id },
-            data: { status: 2 },
-          });
-          console.log(`[自动退课] 学生 ${attendance.studentId} 考勤修改后剩余 ${totalRemains} <= 扣课时 ${enrollment.class.deduct}，已从班级 ${enrollment.class.name} 移除`);
+      if (currentPeriod && currentPeriod.periodHours - currentPeriod.consumedHours < schedule.class.deduct) {
+        const detached = await detachStudentFromClassIfNoActivePeriod(tx, schedule.classId, attendance.studentId);
+        if (detached.detached) {
+          console.log(`[自动退课] 学生 ${attendance.studentId} 考勤修改后当期余额 ${currentPeriod.periodHours - currentPeriod.consumedHours} < 扣课时 ${schedule.class.deduct}，已从班级 ${schedule.class.name} 移除`);
         }
       }
     }
 
-    // 事务提交后异步检查 Sales 余额通知
+    // 事务提交后异步检查 Sales + Parent 余额通知
     for (const id of affectedClassHourIds) {
       void checkAndNotifySalesLowBalance(id);
+      void checkAndNotifyParentLowBalance(id);
     }
 
     return { attendanceId, oldStatus: attendance.status, newStatus, deductChange: newDeduct - attendance.deduct };

@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { LogOut, User } from "lucide-react";
 import { GlobalSearch } from "./global-search";
+import { NotificationBell } from "./notification-bell";
 import { useAuth } from "@/hooks/use-auth";
 import { useTabStore } from "@/hooks/use-tab-store";
 
@@ -28,6 +29,8 @@ export function Header() {
   return (
     <header className="flex h-14 items-center justify-between border-b bg-background px-6">
       <GlobalSearch />
+      <div className="flex items-center gap-2">
+        <NotificationBell />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon" className="rounded-full">
@@ -47,6 +50,7 @@ export function Header() {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      </div>
     </header>
   );
 }

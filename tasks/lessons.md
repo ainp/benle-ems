@@ -1354,3 +1354,26 @@
     - **prod 实测结果**：扫 19 SKU 5 条候选年报（160课时/2 个 240 课时多季 SKU 等），管理员需登 settings 页手动逐条勾选 isAnnualPlan + 给 7 条招新政策补 valueB
     - **dev verify 14/14 全绿 + prod 8/8 全绿**：续费 OR 语义 / Category 隔离 / 跨形态享受 / isAnnualPlan 过滤 / 档位 valueB / 续费阶梯命中 / businessType 互斥 / override 审计 / API 通路 / UI banner + Tab + 续费门槛卡。verify-discount-policy-v2-dev.mjs 用 docker exec npx tsx 直调 service 函数（不走 HTTP，比 Playwright 快 10×）— 后端纯函数测试推荐套路
     - **关联**：lessons #103（SKU 优惠档机制）+ #133（applyTo=all 跨学费教材减免）+ #139（schema 漂移检测机制 db:check-drift）+ #155（schoolin 索引名截断 + 多 OR 语义）+ #158（partial 退费 plan V2 + actualAmount 谈判模式）
+
+162. **课时余额提醒闭环 + 自动退课口径升级 + 站内消息中心（2026-05-17 prod 已上线）**
+    - **背景**：用户三需求 ① SDA 学生总课时 ≤24 提醒续费 ② 学生 ≤4 提醒家长续费 ③ 入班/扣课时校验余额不足自动退班，覆盖 rolling + multi-seasonal 双形态
+    - **勘察阶段最大发现：现状比想象的多**
+      - `checkAndNotifySalesLowBalance(classHourId)` 已实现 + env `SALES_LOW_BALANCE_THRESHOLD=24` 已配 + 模板 ID 已挂 + 同日去重已做
+      - `sendLowBalanceNotification` 家长版函数也已存在并被 `sendAttendanceNotifications` 调用（行 325），不是孤儿
+      - env `CLASS_HOUR_LOW_THRESHOLD=4` 早就配置好
+      - **真正缺失的是 3 点**：① `batchAttendance` 主入口（最常用！）**漏调** sales 提醒（生产 bug） ② 聚合按 courseId 总和，**不分形态** ③ 站内消息中心 + PC 工作台徽标 完全缺失
+      - **教训**：动手前先全仓 grep 该功能相关 service / env / type / template ID，**很可能已实现一大半，工程量缩水 60%**。这次工程量评估从 4-6h 缩到实际 3h（lessons #141「半成品接通」同款症状）
+    - **schema 设计 — Notification 表与 WechatNotification 解耦**：① 后者是「微信推送日志」(openId/content/status/wechatMsgId)，前者是「站内收件箱」(userId/memberUserId/title/body/readAt) ② 不复用 WechatNotification 加 readAt 字段，因为语义错位 + 家长未绑微信场景下 WechatNotification 不会产生记录 → 消息丢 ③ Notification 不依赖发送状态独立去重，WechatNotification 仍按 status=1 去重避免重发失败的
+    - **形态分桶聚合 — 不动 ClassHour 表，靠 join 实现**：① ClassHour 表无 skuId 但有 orderItemId → OrderItem.sku.seasonality 可关联 ② 孤儿 ClassHour（orderItemId=null）兜底归 seasonal 桶（保守策略，避免漏报） ③ helper `getBalanceByDeliveryMode(client, studentId, courseId)` 返回 `{ rolling: BalanceSummary, seasonal: BalanceSummary }` ④ 任一桶 ≤ 阈值触发对应形态提醒，去重 relatedId = `${studentId}:${deliveryMode}`（同学生不同形态可独立去重）
+    - **bug 修复：batchAttendance 漏调销售提醒** — 现状 `modifyAttendance:204` 调用了 sales 检查但 `batchAttendance` 主入口没调，意味着销售只在「考勤修正」（罕见）场景收到提醒，正常批量点名一律不发。修复：收集 `affectedClassHourIds` set + 事务后 `void checkAndNotifySalesLowBalance(id)`。同时补 parent 检查（与 sales 对称）
+    - **自动退课口径升级（关键行为变更）**：
+      - 旧口径：`Balance.getBalance` 跨该 Course 所有 ClassHour 总余额 `totalRemains <= class.deduct`（含等于）→ 退班
+      - 新口径：当前班对应那期 `OrderItemPeriod.periodHours - consumedHours < class.deduct`（严格小于）→ 退班 + 走 `detachStudentFromClassIfNoActivePeriod` 跨期保护
+      - 找当前期 SQL：`OrderItemPeriod.findFirst({ where: { classId, refundedAt: null, orderItem: { order: { studentId, status: { in: [5, 10] } } } }, orderBy: { seqNo: "asc" } })`
+      - **prod 影响面 SQL 提前评估**（部署前必做）：① "会复活"（旧口径下退班 → 新口径下不该退） ② "会误退"（旧口径下在读 → 新口径下应退）。dev/prod 实测都 0/0 — 零风险上线
+    - **微信模板字段 thing20/thing3/character_string9/const15 兼容形态文本**：thing3 拼 `${modeLabel}-${courseName}` 后 slice(0, 20)；const15 加 `${modeLabel}请尽快续费`；不需要申请新模板
+    - **小程序 workbench badge 扩展 `notificationUnread` 字段**：① WorkbenchContext 加新字段独立于 badge（badge 仍是各角色业务计数：审批数/作业数/线索数）② parent 走 memberUserId 查询，staff 走 userId（同一字段在不同 userType 下取不同表关联，service 内部分支即可，不需新接口）③ 小程序前端代码暂未发版（lessons #154 套路：Taro build + 微信开发者工具上传体验版）
+    - **PC NotificationBell 60s 轮询设计**：① 仅查 unreadCount 接口（轻量），不预加载消息体 ② 点击 Popover 打开时才拉前 8 条预览 ③ Popover 关闭时不重新加载（减少抖动）④ Server Action 或 SSE 是未来优化，当前 60s 轮询足够
+    - **dev verify 双脚本套路**：① `verify-low-balance-dev.mjs` 纯 prisma + 静态源码扫描（19 项断言，包含 prod 影响面 SQL）② `verify-low-balance-ui-dev.mjs` Playwright 端到端 UI（8 项断言，需要 admin user id 查准确——`username='admin'` 而非 `mobile`）。两者互补：前者快、后者真实
+    - **prod 部署后必做 4 检查**：① migration 落库 `to_regclass('notifications')` ② 4 索引齐全 `pg_indexes WHERE tablename='notifications'` ③ "会复活/会误退" 候选数 ④ Playwright 跑 admin 登录 → NotificationBell 红点 → /notifications 页面，确认 UI 渲染
+    - **关联**：lessons #138（行级过滤 ClassStudent active 标准）+ #141（半成品接通工程量评估）+ #142（lessons #142 enrollStudents 部分成功设计 + 选班课时校验三处一致）+ #146（七牛云签名 helper 套路）+ #154（小程序工作台 mini-workbench.service.ts 多角色 badge 架构）

@@ -6,6 +6,20 @@
 import { prisma } from "@/lib/prisma";
 import { sendTemplateMessage, sendSubscribeMessage } from "@/lib/wechat";
 import type { Prisma } from "@prisma/client";
+import { getBalanceByDeliveryMode } from "./class-hour-balance.service";
+
+// 形态文案映射（用于消息文本，区分 rolling/seasonal）
+const DELIVERY_MODE_LABEL: Record<"rolling" | "seasonal", string> = {
+  rolling: "滚动班",
+  seasonal: "春秋寒暑班",
+};
+
+// 北京时间当日起点（UTC），用于自然日去重
+function todayStartUTC(): Date {
+  const nowBJ = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  const todayStartBJ = new Date(Date.UTC(nowBJ.getUTCFullYear(), nowBJ.getUTCMonth(), nowBJ.getUTCDate()));
+  return new Date(todayStartBJ.getTime() - 8 * 60 * 60 * 1000);
+}
 
 // 考勤状态文本映射
 const ATTENDANCE_LABEL: Record<number, string> = {
@@ -259,18 +273,27 @@ export async function sendAttendanceNotifications(
 
     const studentMap = new Map(students.map((s) => [s.id, s]));
 
-    // 查每个学生的课时余额（用于通知中显示）
+    // 查每个学生的课时余额：总余额（用于消息中显示）+ 按形态分桶（用于低课时触发判定）
     const classHours = await prisma.classHour.findMany({
       where: {
         studentId: { in: studentIds },
         courseId: schedule.class.courseId,
         deprecated: false,
       },
-      select: { studentId: true, periodRemains: true },
+      select: {
+        studentId: true,
+        periodRemains: true,
+        orderItem: { select: { sku: { select: { seasonality: true } } } },
+      },
     });
     const balanceMap = new Map<string, number>();
+    const modeBalanceMap = new Map<string, { rolling: number; seasonal: number }>();
     for (const ch of classHours) {
       balanceMap.set(ch.studentId, (balanceMap.get(ch.studentId) || 0) + ch.periodRemains);
+      const bucket = modeBalanceMap.get(ch.studentId) ?? { rolling: 0, seasonal: 0 };
+      const mode = ch.orderItem?.sku?.seasonality === "rolling" ? "rolling" : "seasonal";
+      bucket[mode] += ch.periodRemains;
+      modeBalanceMap.set(ch.studentId, bucket);
     }
 
     const threshold = parseInt(process.env.CLASS_HOUR_LOW_THRESHOLD || "5", 10);
@@ -320,9 +343,23 @@ export async function sendAttendanceNotifications(
           },
         });
 
-        // 课时余额不足提醒（家长）
-        if (result.deducted > 0 && balance <= threshold) {
-          void sendLowBalanceNotification(result.studentId, student.name, courseName, balance, memberId, openId);
+        // 课时余额不足提醒（家长）—— 按形态分桶判定，任一桶 ≤ 阈值都触发对应形态的提醒
+        if (result.deducted > 0) {
+          const modeBalance = modeBalanceMap.get(result.studentId) ?? { rolling: 0, seasonal: 0 };
+          for (const mode of ["rolling", "seasonal"] as const) {
+            const bucketRemains = modeBalance[mode];
+            if (bucketRemains <= 0) continue;
+            if (bucketRemains > threshold) continue;
+            void sendLowBalanceNotification({
+              studentId: result.studentId,
+              studentName: student.name,
+              courseName,
+              remainingHours: bucketRemains,
+              memberUserId: memberId,
+              openId,
+              deliveryMode: mode,
+            });
+          }
         }
 
       } catch (err) {
@@ -330,23 +367,29 @@ export async function sendAttendanceNotifications(
       }
     }
 
-    // Sales 课程顾问低余额通知（独立于家长通知，所有扣了课时的学生都检查）
+    // Sales 课程顾问低余额通知（独立于家长通知，所有扣了课时的学生都检查；按形态分桶任一桶 ≤ 阈值触发）
     const salesThreshold = parseInt(process.env.SALES_LOW_BALANCE_THRESHOLD || "24", 10);
     for (const result of results) {
       try {
         if (result.deducted <= 0) continue;
-        const balance = balanceMap.get(result.studentId) ?? 0;
-        if (balance > salesThreshold) continue;
+        const modeBalance = modeBalanceMap.get(result.studentId);
+        if (!modeBalance) continue;
         const student = studentMap.get(result.studentId);
         if (!student) continue;
 
-        void sendSalesLowBalanceNotification({
-          studentId: result.studentId,
-          studentName: student.name,
-          studentMobile: student.mobile,
-          courseName,
-          remainingHours: balance,
-        });
+        for (const mode of ["rolling", "seasonal"] as const) {
+          const bucketRemains = modeBalance[mode];
+          if (bucketRemains <= 0) continue;
+          if (bucketRemains > salesThreshold) continue;
+          void sendSalesLowBalanceNotification({
+            studentId: result.studentId,
+            studentName: student.name,
+            studentMobile: student.mobile,
+            courseName,
+            remainingHours: bucketRemains,
+            deliveryMode: mode,
+          });
+        }
       } catch (err) {
         console.error(`[Sales余额通知] 考勤后检查学生 ${result.studentId} 失败:`, err);
       }
@@ -573,6 +616,53 @@ export async function sendRemedialCompleteNotification(remedialId: string): Prom
  * 检查课时余额并触发 Sales 通知（通用入口）
  * 各课时变动点只需调用此函数，传入 classHourId 即可
  */
+/**
+ * 检查家长侧低课时（≤ CLASS_HOUR_LOW_THRESHOLD，默认 4 — env 已配）并触发通知
+ * 与 sales 版本对称：考勤修改 / 课时调整等"非批量点名"场景的兜底入口
+ * 注：batchAttendance 后的家长通知由 sendAttendanceNotifications 直接发；此函数避免重复
+ */
+export async function checkAndNotifyParentLowBalance(classHourId: string): Promise<void> {
+  try {
+    const threshold = parseInt(process.env.CLASS_HOUR_LOW_THRESHOLD || "5", 10);
+
+    const classHour = await prisma.classHour.findUnique({
+      where: { id: classHourId },
+      include: {
+        student: {
+          select: {
+            id: true,
+            name: true,
+            memberUser: { select: { id: true, wechatMpOpenId: true } },
+          },
+        },
+        course: { select: { name: true } },
+      },
+    });
+    if (!classHour || classHour.deprecated || !classHour.courseId) return;
+    if (!classHour.student.memberUser?.wechatMpOpenId) return; // 站内消息也需要 memberUserId
+
+    const balance = await getBalanceByDeliveryMode(prisma, classHour.studentId, classHour.courseId);
+    const courseName = classHour.course?.name || "未知课程";
+
+    for (const mode of ["rolling", "seasonal"] as const) {
+      const bucket = balance[mode];
+      if (bucket.totalRemains <= 0) continue;
+      if (bucket.totalRemains > threshold) continue;
+      await sendLowBalanceNotification({
+        studentId: classHour.studentId,
+        studentName: classHour.student.name,
+        courseName,
+        remainingHours: bucket.totalRemains,
+        memberUserId: classHour.student.memberUser.id,
+        openId: classHour.student.memberUser.wechatMpOpenId,
+        deliveryMode: mode,
+      });
+    }
+  } catch (err) {
+    console.error(`[Parent余额通知] classHour ${classHourId} 检查失败:`, err);
+  }
+}
+
 export async function checkAndNotifySalesLowBalance(classHourId: string): Promise<void> {
   try {
     const threshold = parseInt(process.env.SALES_LOW_BALANCE_THRESHOLD || "24", 10);
@@ -586,21 +676,23 @@ export async function checkAndNotifySalesLowBalance(classHourId: string): Promis
     });
     if (!classHour || classHour.deprecated || !classHour.courseId) return;
 
-    // 计算该学生该课程的总余额（跨多条 classHour）
-    const allHours = await prisma.classHour.findMany({
-      where: { studentId: classHour.studentId, courseId: classHour.courseId, deprecated: false },
-      select: { periodRemains: true },
-    });
-    const totalRemains = allHours.reduce((s, h) => s + h.periodRemains, 0);
-    if (totalRemains > threshold) return;
+    // 按形态分桶聚合（rolling / seasonal 各算），任一桶 ≤ 阈值触发
+    const balance = await getBalanceByDeliveryMode(prisma, classHour.studentId, classHour.courseId);
+    const courseName = classHour.course?.name || "未知课程";
 
-    await sendSalesLowBalanceNotification({
-      studentId: classHour.studentId,
-      studentName: classHour.student.name,
-      studentMobile: classHour.student.mobile,
-      courseName: classHour.course?.name || "未知课程",
-      remainingHours: totalRemains,
-    });
+    for (const mode of ["rolling", "seasonal"] as const) {
+      const bucket = balance[mode];
+      if (bucket.totalRemains <= 0) continue;
+      if (bucket.totalRemains > threshold) continue;
+      await sendSalesLowBalanceNotification({
+        studentId: classHour.studentId,
+        studentName: classHour.student.name,
+        studentMobile: classHour.student.mobile,
+        courseName,
+        remainingHours: bucket.totalRemains,
+        deliveryMode: mode,
+      });
+    }
   } catch (err) {
     console.error(`[Sales余额通知] classHour ${classHourId} 检查失败:`, err);
   }
@@ -618,12 +710,12 @@ async function sendSalesLowBalanceNotification(params: {
   studentMobile: string | null;
   courseName: string;
   remainingHours: number;
+  deliveryMode: "rolling" | "seasonal";
 }): Promise<void> {
   try {
     const templateId = process.env.WECHAT_LOW_BALANCE_TEMPLATE_ID;
-    if (!templateId) return;
 
-    // 通过 Student → Lead → salesUser 查找课程顾问
+    // 通过 Student → Lead → salesUser 查找课程顾问（站内消息也依赖此映射，必须先查）
     const lead = await prisma.lead.findFirst({
       where: { studentId: params.studentId },
       include: {
@@ -631,36 +723,65 @@ async function sendSalesLowBalanceNotification(params: {
       },
       orderBy: { createdAt: "desc" },
     });
-
-    if (!lead?.salesUser?.wechatMpOpenId) {
-      console.log(`[Sales余额通知] 学生 ${params.studentId} 无课程顾问或顾问未绑定微信，跳过`);
+    if (!lead?.salesUser) {
+      console.log(`[Sales余额通知] 学生 ${params.studentId} 无课程顾问，跳过`);
       return;
     }
-
     const salesUserId = lead.salesUser.id;
-    const salesOpenId = lead.salesUser.wechatMpOpenId!;
+    const salesOpenId = lead.salesUser.wechatMpOpenId;
+    const modeLabel = DELIVERY_MODE_LABEL[params.deliveryMode];
+    // 去重 relatedId 含形态：同学生 + 同 sales + 同形态，自然日一条
+    const dedupeRelatedId = `${params.studentId}:${params.deliveryMode}`;
 
-    // 同一自然日（北京时间）去重（同学生+同 sales，仅统计发送成功的记录）
-    const nowBJ = new Date(Date.now() + 8 * 60 * 60 * 1000); // UTC+8
-    const todayStartBJ = new Date(Date.UTC(nowBJ.getUTCFullYear(), nowBJ.getUTCMonth(), nowBJ.getUTCDate()));
-    const todayStartUTC = new Date(todayStartBJ.getTime() - 8 * 60 * 60 * 1000); // 转回 UTC
-    const recentNotification = await prisma.wechatNotification.findFirst({
+    // ① 站内消息（同日去重 — 看 Notification 表，不依赖发送结果）
+    const recentInbox = await prisma.notification.findFirst({
       where: {
         userId: salesUserId,
         type: "sales_low_balance",
-        relatedId: params.studentId,
-        status: 1,
-        createdAt: { gte: todayStartUTC },
+        relatedId: dedupeRelatedId,
+        createdAt: { gte: todayStartUTC() },
       },
     });
-    if (recentNotification) return;
+    if (!recentInbox) {
+      await prisma.notification.create({
+        data: {
+          userId: salesUserId,
+          type: "sales_low_balance",
+          title: `${params.studentName}（${modeLabel}）课时仅剩 ${params.remainingHours} 课时`,
+          body: {
+            studentId: params.studentId,
+            studentName: params.studentName,
+            studentMobile: params.studentMobile,
+            courseName: params.courseName,
+            deliveryMode: params.deliveryMode,
+            deliveryModeLabel: modeLabel,
+            remainingHours: params.remainingHours,
+            actionHint: "请尽快联系家长续费",
+          } as unknown as Prisma.InputJsonValue,
+          relatedType: "student",
+          relatedId: dedupeRelatedId,
+        },
+      });
+    }
 
-    // "欠费催缴通知"模板：课程顾问版 — thing3 填学生电话（方便顾问直接联系）
+    // ② 微信模板消息（同日去重 — 看 WechatNotification 表 status=1 发送成功的）
+    if (!templateId || !salesOpenId) return;
+    const recentWechat = await prisma.wechatNotification.findFirst({
+      where: {
+        userId: salesUserId,
+        type: "sales_low_balance",
+        relatedId: dedupeRelatedId,
+        status: 1,
+        createdAt: { gte: todayStartUTC() },
+      },
+    });
+    if (recentWechat) return;
+
     const data = {
       thing20: { value: params.studentName.slice(0, 20) },
       thing3: { value: params.studentMobile || "-" },
       character_string9: { value: String(params.remainingHours) },
-      const15: { value: "请尽快续费" },
+      const15: { value: `${modeLabel}请尽快续费` },
     };
 
     const notification = await prisma.wechatNotification.create({
@@ -671,7 +792,7 @@ async function sendSalesLowBalanceNotification(params: {
         openId: salesOpenId,
         content: { touser: salesOpenId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
         status: 0,
-        relatedId: params.studentId,
+        relatedId: dedupeRelatedId,
       },
     });
 
@@ -690,38 +811,68 @@ async function sendSalesLowBalanceNotification(params: {
   }
 }
 
-/** 课时余额不足提醒（由考勤通知内部触发，24小时内不重复） */
-async function sendLowBalanceNotification(
-  studentId: string,
-  studentName: string,
-  courseName: string,
-  remainingHours: number,
-  memberUserId: string,
-  openId: string,
-): Promise<void> {
+/** 课时余额不足提醒（家长侧；分形态分别去重，自然日内同 学生+形态 一条） */
+async function sendLowBalanceNotification(params: {
+  studentId: string;
+  studentName: string;
+  courseName: string;
+  remainingHours: number;
+  memberUserId: string;
+  openId: string;
+  deliveryMode: "rolling" | "seasonal";
+}): Promise<void> {
+  const { studentId, studentName, courseName, remainingHours, memberUserId, openId, deliveryMode } = params;
   try {
+    const modeLabel = DELIVERY_MODE_LABEL[deliveryMode];
+    const dedupeRelatedId = `${studentId}:${deliveryMode}`;
+
+    // ① 站内消息（同日去重 — 看 Notification 表，不依赖发送结果）
+    const recentInbox = await prisma.notification.findFirst({
+      where: {
+        memberUserId,
+        type: "parent_renewal_urgent",
+        relatedId: dedupeRelatedId,
+        createdAt: { gte: todayStartUTC() },
+      },
+    });
+    if (!recentInbox) {
+      await prisma.notification.create({
+        data: {
+          memberUserId,
+          type: "parent_renewal_urgent",
+          title: `${studentName}（${modeLabel}）课时仅剩 ${remainingHours} 课时，请尽快续费`,
+          body: {
+            studentId,
+            studentName,
+            courseName,
+            deliveryMode,
+            deliveryModeLabel: modeLabel,
+            remainingHours,
+            actionHint: "课时即将耗尽，请尽快续费以免影响上课",
+          } as unknown as Prisma.InputJsonValue,
+          relatedType: "student",
+          relatedId: dedupeRelatedId,
+        },
+      });
+    }
+
+    // ② 微信模板消息
     const templateId = process.env.WECHAT_LOW_BALANCE_TEMPLATE_ID;
     if (!templateId) return;
-
-    // 同一自然日（北京时间）同学生不重复发送（仅统计发送成功的记录）
-    const nowBJ = new Date(Date.now() + 8 * 60 * 60 * 1000); // UTC+8
-    const todayStartBJ = new Date(Date.UTC(nowBJ.getUTCFullYear(), nowBJ.getUTCMonth(), nowBJ.getUTCDate()));
-    const todayStartUTC = new Date(todayStartBJ.getTime() - 8 * 60 * 60 * 1000); // 转回 UTC
-    const recentNotification = await prisma.wechatNotification.findFirst({
+    const recentWechat = await prisma.wechatNotification.findFirst({
       where: {
         memberUserId,
         type: "class_hour_low",
-        relatedId: studentId,
+        relatedId: dedupeRelatedId,
         status: 1,
-        createdAt: { gte: todayStartUTC },
+        createdAt: { gte: todayStartUTC() },
       },
     });
-    if (recentNotification) return;
+    if (recentWechat) return;
 
-    // "欠费催缴通知"模板：家长版 — thing3 填课程名称
     const data = {
       thing20: { value: studentName.slice(0, 20) },
-      thing3: { value: courseName.slice(0, 20) },
+      thing3: { value: `${modeLabel}-${courseName}`.slice(0, 20) },
       character_string9: { value: String(remainingHours) },
       const15: { value: "请尽快续费" },
     };
@@ -734,7 +885,7 @@ async function sendLowBalanceNotification(
         openId,
         content: { touser: openId, template_id: templateId, data } as unknown as Prisma.InputJsonValue,
         status: 0,
-        relatedId: studentId,
+        relatedId: dedupeRelatedId,
       },
     });
 
