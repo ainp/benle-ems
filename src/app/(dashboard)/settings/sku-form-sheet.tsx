@@ -348,12 +348,10 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
             </div>
           </div>
 
-          {/* 年报标记（享受 scope=1 类优惠政策） */}
           <label className="flex items-start gap-2 rounded-md border p-3 text-sm cursor-pointer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={isAnnualPlan}
-              onChange={(e) => setIsAnnualPlan(e.target.checked)}
+              onCheckedChange={(v) => setIsAnnualPlan(v === true)}
               className="mt-0.5"
             />
             <div className="space-y-0.5">
