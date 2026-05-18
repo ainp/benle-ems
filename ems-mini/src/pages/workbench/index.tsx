@@ -20,6 +20,7 @@ import ParentView from "./parent-view";
 import TeacherView from "./teacher-view";
 import ApproverView from "./approver-view";
 import SalesView from "./sales-view";
+import ReportKpiSection from "./report-kpi-section";
 import "./index.scss";
 
 export default function WorkbenchPage() {
@@ -76,6 +77,9 @@ export default function WorkbenchPage() {
         </View>
       )}
 
+      {/* 全局报表 KPI（sales/teacher/finance/default 各角色对应一组；parent/approver 不渲染） */}
+      {ctx.workbench !== "parent" && ctx.workbench !== "approver" && <ReportKpiSection />}
+
       {ctx.workbench === "parent" && <ParentView ctx={ctx} />}
       {ctx.workbench === "approver" && <ApproverView />}
       {ctx.workbench === "teacher" && <TeacherView />}
@@ -83,9 +87,9 @@ export default function WorkbenchPage() {
 
       {(ctx.workbench === "finance" || ctx.workbench === "default") && (
         <View className="empty-state">
-          <Text className="empty-icon">🛠</Text>
-          <Text className="empty-text">业务功能开发中</Text>
-          <Text className="empty-hint">敬请期待，先去"设置"看看吧</Text>
+          <Text className="empty-icon">📊</Text>
+          <Text className="empty-text">报表 KPI 已展示在上方</Text>
+          <Text className="empty-hint">完整报表请在 PC 端访问 /reports</Text>
         </View>
       )}
     </View>
