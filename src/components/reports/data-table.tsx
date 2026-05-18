@@ -8,7 +8,7 @@ import type { ReportTableProps } from "./types";
  * 报表专用通用数据表（区别于 src/components/data-table，后者承担列表页 CRUD）。
  * 强调：表头紧凑、数值列右对齐、emptyText 必给。导出钩子由父级配 <ExportMenu/>。
  */
-export function ReportDataTable<T extends Record<string, unknown>>({
+export function ReportDataTable<T extends object>({
   rows,
   columns,
   loading,
