@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { error } from "@/lib/api-response";
 import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
-import { getDataScope } from "@/lib/data-scope";
+import { resolveTeacherFilter } from "@/lib/data-scope";
 import { parseRange } from "@/lib/date-range";
 import { getTeacherEfficiency, type TeacherEfficiencyRow } from "@/services/report-teaching.service";
 import { streamWorkbookToResponse, ymd } from "@/lib/export-xlsx";
@@ -19,8 +19,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext): Promise<NextRe
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const scope = getDataScope({ isSuperAdmin: ctx.isSuperAdmin, roles: ctx.roles });
-    const teacherUserId = scope === "teacher" ? ctx.userId : sp.get("teacherUserId") || undefined;
+    const teacherUserId = resolveTeacherFilter(ctx, sp.get("teacherUserId"));
     const rows = await getTeacherEfficiency({ range, teacherUserId, campusId });
     return streamWorkbookToResponse<TeacherEfficiencyRow>(
       rows,
@@ -30,6 +29,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext): Promise<NextRe
         { key: "totalDeduct", header: "上课课时", width: 12 },
         { key: "attendanceCount", header: "已点名人次", width: 14 },
         { key: "presentCount", header: "到课人次", width: 12 },
+        { key: "lateCount", header: "迟到人次", width: 10 },
         { key: "uniqueStudentCount", header: "覆盖学生数", width: 14 },
         { key: "pendingHomework", header: "待批作业", width: 12 },
       ],

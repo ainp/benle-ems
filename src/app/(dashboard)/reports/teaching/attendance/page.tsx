@@ -3,9 +3,7 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { HeatmapChart, ReportDataTable, DateRangePicker } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
-import {
-  presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
-} from "@/lib/date-range";
+import { defaultPickerValue, serializeRange } from "@/lib/date-range";
 
 interface Cell {
   date: string;
@@ -15,11 +13,7 @@ interface Cell {
 
 export default function AttendanceHeatmapPage() {
   const { campusId } = useCampusStore();
-  const [picker, setPicker] = useState<{ preset: RangePreset; range: DateRange | null; compare: RangeCompareMode }>(() => ({
-    preset: "thisMonth",
-    range: presetToRange("thisMonth"),
-    compare: "none",
-  }));
+  const [picker, setPicker] = useState(() => defaultPickerValue("thisMonth"));
   const [cells, setCells] = useState<Cell[]>([]);
   const [loading, setLoading] = useState(true);
 

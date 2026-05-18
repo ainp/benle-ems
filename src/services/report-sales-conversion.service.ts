@@ -12,6 +12,7 @@
 
 import { prisma } from "@/lib/prisma";
 import type { DateRange } from "@/lib/date-range";
+import { loadVisitDataset, firstConvertedWithin } from "./_shared/visit-conversion";
 
 // ============== W3.3 续费率分析 ==============
 
@@ -146,43 +147,10 @@ export interface VisitConversionResult {
   avgConvertDays: number | null;
 }
 
-const CONVERT_WINDOW_DAYS = 30;
-
 export async function getVisitConversion(range: DateRange, campusId?: string): Promise<VisitConversionResult> {
-  const where: Record<string, unknown> = {
-    deletedAt: null,
-    visitedTime: { gte: range.from, lte: range.to },
-  };
-  if (campusId) where.campusId = campusId;
-
-  const visits = await prisma.visit.findMany({
-    where,
-    select: { id: true, studentId: true, visitedTime: true, validTurn: true },
-  });
-
+  const { visits, ordersByStudent } = await loadVisitDataset(range, campusId);
   if (visits.length === 0) {
     return { visitCount: 0, validVisitCount: 0, convertedCount: 0, conversionRate: 0, avgConvertDays: null };
-  }
-
-  // 查所有相关学生的早于 visit + 30 天的首单（status>=5）
-  const studentIds = Array.from(new Set(visits.map((v) => v.studentId)));
-  const orders = await prisma.order.findMany({
-    where: {
-      studentId: { in: studentIds },
-      status: { in: [5, 10, 20] },
-      deletedAt: null,
-      payTime: { not: null },
-    },
-    select: { studentId: true, payTime: true },
-    orderBy: { payTime: "asc" },
-  });
-
-  // 每个学生取该 visit 后第一个 payTime
-  const firstOrderByStudent: Record<string, Date[]> = {};
-  for (const o of orders) {
-    if (!o.payTime) continue;
-    if (!firstOrderByStudent[o.studentId]) firstOrderByStudent[o.studentId] = [];
-    firstOrderByStudent[o.studentId].push(o.payTime);
   }
 
   let converted = 0;
@@ -190,13 +158,10 @@ export async function getVisitConversion(range: DateRange, campusId?: string): P
   let totalConvertDays = 0;
   for (const v of visits) {
     if (v.validTurn) validVisits++;
-    const candidates = firstOrderByStudent[v.studentId] ?? [];
-    const visitTime = v.visitedTime.getTime();
-    const winEnd = visitTime + CONVERT_WINDOW_DAYS * 24 * 3600 * 1000;
-    const matched = candidates.find((d) => d.getTime() >= visitTime && d.getTime() <= winEnd);
+    const matched = firstConvertedWithin(v.visitedTime, ordersByStudent.get(v.studentId) ?? []);
     if (matched) {
       converted++;
-      totalConvertDays += (matched.getTime() - visitTime) / (24 * 3600 * 1000);
+      totalConvertDays += (matched.getTime() - v.visitedTime.getTime()) / (24 * 3600 * 1000);
     }
   }
 

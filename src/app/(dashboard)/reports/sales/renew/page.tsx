@@ -4,9 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { Repeat, Users } from "lucide-react";
 import { StatCard, DateRangePicker, ReportDataTable } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
-import {
-  presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
-} from "@/lib/date-range";
+import { defaultPickerValue, serializeRange } from "@/lib/date-range";
 
 interface CategoryRow {
   categoryId: string;
@@ -30,15 +28,13 @@ interface Resp {
   byCategory: CategoryRow[];
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+import { formatYuan } from "@/lib/format-money";
+
+const yuan = (cents: number) => formatYuan(cents);
 
 export default function RenewRatePage() {
   const { campusId } = useCampusStore();
-  const [picker, setPicker] = useState<{ preset: RangePreset; range: DateRange | null; compare: RangeCompareMode }>(() => ({
-    preset: "thisMonth",
-    range: presetToRange("thisMonth"),
-    compare: "none",
-  }));
+  const [picker, setPicker] = useState(() => defaultPickerValue("thisMonth"));
   const [data, setData] = useState<Resp | null>(null);
   const [loading, setLoading] = useState(true);
 

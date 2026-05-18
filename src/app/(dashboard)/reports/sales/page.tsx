@@ -13,7 +13,9 @@ interface SalesDashboard {
   monthRevenue: { newCount: number; newAmount: number; renewCount: number; renewAmount: number };
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+import { formatYuan } from "@/lib/format-money";
+
+const yuan = (cents: number) => formatYuan(cents);
 
 export default function SalesDashboardPage() {
   const { campusId } = useCampusStore();

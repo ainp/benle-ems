@@ -8,3 +8,4 @@ export { ReportDataTable } from "./data-table";
 export { ExportMenu } from "./export-menu";
 export { SubscribeMenu } from "./subscribe-menu";
 export { DateRangePicker } from "./date-range-picker";
+export { DeltaBadge } from "./delta-badge";

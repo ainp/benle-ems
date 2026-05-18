@@ -28,7 +28,9 @@ interface InFlightResp {
   details: InFlightDetail[];
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+import { formatYuan } from "@/lib/format-money";
+
+const yuan = (cents: number) => formatYuan(cents);
 const METHOD_LABEL: Record<string, string> = { offline: "线下转账", wechat: "微信支付", alipay: "支付宝", unknown: "未知" };
 
 export default function InFlightPage() {

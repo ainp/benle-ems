@@ -7,9 +7,7 @@ import {
 } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
 import { downloadFromUrl } from "@/lib/export-download";
-import {
-  presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
-} from "@/lib/date-range";
+import { defaultPickerValue, serializeRange } from "@/lib/date-range";
 
 interface ByTypeRow {
   refundType: number; label: string;
@@ -23,15 +21,13 @@ interface Resp {
   total: { count: number; amount: number };
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+import { formatYuan } from "@/lib/format-money";
+
+const yuan = (cents: number) => formatYuan(cents);
 
 export default function RefundReportPage() {
   const { campusId } = useCampusStore();
-  const [picker, setPicker] = useState<{ preset: RangePreset; range: DateRange | null; compare: RangeCompareMode }>(() => ({
-    preset: "thisMonth",
-    range: presetToRange("thisMonth"),
-    compare: "none",
-  }));
+  const [picker, setPicker] = useState(() => defaultPickerValue("thisMonth"));
   const [data, setData] = useState<Resp | null>(null);
   const [loading, setLoading] = useState(true);
 

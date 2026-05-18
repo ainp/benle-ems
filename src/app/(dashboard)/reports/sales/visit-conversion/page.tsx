@@ -4,9 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { CalendarCheck, TrendingUp } from "lucide-react";
 import { StatCard, DateRangePicker, ReportDataTable } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
-import {
-  presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
-} from "@/lib/date-range";
+import { defaultPickerValue, serializeRange } from "@/lib/date-range";
 
 interface BreakdownRow {
   key: string;
@@ -28,11 +26,7 @@ interface Resp {
 
 export default function VisitConversionPage() {
   const { campusId } = useCampusStore();
-  const [picker, setPicker] = useState<{ preset: RangePreset; range: DateRange | null; compare: RangeCompareMode }>(() => ({
-    preset: "thisMonth",
-    range: presetToRange("thisMonth"),
-    compare: "none",
-  }));
+  const [picker, setPicker] = useState(() => defaultPickerValue("thisMonth"));
   const [data, setData] = useState<Resp | null>(null);
   const [loading, setLoading] = useState(true);
 

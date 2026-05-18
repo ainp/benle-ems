@@ -4,9 +4,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { Briefcase, CircleDollarSign, Clock, GraduationCap, Repeat, TrendingUp } from "lucide-react";
 import { StatCard, TrendChart, DateRangePicker } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
-import {
-  presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
-} from "@/lib/date-range";
+import { defaultPickerValue, serializeRange } from "@/lib/date-range";
 
 interface Dashboard {
   reconciledRevenue: number;
@@ -19,15 +17,13 @@ interface Dashboard {
   trend: Array<{ date: string; revenue: number }>;
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+import { formatYuan } from "@/lib/format-money";
+
+const yuan = (cents: number) => formatYuan(cents);
 
 export default function ExecDashboardPage() {
   const { campusId } = useCampusStore();
-  const [picker, setPicker] = useState<{ preset: RangePreset; range: DateRange | null; compare: RangeCompareMode }>(() => ({
-    preset: "thisMonth",
-    range: presetToRange("thisMonth"),
-    compare: "none",
-  }));
+  const [picker, setPicker] = useState(() => defaultPickerValue("thisMonth"));
   const [data, setData] = useState<Dashboard | null>(null);
   const [loading, setLoading] = useState(true);
 

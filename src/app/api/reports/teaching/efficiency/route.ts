@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error } from "@/lib/api-response";
 import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
-import { getDataScope } from "@/lib/data-scope";
+import { resolveTeacherFilter } from "@/lib/data-scope";
 import { parseRange } from "@/lib/date-range";
 import { getTeacherEfficiency } from "@/services/report-teaching.service";
 
@@ -18,8 +18,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const scope = getDataScope({ isSuperAdmin: ctx.isSuperAdmin, roles: ctx.roles });
-    const teacherUserId = scope === "teacher" ? ctx.userId : sp.get("teacherUserId") || undefined;
+    const teacherUserId = resolveTeacherFilter(ctx, sp.get("teacherUserId"));
     const data = await getTeacherEfficiency({ range, teacherUserId, campusId });
     return success(data);
   } catch (e) {

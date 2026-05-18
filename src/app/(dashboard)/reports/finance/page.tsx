@@ -50,7 +50,9 @@ interface RevenueResp {
   trend: TrendPoint[];
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+import { formatYuan } from "@/lib/format-money";
+
+const yuan = (cents: number) => formatYuan(cents);
 
 export default function FinanceReportsPage() {
   const { campusId } = useCampusStore();

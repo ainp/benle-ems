@@ -1903,6 +1903,7 @@ model ClassHourLedger {
   @@index([classHourId])
   @@index([sourceType, sourceId])
   @@index([createdAt])
+  @@index([entryType, classHourId], map: "idx_ledger_entry_type_class")
   @@map("class_hour_ledger")
 }
 

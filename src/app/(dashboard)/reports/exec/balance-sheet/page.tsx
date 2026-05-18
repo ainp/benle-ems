@@ -14,7 +14,9 @@ interface Row {
   arpu: number;
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
+import { formatYuan } from "@/lib/format-money";
+
+const yuan = (cents: number) => formatYuan(cents, { digits: 0 });
 
 export default function BalanceSheetPage() {
   const [rows, setRows] = useState<Row[]>([]);

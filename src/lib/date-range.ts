@@ -156,3 +156,30 @@ export function compareOf(mode: RangeCompareMode, r: DateRange): DateRange | nul
       return null;
   }
 }
+
+const VALID_COMPARE: ReadonlyArray<RangeCompareMode> = ["none", "yoy", "mom", "wow"];
+
+/** URL query 字符串 → RangeCompareMode（非法值兜底 "none"） */
+export function parseCompareMode(raw: string | null | undefined): RangeCompareMode {
+  if (!raw) return "none";
+  return (VALID_COMPARE as readonly string[]).includes(raw) ? (raw as RangeCompareMode) : "none";
+}
+
+/** 报表页面 DateRangePicker 默认 state 工厂；收敛 10 处 page 的 lazy init 模板 */
+export interface PickerState {
+  preset: RangePreset;
+  range: DateRange | null;
+  compare: RangeCompareMode;
+}
+
+export function defaultPickerValue(preset: RangePreset = "thisMonth"): PickerState {
+  return { preset, range: presetToRange(preset), compare: "none" };
+}
+
+/** 对比模式中文标签（前端展示用） */
+export const COMPARE_MODE_LABEL: Record<RangeCompareMode, string> = {
+  none: "",
+  yoy: "去年同期",
+  mom: "上月同期",
+  wow: "上周同期",
+};

@@ -6,9 +6,7 @@ import {
 } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
 import { downloadFromUrl } from "@/lib/export-download";
-import {
-  presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
-} from "@/lib/date-range";
+import { defaultPickerValue, serializeRange } from "@/lib/date-range";
 
 interface Row {
   teacherId: string;
@@ -17,17 +15,14 @@ interface Row {
   totalDeduct: number;
   attendanceCount: number;
   presentCount: number;
+  lateCount: number;
   pendingHomework: number;
   uniqueStudentCount: number;
 }
 
 export default function TeacherEfficiencyPage() {
   const { campusId } = useCampusStore();
-  const [picker, setPicker] = useState<{ preset: RangePreset; range: DateRange | null; compare: RangeCompareMode }>(() => ({
-    preset: "thisMonth",
-    range: presetToRange("thisMonth"),
-    compare: "none",
-  }));
+  const [picker, setPicker] = useState(() => defaultPickerValue("thisMonth"));
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -82,7 +77,9 @@ export default function TeacherEfficiencyPage() {
           { key: "attendanceCount", label: "已点名人次", className: "text-right tabular-nums" },
           {
             key: "presentCount", label: "到课率", className: "text-right tabular-nums",
-            render: (r) => r.attendanceCount > 0 ? `${((r.presentCount / r.attendanceCount) * 100).toFixed(1)}%` : "—",
+            render: (r) => r.attendanceCount > 0
+              ? `${(((r.presentCount + r.lateCount) / r.attendanceCount) * 100).toFixed(1)}%`
+              : "—",
           },
           { key: "uniqueStudentCount", label: "覆盖学生", className: "text-right tabular-nums" },
           { key: "pendingHomework", label: "待批作业", className: "text-right tabular-nums" },

@@ -1429,3 +1429,20 @@
     - **教训 3**：**W6 PDF 模板独立做对了**——和 W5 推送解耦的设计救了项目。PDF 渲染服务 + 周报模板可以独立作为「方案 D：手动下载」立刻上线，不依赖任何推送通道
     - **本次最终决定**：W5 微信订阅子系统**取消**；CEO 在 PC 后台 `https://ems.ben-le.cn/reports/exec/weekly-pdf` 直接下载 PDF，自行转发到微信群。后续如需推送再考虑小程序订阅消息（一次性场景，限制宽松）或邮件
     - **关联**：lessons #154 小程序工作台 mini-workbench badge（红点机制可复用作 Phase 2 推送替代方案）+ #162 课时余额提醒（Notification 表已铺好基础设施）
+
+165. **`/simplify` 三路并行审查 + 真 bug 优先修复 SOP（2026-05-18 prod 已上线）**
+    - **背景**：commit `3684585` Phase 2 P2.4-P2.7 上线后跑 `/simplify`，三个 subagent 并行（Code Reuse / Code Quality / Efficiency）独立审 14 文件 957 行新增，三份报告交叉聚合得 30 finding；按"P1 真 bug + 高频重复"过滤后实修 1 commit 32 文件，prod Playwright 7/7 全绿
+    - **三个 agent 之所以并行不串行**：① 独立审查角度互不污染（避免后跑的 agent 被前面引导）② 完全无依赖 ③ 总耗时 = max(三者) 而非 sum；本次 ~2min 完成 vs 串行 ~6min。但 prompt 必须明确"仅聚焦 X 维度，不要重复 Y/Z"，否则三份 70% 重叠浪费 token
+    - **真 bug 三件套**：
+      * **B1 行级过滤越权**：`balance-sheet/route.ts` 没接 `resolveCampusFilter`，campus_admin 看到全公司——违反铁律 12；同 commit 内 efficiency/visit-conversion/campus-matrix 都过过滤，唯独 balance-sheet 漏（一致性 bug 易被 reviewer 同时审 4 张报表时忽略）。修法：service 加 `campusId?` 参数，4 个 query/raw 都加过滤
+      * **B2 到课率口径分歧**：`heatmap` 用 `(present+late)/total`，`efficiency` 只算 `status===1`——**两张报表对同一教师同一周期产出不同到课率**。这种"语义类 bug"tsc 抓不到、单测无覆盖，只能跨服务读对照才发现。修法：service `TeacherEfficiencyRow` 加 `lateCount` 字段，page render 改 `((present+late)/attendance)*100`
+      * **B3 性能 + 内存**：`ClassHourLedger`（prod 10w+ 行）raw SQL 无 `entryType` 索引必走 Seq Scan；`prisma.classStudent.findMany + JS Map<string,Set<string>>` 在数千行级别浪费网络+反序列化。修法：① schema `@@index([entryType, classHourId], map:"idx_ledger_entry_type_class")` 短名避免 PG 63 字符截断（lessons #140）② 在读学生改 raw `SELECT ... COUNT(DISTINCT studentId) GROUP BY campusId` 一次返 ~10 行 ③ 实测 prod balance-sheet 31ms（< 3s 目标）
+    - **重复抽 helper 的"边界感"**：
+      * 11 处 `const yuan = (cents) => ...toLocaleString` 重复——抽 `src/lib/format-money.ts` `formatYuan(cents, {digits?})`，但**保留各 page 顶部 `const yuan = (c) => formatYuan(c)`** 薄包装 → 调用点不动只改 const 行（最小手术 / digits 不同的 2 处用 `{digits:0}`）
+      * `loadVisitsAndOrderMap + isConverted + CONVERT_WINDOW_DAYS` 在 conversion 和 visit-breakdown 两个 service 重复——抽 `services/_shared/visit-conversion.ts`，**conversion service 自己也改去用 helper**（不只是 visit-breakdown 复用，把原 service 也接入避免未来分叉）
+      * `defaultPickerValue(preset)` 工厂：10 处 page `useState<{preset; range; compare}>(() => ({...}))` 完全等价——抽工厂 + 调用点改 `useState(() => defaultPickerValue("thisMonth"))`，并把 import 从 5 项简化到 2 项（多余 type import 删除）
+      * **抽 helper ≠ 替换调用点**：抽完 helper 还要"挨个 page 替换"才算真复用。本次 `DeltaBadge` 抽到 component 后只替换了 campus-matrix（用户量大的那张），其他类似 badge 视野场景留 todo——避免过度铺修改面
+    - **DB 漂移环境下手写 migration SOP**：dev DB 有历史漂移（lessons #140 已沉淀），`prisma migrate dev` 会强制 reset 清数据。绕过路径：① 手写 `prisma/migrations/<timestamp>_<name>/migration.sql`（SQL 用 `CREATE INDEX IF NOT EXISTS` 幂等）② `docker exec postgres-claude psql -U ems -d ems -c "<SQL>"` 直接 apply ③ `INSERT INTO _prisma_migrations (id, checksum, finished_at, migration_name, started_at, applied_steps_count) VALUES (gen_random_uuid()::text, '<note>', NOW(), '<dir_name>', NOW(), 1)` 登记④ `npx prisma migrate status` 应输出 "Database schema is up to date"。prod 部署时 `deploy.sh` 自动跑 `migrate deploy` 会发现新 migration 文件并自动 apply
+    - **prod cache 验证 trick**：`unstable_cache({revalidate:60})` 命中无法看 hit/miss header，靠"二次响应远快于首次"间接验证。本次 campus-matrix `?compare=yoy` 首次 184ms / 二次 24ms = 7.7x 加速 = 缓存生效；这类 perf 假设要在 verify 脚本里跑两次同 URL 用 Date.now() diff
+    - **Read 才能 Edit 的工具陷阱**：Edit 工具要求 file 在本会话被 Read 过。批量 Edit 8+ 文件时必须先 grep 找定位 + Read 全部目标行号确认 old_string 精确字符串 + 并行 Edit；否则 9 个 Edit 8 失败要重读再做，浪费 round-trip
+    - **关联**：lessons #103（SKU 优惠档未配跳过）+ #138（行级过滤陷阱）+ #140（schema 漂移 SOP）+ #161（优惠政策 v2 valueB nullable）

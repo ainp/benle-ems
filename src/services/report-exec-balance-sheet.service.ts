@@ -5,8 +5,11 @@
  *   预收余额 = ClassHour.tuitionRemains sum（按 classHour.campusId）
  *   累计已确认收入 = ClassHourLedger ATTENDANCE × unitPrice（按 classHour.campusId，全期累计）
  *   累计已退费 = Refund.status=10 refundPrice sum（按 refund.campusId）
- *   在读学生数 = ClassStudent.status=1 distinct studentId（按 class.campusId）
+ *   在读学生数 = ClassStudent.status=1 distinct studentId（按 class.campusId，SQL 直接 distinct）
  *   ARPU = 累计确认收入 / 在读学生数
+ *
+ * 行级过滤（B1 修复）：campusId 入参由 route 层的 resolveCampusFilter 解出，
+ *   传入则单校区，super_admin 不传则全公司。
  */
 
 import { prisma } from "@/lib/prisma";
@@ -22,25 +25,36 @@ export interface BalanceSheetRow {
   arpu: number;
 }
 
-export async function getCampusBalanceSheet(): Promise<BalanceSheetRow[]> {
-  const campuses = await prisma.campus.findMany({ where: { status: 1 }, select: { id: true, name: true } });
+export async function getCampusBalanceSheet(campusId?: string): Promise<BalanceSheetRow[]> {
+  const campuses = await prisma.campus.findMany({
+    where: { status: 1, ...(campusId ? { id: campusId } : {}) },
+    select: { id: true, name: true },
+  });
   if (campuses.length === 0) return [];
 
-  const [deferredAgg, refundAgg, studentAgg, earnedRows] = await Promise.all([
+  const campusIdFilter = campusId ? Prisma.sql`AND ch."campusId" = ${campusId}` : Prisma.empty;
+
+  const [deferredAgg, refundAgg, studentRows, earnedRows] = await Promise.all([
     prisma.classHour.groupBy({
       by: ["campusId"],
-      where: { deprecated: false },
+      where: { deprecated: false, ...(campusId ? { campusId } : {}) },
       _sum: { tuitionRemains: true },
     }),
     prisma.refund.groupBy({
       by: ["campusId"],
-      where: { status: 10, campusId: { not: null } },
+      where: { status: 10, campusId: campusId ? campusId : { not: null } },
       _sum: { refundPrice: true },
     }),
-    prisma.classStudent.findMany({
-      where: { status: 1, class: { deletedAt: null } },
-      select: { studentId: true, class: { select: { campusId: true } } },
-    }),
+    prisma.$queryRaw<Array<{ campusId: string; activeStudentCount: bigint }>>(Prisma.sql`
+      SELECT c."campusId" AS "campusId",
+             COUNT(DISTINCT cs."studentId")::bigint AS "activeStudentCount"
+      FROM class_students cs
+      INNER JOIN classes c ON c.id = cs."classId"
+      WHERE cs.status = 1
+        AND c."deletedAt" IS NULL
+        ${campusId ? Prisma.sql`AND c."campusId" = ${campusId}` : Prisma.empty}
+      GROUP BY c."campusId"
+    `),
     prisma.$queryRaw<Array<{ campusId: string; earned: bigint }>>(Prisma.sql`
       SELECT ch."campusId" AS "campusId",
              COALESCE(SUM((-l.delta) * ch."unitPrice"), 0)::bigint AS earned
@@ -49,26 +63,19 @@ export async function getCampusBalanceSheet(): Promise<BalanceSheetRow[]> {
       WHERE l."entryType" = 'ATTENDANCE'::"LedgerEntryType"
         AND l.delta < 0
         AND ch.deprecated = false
+        ${campusIdFilter}
       GROUP BY ch."campusId"
     `),
   ]);
 
   const deferredMap = new Map(deferredAgg.map((r) => [r.campusId, r._sum.tuitionRemains ?? 0]));
   const refundMap = new Map(refundAgg.map((r) => [r.campusId ?? "", r._sum.refundPrice ?? 0]));
+  const studentMap = new Map(studentRows.map((r) => [r.campusId, Number(r.activeStudentCount)]));
   const earnedMap = new Map(earnedRows.map((r) => [r.campusId, Number(r.earned)]));
-
-  // 在读学生数：按校区独立学生 distinct
-  const campusStudents = new Map<string, Set<string>>();
-  for (const cs of studentAgg) {
-    if (!cs.class) continue;
-    const set = campusStudents.get(cs.class.campusId) ?? new Set<string>();
-    set.add(cs.studentId);
-    campusStudents.set(cs.class.campusId, set);
-  }
 
   return campuses
     .map((c) => {
-      const activeStudentCount = campusStudents.get(c.id)?.size ?? 0;
+      const activeStudentCount = studentMap.get(c.id) ?? 0;
       const earnedRevenue = earnedMap.get(c.id) ?? 0;
       return {
         campusId: c.id,

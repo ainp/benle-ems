@@ -11,6 +11,7 @@
 import { prisma } from "@/lib/prisma";
 import { startOfTodayShanghai } from "@/lib/date-utils";
 import type { DateRange } from "@/lib/date-range";
+import { loadUserNameMap } from "./_shared/user-name-map";
 
 export interface TeachingFilters {
   /** teacher 角色必传 ctx.userId；其他角色可空 */
@@ -132,6 +133,8 @@ export interface TeacherEfficiencyRow {
   totalDeduct: number;
   attendanceCount: number;
   presentCount: number;
+  /** 迟到人次（B2 修复：到课率口径与 heatmap 对齐，含迟到） */
+  lateCount: number;
   pendingHomework: number;
   uniqueStudentCount: number;
 }
@@ -158,8 +161,8 @@ export async function getTeacherEfficiency(filters: TeachingFilters & { range: D
   const teacherIds = Array.from(new Set(schedules.map((s) => s.teacherId).filter((id): id is string => !!id)));
   const allClassIds = Array.from(new Set(schedules.map((s) => s.classId)));
 
-  const [teachers, classStudents, pendingHws] = await Promise.all([
-    prisma.user.findMany({ where: { id: { in: teacherIds } }, select: { id: true, nickname: true, username: true } }),
+  const [nameMap, classStudents, pendingHws] = await Promise.all([
+    loadUserNameMap(teacherIds),
     prisma.classStudent.findMany({ where: { classId: { in: allClassIds }, status: 1 }, select: { classId: true, studentId: true } }),
     prisma.homeworkStudent.findMany({
       where: { status: 1, homework: { creatorId: { in: teacherIds }, deletedAt: null } },
@@ -167,7 +170,6 @@ export async function getTeacherEfficiency(filters: TeachingFilters & { range: D
     }),
   ]);
 
-  const nameMap = Object.fromEntries(teachers.map((t) => [t.id, t.nickname ?? t.username ?? t.id]));
   const classToStudents = new Map<string, Set<string>>();
   for (const cs of classStudents) {
     const set = classToStudents.get(cs.classId) ?? new Set<string>();
@@ -189,7 +191,7 @@ export async function getTeacherEfficiency(filters: TeachingFilters & { range: D
       row = {
         teacherId: s.teacherId, teacherName: nameMap[s.teacherId] ?? s.teacherId,
         scheduleCount: 0, totalDeduct: 0,
-        attendanceCount: 0, presentCount: 0,
+        attendanceCount: 0, presentCount: 0, lateCount: 0,
         pendingHomework: pendingByTeacher.get(s.teacherId) ?? 0,
         uniqueStudentCount: 0,
       };
@@ -201,6 +203,7 @@ export async function getTeacherEfficiency(filters: TeachingFilters & { range: D
     for (const a of s.attendances) {
       row.attendanceCount++;
       if (a.status === 1) row.presentCount++;
+      else if (a.status === 2) row.lateCount++;
     }
     teacherClasses.get(s.teacherId)!.add(s.classId);
   }

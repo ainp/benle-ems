@@ -26,3 +26,22 @@ export function getDataScope(input: DataScopeInput): DataScope {
   // campus_admin / finance / receptionist → 校区级
   return "campus";
 }
+
+/**
+ * 教师视角行级过滤 helper。
+ *
+ * 收敛教师报表 API 重复模板：
+ *   const scope = getDataScope({...});
+ *   const teacherUserId = scope === "teacher" ? ctx.userId : sp.get("teacherUserId") || undefined;
+ *
+ * teacher 角色强制锁到自己 userId（不接受 query 覆盖，防越权）；
+ * 其他角色可由 query 覆盖（管理员查指定教师）。
+ */
+export function resolveTeacherFilter(
+  ctx: { isSuperAdmin: boolean; roles: readonly RoleCode[]; userId: string },
+  requestedTeacherUserId: string | null | undefined,
+): string | undefined {
+  const scope = getDataScope({ isSuperAdmin: ctx.isSuperAdmin, roles: ctx.roles });
+  if (scope === "teacher") return ctx.userId;
+  return requestedTeacherUserId || undefined;
+}

@@ -1,12 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { ArrowDown, ArrowUp, Minus } from "lucide-react";
-import { ReportDataTable, DateRangePicker } from "@/components/reports";
-import {
-  presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
-} from "@/lib/date-range";
-import { cn } from "@/lib/utils";
+import { ReportDataTable, DateRangePicker, DeltaBadge } from "@/components/reports";
+import { defaultPickerValue, serializeRange, COMPARE_MODE_LABEL } from "@/lib/date-range";
+import { formatYuan } from "@/lib/format-money";
 
 interface Delta {
   reconciledRevenuePct: number | null;
@@ -25,33 +22,10 @@ interface Row {
   delta?: Delta;
 }
 
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
-
-const COMPARE_LABEL: Record<RangeCompareMode, string> = {
-  none: "",
-  yoy: "去年同期",
-  mom: "上月同期",
-  wow: "上周同期",
-};
-
-function DeltaBadge({ pct }: { pct: number | null | undefined }) {
-  if (pct === null || pct === undefined) return <span className="text-xs text-muted-foreground">—</span>;
-  const Icon = pct > 0 ? ArrowUp : pct < 0 ? ArrowDown : Minus;
-  const color = pct > 0 ? "text-emerald-600" : pct < 0 ? "text-red-600" : "text-muted-foreground";
-  return (
-    <span className={cn("inline-flex items-center gap-0.5 text-xs", color)}>
-      <Icon className="size-3" />
-      {Math.abs(pct).toFixed(1)}%
-    </span>
-  );
-}
+const yuan0 = (c: number) => formatYuan(c, { digits: 0 });
 
 export default function CampusMatrixPage() {
-  const [picker, setPicker] = useState<{ preset: RangePreset; range: DateRange | null; compare: RangeCompareMode }>(() => ({
-    preset: "thisMonth",
-    range: presetToRange("thisMonth"),
-    compare: "none",
-  }));
+  const [picker, setPicker] = useState(() => defaultPickerValue("thisMonth"));
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -78,7 +52,7 @@ export default function CampusMatrixPage() {
   useEffect(() => { load(); }, [load]);
 
   const showCompare = picker.compare !== "none";
-  const compareLabel = COMPARE_LABEL[picker.compare];
+  const compareLabel = COMPARE_MODE_LABEL[picker.compare];
 
   return (
     <div className="space-y-4">
@@ -100,7 +74,7 @@ export default function CampusMatrixPage() {
             key: "reconciledRevenue", label: "已对账营收", className: "text-right tabular-nums",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
-                <span>{yuan(r.reconciledRevenue)}</span>
+                <span>{yuan0(r.reconciledRevenue)}</span>
                 {showCompare && <DeltaBadge pct={r.delta?.reconciledRevenuePct} />}
               </div>
             ),
@@ -118,7 +92,7 @@ export default function CampusMatrixPage() {
             key: "inFlightAmount", label: "在途资金", className: "text-right tabular-nums",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
-                <span>{yuan(r.inFlightAmount)}</span>
+                <span>{yuan0(r.inFlightAmount)}</span>
                 {showCompare && <DeltaBadge pct={r.delta?.inFlightAmountPct} />}
               </div>
             ),
