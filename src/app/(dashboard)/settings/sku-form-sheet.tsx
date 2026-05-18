@@ -10,6 +10,7 @@ import { Trash2, Plus } from "lucide-react";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { formatMoney } from "@/lib/money";
 import type { CourseRow, CourseSkuRow, PeriodTemplateRow, SeasonCode } from "./settings-types";
 import { seasonLabels } from "./settings-types";
 
@@ -85,6 +86,8 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
   const [textbooks, setTextbooks] = useState<TextbookOption[]>([]);
   const [availableCampusIds, setAvailableCampusIds] = useState<string[]>([]);
   const [isAnnualPlan, setIsAnnualPlan] = useState(false);
+  const [renewalPolicyId, setRenewalPolicyId] = useState<string | null>(null);
+  const [renewalPolicies, setRenewalPolicies] = useState<{ id: string; name: string; value: number; valueB: number | null }[]>([]);
   const [campusList, setCampusList] = useState<{ id: string; name: string; priceTier: number }[]>([]);
   const [saving, setSaving] = useState(false);
   const { mutate } = useMutation();
@@ -96,6 +99,15 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
     });
     fetch("/api/campuses?simple=true").then((r) => r.json()).then((j) => {
       if (j.success) setCampusList(j.data ?? []);
+    });
+    // 加载续费优惠政策列表（type=3 + businessType=renew + status=1，供续费档位下拉选）
+    fetch("/api/discount-policies?status=1&businessType=renew&pageSize=100").then((r) => r.json()).then((j) => {
+      if (j.success) {
+        const list = (j.data as Array<{ id: string; name: string; type: number; value: number; valueB: number | null }>)
+          .filter((p) => p.type === 3)
+          .map((p) => ({ id: p.id, name: p.name, value: p.value, valueB: p.valueB }));
+        setRenewalPolicies(list);
+      }
     });
   }, [open]);
 
@@ -109,6 +121,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       setSeasonality((sku.seasonality === "rolling" ? "rolling" : "seasonal") as Seasonality);
       setAvailableCampusIds(sku.availableCampusIds ?? []);
       setIsAnnualPlan(sku.isAnnualPlan ?? false);
+      setRenewalPolicyId(sku.renewalDiscountPolicyId ?? null);
       setTemplates(sku.periodTemplates.length > 0
         ? sku.periodTemplates.map(fromRow)
         : [emptyTemplate(1)]);
@@ -120,6 +133,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       setSeasonality("seasonal");
       setAvailableCampusIds([]);
       setIsAnnualPlan(false);
+      setRenewalPolicyId(null);
       setTemplates([emptyTemplate(1)]);
     }
   }, [sku, open]);
@@ -135,7 +149,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
   function addTemplate() {
     // rolling（不分季节滚动）模式默认 1 期足够，避免误增
     if (seasonality === "rolling" && templates.length >= 1) {
-      if (!confirm("不分季节滚动模式建议只用 1 期。如果你确定要新增一期（如分多次缴费的年报），点击确定继续。")) return;
+      if (!confirm("不分季节滚动模式建议只用 1 期。如果你确定要新增一期（如分多次缴费的招新优惠 SKU），点击确定继续。")) return;
     }
     setTemplates((prev) => [...prev, emptyTemplate(prev.length + 1)]);
   }
@@ -241,6 +255,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
       priceB: tierBEnabled ? priceBFen : null,
       seasonality,
       isAnnualPlan,
+      renewalDiscountPolicyId: renewalPolicyId,
       availableCampusIds: availableCampusIds.length > 0 ? availableCampusIds : null,
       periodTemplates: templates.map((t, i) => ({
         seqNo: i + 1,
@@ -284,7 +299,7 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
           <div className="grid grid-cols-4 gap-3">
             <div className="space-y-1.5">
               <label className="text-sm text-muted-foreground">规格名称</label>
-              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 1.1 / 年报 / 体验课" />
+              <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 1.1 / 招新优惠 / 体验课" />
             </div>
             <div className="space-y-1.5">
               <label className="text-sm text-muted-foreground">排序（从 0 开始）</label>
@@ -355,13 +370,51 @@ export function SkuFormSheet({ course, sku, open, onOpenChange, onSaved }: Props
               className="mt-0.5"
             />
             <div className="space-y-0.5">
-              <div className="font-medium">标记为年报 SKU</div>
+              <div className="font-medium">标记为招新优惠 SKU</div>
               <div className="text-xs text-muted-foreground">
-                勾选后，该规格可享受「仅年报」类优惠政策（如总经理优惠 / 教师子女 / 大客户优惠等）。
-                典型场景：rolling ≥160 课时（4 × 40），或 seasonal 覆盖全部 4 季的多期 SKU。
+                勾选后，该规格可享受「仅招新优惠」类政策（如总经理优惠 / 教师子女 / 大客户优惠等）。
               </div>
             </div>
           </label>
+
+          <div className="rounded-md border p-3 text-sm space-y-2">
+            <label className="flex items-start gap-2 cursor-pointer">
+              <Checkbox
+                checked={renewalPolicyId != null}
+                onCheckedChange={(v) => setRenewalPolicyId(v === true ? (renewalPolicies[0]?.id ?? null) : null)}
+                className="mt-0.5"
+                disabled={renewalPolicies.length === 0}
+              />
+              <div className="space-y-0.5">
+                <div className="font-medium">标记为续费优惠 SKU</div>
+                <div className="text-xs text-muted-foreground">
+                  续费业务订单加入该规格时，自动套用所选「续费优惠档位」（销售不可改）。与「招新优惠 SKU」不互斥。
+                </div>
+              </div>
+            </label>
+            {renewalPolicies.length === 0 && (
+              <p className="text-xs text-amber-600 ml-6">
+                ⚠️ 当前无可用的续费优惠政策。请先到「系统设置 → 优惠政策 → 续费政策」新建至少 1 条续费档位。
+              </p>
+            )}
+            {renewalPolicyId != null && renewalPolicies.length > 0 && (
+              <div className="ml-6 space-y-1">
+                <label className="text-xs font-medium">关联续费优惠档位 *</label>
+                <Select value={renewalPolicyId} onValueChange={(v) => setRenewalPolicyId(v)}>
+                  <SelectTrigger className="h-9">
+                    <SelectValue placeholder="请选择续费优惠档位" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {renewalPolicies.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}（标准档减免 {formatMoney(p.value)}{p.valueB != null ? ` / 优惠档 ${formatMoney(p.valueB)}` : ""}）
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
 
           {/* 期模板列表 */}
           <div className="space-y-3">

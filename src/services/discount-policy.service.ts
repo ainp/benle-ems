@@ -2,7 +2,6 @@ import { prisma } from "@/lib/prisma";
 import type {
   CreateDiscountPolicyInput,
   UpdateDiscountPolicyInput,
-  DiscountPolicyTierInput,
 } from "@/schemas/discount-policy";
 
 // ========== 查询 ==========
@@ -28,7 +27,6 @@ export async function queryDiscountPolicies(params: {
       take: pageSize,
       include: {
         approverUser: { select: { id: true, nickname: true } },
-        tiers: { orderBy: [{ priceTier: "asc" }, { minHours: "asc" }] },
       },
     }),
     prisma.discountPolicy.count({ where }),
@@ -60,10 +58,6 @@ export async function getActiveDiscountPolicies(businessType?: "new" | "renew") 
       needApproval: true,
       approverType: true,
       description: true,
-      tiers: {
-        select: { priceTier: true, minHours: true, maxHours: true, value: true },
-        orderBy: [{ priceTier: "asc" }, { minHours: "asc" }],
-      },
     },
   });
 }
@@ -74,67 +68,33 @@ export async function getDiscountPolicyById(id: string) {
     where: { id },
     include: {
       approverUser: { select: { id: true, nickname: true } },
-      tiers: { orderBy: [{ priceTier: "asc" }, { minHours: "asc" }] },
     },
   });
 }
 
 // ========== 创建/修改 ==========
 
-/** 创建优惠政策（含 tiers 子表） */
+/** 创建优惠政策 */
 export async function createDiscountPolicy(input: CreateDiscountPolicyInput) {
-  const { tiers, ...rest } = input;
-  return prisma.discountPolicy.create({
-    data: {
-      ...rest,
-      ...(input.type === 3 && tiers.length > 0 ? {
-        tiers: { create: tiers.map(toTierData) },
-      } : {}),
-    },
-    include: { tiers: true },
-  });
+  return prisma.discountPolicy.create({ data: input });
 }
 
-/** 更新优惠政策（含 tiers 子表全量替换） */
+/** 更新优惠政策 */
 export async function updateDiscountPolicy(id: string, input: UpdateDiscountPolicyInput) {
-  const { tiers, ...rest } = input;
-  return prisma.$transaction(async (tx) => {
-    const policy = await tx.discountPolicy.update({ where: { id }, data: rest });
-    // 仅当 tiers 字段被显式传入时才走子表替换（partial update 中 tiers 可能 undefined）
-    if (tiers !== undefined) {
-      await tx.discountPolicyTier.deleteMany({ where: { policyId: id } });
-      if (policy.type === 3 && tiers.length > 0) {
-        await tx.discountPolicyTier.createMany({
-          data: tiers.map((t) => ({ ...toTierData(t), policyId: id })),
-        });
-      }
-    }
-    return tx.discountPolicy.findUnique({
-      where: { id },
-      include: { tiers: true },
-    });
-  });
+  return prisma.discountPolicy.update({ where: { id }, data: input });
 }
 
-/** 删除优惠政策（仅允许删除无订单引用的） */
+/** 删除优惠政策（仅允许删除无订单引用、无 SKU 绑定的） */
 export async function deleteDiscountPolicy(id: string) {
-  const usageCount = await prisma.orderDiscount.count({
-    where: { discountPolicyId: id },
-  });
+  const [usageCount, skuCount] = await Promise.all([
+    prisma.orderDiscount.count({ where: { discountPolicyId: id } }),
+    prisma.courseSku.count({ where: { renewalDiscountPolicyId: id } }),
+  ]);
   if (usageCount > 0) {
     throw new Error("该政策已被订单使用，无法删除，请改为停用");
   }
-  // tiers 由 onDelete: CASCADE 自动清理
+  if (skuCount > 0) {
+    throw new Error(`该续费政策被 ${skuCount} 个课程规格(SKU)绑定为续费档位，请先在 SKU 表单中解除绑定再删除`);
+  }
   return prisma.discountPolicy.delete({ where: { id } });
-}
-
-// ========== helpers ==========
-
-function toTierData(t: DiscountPolicyTierInput) {
-  return {
-    priceTier: t.priceTier,
-    minHours: t.minHours,
-    maxHours: t.maxHours ?? null,
-    value: t.value,
-  };
 }

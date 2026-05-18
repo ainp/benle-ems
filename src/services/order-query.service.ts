@@ -96,6 +96,7 @@ export async function getOrderById(id: string) {
       seller: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
       items: {
         include: {
+          sku: { select: { isAnnualPlan: true, renewalDiscountPolicyId: true } },
           periods: {
             orderBy: { seqNo: "asc" },
             include: {

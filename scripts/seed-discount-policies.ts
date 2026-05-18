@@ -11,7 +11,7 @@ const POLICIES = [
     name: "总经理优惠",
     type: 1, // 固定减免
     value: 0, // 自定义金额
-    scope: 1, // 仅年报
+    scope: 1, // 仅招新优惠 SKU
     applyTo: "all",
     needApproval: true,
     approverType: 1, // campus_admin审批
@@ -63,7 +63,7 @@ const POLICIES = [
     applyTo: "tuition", // type=2 不读 applyTo；按"先学费、溢出教材"分摊已内置
     needApproval: true,
     approverType: 1,
-    description: "员工子女特殊定价：800元/季度（年报3200元）",
+    description: "员工子女特殊定价：800元/季度（招新优惠 SKU 4 季合计 3200元）",
     sort: 5,
     status: 1,
   },

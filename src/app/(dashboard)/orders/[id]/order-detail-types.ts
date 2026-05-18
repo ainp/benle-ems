@@ -26,6 +26,7 @@ export interface OrderDetail {
     courseName: string;
     skuName: string | null;
     period: number;
+    sku?: { isAnnualPlan: boolean; renewalDiscountPolicyId: string | null } | null;
     seasonTag: string | null;
     originalPrice: number;
     combinationPrice: number;

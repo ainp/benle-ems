@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import { formatMoney } from "@/lib/money";
+import { collectAutoRenewalPolicyIds } from "@/lib/discount";
 import { useMutation } from "@/hooks/use-fetch";
 import { DiscountPolicyCard } from "../create/discount-policy-card";
 import type { DiscountPolicyOption, PriceResult } from "../create/types";
@@ -49,10 +50,12 @@ export function ResubmitDialog({ open, onOpenChange, order, onSuccess }: Props) 
     setCustomAmounts({});
   }, [open, order]);
 
-  // 课程项的 period 列表（用于前端控制 scope=1 政策可用性）
-  const itemPeriods = order.items
-    .filter((i) => i.period > 0)
-    .map((i) => i.period);
+  // 订单中是否含招新优惠 SKU（决定 scope=1 政策是否可选）
+  const hasAnnualItem = order.items.some((i) => i.sku?.isAnnualPlan === true);
+  // 续费业务订单下自动应用的续费政策 ID（基于 SKU 绑定）
+  const autoRenewalPolicyIds = collectAutoRenewalPolicyIds(
+    order.items.map((i) => ({ renewalDiscountPolicyId: i.sku?.renewalDiscountPolicyId ?? null })),
+  );
 
   function togglePolicy(policyId: string) {
     setSelectedIds((prev) => {
@@ -149,7 +152,8 @@ export function ResubmitDialog({ open, onOpenChange, order, onSuccess }: Props) 
           policies={policies}
           selectedIds={selectedIds}
           onToggle={togglePolicy}
-          itemPeriods={itemPeriods}
+          hasAnnualItem={hasAnnualItem}
+          autoRenewalPolicyIds={autoRenewalPolicyIds}
           customAmounts={customAmounts}
           onCustomAmountChange={updateCustomAmount}
         />

@@ -6,6 +6,7 @@ import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { useCampusStore } from "@/hooks/use-campus";
 import { useOrderDraft } from "@/hooks/use-order-draft";
+import { collectAutoRenewalPolicyIds } from "@/lib/discount";
 import type { CourseOption, GoodsOption, DepositRow, DiscountPolicyOption, PriceResult } from "./types";
 import { useOrderItems } from "./use-order-items";
 
@@ -281,30 +282,61 @@ export function useCreateOrder() {
     router.push(`/orders/${(result as { id: string }).id}?pay=1`);
   }
 
-  // 当前订单中所有课程项的 period 列表（用于前端禁用非年报政策）
-  const itemPeriods = orderItems.items.map((i) => i.period);
+  // 订单中是否含招新优惠 SKU（决定 scope=1 政策是否可选）
+  const hasAnnualItem = orderItems.items.some((i) => i.isAnnualPlan === true);
+  // 续费业务订单下由 SKU 绑定自动激活的续费政策 ID（销售不可改）
+  const autoRenewalPolicyIds = useMemo(
+    () => collectAutoRenewalPolicyIds(orderItems.items),
+    [orderItems.items],
+  );
 
-  // 课程项变化时，自动取消不再可用的 scope=1 政策（非特殊定价）
+  // 课程项变化时：
+  //   ① 取消不再可用的 scope=1 政策（无招新优惠 SKU 时招新政策失效）
+  //   ② 续费业务下自动同步 selectedPolicyIds 包含所有 autoRenewalPolicyIds（销售不可手取消）
   useEffect(() => {
-    const hasAnnual = orderItems.items.some((i) => i.period >= 160);
-    if (!hasAnnual && selectedPolicyIds.length > 0) {
-      const invalidIds = discountPolicies
-        .filter((p) => p.type !== 2 && p.scope === 1 && selectedPolicyIds.includes(p.id))
-        .map((p) => p.id);
-      if (invalidIds.length > 0) {
-        setSelectedPolicyIds((prev) => prev.filter((id) => !invalidIds.includes(id)));
-        setPriceResult(null);
-      }
+    // ① 清理无效的 scope=1 招新政策
+    const invalidIds = discountPolicies
+      .filter((p) => {
+        if (!selectedPolicyIds.includes(p.id)) return false;
+        if (p.type === 2) return false; // 特殊定价不受 scope 过滤
+        if (p.scope === 1 && !hasAnnualItem) return true;
+        return false;
+      })
+      .map((p) => p.id);
+
+    // ② 续费政策自动追加 / 清理（只在续费业务订单下生效）
+    let next = selectedPolicyIds.filter((id) => !invalidIds.includes(id));
+    if (effectiveBusinessType === "renew") {
+      const toAdd = autoRenewalPolicyIds.filter((id) => !next.includes(id));
+      if (toAdd.length > 0) next = [...next, ...toAdd];
+      // 清理已不在 autoRenewalPolicyIds 中、但又是 type=3 续费的（SKU 已被删）
+      next = next.filter((id) => {
+        const p = discountPolicies.find((x) => x.id === id);
+        if (p?.type === 3 && !autoRenewalPolicyIds.includes(id)) return false;
+        return true;
+      });
+    } else {
+      // 招新业务订单下清掉所有 type=3 续费政策（防止业务类型切换残留）
+      next = next.filter((id) => {
+        const p = discountPolicies.find((x) => x.id === id);
+        return p?.type !== 3;
+      });
+    }
+
+    if (next.length !== selectedPolicyIds.length
+        || next.some((id, i) => id !== selectedPolicyIds[i])) {
+      setSelectedPolicyIds(next);
+      setPriceResult(null);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderItems.items.length]);
+  }, [orderItems.items.length, hasAnnualItem, autoRenewalPolicyIds.join(","), effectiveBusinessType]);
 
   return {
     router, campusId, courses, goodsList, priceTier, transferId,
     studentId, setStudentId,
     items: orderItems.items, goodsItems: orderItems.goodsItems,
     availableDeposits, selectedDepositIds,
-    discountPolicies, selectedPolicyIds, itemPeriods, customPolicyAmounts,
+    discountPolicies, selectedPolicyIds, hasAnnualItem, autoRenewalPolicyIds, customPolicyAmounts,
     remark, setRemark,
     priceResult, setPriceResult, calcLoading, submitting,
     selectedDepositTotal, hasItems: orderItems.hasItems, rawTotal: orderItems.rawTotal,

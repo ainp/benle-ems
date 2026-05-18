@@ -2022,3 +2022,53 @@ DB 操作（事务内）：
 **Follow-up**：
 - ⏳ 小程序前端代码（workbench notificationUnread badge 展示 + notifications 页面）尚未发版，需 `cd ems-mini && npx taro build --type weapp` + 微信开发者工具上传体验版（lessons #154 同款流程）
 - ⏳ prod 等待第一波真实低课时学生触发通知后做端到端闭环 smoke
+
+---
+
+## 招新/续费优惠 SKU 化重构 v3（2026-05-17）
+
+### 背景
+用户反馈优惠政策 v2 体系（lessons #161）两处不够灵活：
+1. SKU 字段 isAnnualPlan 内部命名是「年报」，但 UI 显示「年报 SKU / 仅年报」过于具象 — 未来场景不一定都是「年报」（如学期套餐、季度套餐）
+2. 续费优惠走 DiscountPolicyTier 子表（type=3 阶梯）实际不清晰，且 prod 0 条 type=3 政策从未真正启用
+
+### 决策（用户确认 4 项）
+- DB 字段 `isAnnualPlan` 保留不动（UI 层文案重命名，零 migration）
+- 新增 `CourseSku.isRenewalPlan` 字段（与 isAnnualPlan 平行，不互斥）
+- 删除 `DiscountPolicyTier` 子表（prod 0 行确认安全）
+- 同 SKU 可同时勾招新优惠 + 续费优惠两个标记
+
+### 实施清单
+- [x] B1 Schema + Migration `20260517200000_renewal_plan_sku_and_drop_tiers`（DO $$ 守卫 + DROP TABLE + ADD COLUMN）
+- [x] B2 Service / 价格引擎：discount-policy.service 删 tier 相关；order-price-helpers scope 过滤扩 1/2；type=3 合并到 type=1 单值路径
+- [x] B3 Zod / 类型：删 discountPolicyTierSchema；schemas/course 加 isRenewalPlan；settings-types 删 DiscountPolicyTierRow
+- [x] B4 UI：discount-policy-form-dialog 删续费阶梯动态行 + scope 下拉加 2 选项；sku-form-sheet 加「标记为续费优惠 SKU」Checkbox
+- [x] A 文案统一：全仓 grep「年报」14+ 处改为「招新优惠」（保留 isAnnualPlan 字段名注释提示）
+- [x] C 验证：dev verify 脚本 5/5 全绿（DB schema + API 双标记 SKU 落库 + 续费政策创建）+ tsc 0 错 + db:check-drift 一致
+- [x] D Prod 部署：./deploy.sh prod ssh-deploy 成功 + ssh 验证 isRenewalPlan 列 + tier 表删除 + migration 登记 + Playwright smoke 4/4 全绿（含旧文案「仅年报」消失）
+
+### 文件改动（27 个）
+**Schema + Migration**：prisma/schema.prisma + prisma/migrations/20260517200000_renewal_plan_sku_and_drop_tiers/migration.sql
+**Service**：discount-policy / order-price-helpers / order-price-builders / order-price / order-query / discount-eligibility / course-spu
+**Schemas**：course / discount-policy / order
+**Routes**：admin/backfill-sku-annual-plan + admin/backfill-discount-policy-applyto（仅注释）
+**UI**：discount-policy-form-dialog / discount-policies-tab / sku-form-sheet / settings-types
+**Order Create**：page / use-create-order / use-order-items / discount-policy-card / types / order-detail-types / resubmit-dialog
+**Tests + Seed**：tests/e2e/discount-policy-order.spec / scripts/seed-discount-policies
+**Verify**：scripts/verify-renewal-plan-sku-dev.mjs + scripts/verify-renewal-plan-sku-prod.mjs
+
+### 设计决策亮点
+- **字段名 vs UI 文案解耦**：用户看到的是「招新优惠/续费优惠」，开发看到 isAnnualPlan/isRenewalPlan；下拉文案保留字段名提示（如「仅招新优惠 SKU（按 SKU isAnnualPlan 判定）」）让管理员能看出判定依据
+- **type=3 合并到 type=1 价格路径**：续费优惠和招新固定减免本质都是「单值减免」，复用同一 applyAmountAcrossEligibleItems 路径，删 pickRenewTier helper
+- **不互斥的 SKU 双标记**：业务场景上 SKU 可能既卖招新也卖续费（如「30 课时春秋班」既可作新生招新也可作老生续费），同一 SKU 两个标记独立工作，命中靠 Order.businessType + DiscountPolicy.scope 双重过滤
+
+### Prod 状态
+- migration 已落库 prod
+- 7 条招新政策不变（businessType='new'）
+- 1 条 isAnnualPlan=true SKU 保留
+- 0 条 isRenewalPlan SKU（待管理员手动勾选）
+- 0 条 type=3 续费政策（待管理员新建续费优惠政策）
+
+### 管理员需操作（手动）
+1. 课程管理 → 找候选续费 SKU → 勾「标记为续费优惠 SKU」
+2. 系统设置 → 优惠政策 → 切「续费政策」Tab → 新增续费优惠 + 配 valueA/valueB

@@ -31,7 +31,7 @@ test.describe("订单创建 - 优惠政策选择", () => {
     await page.goto("/orders/create");
     await expect(page.getByText("优惠政策")).toBeVisible({ timeout: 10_000 });
 
-    // 选择"员工子女"（type=2，不受年报限制，始终可选）
+    // 选择"员工子女"（type=2，不受 scope 限制，始终可选）
     const el = page.getByText("员工子女").first();
     await el.scrollIntoViewIfNeeded();
     await el.click();
@@ -40,14 +40,14 @@ test.describe("订单创建 - 优惠政策选择", () => {
     await expect(page.getByText("此订单使用了优惠政策，创建后需审批").first()).toBeVisible();
   });
 
-  test("scope=1 政策在无年报课程时显示禁用", async ({ page }) => {
+  test("scope=1 政策在无招新优惠课程时显示禁用", async ({ page }) => {
     await page.goto("/orders/create");
     await expect(page.getByText("优惠政策")).toBeVisible({ timeout: 10_000 });
 
-    // "总经理优惠"是 scope=1 的政策，未添加年报课程时应显示"仅年报可用"
+    // "总经理优惠"是 scope=1 的政策，未添加招新优惠 SKU 时应显示"仅招新优惠可用"
     const gmEl = page.getByText("总经理优惠").first();
     await gmEl.scrollIntoViewIfNeeded();
-    await expect(page.getByText("仅年报可用").first()).toBeVisible();
+    await expect(page.getByText("仅招新优惠可用").first()).toBeVisible();
   });
 
   test("特殊类别选中后弹出金额输入框", async ({ page }) => {

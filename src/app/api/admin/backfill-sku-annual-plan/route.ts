@@ -7,10 +7,10 @@ import { isSuperAdmin } from "@/lib/permissions";
 /**
  * POST /api/admin/backfill-sku-annual-plan
  *
- * 一次性数据迁移：把"年报 SKU"显式标记 isAnnualPlan=true。
+ * 一次性数据迁移：把"招新优惠 SKU"显式标记 isAnnualPlan=true（字段名保留历史命名）。
  * 替代旧逻辑硬编码 period >= 160（lessons #103 / #133 的症状级修复改为根因方案）。
  *
- * 候选规则（满足任一即视为年报）：
+ * 候选规则（满足任一即视为招新优惠 SKU）：
  *  - seasonality='rolling' 且 SKU.period >= 160（4×40 课时滚动 = 1 学年）
  *  - seasonality='seasonal' 且 SKU 期模板 allowedSeasons 并集覆盖 {spring,summer,autumn,winter} 且总课时 >= 120
  *

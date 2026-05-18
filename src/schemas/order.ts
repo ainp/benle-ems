@@ -82,7 +82,7 @@ export const priceCalcSchema = z.object({
   goodsItems: z.array(goodsItemInputSchema).default([]),
   studentId: z.string().min(1),
   campusId: z.string().min(1),
-  /** 业务类型：决定政策可见性范围 + 续费阶梯命中。省略时默认按 'new' 算（前端通常 + GET renew-eligibility 决定后再传） */
+  /** 业务类型：决定政策可见性范围（招新/续费政策互斥）。省略时默认按 'new' 算（前端通常 + GET renew-eligibility 决定后再传） */
   businessType: z.enum(["new", "renew"]).optional(),
   discountPolicyIds: z.array(z.string()).default([]),
   discountPolicyAmounts: z.record(z.string(), z.number().int().min(1)).default({}), // 自定义金额（分）

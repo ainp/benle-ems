@@ -20,7 +20,7 @@ export default function CreateOrderPage() {
     studentId, setStudentId,
     items, goodsItems,
     availableDeposits, selectedDepositIds, transferId,
-    discountPolicies, selectedPolicyIds, itemPeriods, customPolicyAmounts,
+    discountPolicies, selectedPolicyIds, hasAnnualItem, autoRenewalPolicyIds, customPolicyAmounts,
     remark, setRemark,
     priceResult,
     calcLoading, submitting,
@@ -117,7 +117,8 @@ export default function CreateOrderPage() {
             policies={discountPolicies}
             selectedIds={selectedPolicyIds}
             onToggle={togglePolicy}
-            itemPeriods={itemPeriods}
+            hasAnnualItem={hasAnnualItem}
+            autoRenewalPolicyIds={autoRenewalPolicyIds}
             customAmounts={customPolicyAmounts}
             onCustomAmountChange={updateCustomAmount}
           />

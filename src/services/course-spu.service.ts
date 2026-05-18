@@ -9,7 +9,7 @@ import type {
 
 const SKU_WITH_TEMPLATES_SELECT = {
   id: true, name: true, price: true, priceB: true, period: true, kind: true, seasonality: true, sort: true,
-  availableCampusIds: true, isAnnualPlan: true,
+  availableCampusIds: true, isAnnualPlan: true, renewalDiscountPolicyId: true,
   periodTemplates: {
     orderBy: { seqNo: "asc" as const },
     select: {
@@ -111,10 +111,27 @@ function sumPeriod(templates: PeriodTemplateInput[]) {
   return templates.reduce((s, t) => s + t.periodHours, 0);
 }
 
+/** 校验 SKU 绑定的续费政策合法性：必须是 type=3 + status=1 + businessType=renew */
+async function assertRenewalPolicyValid(
+  tx: Prisma.TransactionClient,
+  policyId: string | null | undefined,
+) {
+  if (!policyId) return;
+  const p = await tx.discountPolicy.findUnique({
+    where: { id: policyId },
+    select: { id: true, type: true, status: true, businessType: true },
+  });
+  if (!p) throw new Error("绑定的续费政策不存在");
+  if (p.type !== 3) throw new Error("绑定的政策不是续费优惠类型（type 必须为 3）");
+  if (p.businessType !== "renew") throw new Error("绑定的政策业务类型不是续费");
+  if (p.status !== 1) throw new Error("绑定的续费政策已停用，请改选启用的政策");
+}
+
 /** 添加 SKU（含期模板，事务内） */
 export async function createSku(input: CreateSkuInput) {
   const period = sumPeriod(input.periodTemplates);
   return prisma.$transaction(async (tx) => {
+    await assertRenewalPolicyValid(tx, input.renewalDiscountPolicyId);
     return tx.courseSku.create({
       data: {
         courseId: input.courseId,
@@ -124,6 +141,7 @@ export async function createSku(input: CreateSkuInput) {
         kind: input.kind ?? "normal",
         seasonality: input.seasonality ?? "seasonal",
         isAnnualPlan: input.isAnnualPlan ?? false,
+        renewalDiscountPolicyId: input.renewalDiscountPolicyId ?? null,
         sort: input.sort ?? 0,
         availableCampusIds: input.availableCampusIds && input.availableCampusIds.length > 0
           ? input.availableCampusIds
@@ -142,6 +160,7 @@ export async function createSku(input: CreateSkuInput) {
 export async function updateSku(id: string, input: UpdateSkuInput) {
   const period = sumPeriod(input.periodTemplates);
   return prisma.$transaction(async (tx) => {
+    await assertRenewalPolicyValid(tx, input.renewalDiscountPolicyId);
     await tx.courseSkuPeriodTemplate.deleteMany({ where: { skuId: id } });
     return tx.courseSku.update({
       where: { id },
@@ -152,6 +171,7 @@ export async function updateSku(id: string, input: UpdateSkuInput) {
         kind: input.kind ?? "normal",
         seasonality: input.seasonality ?? "seasonal",
         isAnnualPlan: input.isAnnualPlan ?? false,
+        renewalDiscountPolicyId: input.renewalDiscountPolicyId ?? null,
         sort: input.sort ?? 0,
         availableCampusIds: input.availableCampusIds && input.availableCampusIds.length > 0
           ? input.availableCampusIds

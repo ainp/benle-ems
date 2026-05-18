@@ -172,21 +172,3 @@ export async function autoJudgeOrderBusinessType(
   return { businessType, perCategory: enriched };
 }
 
-/**
- * 阶梯命中（仅 type=3 续费阶梯政策用）
- * 多档命中时取 minHours 最大的（最高优档）；都不命中返回 null
- */
-export function pickRenewTier(
-  tiers: Array<{ priceTier: number; minHours: number; maxHours: number | null; value: number }>,
-  totalHours: number,
-  priceTier: number,
-) {
-  const candidates = tiers.filter(
-    (t) =>
-      t.priceTier === priceTier &&
-      totalHours >= t.minHours &&
-      (t.maxHours == null || totalHours <= t.maxHours),
-  );
-  if (candidates.length === 0) return null;
-  return candidates.reduce((best, t) => (t.minHours > best.minHours ? t : best));
-}

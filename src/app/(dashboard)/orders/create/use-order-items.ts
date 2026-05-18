@@ -166,6 +166,8 @@ export function useOrderItems(
           skuId: sku.id, courseId: course.id, courseName: course.name,
           skuName: sku.name || `${sku.period}课时包`,
           price: effectivePrice, period: sku.period, quantity: 1,
+          isAnnualPlan: sku.isAnnualPlan ?? false,
+          renewalDiscountPolicyId: sku.renewalDiscountPolicyId ?? null,
           seasonality: sku.seasonality,
           startSeason: startPoint?.startSeason ?? null,
           startSeasonYear: startPoint?.startYear ?? null,

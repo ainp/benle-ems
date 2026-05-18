@@ -15,6 +15,10 @@ export interface CourseOption {
     seasonality?: string;
     /** 精准可售校区白名单；null 或空 = 按 price/priceB 推导 */
     availableCampusIds?: string[] | null;
+    /** 招新优惠标记：享受 scope=1 类政策 */
+    isAnnualPlan?: boolean;
+    /** 续费优惠档位绑定 ID（指向 type=3 政策；null=非续费优惠 SKU） */
+    renewalDiscountPolicyId?: string | null;
     periodTemplates?: {
       id?: string;
       seqNo: number;
@@ -69,6 +73,10 @@ export interface OrderItemRow {
   price: number;
   period: number;
   quantity: number;
+  /** 招新优惠 SKU 标记（用于前端禁用 scope=1 政策） */
+  isAnnualPlan?: boolean;
+  /** 续费优惠档位绑定 ID（下单页扫 items 拼自动应用列表） */
+  renewalDiscountPolicyId?: string | null;
   /** rolling = 不分季节，前端跳过季节选择 */
   seasonality?: string;
   /** 多期 seasonal SKU 的起点季节（K≥2 时使用，单期 SKU 不需要） */

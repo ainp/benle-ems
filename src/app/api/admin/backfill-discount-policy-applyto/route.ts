@@ -14,7 +14,7 @@ import { success, error } from "@/lib/api-response";
  *
  * 不动：
  * - 员工子女（type=2，分摊已内置"先学费、溢出教材"）
- * - 二胎年报教材减免（applyTo=textbook，整额清零）
+ * - 二胎招新优惠教材减免（applyTo=textbook，整额清零）
  *
  * 仅 super_admin / campus_admin 可调。
  */

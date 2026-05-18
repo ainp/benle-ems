@@ -2,6 +2,7 @@
 // 各折扣步骤的实现在 order-price-helpers.ts
 
 import { prisma } from "@/lib/prisma";
+import { collectAutoRenewalPolicyIds } from "@/lib/discount";
 import type { PriceCalcInput } from "@/schemas/order";
 import {
   buildCourseItems,
@@ -59,11 +60,17 @@ export interface PriceCalcItem {
    */
   periodCount: number;
   /**
-   * SKU 是否年报（CourseSku.isAnnualPlan）。
-   * 决定 scope=1 类政策（如总经理优惠）能否享受。
+   * SKU 是否招新优惠 SKU（CourseSku.isAnnualPlan）。
+   * 决定 scope=1 类政策（如总经理优惠/教师子女/大客户优惠）能否享受。
    * 商品项 / 非课程项 = false。
    */
   isAnnualPlan: boolean;
+  /**
+   * SKU 绑定的续费政策档位 ID（CourseSku.renewalDiscountPolicyId）。
+   * 续费业务订单的价格引擎按 (i.renewalDiscountPolicyId === policy.id) 精确匹配 scope=2 政策。
+   * 商品项 / 非课程项 / 未绑定续费档位的 SKU = null。
+   */
+  renewalDiscountPolicyId: string | null;
   /** 期明细：课程项带期模板时生成；商品项为空数组 */
   periods: PriceCalcPeriod[];
 }
@@ -129,8 +136,14 @@ export async function calculatePrice(
   let currentPrice = totalPrice;
 
   // 0. 优惠政策（新版，与旧版组合/券/码互斥：新订单用政策，旧订单用组合/券/码）
+  // 续费业务订单自动追加 items 绑定的续费政策（一 SKU 一档，销售不可手改）
   let policyEntries: DiscountPolicyCalcEntry[] = [];
-  const discountPolicyIds = input.discountPolicyIds ?? [];
+  const businessType = input.businessType ?? "new";
+  const manualPolicyIds = input.discountPolicyIds ?? [];
+  const autoRenewalPolicyIds = businessType === "renew"
+    ? collectAutoRenewalPolicyIds(calcItems)
+    : [];
+  const discountPolicyIds = Array.from(new Set([...manualPolicyIds, ...autoRenewalPolicyIds]));
   if (discountPolicyIds.length > 0) {
     const customAmounts = input.discountPolicyAmounts ?? {};
     const result = await applyDiscountPolicies(
@@ -139,7 +152,7 @@ export async function calculatePrice(
       currentPrice,
       discountLogs,
       customAmounts,
-      { priceTier, businessType: input.businessType ?? "new" },
+      { priceTier, businessType },
     );
     currentPrice = result.currentPrice;
     policyEntries = result.policyEntries;

@@ -120,8 +120,10 @@ export interface CourseSkuRow {
   sort?: number;
   /** 精准可售校区白名单；null/空 = 按 price/priceB 推导 */
   availableCampusIds?: string[] | null;
-  /** 年报标记：享受 scope=1 优惠政策 */
+  /** 招新优惠标记：享受 scope=1「仅招新优惠 SKU」类政策 */
   isAnnualPlan?: boolean;
+  /** 续费优惠档位绑定：精确指向一条 type=3 续费政策（null=非续费优惠 SKU） */
+  renewalDiscountPolicyId?: string | null;
   periodTemplates: PeriodTemplateRow[];
 }
 
@@ -152,21 +154,13 @@ export const goodsCategoryTypeLabels: Record<string, string> = {
   other: "其他",
 };
 
-export interface DiscountPolicyTierRow {
-  id?: string;
-  priceTier: number; // 1=标准档 2=优惠档
-  minHours: number;
-  maxHours: number | null;
-  value: number;
-}
-
 export interface DiscountPolicyRow {
   id: string;
   name: string;
-  type: number; // 1=固定减免 2=特殊定价 3=续费阶梯
+  type: number; // 1=固定减免 2=特殊定价 3=续费优惠（与 type=1 等价的单值减免）
   value: number; // 标准档金额（分）
   valueB: number | null; // 优惠档金额（分），null=该政策在优惠档校区不可用
-  scope: number; // 1=仅年报
+  scope: number; // 1=仅招新优惠 SKU / 2=仅续费优惠 SKU
   applyTo: "tuition" | "textbook" | "all";
   businessType: "new" | "renew"; // 招新 / 续费
   needApproval: boolean;
@@ -176,13 +170,12 @@ export interface DiscountPolicyRow {
   description: string | null;
   sort: number;
   status: number;
-  tiers: DiscountPolicyTierRow[];
 }
 
 export const discountPolicyTypeLabels: Record<number, string> = {
   1: "固定减免",
   2: "特殊定价",
-  3: "续费阶梯",
+  3: "续费优惠",
 };
 
 export const businessTypeLabels: Record<"new" | "renew", string> = {

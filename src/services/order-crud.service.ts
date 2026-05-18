@@ -8,6 +8,15 @@ import { autoJudgeOrderBusinessType } from "./discount-eligibility";
 
 // ========== 订单号生成 ==========
 
+/** 任一政策需要审批 → 整笔订单需要审批 */
+async function anyPolicyNeedsApproval(policyIds: string[]): Promise<boolean> {
+  if (policyIds.length === 0) return false;
+  const count = await prisma.discountPolicy.count({
+    where: { id: { in: policyIds }, needApproval: true },
+  });
+  return count > 0;
+}
+
 /** 生成唯一订单号：O + 年月日 + 6位序号 */
 function generateOrderNo(): string {
   const d = new Date();
@@ -52,15 +61,8 @@ export async function createOrder(input: CreateOrderInput, ctx?: { userId?: stri
   });
 
   const orderNo = generateOrderNo();
-  // 检查所选优惠政策中是否有需要审批的
-  const needApproval = await (async () => {
-    const policyIds = input.discountPolicyIds ?? [];
-    if (policyIds.length === 0) return false;
-    const count = await prisma.discountPolicy.count({
-      where: { id: { in: policyIds }, needApproval: true },
-    });
-    return count > 0;
-  })();
+  const effectivePolicyIds = priceResult.discountPolicies.map((p) => p.policyId);
+  const needApproval = await anyPolicyNeedsApproval(effectivePolicyIds);
 
   // 自动继承销售：如果没有指定 sellerId，从学生关联的线索中获取
   let sellerId = input.sellerId ?? null;
@@ -222,12 +224,12 @@ export async function createOrder(input: CreateOrderInput, ctx?: { userId?: stri
     return order;
   });
 
-  // 事务外：创建审批记录（使用了优惠政策时）
+  // 事务外：创建审批记录（使用了优惠政策时）— 含价格引擎自动追加的续费政策
   if (needApproval && order) {
     const approval = await createOrderApproval(
       order.id,
       input.campusId,
-      input.discountPolicyIds ?? []
+      effectivePolicyIds,
     );
     // 异步推送审批通知到微信（不阻塞订单创建）
     if (approval?.approverUserId) {
@@ -270,27 +272,22 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) 
     .filter((i) => i.goodsId && !i.skuId)
     .map((i) => ({ goodsId: i.goodsId!, quantity: i.quantity }));
 
-  // 3. 用新的优惠政策重新计算价格
+  // 3. 用新的优惠政策重新计算价格（带原订单 businessType，让续费政策自动追加生效）
   const priceResult = await calculatePrice({
     items: courseItems,
     goodsItems,
     studentId: order.studentId,
     campusId: order.campusId,
+    businessType: (order.businessType ?? "new") as "new" | "renew",
     discountPolicyIds: input.discountPolicyIds,
     discountPolicyAmounts: input.discountPolicyAmounts,
     adjustPrice: 0,
     depositIds: [],
   });
 
-  // 4. 判断新政策是否需要审批
-  const policyIds = input.discountPolicyIds ?? [];
-  let needApproval = false;
-  if (policyIds.length > 0) {
-    const count = await prisma.discountPolicy.count({
-      where: { id: { in: policyIds }, needApproval: true },
-    });
-    needApproval = count > 0;
-  }
+  // 4. 判断新政策是否需要审批（含自动追加的续费政策）
+  const effectivePolicyIds = priceResult.discountPolicies.map((p) => p.policyId);
+  const needApproval = await anyPolicyNeedsApproval(effectivePolicyIds);
 
   // 5. 事务：更新订单 + 订单项 + 替换 OrderDiscount/DiscountLog
   await prisma.$transaction(async (tx) => {
@@ -376,7 +373,7 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) 
 
   // 6. 事务外：创建新审批记录 + 推送通知
   if (needApproval) {
-    const approval = await createOrderApproval(orderId, order.campusId, policyIds);
+    const approval = await createOrderApproval(orderId, order.campusId, effectivePolicyIds);
     if (approval?.approverUserId) {
       void sendApprovalNotification(orderId, approval.approverUserId);
     }

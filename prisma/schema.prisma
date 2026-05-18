@@ -706,11 +706,12 @@ model CourseSku {
    * rolling=不分季节（如四期 160 课时，可滚动开课，期次仅作计费/消课单位）
    */
   seasonality        String  @default("seasonal") @db.VarChar(20)
-  /**
-   * 年报标记：true=年报（享受 scope=1 年报类优惠政策的门槛）
-   * 默认 false；rolling≥160 课时或 seasonal 全季覆盖+总课时≥120 的 SKU 可由管理员勾选 / admin 回填脚本自动推断
-   */
+  /// 招新优惠标记：true=该规格可享受 scope=1「仅招新优惠」类政策
   isAnnualPlan       Boolean @default(false)
+  /// 续费优惠档位绑定：精确指向一条 type=3 续费政策（NULL=不是续费优惠 SKU）
+  /// 与 isAnnualPlan 不互斥；续费业务订单中自动应用绑定的那条续费政策（销售不可改）
+  renewalDiscountPolicyId String?
+  renewalDiscountPolicy   DiscountPolicy? @relation("RenewalSkus", fields: [renewalDiscountPolicyId], references: [id], onDelete: Restrict)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -720,6 +721,7 @@ model CourseSku {
   periodTemplates CourseSkuPeriodTemplate[]
 
   @@index([courseId])
+  @@index([renewalDiscountPolicyId])
   @@map("course_skus")
 }
 
@@ -2212,12 +2214,12 @@ model AuditRule {
 model DiscountPolicy {
   id             String  @id @default(cuid())
   name           String  @db.VarChar(100) // 政策名称
-  type           Int     @default(1) // 1=固定减免 2=特殊定价 3=续费阶梯（按本单课时数分档）
-  value          Int     @default(0) // type=1:减免金额(分,标准档) type=2:特殊单季价格(分,标准档) type=3:此字段不使用,实际值在 tiers 子表
-  /// 优惠档减免金额（分）。null=该政策在优惠档校区不可用；type=3 时不使用此字段
+  type           Int     @default(1) // 1=固定减免 2=特殊定价 3=续费优惠（与 type=1 等价的单值减免，按 scope=2 过滤续费 SKU）
+  value          Int     @default(0) // type=1/3:减免金额(分,标准档) type=2:特殊单季价格(分,标准档)
+  /// 优惠档减免金额（分）。null=该政策在优惠档校区不可用
   valueB         Int?
-  scope          Int     @default(1) // 1=仅年报（type=1 时按 sku.isAnnualPlan 判断；type=2/3 不受 scope 限制）
-  applyTo        String  @default("tuition") @db.VarChar(20) // tuition=作用于学费 textbook=作用于教材（如二胎年报） all=学费+教材都减（自定义金额类政策）
+  scope          Int     @default(1) // 1=仅招新优惠 SKU（按 sku.isAnnualPlan 判断）；2=仅续费优惠 SKU（按 sku.isRenewalPlan 判断）；type=2 不受 scope 限制
+  applyTo        String  @default("tuition") @db.VarChar(20) // tuition=作用于学费 textbook=作用于教材（如二胎招新优惠教材减免） all=学费+教材都减（自定义金额类政策）
   /// 业务类型：new=招新政策 renew=续费政策（与 Order.businessType 1:1 匹配）
   businessType   String  @default("new") @db.VarChar(10)
   /// 可扩展资格规则（jsonb）：{ maxMonthsSinceLastOrder?: int } 等。v1 暂不使用，预留扩展位
@@ -2234,29 +2236,10 @@ model DiscountPolicy {
 
   approverUser   User?                 @relation("PolicyApprover", fields: [approverUserId], references: [id])
   orderDiscounts OrderDiscount[]
-  tiers          DiscountPolicyTier[]
+  renewalSkus    CourseSku[]           @relation("RenewalSkus")
 
   @@index([businessType])
   @@map("discount_policies")
-}
-
-/// 优惠政策阶梯（仅 type=3 续费阶梯使用：按 priceTier × minHours 维度配置不同减免金额）
-model DiscountPolicyTier {
-  id        String         @id @default(cuid())
-  policyId  String
-  policy    DiscountPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
-
-  priceTier Int  // 1=标准档 2=优惠档
-  minHours  Int  // 区间下限（含）
-  maxHours  Int? // 区间上限（含，null=上不封顶）
-  value     Int  // 减免金额（分）
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@unique([policyId, priceTier, minHours], map: "uq_policy_tier_lower")
-  @@index([policyId])
-  @@map("discount_policy_tiers")
 }
 
 /// 订单-优惠政策关联（记录每笔订单使用的优惠政策及实际减免）

@@ -205,6 +205,7 @@ export async function buildCourseItems(
         ? Math.max(1, Math.round(sku.period / 40))
         : templates.reduce((s, t) => s + Math.max(1, Math.round(t.periodHours / 40)), 0),
       isAnnualPlan: sku.isAnnualPlan,
+      renewalDiscountPolicyId: sku.renewalDiscountPolicyId,
       periods,
     };
   });
@@ -247,6 +248,7 @@ export async function buildGoodsItems(
       payPrice: originalPrice,
       periodCount: 1,
       isAnnualPlan: false,
+      renewalDiscountPolicyId: null,
       periods: [],
     };
   });

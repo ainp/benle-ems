@@ -92,8 +92,10 @@ export const createSkuSchema = applySkuRules(z.object({
   sort: z.number().int().min(0).default(0),
   /** 精准可售校区白名单。null/空数组 = 按 price/priceB 推导；非空 = 仅这些校区可售 */
   availableCampusIds: z.array(z.string().min(1)).nullable().optional(),
-  /** 年报标记：享受 scope=1 类优惠政策（如总经理优惠的年报门槛） */
+  /** 招新优惠标记：该规格可享受 scope=1「仅招新优惠 SKU」类政策（如总经理优惠/教师子女/大客户优惠等） */
   isAnnualPlan: z.boolean().default(false),
+  /** 续费优惠档位绑定：精确指向一条 type=3 续费政策（null=不是续费优惠 SKU；与 isAnnualPlan 不互斥） */
+  renewalDiscountPolicyId: z.string().min(1).nullable().optional(),
   periodTemplates: z.array(periodTemplateSchema).min(1, "至少需要 1 期"),
 }));
 
@@ -107,6 +109,7 @@ export const updateSkuSchema = applySkuRules(z.object({
   sort: z.number().int().min(0).default(0),
   availableCampusIds: z.array(z.string().min(1)).nullable().optional(),
   isAnnualPlan: z.boolean().default(false),
+  renewalDiscountPolicyId: z.string().min(1).nullable().optional(),
   periodTemplates: z.array(periodTemplateSchema).min(1, "至少需要 1 期"),
 }));
 

@@ -110,42 +110,8 @@ export function DiscountPoliciesTab() {
 
   return (
     <div className="h-full flex flex-col gap-4">
-      {/* 续费门槛配置卡片 */}
-      <div className="shrink-0 rounded-md border bg-muted/30 p-3">
-        <div className="flex items-center gap-4 flex-wrap">
-          <span className="text-sm font-medium">续费资格门槛（OR 关系任一满足即激活）：</span>
-          <label className="flex items-center gap-2 text-sm">
-            rolling 历史课时 ≥
-            <Input type="number" min={0} className="w-20 h-8"
-              value={thresholdEdit?.rollingThreshold ?? thresholds?.rollingThreshold ?? ""}
-              onChange={(e) => setThresholdEdit({
-                rollingThreshold: parseInt(e.target.value || "0", 10),
-                seasonalThreshold: thresholdEdit?.seasonalThreshold ?? thresholds?.seasonalThreshold ?? 30,
-              })} />
-          </label>
-          <label className="flex items-center gap-2 text-sm">
-            或 multi-seasonal 历史课时 ≥
-            <Input type="number" min={0} className="w-20 h-8"
-              value={thresholdEdit?.seasonalThreshold ?? thresholds?.seasonalThreshold ?? ""}
-              onChange={(e) => setThresholdEdit({
-                rollingThreshold: thresholdEdit?.rollingThreshold ?? thresholds?.rollingThreshold ?? 40,
-                seasonalThreshold: parseInt(e.target.value || "0", 10),
-              })} />
-          </label>
-          {thresholdEdit && (
-            <Button size="sm" disabled={savingThreshold} onClick={handleSaveThreshold}>
-              {savingThreshold ? "保存中..." : "保存"}
-            </Button>
-          )}
-          {thresholdEdit && (
-            <Button size="sm" variant="ghost" onClick={() => setThresholdEdit(null)}>取消</Button>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground mt-1">仅 super_admin 可修改；门槛按同 CourseCategory 累计的历史已购课时（已支付未全退订单）判定</p>
-      </div>
-
-      {/* 优惠档未配置 banner */}
-      {missingValueBCount > 0 && (
+      {/* 优惠档未配置 banner（仅招新政策受影响：valueB=null 在优惠档校区不可见） */}
+      {missingValueBCount > 0 && activeTab === "new" && (
         <div className="shrink-0 rounded-md border border-red-300 bg-red-50 text-red-900 px-3 py-2 text-sm">
           ⚠️ 有 {missingValueBCount} 条招新政策未配置优惠档金额（valueB），优惠档校区下单时这些政策不可见。点击政策右侧「编辑」补填。
         </div>
@@ -160,6 +126,42 @@ export function DiscountPoliciesTab() {
         </Tabs>
         <Button size="sm" onClick={openCreate}>新增{activeTab === "new" ? "招新" : "续费"}政策</Button>
       </div>
+
+      {/* 续费资格门槛配置（仅在「续费政策」Tab 下显示——与招新政策无关） */}
+      {activeTab === "renew" && (
+        <div className="shrink-0 rounded-md border bg-muted/30 p-3">
+          <div className="flex items-center gap-4 flex-wrap">
+            <span className="text-sm font-medium">续费资格门槛（OR 关系任一满足即激活）：</span>
+            <label className="flex items-center gap-2 text-sm">
+              rolling 历史课时 ≥
+              <Input type="number" min={0} className="w-20 h-8"
+                value={thresholdEdit?.rollingThreshold ?? thresholds?.rollingThreshold ?? ""}
+                onChange={(e) => setThresholdEdit({
+                  rollingThreshold: parseInt(e.target.value || "0", 10),
+                  seasonalThreshold: thresholdEdit?.seasonalThreshold ?? thresholds?.seasonalThreshold ?? 30,
+                })} />
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              或 multi-seasonal 历史课时 ≥
+              <Input type="number" min={0} className="w-20 h-8"
+                value={thresholdEdit?.seasonalThreshold ?? thresholds?.seasonalThreshold ?? ""}
+                onChange={(e) => setThresholdEdit({
+                  rollingThreshold: thresholdEdit?.rollingThreshold ?? thresholds?.rollingThreshold ?? 40,
+                  seasonalThreshold: parseInt(e.target.value || "0", 10),
+                })} />
+            </label>
+            {thresholdEdit && (
+              <Button size="sm" disabled={savingThreshold} onClick={handleSaveThreshold}>
+                {savingThreshold ? "保存中..." : "保存"}
+              </Button>
+            )}
+            {thresholdEdit && (
+              <Button size="sm" variant="ghost" onClick={() => setThresholdEdit(null)}>取消</Button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground mt-1">仅 super_admin 可修改；门槛按同 CourseCategory 累计的历史已购课时（已支付未全退订单）判定</p>
+        </div>
+      )}
 
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
@@ -249,20 +251,9 @@ export function DiscountPoliciesTab() {
   );
 }
 
-function renderPolicyValue(p: DiscountPolicyRow, value: number | null, isB: boolean) {
-  if (p.type === 3) {
-    const tiers = (p.tiers ?? []).filter((t) => t.priceTier === (isB ? 2 : 1));
-    if (tiers.length === 0) return <span className="text-muted-foreground text-xs">未配置阶梯</span>;
-    return (
-      <div className="text-xs leading-tight space-y-0.5">
-        {tiers.map((t, idx) => (
-          <div key={idx}>{t.minHours}-{t.maxHours ?? "∞"} 课时 → {formatMoney(t.value)}</div>
-        ))}
-      </div>
-    );
-  }
+function renderPolicyValue(p: DiscountPolicyRow, value: number | null, _isB: boolean) {
   if (value == null) return <span className="text-muted-foreground text-xs">未配置</span>;
-  if (p.type === 1) return formatMoney(value);
   if (p.type === 2) return `${formatMoney(value)}/季`;
+  // type=1 / type=3 都是固定减免
   return formatMoney(value);
 }

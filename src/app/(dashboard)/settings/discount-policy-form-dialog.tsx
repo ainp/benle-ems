@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/select";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
-import type { DiscountPolicyRow, DiscountPolicyTierRow } from "./settings-types";
+import type { DiscountPolicyRow } from "./settings-types";
 
 interface Props {
   open: boolean;
@@ -24,25 +24,21 @@ interface Props {
 
 interface SimpleUser { id: string; nickname: string }
 
-type TierDraft = { priceTier: 1 | 2; minHours: string; maxHours: string; value: string };
-
-const EMPTY_TIER = (priceTier: 1 | 2): TierDraft => ({ priceTier, minHours: "", maxHours: "", value: "" });
-
 export function DiscountPolicyFormDialog({ open, onOpenChange, editing, defaultBusinessType = "new", onSuccess }: Props) {
   const businessType = (editing?.businessType ?? defaultBusinessType) as "new" | "renew";
-  const [name, setName] = useState("");
-  // type=3 仅在 renew Tab 可选；type=1/2 仅在 new Tab 可选
+  // 招新 Tab: type=1 固定减免 / 2 特殊定价；续费 Tab: type=3 续费优惠（单值，与 type=1 等价）
   const [type, setType] = useState(businessType === "renew" ? "3" : "1");
+  const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [valueB, setValueB] = useState("");
-  const [scope, setScope] = useState("1");
+  // 招新 Tab 默认 scope=1（仅招新优惠 SKU）；续费 Tab 默认 scope=2（仅续费优惠 SKU）
+  const [scope, setScope] = useState(businessType === "renew" ? "2" : "1");
   const [applyTo, setApplyTo] = useState<"tuition" | "textbook" | "all">("tuition");
   const [needApproval, setNeedApproval] = useState(true);
   const [approverType, setApproverType] = useState("1");
   const [approverUserId, setApproverUserId] = useState("");
   const [description, setDescription] = useState("");
   const [sort, setSort] = useState("0");
-  const [tiers, setTiers] = useState<TierDraft[]>([EMPTY_TIER(1)]);
   const [users, setUsers] = useState<SimpleUser[]>([]);
   const { mutate } = useMutation();
 
@@ -68,40 +64,20 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, defaultB
       setApproverUserId(editing.approverUserId || "");
       setDescription(editing.description || "");
       setSort(String(editing.sort));
-      const editTiers = (editing.tiers ?? []).map((t: DiscountPolicyTierRow) => ({
-        priceTier: t.priceTier as 1 | 2,
-        minHours: String(t.minHours),
-        maxHours: t.maxHours == null ? "" : String(t.maxHours),
-        value: String(t.value / 100),
-      }));
-      setTiers(editTiers.length > 0 ? editTiers : [EMPTY_TIER(1)]);
     } else {
       setName("");
       setType(defaultBusinessType === "renew" ? "3" : "1");
       setValue(""); setValueB("");
-      setScope("1"); setApplyTo("tuition");
+      setScope(defaultBusinessType === "renew" ? "2" : "1");
+      setApplyTo("tuition");
       setNeedApproval(true); setApproverType("1"); setApproverUserId("");
       setDescription(""); setSort("0");
-      setTiers([EMPTY_TIER(1)]);
     }
   }, [open, editing, defaultBusinessType]);
 
-  function updateTier(idx: number, patch: Partial<TierDraft>) {
-    setTiers((arr) => arr.map((t, i) => (i === idx ? { ...t, ...patch } : t)));
-  }
-  function addTier(priceTier: 1 | 2) { setTiers((arr) => [...arr, EMPTY_TIER(priceTier)]); }
-  function removeTier(idx: number) { setTiers((arr) => arr.filter((_, i) => i !== idx)); }
-
   async function handleSubmit() {
     if (!name.trim()) { toast.error("请输入政策名称"); return; }
-    if (type !== "3") {
-      if (!value) { toast.error("请输入标准档金额"); return; }
-    } else {
-      if (tiers.length === 0) { toast.error("续费阶梯至少 1 行"); return; }
-      for (const t of tiers) {
-        if (!t.minHours || !t.value) { toast.error("阶梯的下限与减免金额必填"); return; }
-      }
-    }
+    if (!value) { toast.error("请输入标准档金额"); return; }
     if (needApproval && approverType === "2" && !approverUserId) {
       toast.error("请选择指定审批人"); return;
     }
@@ -109,8 +85,8 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, defaultB
     const body: Record<string, unknown> = {
       name: name.trim(),
       type: Number(type),
-      value: type === "3" ? 0 : Math.round(Number(value) * 100),
-      valueB: type === "3" ? null : (valueB ? Math.round(Number(valueB) * 100) : null),
+      value: Math.round(Number(value) * 100),
+      valueB: valueB ? Math.round(Number(valueB) * 100) : null,
       scope: Number(scope),
       applyTo,
       businessType,
@@ -119,12 +95,6 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, defaultB
       approverUserId: needApproval && approverType === "2" ? approverUserId : undefined,
       description: description.trim() || undefined,
       sort: Number(sort) || 0,
-      tiers: type === "3" ? tiers.map((t) => ({
-        priceTier: t.priceTier,
-        minHours: Number(t.minHours),
-        maxHours: t.maxHours ? Number(t.maxHours) : null,
-        value: Math.round(Number(t.value) * 100),
-      })) : [],
     };
 
     const path = "/api/discount-policies";
@@ -139,6 +109,8 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, defaultB
   }
 
   const isRenew = businessType === "renew";
+  // type=2 特殊定价不受 scope 过滤；type=1/3 按 scope 过滤
+  const scopeDisabled = type === "2";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -160,71 +132,33 @@ export function DiscountPolicyFormDialog({ open, onOpenChange, editing, defaultB
                 <SelectContent>
                   {!isRenew && <SelectItem value="1">固定减免</SelectItem>}
                   {!isRenew && <SelectItem value="2">特殊定价（按季）</SelectItem>}
-                  {isRenew && <SelectItem value="3">续费阶梯（按本单课时分档）</SelectItem>}
+                  {isRenew && <SelectItem value="3">续费优惠（固定减免）</SelectItem>}
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">适用范围</label>
-              <Select value={scope} onValueChange={setScope} disabled={type === "3"}>
+              <Select value={scope} onValueChange={setScope} disabled={scopeDisabled}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="1">仅年报（按 SKU isAnnualPlan 判定）</SelectItem>
+                  <SelectItem value="1">仅招新优惠 SKU（按 SKU isAnnualPlan 判定）</SelectItem>
+                  <SelectItem value="2">仅续费优惠 SKU（按 SKU 绑定的续费档位精确匹配）</SelectItem>
                 </SelectContent>
               </Select>
             </div>
           </div>
 
-          {/* type=1/2：金额字段 + 优惠档 */}
-          {type !== "3" && (
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">{type === "1" ? "标准档减免（元）*" : "标准档单季价（元）*"}</label>
-                <Input type="number" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0.00" />
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">{type === "1" ? "优惠档减免（元，留空=优惠档不可用）" : "优惠档单季价（元，留空=优惠档不可用）"}</label>
-                <Input type="number" value={valueB} onChange={(e) => setValueB(e.target.value)} placeholder="留空=该政策在优惠档校区隐藏" />
-              </div>
+          {/* 金额字段（type=1/3 = 标准档减免 / type=2 = 单季价） */}
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label className="text-sm font-medium">{type === "2" ? "标准档单季价（元）*" : "标准档减免（元）*"}</label>
+              <Input type="number" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0.00" />
             </div>
-          )}
-
-          {/* type=3：阶梯动态行 */}
-          {type === "3" && (
-            <div className="space-y-2 border rounded-md p-3">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-medium">续费阶梯（命中：本单课时数落在 [min,max] + priceTier 匹配；多档命中取 minHours 最大者）</label>
-                <div className="flex gap-1">
-                  <Button size="sm" variant="outline" onClick={() => addTier(1)}>+ 标准档</Button>
-                  <Button size="sm" variant="outline" onClick={() => addTier(2)}>+ 优惠档</Button>
-                </div>
-              </div>
-              <table className="w-full text-xs">
-                <thead><tr className="text-muted-foreground">
-                  <th className="text-left pb-1">档位</th><th>下限 ≥</th><th>上限 ≤</th><th>减免（元）</th><th></th>
-                </tr></thead>
-                <tbody>
-                  {tiers.map((t, i) => (
-                    <tr key={i}>
-                      <td>
-                        <Select value={String(t.priceTier)} onValueChange={(v) => updateTier(i, { priceTier: Number(v) as 1 | 2 })}>
-                          <SelectTrigger className="h-8 w-24"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="1">标准档</SelectItem>
-                            <SelectItem value="2">优惠档</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </td>
-                      <td><Input type="number" className="h-8" value={t.minHours} onChange={(e) => updateTier(i, { minHours: e.target.value })} /></td>
-                      <td><Input type="number" className="h-8" value={t.maxHours} onChange={(e) => updateTier(i, { maxHours: e.target.value })} placeholder="留空=∞" /></td>
-                      <td><Input type="number" className="h-8" value={t.value} onChange={(e) => updateTier(i, { value: e.target.value })} /></td>
-                      <td><Button size="sm" variant="ghost" className="text-destructive" onClick={() => removeTier(i)}>删</Button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="space-y-2">
+              <label className="text-sm font-medium">{type === "2" ? "优惠档单季价（元，留空=优惠档不可用）" : "优惠档减免（元，留空=优惠档不可用）"}</label>
+              <Input type="number" value={valueB} onChange={(e) => setValueB(e.target.value)} placeholder="留空=该政策在优惠档校区隐藏" />
             </div>
-          )}
+          </div>
 
           <div className="space-y-2">
             <label className="text-sm font-medium">作用对象</label>
