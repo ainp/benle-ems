@@ -28,6 +28,7 @@ interface NotificationItem {
 const TYPE_LABELS: Record<string, string> = {
   sales_low_balance: "学生课时告急（销售）",
   parent_renewal_urgent: "学生课时告急（家长）",
+  weekly_report_ready: "经营周报",
 };
 
 export default function NotificationsPage() {
@@ -101,6 +102,7 @@ export default function NotificationsPage() {
               <SelectItem value="all">全部类型</SelectItem>
               <SelectItem value="sales_low_balance">{TYPE_LABELS.sales_low_balance}</SelectItem>
               <SelectItem value="parent_renewal_urgent">{TYPE_LABELS.parent_renewal_urgent}</SelectItem>
+              <SelectItem value="weekly_report_ready">{TYPE_LABELS.weekly_report_ready}</SelectItem>
             </SelectContent>
           </Select>
           <Button
@@ -129,10 +131,18 @@ export default function NotificationsPage() {
               const courseName = typeof body.courseName === "string" ? body.courseName : null;
               const modeLabel = typeof body.deliveryModeLabel === "string" ? body.deliveryModeLabel : null;
               const remaining = typeof body.remainingHours === "number" ? body.remainingHours : null;
+              const link = typeof body.link === "string" ? body.link : null;
+              const hint = typeof body.hint === "string" ? body.hint : null;
+              const handleRowClick = async () => {
+                if (!link) return;
+                if (!n.readAt) await handleMarkRead(n.id);
+                window.location.href = link;
+              };
               return (
                 <div
                   key={n.id}
-                  className={`flex items-start gap-4 px-6 py-4 ${n.readAt ? "" : "bg-muted/30"}`}
+                  className={`flex items-start gap-4 px-6 py-4 ${n.readAt ? "" : "bg-muted/30"} ${link ? "cursor-pointer hover:bg-muted/50" : ""}`}
+                  onClick={link ? handleRowClick : undefined}
                 >
                   <div className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: n.readAt ? "transparent" : "hsl(var(--destructive))" }} />
                   <div className="flex-1">
@@ -152,9 +162,14 @@ export default function NotificationsPage() {
                         {remaining !== null && <span className="ml-3">剩余课时：{remaining}</span>}
                       </div>
                     )}
+                    {hint && <div className="mt-1 text-xs text-primary">{hint} →</div>}
                   </div>
                   {!n.readAt && (
-                    <Button variant="ghost" size="sm" onClick={() => handleMarkRead(n.id)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={(e) => { e.stopPropagation(); handleMarkRead(n.id); }}
+                    >
                       标记已读
                     </Button>
                   )}

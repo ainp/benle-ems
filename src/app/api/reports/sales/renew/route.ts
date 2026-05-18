@@ -3,7 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error } from "@/lib/api-response";
 import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 import { parseRange } from "@/lib/date-range";
-import { getRenewRate } from "@/services/report-sales.service";
+import { getRenewRate, getRenewRateByCategory } from "@/services/report-sales.service";
 
 async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
@@ -17,8 +17,11 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const data = await getRenewRate(range, campusId);
-    return success(data);
+    const [overall, byCategory] = await Promise.all([
+      getRenewRate(range, campusId),
+      getRenewRateByCategory(range, campusId),
+    ]);
+    return success({ ...overall, byCategory });
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "查询续费率失败", 500);
   }

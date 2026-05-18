@@ -7,6 +7,7 @@ import {
   CompareTable,
   DateRangePicker,
   ExportMenu,
+  TrendChart,
 } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
 import { downloadFromUrl } from "@/lib/export-download";
@@ -37,9 +38,16 @@ interface ByCampusRow {
   inFlightCount: number;
 }
 
+interface TrendPoint {
+  date: string;
+  reconciledRevenue: number;
+  inFlightAmount: number;
+}
+
 interface RevenueResp {
   kpi: KpiResp;
   byCampus: ByCampusRow[];
+  trend: TrendPoint[];
 }
 
 const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
@@ -142,6 +150,19 @@ export default function FinanceReportsPage() {
           loading={loading}
         />
       </div>
+
+      {/* 每日趋势线（P2.3）— 已对账 vs 在途 */}
+      <TrendChart
+        title="每日营收趋势（元）"
+        data={(data?.trend ?? []).map((p) => ({
+          date: p.date.slice(5),
+          value: p.reconciledRevenue / 100,
+          compareValue: p.inFlightAmount / 100,
+        }))}
+        compareLabel="在途资金"
+        height={240}
+        loading={loading}
+      />
 
       {/* 校区横向对比 */}
       <div>

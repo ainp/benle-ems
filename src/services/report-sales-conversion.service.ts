@@ -78,6 +78,64 @@ export async function getRenewRate(range: DateRange, campusId?: string): Promise
   };
 }
 
+// ============== P2.2 续费率按 CourseCategory 拆分 ==============
+
+export interface RenewRateByCategoryRow {
+  categoryId: string;
+  categoryName: string;
+  newItemCount: number;
+  newItemAmount: number;
+  renewItemCount: number;
+  renewItemAmount: number;
+  renewItemRate: number;
+}
+
+/**
+ * 按品类拆分续费率（OrderItem 级聚合，区别于上面 Order 级总体续费率）。
+ * 跨品类订单时，每个 item 单独归到所属 CourseCategory。
+ */
+export async function getRenewRateByCategory(range: DateRange, campusId?: string): Promise<RenewRateByCategoryRow[]> {
+  const items = await prisma.orderItem.findMany({
+    where: {
+      order: {
+        deletedAt: null,
+        status: { in: [5, 10, 20] },
+        payTime: { gte: range.from, lte: range.to },
+        ...(campusId ? { campusId } : {}),
+        businessType: { in: ["new", "renew"] },
+      },
+    },
+    select: {
+      payPrice: true,
+      order: { select: { businessType: true } },
+      sku: { select: { course: { select: { category: { select: { id: true, name: true } } } } } },
+    },
+  });
+
+  const map = new Map<string, RenewRateByCategoryRow>();
+  for (const it of items) {
+    const cat = it.sku?.course?.category;
+    if (!cat) continue;
+    let row = map.get(cat.id);
+    if (!row) {
+      row = { categoryId: cat.id, categoryName: cat.name, newItemCount: 0, newItemAmount: 0, renewItemCount: 0, renewItemAmount: 0, renewItemRate: 0 };
+      map.set(cat.id, row);
+    }
+    if (it.order.businessType === "renew") {
+      row.renewItemCount++;
+      row.renewItemAmount += it.payPrice;
+    } else {
+      row.newItemCount++;
+      row.newItemAmount += it.payPrice;
+    }
+  }
+  for (const r of map.values()) {
+    const total = r.newItemCount + r.renewItemCount;
+    r.renewItemRate = total > 0 ? (r.renewItemCount / total) * 100 : 0;
+  }
+  return Array.from(map.values()).sort((a, b) => b.newItemAmount + b.renewItemAmount - (a.newItemAmount + a.renewItemAmount));
+}
+
 // ============== W3.4 到访转化率 ==============
 
 export interface VisitConversionResult {

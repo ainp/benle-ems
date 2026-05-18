@@ -59,6 +59,7 @@ export async function startCronJobs() {
   const { releasePending } = await import("./release-pending");
   const { computeDailyMetrics } = await import("./daily-metrics");
   const { rebuildReportSnapshots } = await import("./report-snapshot");
+  const { notifyWeeklyReportReady } = await import("./weekly-report-notification");
 
   registerJob({
     name: "expire-payments",
@@ -86,6 +87,12 @@ export async function startCronJobs() {
     name: "report-snapshot",
     fn: rebuildReportSnapshots,
     intervalMs: 60 * 60 * 1000, // 1 小时自检，内部按昨日 sentinel 防重
+    runOnStart: false,
+  });
+  registerJob({
+    name: "weekly-report-notification",
+    fn: notifyWeeklyReportReady,
+    intervalMs: 60 * 60 * 1000, // 1 小时自检，内部判定周一 9 点窗口 + relatedId 幂等
     runOnStart: false,
   });
 }

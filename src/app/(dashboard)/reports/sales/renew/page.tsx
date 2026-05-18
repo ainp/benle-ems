@@ -2,11 +2,21 @@
 
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { Repeat, Users } from "lucide-react";
-import { StatCard, DateRangePicker } from "@/components/reports";
+import { StatCard, DateRangePicker, ReportDataTable } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
 import {
   presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
 } from "@/lib/date-range";
+
+interface CategoryRow {
+  categoryId: string;
+  categoryName: string;
+  newItemCount: number;
+  newItemAmount: number;
+  renewItemCount: number;
+  renewItemAmount: number;
+  renewItemRate: number;
+}
 
 interface Resp {
   newOrderCount: number;
@@ -17,6 +27,7 @@ interface Resp {
   newStudentCount: number;
   renewStudentCount: number;
   renewStudentRate: number;
+  byCategory: CategoryRow[];
 }
 
 const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
@@ -82,6 +93,23 @@ export default function RenewRatePage() {
         />
         <StatCard label="招新业绩" value={data ? yuan(data.newOrderAmount) : "—"} hint={data ? `${data.newOrderCount} 单` : ""} loading={loading} />
         <StatCard label="续费业绩" value={data ? yuan(data.renewOrderAmount) : "—"} hint={data ? `${data.renewOrderCount} 单` : ""} loading={loading} />
+      </div>
+
+      <div>
+        <h2 className="text-base font-medium mb-3">按课程品类拆分（OrderItem 级聚合）</h2>
+        <ReportDataTable<CategoryRow>
+          rows={data?.byCategory ?? []}
+          columns={[
+            { key: "categoryName", label: "品类" },
+            { key: "newItemCount", label: "招新单数", className: "text-right tabular-nums" },
+            { key: "newItemAmount", label: "招新金额", className: "text-right tabular-nums", render: (r) => yuan(r.newItemAmount) },
+            { key: "renewItemCount", label: "续费单数", className: "text-right tabular-nums" },
+            { key: "renewItemAmount", label: "续费金额", className: "text-right tabular-nums", render: (r) => yuan(r.renewItemAmount) },
+            { key: "renewItemRate", label: "续费率", className: "text-right tabular-nums", render: (r) => `${r.renewItemRate.toFixed(1)}%` },
+          ]}
+          loading={loading}
+          emptyText="该时段无品类成交"
+        />
       </div>
     </div>
   );

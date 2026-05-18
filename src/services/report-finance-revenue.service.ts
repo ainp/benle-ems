@@ -38,6 +38,13 @@ export interface CampusBreakdownRow {
 export interface RevenueDailyResult {
   kpi: RevenueDailyKPI;
   byCampus: CampusBreakdownRow[];
+  trend: RevenueTrendPoint[];
+}
+
+export interface RevenueTrendPoint {
+  date: string;
+  reconciledRevenue: number;
+  inFlightAmount: number;
 }
 
 export async function getRevenueDailyKPI(filters: FinanceFilters): Promise<RevenueDailyKPI> {
@@ -118,10 +125,39 @@ export async function getRevenueByCampus(filters: FinanceFilters): Promise<Campu
   return Object.values(grouped).sort((a, b) => b.reconciledRevenue - a.reconciledRevenue);
 }
 
+/** 每日趋势线：按日聚合 status∈{10,20} 已对账营收 + status=5 在途资金 */
+export async function getRevenueTrendDaily(filters: FinanceFilters): Promise<RevenueTrendPoint[]> {
+  const { range, campusId } = filters;
+  const where: Record<string, unknown> = {
+    deletedAt: null,
+    status: { in: [5, 10, 20] },
+    payTime: { gte: range.from, lte: range.to },
+  };
+  if (campusId) where.campusId = campusId;
+  const orders = await prisma.order.findMany({
+    where,
+    select: { payPrice: true, payTime: true, status: true },
+  });
+  const map = new Map<string, RevenueTrendPoint>();
+  for (const o of orders) {
+    if (!o.payTime) continue;
+    const day = o.payTime.toISOString().slice(0, 10);
+    let p = map.get(day);
+    if (!p) {
+      p = { date: day, reconciledRevenue: 0, inFlightAmount: 0 };
+      map.set(day, p);
+    }
+    if (o.status === 5) p.inFlightAmount += o.payPrice;
+    else p.reconciledRevenue += o.payPrice;
+  }
+  return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export async function getRevenueDaily(filters: FinanceFilters): Promise<RevenueDailyResult> {
-  const [kpi, byCampus] = await Promise.all([
+  const [kpi, byCampus, trend] = await Promise.all([
     getRevenueDailyKPI(filters),
     getRevenueByCampus(filters),
+    getRevenueTrendDaily(filters),
   ]);
-  return { kpi, byCampus };
+  return { kpi, byCampus, trend };
 }
