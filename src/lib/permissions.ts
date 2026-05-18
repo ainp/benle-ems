@@ -50,7 +50,22 @@ const PERMISSIONS: Record<string, RoleCode[]> = {
   "promotions:write": ["super_admin", "campus_admin", "receptionist"],
 
   // 报表模块
+  // 老总览报表（保持向后兼容，前台仍可看老聚合卡，迁移完成后下线）
   "reports:read": ["super_admin", "campus_admin", "receptionist"],
+
+  // === 报表中心细分权限（Phase 1，与 plan_reports.md §10 对齐）===
+  // 路由 /reports/finance：营收日报 / 月度对账 / 退款分析 / 在途资金看板
+  "reports.finance:read": ["super_admin", "campus_admin", "finance"],
+  // 路由 /reports/sales：我的工作台 / 漏斗 / 业绩榜 / 续费率 / 到访转化
+  "reports.sales:read": ["super_admin", "campus_admin", "sales"],
+  // 路由 /reports/teaching：我的班级 / 出勤热力 / 作业批改率
+  "reports.teaching:read": ["super_admin", "campus_admin", "teacher"],
+  // 路由 /reports/exec：CEO 大盘 / 校区对比 / 经营周报
+  "reports.exec:read": ["super_admin", "campus_admin"],
+  // 导出能力（CSV/Excel/PDF）受控开关，避免一线全员下载敏感数据
+  "reports.export:write": ["super_admin", "campus_admin", "finance"],
+  // 订阅自己有权限范围内的报表（行级过滤继承自上面四个 read 权限）
+  "reports.subscribe": ["super_admin", "campus_admin", "sales", "teacher", "finance", "receptionist"],
 
   // 合同模块
   "agreements:read": ["super_admin", "campus_admin", "sales", "finance", "receptionist"],

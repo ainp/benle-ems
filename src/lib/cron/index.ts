@@ -58,6 +58,7 @@ export async function startCronJobs() {
   const { processOutbox } = await import("./outbox-worker");
   const { releasePending } = await import("./release-pending");
   const { computeDailyMetrics } = await import("./daily-metrics");
+  const { rebuildReportSnapshots } = await import("./report-snapshot");
 
   registerJob({
     name: "expire-payments",
@@ -79,6 +80,12 @@ export async function startCronJobs() {
     name: "daily-metrics",
     fn: computeDailyMetrics,
     intervalMs: 60 * 60 * 1000, // 1 小时检查一次（内部判断是否已是新日 + 是否已计算过）
+    runOnStart: false,
+  });
+  registerJob({
+    name: "report-snapshot",
+    fn: rebuildReportSnapshots,
+    intervalMs: 60 * 60 * 1000, // 1 小时自检，内部按昨日 sentinel 防重
     runOnStart: false,
   });
 }

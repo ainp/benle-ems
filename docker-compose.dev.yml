@@ -45,6 +45,24 @@ services:
       timeout: 5s
       retries: 3
 
+  chromium-claude:
+    image: ghcr.io/browserless/chromium:latest
+    container_name: chromium-claude
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:20800:3000"  # 仅 127.0.0.1 调试可达，app 走 docker 内网 ws://chromium-claude:3000
+    environment:
+      - CONCURRENT=3
+      - QUEUED=10
+      - TIMEOUT=60000
+      - TOKEN=${CHROMIUM_TOKEN:-ems_chromium_dev_token}
+    healthcheck:
+      # browserless 默认要求 token；用 $$TOKEN 让 docker-compose 不展开，留给容器内 shell 展开
+      test: ["CMD-SHELL", "wget -qO- \"http://127.0.0.1:3000/pressure?token=$$TOKEN\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   app-claude:
     image: node:20-alpine
     container_name: app-claude
@@ -61,6 +79,9 @@ services:
       - DATABASE_URL=postgresql://ems:ems_dev_2026@postgres-claude:5432/ems?schema=public
       - MEILI_URL=http://meilisearch-claude:7700
       - MEILI_MASTER_KEY=${MEILI_MASTER_KEY:-ems_meili_dev_key}
+      # PDF 渲染（plan_reports.md §8 + W1 #11）
+      - CHROMIUM_WS_ENDPOINT=ws://chromium-claude:3000
+      - CHROMIUM_TOKEN=${CHROMIUM_TOKEN:-ems_chromium_dev_token}
       - AUTH_SECRET=${AUTH_SECRET:-0IKa9KSTPjORSEQ4RT0lmsRCW3aOOLZtzzgDJTF1mY}
       - AUTH_URL=https://ems-dev-claude.ben-le.net
       - TZ=Asia/Shanghai
@@ -104,6 +125,8 @@ services:
       postgres-claude:
         condition: service_healthy
       meilisearch-claude:
+        condition: service_healthy
+      chromium-claude:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]

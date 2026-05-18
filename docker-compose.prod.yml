@@ -57,6 +57,33 @@ services:
         limits:
           memory: 512M
 
+  chromium-claude:
+    image: ghcr.io/browserless/chromium:latest
+    container_name: chromium-claude
+    restart: always
+    ports:
+      - "127.0.0.1:21800:3000"  # 仅环回；app 走 docker 内网 ws://chromium-claude:3000
+    environment:
+      CONCURRENT: 3
+      QUEUED: 10
+      TIMEOUT: 60000
+      TOKEN: ${CHROMIUM_TOKEN}
+    healthcheck:
+      # browserless 默认要求 token；用 $$TOKEN 让 docker-compose 不展开，留给容器内 shell 展开
+      test: ["CMD-SHELL", "wget -qO- \"http://127.0.0.1:3000/pressure?token=$$TOKEN\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
   app-claude:
     image: ems-app:latest
     container_name: app-claude
@@ -110,6 +137,9 @@ services:
       ALIPAY_APP_ID: ${ALIPAY_APP_ID:-}
       ALIPAY_PRIVATE_KEY: ${ALIPAY_PRIVATE_KEY:-}
       ALIPAY_PUBLIC_KEY: ${ALIPAY_PUBLIC_KEY:-}
+      # PDF 渲染（plan_reports.md §8 + W1 #11）
+      CHROMIUM_WS_ENDPOINT: "ws://chromium-claude:3000"
+      CHROMIUM_TOKEN: ${CHROMIUM_TOKEN}
       NODE_ENV: production
     volumes:
       - /opt/ems/certs:/app/certs:ro
@@ -117,6 +147,8 @@ services:
       postgres-claude:
         condition: service_healthy
       meilisearch-claude:
+        condition: service_healthy
+      chromium-claude:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--spider", "http://127.0.0.1:3000/api/health"]

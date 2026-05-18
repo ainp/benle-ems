@@ -1377,3 +1377,41 @@
     - **dev verify 双脚本套路**：① `verify-low-balance-dev.mjs` 纯 prisma + 静态源码扫描（19 项断言，包含 prod 影响面 SQL）② `verify-low-balance-ui-dev.mjs` Playwright 端到端 UI（8 项断言，需要 admin user id 查准确——`username='admin'` 而非 `mobile`）。两者互补：前者快、后者真实
     - **prod 部署后必做 4 检查**：① migration 落库 `to_regclass('notifications')` ② 4 索引齐全 `pg_indexes WHERE tablename='notifications'` ③ "会复活/会误退" 候选数 ④ Playwright 跑 admin 登录 → NotificationBell 红点 → /notifications 页面，确认 UI 渲染
     - **关联**：lessons #138（行级过滤 ClassStudent active 标准）+ #141（半成品接通工程量评估）+ #142（lessons #142 enrollStudents 部分成功设计 + 选班课时校验三处一致）+ #146（七牛云签名 helper 套路）+ #154（小程序工作台 mini-workbench.service.ts 多角色 badge 架构）
+
+163. **W1 报表基础设施 prod 部署多重事故复盘（2026-05-18）**
+    - **背景**：报表系统 Phase 1 W1 五项基础设施（权限拆分 + 共享组件 + DateRange + snapshot cron + chromium-claude 容器接入 PDF），dev 端跑通 + ssh-deploy 推 prod 时连环触发 5 个坑，定位修复花 1.5 小时
+    - **坑 1：deploy.sh scp .env.production.local 覆盖事故（最严重）**
+      - **现象**：deploy 卡死 1 小时后强制 kill，发现 VPS `/opt/ems/.env.production.local` 从 4165 字节缩成 80 字节（30 个真实 prod 密钥 → 仅剩 1 个 CHROMIUM_TOKEN）
+      - **根因**：用户的部署模式是 prod 真实密钥**只在 VPS 上维护**（本地从未保存，安全隔离做法）。今天为加 CHROMIUM_TOKEN 让用户在本地 `.env.production.local` 新建一行，文件仅 80 字节。deploy.sh 步骤 6 `scp .env.production.local` 是覆盖式传输，把本地 80 字节文件覆盖了 VPS 4165 字节完整文件
+      - **救命的两个事实**：① VPS 上有 `.env.production.local.bak.20260426-110247` 备份（4165 字节，4 月 26 日上次手动 backup）② app-claude 容器 env 是创建时注入，3 小时前已固化，未受影响——只要不 force-recreate 就跑得动
+      - **恢复套路**：`cat backup > .env.production.local && echo "CHROMIUM_TOKEN=..." >> .env.production.local` + `chmod 600`
+      - **永久预防**：删本地 `.env.production.local`（用户的部署模式不需要本地维护），未来要加 prod env 直接 SSH 上 VPS 编辑。**TODO（结构性修复）**：deploy.sh 应该加 safety guard——scp 前对比本地与 VPS 文件 size，本地显著更小（如 < 50% VPS size）拒绝传输
+      - **教训**：动 prod env 之前必须先问"这个 env 在哪里维护？本地还是 VPS？"——若用户从未本地保存 prod 密钥，不要因为加一个新字段就让他本地新建文件
+    - **坑 2：ghcr.io 在中国 VPS 拉镜像超时**
+      - **现象**：`docker compose up -d chromium-claude` 在 VPS 上 timeout 1 小时，无 output
+      - **根因**：ghcr.io 走 GitHub CDN，中国大陆访问极慢甚至完全不通。VPS 配的 `mirror.ccs.tencentyun.com / docker.m.daocloud.io` 只对 Docker Hub 生效，ghcr.io **不走 mirror**
+      - **修复**：使用国内 GHCR 代理 **`ghcr.nju.edu.cn`**（南京大学，49 秒拉完 4.89GB）+ retag 回 ghcr.io 路径让 compose 文件不动：
+        ```bash
+        docker pull ghcr.nju.edu.cn/browserless/chromium:latest
+        docker tag ghcr.nju.edu.cn/browserless/chromium:latest ghcr.io/browserless/chromium:latest
+        ```
+      - **备选代理**（按可用性）：`ghcr.nju.edu.cn`（验证可用 ✓）/ `ghcr.zerolaboratory.com`（未响应）/ `ghcr.cnpmjs.org`
+      - **教训**：以后 prod compose 用 ghcr.io 镜像时，在 compose 文件加注释或在 deploy 流程预拉好镜像，避免 `compose up` 时才触发拉取
+    - **坑 3：Docker Desktop on Mac 跨平台 pull 后 docker save 失败**
+      - **现象**：本地 `docker pull --platform linux/amd64` 成功，但 `docker save` 报 "Error response from daemon: unable to create manifests file: NotFound: content digest sha256:7de02d1ce58078f9d46d84540a1809b31e51ce05681ea5c3e6d09b236f593011: not found"
+      - **根因**：Docker Desktop on Mac 的 manifest 索引和实际 content store 在跨平台 pull 后不一致——已知 bug
+      - **修复路径**：放弃"本地 save → rsync → VPS load"模式，改成"VPS 直接通过国内代理拉"（即坑 2 的方案）
+      - **教训**：能让 VPS 直接拉就别走本地 docker save 中转。docker save 跨架构本来就脆弱
+    - **坑 4：Next.js App Router `_` 前缀目录是 private folder（被 router 忽略）**
+      - **现象**：smoke 路由 `src/app/api/admin/_pdf_smoke/route.ts` 返回 404
+      - **根因**：Next.js App Router 命名约定——`_` 前缀目录是 [private folder](https://nextjs.org/docs/app/api-reference/file-conventions#private-folders)，被路由表排除。`(folder)` 是 route group，`[folder]` 是动态参数，`_folder` 是隐藏
+      - **修复**：重命名 `_pdf_smoke` → `pdf-smoke`
+      - **教训**：临时/内部路由不能用 `_` 前缀；想"看上去内部"用 `-internal` 或 `-dev` 后缀更稳
+    - **坑 5：docker restart 不重读 compose environment**
+      - **现象**：改了 docker-compose.dev.yml 加 `CHROMIUM_WS_ENDPOINT` env → `docker restart app-claude` → 容器内 `echo $CHROMIUM_WS_ENDPOINT` 为空
+      - **根因**：`docker restart` 只是给容器进程发 SIGTERM/重启进程，不重新创建容器；compose 的 environment 是创建容器时注入，restart 不读 compose 文件
+      - **修复**：`docker compose -f docker-compose.dev.yml up -d --force-recreate app-claude`（销毁旧容器重建）
+      - **教训**：动 compose env 后必须 force-recreate；动业务代码（容器命令复用挂载源码）restart 才够
+    - **prod 部署 ssh-deploy 流程上的反模式**：deploy.sh 把 build + tar + rsync + load + scp_env + compose_up 五步串成一条线，其中任何一步卡住（特别是步骤 6 的 compose up 触发外部镜像拉取）整个 deploy 会无限 hang。**TODO（结构性修复）**：① compose up 加 `--timeout 300` 短超时 ② deploy.sh 步骤 6 前预先 `docker compose pull` 单独检查外部镜像可用性 ③ scp env 前加 size guard（同坑 1）
+    - **dev/prod 双端镜像架构差异**：本地 Mac arm64 / VPS amd64。`docker pull --platform linux/amd64` 不能覆盖已有的 arm64 tag（同 tag 在 daemon 缓存里只能有一个 arch）。要切换必须：① 停所有使用该 image 的容器 ② `docker rmi -f` 删 tag ③ `docker pull --platform <arch>`。**永久解法**：跨架构传镜像走 VPS 端拉，本地不要管
+    - **关联**：lessons #131-#137（订单 v3 状态机部署经验）+ #139（schema 漂移检测）+ #152（jose ESM `require` 失败的 dev/prod node 版本差异）+ #154（小程序部署 SOP）
