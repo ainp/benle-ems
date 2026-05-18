@@ -3,7 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error } from "@/lib/api-response";
 import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 import { parseRange } from "@/lib/date-range";
-import { getVisitConversion } from "@/services/report-sales.service";
+import { getVisitConversion, getVisitConversionBySource, getVisitConversionBySales } from "@/services/report-sales.service";
 
 async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
@@ -17,8 +17,12 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const data = await getVisitConversion(range, campusId);
-    return success(data);
+    const [overall, bySource, bySales] = await Promise.all([
+      getVisitConversion(range, campusId),
+      getVisitConversionBySource(range, campusId),
+      getVisitConversionBySales(range, campusId),
+    ]);
+    return success({ ...overall, bySource, bySales });
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "查询到访转化失败", 500);
   }

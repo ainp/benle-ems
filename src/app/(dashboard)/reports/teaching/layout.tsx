@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 const TABS = [
   { path: "/reports/teaching", label: "我的班级" },
   { path: "/reports/teaching/attendance", label: "出勤热力" },
+  { path: "/reports/teaching/efficiency", label: "教师人效" },
 ];
 
 export default function TeachingReportsLayout({ children }: { children: React.ReactNode }) {

@@ -9,6 +9,7 @@ const TABS = [
   { path: "/reports/exec/campus-matrix", label: "校区对比" },
   { path: "/reports/exec/revenue-timeline", label: "收入时间线" },
   { path: "/reports/exec/anomalies", label: "对账异常" },
+  { path: "/reports/exec/balance-sheet", label: "资产负债" },
 ];
 
 export default function ExecReportsLayout({ children }: { children: React.ReactNode }) {

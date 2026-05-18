@@ -2,11 +2,19 @@
 
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { CalendarCheck, TrendingUp } from "lucide-react";
-import { StatCard, DateRangePicker } from "@/components/reports";
+import { StatCard, DateRangePicker, ReportDataTable } from "@/components/reports";
 import { useCampusStore } from "@/hooks/use-campus";
 import {
   presetToRange, serializeRange, type DateRange, type RangeCompareMode, type RangePreset,
 } from "@/lib/date-range";
+
+interface BreakdownRow {
+  key: string;
+  label: string;
+  visitCount: number;
+  convertedCount: number;
+  conversionRate: number;
+}
 
 interface Resp {
   visitCount: number;
@@ -14,6 +22,8 @@ interface Resp {
   convertedCount: number;
   conversionRate: number;
   avgConvertDays: number | null;
+  bySource: BreakdownRow[];
+  bySales: BreakdownRow[];
 }
 
 export default function VisitConversionPage() {
@@ -65,6 +75,36 @@ export default function VisitConversionPage() {
         <StatCard label="30 天内转化" value={data ? data.convertedCount : "—"} icon={TrendingUp} loading={loading} />
         <StatCard label="转化率" value={data ? `${data.conversionRate.toFixed(1)}%` : "—"} hint="行业 10%-30%" loading={loading} />
         <StatCard label="平均转化天数" value={data && data.avgConvertDays !== null ? data.avgConvertDays.toFixed(1) : "—"} unit="天" loading={loading} />
+      </div>
+
+      <div>
+        <h2 className="text-base font-medium mb-3">按来源拆分（Visit.questionnaire.source）</h2>
+        <ReportDataTable<BreakdownRow>
+          rows={data?.bySource ?? []}
+          columns={[
+            { key: "label", label: "来源" },
+            { key: "visitCount", label: "到访数", className: "text-right tabular-nums" },
+            { key: "convertedCount", label: "转化数", className: "text-right tabular-nums" },
+            { key: "conversionRate", label: "转化率", className: "text-right tabular-nums", render: (r) => `${r.conversionRate.toFixed(1)}%` },
+          ]}
+          loading={loading}
+          emptyText="该时段无到访记录"
+        />
+      </div>
+
+      <div>
+        <h2 className="text-base font-medium mb-3">按销售拆分（Visit.createdBy）</h2>
+        <ReportDataTable<BreakdownRow>
+          rows={data?.bySales ?? []}
+          columns={[
+            { key: "label", label: "销售" },
+            { key: "visitCount", label: "到访数", className: "text-right tabular-nums" },
+            { key: "convertedCount", label: "转化数", className: "text-right tabular-nums" },
+            { key: "conversionRate", label: "转化率", className: "text-right tabular-nums", render: (r) => `${r.conversionRate.toFixed(1)}%` },
+          ]}
+          loading={loading}
+          emptyText="该时段无到访记录"
+        />
       </div>
     </div>
   );

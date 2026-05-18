@@ -59,6 +59,7 @@ const GROUPS: ReportGroup[] = [
     links: [
       { title: "教师工作台", href: "/reports/teaching", icon: BookOpen, desc: "今日点名 / 本周课次 / 待批作业" },
       { title: "出勤热力图", href: "/reports/teaching/attendance", icon: CalendarDays, desc: "按日聚合出勤率" },
+      { title: "教师人效", href: "/reports/teaching/efficiency", icon: Briefcase, desc: "排课 / 课时 / 覆盖学生 / 待批作业" },
     ],
   },
   {
@@ -71,6 +72,7 @@ const GROUPS: ReportGroup[] = [
       { title: "校区对比矩阵", href: "/reports/exec/campus-matrix", icon: Layers, desc: "所有校区 × 6 KPI" },
       { title: "收入时间线", href: "/reports/exec/revenue-timeline", icon: TrendingUp, desc: "按月真实收入累计" },
       { title: "对账异常台账", href: "/reports/exec/anomalies", icon: ShieldAlert, desc: "三出口分流统计" },
+      { title: "学员资产负债表", href: "/reports/exec/balance-sheet", icon: Layers, desc: "校区汇总预收/真实收入/退费/ARPU" },
       { title: "PDF 经营周报", href: "/reports/exec/weekly-pdf", icon: FileSpreadsheet, desc: "默认上周；点击直接下载 PDF" },
     ],
   },

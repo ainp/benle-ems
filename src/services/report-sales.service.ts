@@ -5,3 +5,4 @@
 
 export * from "./report-sales-dashboard.service";
 export * from "./report-sales-conversion.service";
+export * from "./report-sales-visit-breakdown.service";

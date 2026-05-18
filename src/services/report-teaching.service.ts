@@ -122,3 +122,98 @@ export async function getAttendanceHeatmap(
   }
   return cells;
 }
+
+// ============== P2.6 教师人效 ==============
+
+export interface TeacherEfficiencyRow {
+  teacherId: string;
+  teacherName: string;
+  scheduleCount: number;
+  totalDeduct: number;
+  attendanceCount: number;
+  presentCount: number;
+  pendingHomework: number;
+  uniqueStudentCount: number;
+}
+
+export async function getTeacherEfficiency(filters: TeachingFilters & { range: DateRange }): Promise<TeacherEfficiencyRow[]> {
+  const { range, teacherUserId, campusId } = filters;
+  const scheduleWhere: Record<string, unknown> = {
+    scheduleDate: { gte: range.from, lte: range.to },
+    deletedAt: null,
+    teacherId: { not: null },
+  };
+  if (teacherUserId) scheduleWhere.teacherId = teacherUserId;
+  if (campusId) scheduleWhere.campusId = campusId;
+
+  const schedules = await prisma.schedule.findMany({
+    where: scheduleWhere,
+    select: {
+      teacherId: true, classId: true, deduct: true,
+      attendances: { select: { status: true } },
+    },
+  });
+  if (schedules.length === 0) return [];
+
+  const teacherIds = Array.from(new Set(schedules.map((s) => s.teacherId).filter((id): id is string => !!id)));
+  const allClassIds = Array.from(new Set(schedules.map((s) => s.classId)));
+
+  const [teachers, classStudents, pendingHws] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: teacherIds } }, select: { id: true, nickname: true, username: true } }),
+    prisma.classStudent.findMany({ where: { classId: { in: allClassIds }, status: 1 }, select: { classId: true, studentId: true } }),
+    prisma.homeworkStudent.findMany({
+      where: { status: 1, homework: { creatorId: { in: teacherIds }, deletedAt: null } },
+      select: { homework: { select: { creatorId: true } } },
+    }),
+  ]);
+
+  const nameMap = Object.fromEntries(teachers.map((t) => [t.id, t.nickname ?? t.username ?? t.id]));
+  const classToStudents = new Map<string, Set<string>>();
+  for (const cs of classStudents) {
+    const set = classToStudents.get(cs.classId) ?? new Set<string>();
+    set.add(cs.studentId);
+    classToStudents.set(cs.classId, set);
+  }
+  const pendingByTeacher = new Map<string, number>();
+  for (const h of pendingHws) {
+    const cid = h.homework.creatorId;
+    pendingByTeacher.set(cid, (pendingByTeacher.get(cid) ?? 0) + 1);
+  }
+
+  const result = new Map<string, TeacherEfficiencyRow>();
+  const teacherClasses = new Map<string, Set<string>>();
+  for (const s of schedules) {
+    if (!s.teacherId) continue;
+    let row = result.get(s.teacherId);
+    if (!row) {
+      row = {
+        teacherId: s.teacherId, teacherName: nameMap[s.teacherId] ?? s.teacherId,
+        scheduleCount: 0, totalDeduct: 0,
+        attendanceCount: 0, presentCount: 0,
+        pendingHomework: pendingByTeacher.get(s.teacherId) ?? 0,
+        uniqueStudentCount: 0,
+      };
+      result.set(s.teacherId, row);
+      teacherClasses.set(s.teacherId, new Set());
+    }
+    row.scheduleCount++;
+    row.totalDeduct += s.deduct;
+    for (const a of s.attendances) {
+      row.attendanceCount++;
+      if (a.status === 1) row.presentCount++;
+    }
+    teacherClasses.get(s.teacherId)!.add(s.classId);
+  }
+
+  for (const [tid, cids] of teacherClasses) {
+    const union = new Set<string>();
+    for (const cid of cids) {
+      const stus = classToStudents.get(cid);
+      if (stus) for (const sid of stus) union.add(sid);
+    }
+    const row = result.get(tid);
+    if (row) row.uniqueStudentCount = union.size;
+  }
+
+  return Array.from(result.values()).sort((a, b) => b.scheduleCount - a.scheduleCount);
+}

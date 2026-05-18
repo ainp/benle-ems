@@ -2072,3 +2072,16 @@ DB 操作（事务内）：
 ### 管理员需操作（手动）
 1. 课程管理 → 找候选续费 SKU → 勾「标记为续费优惠 SKU」
 2. 系统设置 → 优惠政策 → 切「续费政策」Tab → 新增续费优惠 + 配 valueA/valueB
+
+## Phase 2 报表系统待启动项（2026-05-18 暂未启动）
+
+### 邮件订阅（依赖外部）
+- **状态**：暂不启动，需用户先确认 SMTP 服务商
+- **候选**：腾讯企业邮 / 阿里云邮件推送 / 自建 Postfix / SendGrid（CN 访问慢）
+- **工程量**：1-2 天（SMTP env + nodemailer + PDF 附件 + 订阅表 CRUD）
+- **依赖**：用户提供 SMTP host/port/user/pass + 验证发件邮箱
+- **前置 TODO**：用户决定服务商后，本会话外补充：
+  1. 在 .env.production 加 `# SMTP_HOST=` `# SMTP_PORT=` `# SMTP_USER=` 注释模板
+  2. 申请发件邮箱 + 添加 SPF/DKIM/DMARC DNS 记录（防进垃圾箱）
+  3. 申请发件白名单（公司域名 noreply@yourdomain）
+- **替代方案**（已实现）：站内消息红点（P2.1）+ PDF 手动下载（W6）已覆盖核心场景
