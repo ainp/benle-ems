@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useCampusStore } from "@/hooks/use-campus";
-import type { HomeRole, HomeSummaryDataMap } from "@/services/home-summary.service";
+import type { HomeRole } from "@/lib/home-role";
+import type { HomeSummaryDataMap } from "@/services/home-summary.service";
 
 interface UseHomeSummaryResult<R extends HomeRole> {
   data: HomeSummaryDataMap[R] | null;

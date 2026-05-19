@@ -3,12 +3,9 @@
  *
  * 按角色（admin/campus/finance/sales/teacher/reception）一次性聚合首页所有 widget 数据，
  * 避免首页并发请求 N 个 API。每个 collector 内部按 ctx 行级过滤，与 reports 服务共用同一过滤口径。
- *
- * M1 阶段：6 个 collector 返回结构化 mock 数据（字段稳定，便于 UI 同步开发）
- * M2-M5：逐角色替换为真实 Prisma 聚合查询
  */
 
-import { startOfMonth, endOfMonth } from "date-fns";
+import { startOfMonth, endOfMonth, startOfWeek } from "date-fns";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { formatYuan } from "@/lib/format-money";
@@ -17,9 +14,14 @@ import { getLeadBoardCounts } from "@/services/lead-board.service";
 import { countPendingAttendances } from "@/services/remedial.service";
 import { getSalesMonthTargetCents } from "@/services/system-config.service";
 import type { AuthContext } from "@/lib/with-auth";
-import { inferHomeRole as inferHomeRoleShared, type HomeRole } from "@/lib/home-role";
+import type { HomeRole } from "@/lib/home-role";
 
-export type { HomeRole };
+// Schedule.status: 0=未开始 1=已完成 2=已取消 → UI 三态。campus/teacher/reception 共用。
+const SCHEDULE_STATUS_MAP: Record<number, "upcoming" | "ongoing" | "finished"> = {
+  0: "upcoming",
+  1: "finished",
+  2: "finished",
+};
 
 export interface HomeSummaryParams {
   campusId?: string;
@@ -135,22 +137,6 @@ export interface HomeSummaryDataMap {
   sales: SalesHomeSummary;
   teacher: TeacherHomeSummary;
   reception: ReceptionHomeSummary;
-}
-
-// ============== 角色推断（共享自 @/lib/home-role） ==============
-
-export function inferHomeRole(ctx: AuthContext): HomeRole {
-  return inferHomeRoleShared({ isSuperAdmin: ctx.isSuperAdmin, roles: ctx.roles });
-}
-
-// ============== Mock 数据生成（M1 占位） ==============
-
-function mockKpi(label: string, value: number | string, unit?: string, hint?: string): KpiPayload {
-  return { label, value, unit, hint };
-}
-
-function mockTodo(key: string, label: string, count: number, href: string, tone?: TodoPayload["tone"]): TodoPayload {
-  return { key, label, count, href, tone };
 }
 
 // ============== 6 个 Collector ==============
@@ -434,13 +420,11 @@ export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummar
   const todayStart = startOfTodayShanghai();
   const todayEnd = new Date(todayStart);
   todayEnd.setDate(todayEnd.getDate() + 1);
-  const weekStart = new Date(todayStart);
-  const dow = weekStart.getDay() || 7;
-  weekStart.setDate(weekStart.getDate() - (dow - 1));
+  const weekStart = startOfWeek(todayStart, { weekStartsOn: 1 });
   const weekEnd = new Date(weekStart);
   weekEnd.setDate(weekEnd.getDate() + 7);
 
-  const [activeStudentsRows, monthRevenue, monthNewOrders, weekAttRows, todaySchedules, pendingRemedial, repeatAbsent, lowBalance] = await Promise.all([
+  const [activeStudentsRows, monthRevenue, monthNewOrders, weekAttRows, todaySchedules, pendingRemedial, repeatAbsent, lowBalance, refundPendingCount] = await Promise.all([
     prisma.classStudent.findMany({
       where: { status: 1, ...classStudentWhere },
       select: { studentId: true },
@@ -494,24 +478,15 @@ export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummar
     getRepeatAbsentStudents(campusId, undefined),
     // 学员预警：课时余额 ≤2
     getLowBalanceStudents(campusId),
+    // 退费待审批（财务转为 TodoCard）
+    prisma.refund.count({ where: { approvalStatus: 0, ...refundCampusFilter } }),
   ]);
-
-  // 本月退费数（待审批，转为 TodoCard）
-  const refundPendingCount = await prisma.refund.count({
-    where: { approvalStatus: 0, ...refundCampusFilter },
-  });
 
   const totalAtt = weekAttRows.reduce((s, a) => s + a._count, 0);
   const presentAtt = weekAttRows
     .filter((a) => a.status === 1 || a.status === 2)
     .reduce((s, a) => s + a._count, 0);
   const attendanceRate = totalAtt > 0 ? Math.round((presentAtt / totalAtt) * 1000) / 10 : 0;
-
-  const statusMap: Record<number, "upcoming" | "ongoing" | "finished"> = {
-    0: "upcoming",
-    1: "finished",
-    2: "finished",
-  };
 
   return {
     kpis: [
@@ -527,7 +502,7 @@ export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummar
       className: s.class?.name ?? "未知班级",
       classroom: s.classroom?.name ?? undefined,
       studentCount: s.totalPeriod || undefined,
-      status: statusMap[s.status] ?? "upcoming",
+      status: SCHEDULE_STATUS_MAP[s.status] ?? "upcoming",
       href: `/classes/${s.classId}`,
     })),
     todos: [
@@ -727,8 +702,7 @@ export async function collectSalesSummary(ctx: AuthContext, params: HomeSummaryP
   const campusId = isSalesRole ? undefined : params.campusId;
 
   const todayStart = startOfTodayShanghai();
-  const monthStart = new Date(todayStart);
-  monthStart.setDate(1);
+  const monthStart = startOfMonth(todayStart);
 
   // 线索过滤的 campus（lead-board.service 必填 campusId，super_admin 无 campus 时聚合全部）
   let leadCampusFilter: string | string[];
@@ -745,7 +719,7 @@ export async function collectSalesSummary(ctx: AuthContext, params: HomeSummaryP
   // 月目标：sales 角色查自己 user-specific 优先；管理层切到 sales 视角查 default
   const monthTargetCents = await getSalesMonthTargetCents(salesUserId);
 
-  const [leadCounts, newOrderStats, renewOrderStats, recentOrders, renewalCandidates] = await Promise.all([
+  const [leadCounts, newOrderStats, renewOrderStats, recentOrders, renewalCandidates, monthStudentRows] = await Promise.all([
     // 线索看板（复用 lead-board.service 行级口径）
     getLeadBoardCounts({ campusId: leadCampusFilter, salesUserId: salesUserId ?? null }).catch(() => ({
       unfollowedTotal: 0,
@@ -812,6 +786,18 @@ export async function collectSalesSummary(ctx: AuthContext, params: HomeSummaryP
         student: { select: { id: true, name: true } },
       },
     }),
+    // 本月新增学员 = 本月所有已支付订单的 distinct studentId
+    prisma.order.findMany({
+      where: {
+        ...campusOrderFilter,
+        ...orderSellerFilter,
+        deletedAt: null,
+        status: { in: [5, 10, 20] },
+        payTime: { gte: monthStart },
+      },
+      select: { studentId: true },
+      distinct: ["studentId"],
+    }),
   ]);
 
   const newAmount = newOrderStats._sum.payPrice ?? 0;
@@ -819,18 +805,6 @@ export async function collectSalesSummary(ctx: AuthContext, params: HomeSummaryP
   const achievedCents = newAmount + renewAmount;
   const signedCount = newOrderStats._count + renewOrderStats._count;
 
-  // 本月新增学员 = 本月所有已支付订单的 distinct studentId
-  const monthStudentRows = await prisma.order.findMany({
-    where: {
-      ...campusOrderFilter,
-      ...orderSellerFilter,
-      deletedAt: null,
-      status: { in: [5, 10, 20] },
-      payTime: { gte: monthStart },
-    },
-    select: { studentId: true },
-    distinct: ["studentId"],
-  });
   const monthStudentCount = monthStudentRows.length;
 
   return {
@@ -881,12 +855,8 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
   const todayEnd = new Date(todayStart);
   todayEnd.setDate(todayEnd.getDate() + 1);
   todayEnd.setMilliseconds(todayEnd.getMilliseconds() - 1);
-  const monthStart = new Date(todayStart);
-  monthStart.setDate(1);
-  // 本周（周一开始）
-  const weekStart = new Date(todayStart);
-  const dayOfWeek = weekStart.getDay() || 7; // Sunday=0 → 7
-  weekStart.setDate(weekStart.getDate() - (dayOfWeek - 1));
+  const monthStart = startOfMonth(todayStart);
+  const weekStart = startOfWeek(todayStart, { weekStartsOn: 1 });
   const weekEnd = new Date(weekStart);
   weekEnd.setDate(weekEnd.getDate() + 7);
 
@@ -894,13 +864,8 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
   const scheduleTeacherFilter = teacherUserId
     ? { OR: [{ teacherId: teacherUserId }, { class: { teachers: { some: { userId: teacherUserId } } } }] }
     : {};
-  // 作业范围：homework.class.teachers.some.userId=teacherUserId
   const homeworkClassFilter = teacherUserId
     ? { class: { teachers: { some: { userId: teacherUserId } } } }
-    : {};
-  // 考勤范围：attendance.schedule 满足教师过滤
-  const attendanceScheduleFilter = teacherUserId
-    ? { schedule: scheduleTeacherFilter }
     : {};
   const campusFilter = campusId ? { campusId } : {};
 
@@ -943,9 +908,8 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
     prisma.attendance.groupBy({
       by: ["status"],
       where: {
-        ...attendanceScheduleFilter,
         schedule: {
-          ...(teacherUserId ? scheduleTeacherFilter : {}),
+          ...scheduleTeacherFilter,
           scheduleDate: { gte: weekStart, lt: weekEnd },
           ...campusFilter,
         },
@@ -975,13 +939,6 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
   const attendanceRate = totalAttendance > 0 ? Math.round((presentCount / totalAttendance) * 1000) / 10 : 0;
   const monthPeriods = monthFinishedSchedules._sum.deduct ?? 0;
 
-  // schedule.status: 0=未开始 1=已完成 2=已取消
-  const statusMap: Record<number, "upcoming" | "ongoing" | "finished"> = {
-    0: "upcoming",
-    1: "finished",
-    2: "finished",
-  };
-
   return {
     todaySchedule: todaySchedules.map((s) => ({
       id: s.id,
@@ -990,7 +947,7 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
       className: s.class?.name ?? "未知班级",
       classroom: s.classroom?.name ?? undefined,
       studentCount: s.totalPeriod || undefined,
-      status: statusMap[s.status] ?? "upcoming",
+      status: SCHEDULE_STATUS_MAP[s.status] ?? "upcoming",
       href: `/classes/${s.classId}`,
     })),
     todos: [
@@ -1037,12 +994,6 @@ export async function collectReceptionSummary(_ctx: AuthContext, params: HomeSum
     },
   });
 
-  const statusMap: Record<number, "upcoming" | "ongoing" | "finished"> = {
-    0: "upcoming",
-    1: "finished",
-    2: "finished",
-  };
-
   return {
     todaySchedule: todaySchedules.map((s) => ({
       id: s.id,
@@ -1051,7 +1002,7 @@ export async function collectReceptionSummary(_ctx: AuthContext, params: HomeSum
       className: `${s.class?.name ?? "未知班级"}${s.teacher?.nickname ? " · " + s.teacher.nickname : ""}`,
       classroom: s.classroom?.name ?? undefined,
       studentCount: s.totalPeriod || undefined,
-      status: statusMap[s.status] ?? "upcoming",
+      status: SCHEDULE_STATUS_MAP[s.status] ?? "upcoming",
       href: `/classes/${s.classId}`,
     })),
     recentVisits: [], // 未来接 Visit 表（来访登记），M6 阶段先留空

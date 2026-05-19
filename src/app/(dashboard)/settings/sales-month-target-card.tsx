@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -29,7 +30,6 @@ export function SalesMonthTargetCard() {
     if (editing === null) return;
     const parsed = parseInt(editing || "0", 10);
     if (!Number.isFinite(parsed) || parsed < 0) {
-      const { toast } = await import("sonner");
       toast.error("月目标必须是 ≥ 0 的整数（元）");
       return;
     }
@@ -40,7 +40,6 @@ export function SalesMonthTargetCard() {
       body: JSON.stringify({ scope: "default", cents: parsed * 100 }),
     });
     const json = await res.json();
-    const { toast } = await import("sonner");
     if (json.success) {
       setYuan(parsed);
       setEditing(null);
