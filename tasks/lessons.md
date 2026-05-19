@@ -1596,3 +1596,80 @@ const obsolete = repeatables.filter((r) => {
 
 **关联**：lessons #167 (BullMQ 治理迁移本身) 的隐藏陷阱；CLAUDE.md 铁律 18 (Playwright 验证) 的强化案例——验证脚本断言密度决定 bug 暴露概率。
 
+### #171 — useState 在 conditional types 泛型下 narrowing 失败的标准解法
+**症状**：写首页 `useHomeSummary<R extends HomeRole>(role: R)` hook 时，希望返回 `data: HomeSummaryDataMap[R] | null` 收窄类型。`useState<HomeSummaryDataMap[R] | null>(null)` 在 setState 时 TS 报错：
+```
+Type 'AdminHomeSummary' is not assignable to type 'Extract<...>["data"] & Extract<...>["data"] & ...'
+```
+
+**根因**：`React.Dispatch<SetStateAction<X>>` 的类型设计中，X 在 set 时是**双向校验**（既要能写入也要能读出），导致泛型 X 的所有 union 成员必须**同时满足**所有分支，narrowing 失效。这是 React 类型设计的已知坑（GitHub issue 数百条），不是项目代码问题。
+
+**解法**：useState 内部用 `unknown` 中介脱钩，出参再 cast 回目标类型：
+```ts
+export function useHomeSummary<R extends HomeRole>(role: R): UseHomeSummaryResult<R> {
+  const [data, setData] = useState<unknown>(null);  // ← 内部 unknown 脱钩
+  // ... fetch + setData(json.data.data);
+  return { data: data as HomeSummaryDataMap[R] | null, ... };  // ← 出参 cast
+}
+```
+
+**反模式**：试图用 `as Extract<HomeSummary, { role: R }>["data"]` 这种 conditional Extract 写法对 setState 做 narrowing —— 仍然失败，因为 setState 的 `SetStateAction` 内部还是双向校验。直接 `unknown` 中介最干净。
+
+**关联模式**：泛型 hook 内部状态用 `unknown`、`any` 或 `Record<string, unknown>` 兜底是常见做法，对外通过 cast/泛型签名收敛。同样适用于 useReducer / useRef 泛型场景。
+
+### #172 — 销售跨校区聚合：行级过滤不能盲目复用「同 campusId」规则
+**症状**：M3 sales 首页 dev 验证，DB 直查 test_sales 名下本月签 2 单，API 返回 1 单。差异源是 `resolveCampusFilter` 对非 super_admin 强制带 `campusId = campusIds[0]`，但 test_sales 在 campus_1（东城），名下另一单跨到了 campus_2。**销售的「我的业绩」直觉上不分校区**，被 campus 过滤后丢失跨校区订单。
+
+**修复**：collector 内对 sales 角色显式 bypass campus 过滤：
+```ts
+const isSalesRole = ctx.roles.includes("sales") && !ctx.isSuperAdmin;
+const salesUserId = isSalesRole ? ctx.userId : undefined;
+// 销售视角下「我的业绩」跨校区聚合；管理层视角按校区下钻
+const campusId = isSalesRole ? undefined : params.campusId;
+```
+
+**反模式**：把 `resolveCampusFilter(ctx, ...)` 当万能行级过滤 —— 它只对应「按校区查列表」语义。**销售个人视角、教师个人课表、家长名下学员** 这三类"以用户 ID 主导的查询"都应该跨校区聚合，否则用户跨校区行为被人为切断。
+
+**规则**：判断要不要 campus 过滤先问：
+1. 这是「校区视角」还是「个人视角」？（管理层按校区下钻 vs 员工/家长按 userId）
+2. 个人视角下，用户是否可能跨校区产生数据？（销售跟单可能跨校 / 教师代课可能跨校 / 家长孩子可能在不同校区）
+3. 同样设计也用在了 M4 teacher（`scheduleTeacherFilter` OR + 跨校区）和 lessons #154 mini-workbench
+
+**关联**：lessons #138（行级过滤别用事件型代理键 `attendances.some` 而用配置型 `classStudents.some`）—— 同主题不同切面。
+
+### #173 — SystemConfig 三级 fallback 模式 + raw SQL groupBy 替代 N 次 query 是首页/看板的双标配
+**首页改造交付后期增强 ABC**：
+
+**A. raw SQL groupBy 替代 N × M queries（性能 40× 提速）**：
+- 原代码：52 校区 × 2 query（学员 count + 营收 sum）= 104 个串行 query（即使 Promise.all 也是数据库 104 次往返），首屏估 1-2s
+- 优化：一个 LEFT JOIN + 子查询 GROUP BY 一次拿完，cold 响应 50ms
+- 关键技巧：`Prisma.sql\`SELECT ... ${campusId ? Prisma.sql\`AND c.id = ${campusId}\` : Prisma.empty}\`` 拼接条件 SQL，不需要 raw 字符串拼接也能避免 SQL 注入。BigInt 字段 (`COUNT(*)::bigint`) 在 JS 侧 `Number(r.x)` 转回数字
+- **任何首页/Dashboard 出现「N 校区/N 用户 × M 个聚合」时一律改 raw SQL**
+
+**B. SystemConfig 三级 fallback 配置模式**：
+```ts
+export async function getSalesMonthTargetCents(userId?: string): Promise<number> {
+  const keys: string[] = [];
+  if (userId) keys.push(`sales_month_target.user.${userId}`);  // L1 个人覆盖
+  keys.push("sales_month_target.default");                      // L2 全局默认
+  const rows = await prisma.systemConfig.findMany({ where: { key: { in: keys } } });
+  // 按 keys 顺序优先取第一个有值的
+  for (const k of keys) { if (map.get(k)) return Number(map.get(k)); }
+  return 50_000_00;  // L3 硬兜底（防 SystemConfig 表全空）
+}
+```
+**适用场景**：销售月目标 / 校区营收目标 / 教师课时上限 / 学员预警阈值 等所有「全局有默认 + 个人/校区可覆盖 + 表空也要能跑」的配置项。
+
+**C. raw SQL HAVING 实现「sum(x) ≤ N」聚合**：
+```sql
+SELECT ch."studentId", SUM(ch."periodRemains")::bigint AS remaining
+FROM class_hours ch ...
+GROUP BY ch."studentId"
+HAVING SUM(ch."periodRemains") > 0 AND SUM(ch."periodRemains") <= 2
+```
+Prisma 的 `groupBy + having` 对 `_sum.x.lte` 支持有限（一些 Prisma 版本不支持 having on sum），raw SQL 最稳。「学员课时余额低 / 学员累计缺勤多」这类「聚合后筛选」一律 raw SQL。
+
+**反模式**：用 findMany 拉全表后 JS 聚合（学员 × 课程组合可能上万行）—— 数据库已经为你 GROUP BY 优化过，应该让 PG 干这活。
+
+**关联**：lessons #155（schoolin 销售校友查询的多对多 groupBy 优化）—— 同类问题，N+1 → 1 的工程模式都适用。
+

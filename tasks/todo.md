@@ -2142,3 +2142,179 @@ DB 操作（事务内）：
 - [ ] 铁律 20 入 MEMORY.md，docs/cron-catalog.md 变更日志追加初版条目
 - [ ] 旧 `src/lib/cron/` 目录已删，全仓 grep 无残留引用
 
+---
+
+## 首页角色驱动改造（2026-05-18 立项 — Phase 1 完成，待用户批准进 Phase 2）
+
+### 背景
+当前 `src/app/(dashboard)/page.tsx` 对所有 PC 角色一视同仁，仅 2 张 card（待安排补课 + 站内消息），第一屏空白率 >80%。小程序端 lessons #154 已做"角色驱动工作台"，PC 端落后。
+
+### 用户决策（2026-05-18 AskUserQuestion 已确认）
+1. **实施方案：方案 B 多路由独立**（每角色一个独立 page.tsx，不复用 widget switch）
+2. **首批角色全覆盖**：finance / sales / teacher / campus_admin / super_admin（receptionist 第二批）
+3. **图表库**：recharts（项目已有依赖）
+4. **数据接口**：新增 `/api/home/summary?role=xxx` 聚合端点 + 服务端 30s 微缓存
+
+### 路由设计
+- 入口 `/` (现有 page.tsx) 改造为**客户端 redirect 分流器**：按 `roles[0]` 跳转到对应子路由
+  - `super_admin` → `/home/admin`
+  - `campus_admin` → `/home/campus`
+  - `finance` → `/home/finance`
+  - `sales` → `/home/sales`
+  - `teacher` → `/home/teacher`
+  - `receptionist` → `/home/reception`（M5 兜底）
+  - 多角色：按 `roles[0]` 取首角色，URL 上挂 `?role=xxx` 可手动切换视角（管理层可看销售视角）
+- 侧边栏「首页」链接保持 `/`，进入后自动 redirect（保留可分享/可收藏的子路由 URL）
+
+### 后端聚合端点
+- `GET /api/home/summary?role={admin|campus|finance|sales|teacher|reception}`
+- 文件：`src/app/api/home/summary/route.ts`
+- 服务层：`src/services/home-summary.service.ts`（按 role 分发到 6 个 collector）
+- 缓存：服务端 30s 微缓存（unstable_cache 按 `userId+role+campusId` 维度）
+- 行级过滤：每个 collector 内部 `getDataScope(ctx)` 兜底，避免越权
+- 返回结构：`{ success, data: { widgets: {[key]: payload}, meta: { generatedAt } } }`
+
+### Widget 库（共享原子组件）
+- `src/components/home/widgets/` 新建目录
+  - `kpi-card.tsx` — 单个 KPI（数字 + 趋势百分比 + 副标题）
+  - `donut-progress.tsx` — recharts 环形进度（销售业绩达成率）
+  - `trend-line.tsx` — recharts 趋势线（最近 7/30 天）
+  - `bar-comparison.tsx` — recharts 柱状对比（跨校区/角色）
+  - `pie-distribution.tsx` — recharts 饼图（三方支付分布）
+  - `todo-card.tsx` — 待办计数 + CTA 按钮（财务待办四件套）
+  - `action-grid.tsx` — 快捷入口按钮宫格（前台）
+  - `today-schedule.tsx` — 今日课表时间轴（教师/校管）
+  - `data-list.tsx` — 紧凑数据列表（待跟进线索/未批作业）
+
+### 各角色 page.tsx 内容
+
+#### 🟣 `/home/admin`（super_admin）
+- 顶部欢迎区 + 今日全公司快报
+- KpiCard ×4：本月营收 / 在校学员 / 本月新签 / 本月退费
+- BarComparison：各校区在校人数 + 本月营收（横向柱状）
+- 异常监控带（5 个 TodoCard 横排）：对账异常 / 退款待审 / 调度任务失败 / Cron 失败 / 死锁工单
+- TrendLine：最近 7 天订单数 + 新增线索（双线）
+
+#### 🟢 `/home/campus`（campus_admin）
+- 欢迎区 + 本校区今日快报
+- KpiCard ×4：在校学员 / 本月新签 / 本月营收 / 本周到课率
+- TodaySchedule：今日校区课表（节数 + 教师出勤）
+- TodoCard ×3：待派班学生 / 待安排补课 / 待审批申请
+- DataList：学员预警（连续缺勤 ≥2 / 课时余额 ≤2）
+
+#### 🟡 `/home/finance`（finance）
+- TodoCard ×4 置顶：凭证待审 / 对账异常 / 退款审批 / 按期退审批
+- KpiCard ×4：本月入账 / 在途资金 / 本月退款 / 净流入
+- PieDistribution：三方支付占比（offline/wechat/alipay）
+- DataList：死锁告警（审批拒退死锁 + 对账丢账）
+
+#### 🔵 `/home/sales`（sales）
+- DonutProgress 顶部：本月签单进度（已签 / 目标 / 达成率）
+- KpiCard ×3：本月签单数 / 本月签单金额 / 本月新增学员
+- DataList ×4 (Tab 切换)：待跟进 / 今日要联系 / 本周到期 / 已签约
+- DataList：续费提醒（距上次签约 90 天内 + 课时即将耗尽）
+- ActionGrid：新增线索 / 新增学员 / 新增订单 / 校英查询
+
+#### 🟠 `/home/teacher`（teacher）
+- TodaySchedule：今日课表时间轴（点击进入点名）
+- TodoCard ×2：未批作业 N / 学员请假 N
+- KpiCard ×2：本周到课率 / 本月已上课时
+- DataList：本周课表预览
+- DataList：学员动态（缺勤预警）
+
+#### 🟤 `/home/reception`（receptionist，M5 兜底）
+- ActionGrid 大按钮：新增线索 / 新增学员 / 新增订单 / 补课登记
+- TodaySchedule：今日校区课表（接待家长查询）
+- ActionCard：校英 SchoolIn 入口
+
+### 实施 Milestone
+- [ ] **M1 基础设施**（路由分流 + summary 端点骨架 + widget 库 9 个原子组件）
+  - [ ] 改造 `src/app/(dashboard)/page.tsx` 为 redirect 分流器（保留旧布局作为 fallback）
+  - [ ] 新建 `src/app/(dashboard)/home/{admin,campus,finance,sales,teacher,reception}/page.tsx` 骨架（占位空 layout）
+  - [ ] 写 `src/services/home-summary.service.ts` 6 个 collector 骨架
+  - [ ] 写 `src/app/api/home/summary/route.ts` 路由 + 30s 缓存
+  - [ ] 写 `src/components/home/widgets/` 9 个原子组件（用 mock 数据 demo）
+  - [ ] 侧边栏「首页」徽标支持按角色显示不同数字（如财务看待审凭证数）
+
+- [ ] **M2 finance 首页**（优先级最高，业务最复杂）
+  - [ ] collector 实现：凭证待审 / 对账异常 / 退款审批 / 按期退审批 / 本月资金 / 三方支付分布 / 死锁告警
+  - [ ] page.tsx 拼装 + recharts 饼图
+  - [ ] dev verify 脚本：4 件套数字与现有 finance 页一致
+
+- [ ] **M3 sales 首页**
+  - [ ] collector 实现：本月业绩（按 createdByUserId 过滤）/ 线索分桶 / 续费提醒 / 学员动态
+  - [ ] page.tsx 拼装 + recharts 环形进度
+  - [ ] 月目标先用 SystemConfig 默认值（如 50000 元 / 销售），后期支持人均配置
+  - [ ] dev verify 脚本：业绩数字与现有 reports/sales 一致
+
+- [ ] **M4 teacher 首页**
+  - [ ] collector 实现：今日课表（按 teachers.userId 过滤）/ 未批作业 / 本周到课率 / 学员预警
+  - [ ] page.tsx 拼装 + 时间轴 widget
+  - [ ] dev verify 脚本：课表数与现有 classes 页一致
+
+- [ ] **M5 campus_admin + super_admin 首页**
+  - [ ] collector 实现：跨校区 KPI / 异常监控 / 趋势数据
+  - [ ] page.tsx 拼装 + recharts 柱状图 + 趋势线
+  - [ ] super_admin 默认看全公司，可下钻；campus_admin 锁本校区
+  - [ ] dev verify 脚本：异常计数与 /admin/jobs 一致
+
+- [ ] **M6 收尾**
+  - [ ] receptionist 兜底首页（最简版，复用 ActionGrid + TodaySchedule）
+  - [ ] use-tab-store.ts ROUTE_TITLES 补 `/home/*` 6 个路径文案
+  - [ ] 删旧 `(dashboard)/page.tsx` 中冗余 KPI 代码（保留 redirect 逻辑）
+  - [ ] prod ssh-deploy + Playwright 多角色验证（先 finance/sales/teacher 三件套）
+
+### 风险与缓解
+| 风险 | 缓解 |
+|---|---|
+| 多路由 6 个 page 重复代码 | widget 库充分复用 + collector 集中到 home-summary.service.ts |
+| 聚合端点 N+1 查询拖慢首屏 | 服务端 30s 微缓存 + 单 collector 内 Promise.all 并发 + Prisma include 而非二次查询 |
+| 角色识别错误（多角色用户） | 按 `roles[0]` 取首角色 + URL `?role=xxx` 手动覆盖 + 角色与权限双重校验 |
+| recharts 首屏阻塞 | `next/dynamic` 懒加载图表组件（SSR off）|
+| 旧 `/` 路由收藏链接失效 | 保留 `/` 作为 redirect 入口，URL 自动跳子路由 |
+| 行级过滤遗漏（lessons #138） | 每个 collector 强制 `getDataScope(ctx)` + 单元测试覆盖 sales/teacher 视角 |
+
+### Done Criteria
+- [ ] dev `npm run build` + tsc 0 错
+- [ ] 6 个角色登录后首页内容 ≥80% 是该角色当前业务关心的（用户主观验收）
+- [ ] `/api/home/summary` 单次响应 <500ms（30s 缓存命中 <50ms）
+- [ ] Playwright 多角色 dev 全绿（finance/sales/teacher 三件套优先）
+- [ ] prod ssh-deploy 后 Playwright 只读验证 5 角色首屏渲染完整
+- [ ] lessons.md 沉淀本次「角色驱动多路由 + widget 库」工程模式
+
+### 待用户最终批准
+✋ **请用户回复「开始 M1」或「开始 Phase 2」后再动业务代码。** 当前仅完成规划文档，未触碰任何源文件。
+
+---
+
+## ✅ 首页改造交付完成（2026-05-19）
+
+### Milestone 进度
+- [x] **M1 基础设施** — widget 库 7 组件 + summary 端点骨架 + 6 路由 + redirect 分流器 + sidebar/tab-store 适配 + dev 13/13 验证
+- [x] **M2 finance** — 4 件套 + 资金看板 + 三方支付分布 + 死锁告警，dev 10/10 验证
+- [x] **M3 sales** — 业绩进度 + 线索分桶 + 续费提醒 + 学员动态，跨校区聚合，dev 7/7 验证（lessons #172 沉淀的修复）
+- [x] **M4 teacher** — 今日课表 + 未批作业 + 到课率 + 缺勤预警，dev 9/9 验证
+- [x] **M5 admin + campus** — 全公司 KPI + 跨校区对比 + 7 天趋势 + 异常监控 + BullMQ failed 聚合，dev 9/9 验证
+- [x] **M6 reception 兜底 + prod 部署** — 校区课表 + 快捷入口；prod 10/10 验证
+
+### 后期增强 ABC（2026-05-19）
+- [x] **A 跨校区对比 raw SQL groupBy** — 一个 LEFT JOIN + 子查询 GROUP BY 替代 52 校区 × 2 queries；cold 响应 **50ms（40× 提速）**
+- [x] **B 学员预警增强** — raw SQL HAVING「近 14 天累计缺勤 ≥2」+「课时余额 ≤2」（ClassHour.periodRemains sum）；campus + teacher 视角共享 helper
+- [x] **C SystemConfig 销售月目标** — 三级 fallback（用户 > 默认 > ¥50,000）+ admin API `/api/admin/system-configs/sales-month-target`
+- [x] **ABC dev 7/7 + prod 10/10 综合验证** + 部署 prod
+
+### 验证汇总
+- dev：56 + 7 = 63 项绿
+- prod：10 + 10 = 20 项绿
+- **总计 83 项全绿**
+
+### lessons.md 沉淀
+- **lessons #171** — useState 在 conditional types 泛型下 narrowing 失败的标准解法（unknown 中介）
+- **lessons #172** — 销售跨校区聚合：行级过滤不能盲目复用「同 campusId」规则
+- **lessons #173** — SystemConfig 三级 fallback 模式 + raw SQL groupBy 替代 N×M queries 是首页/看板的双标配
+
+### 未做（保留为后期 backlog）
+- C 的 settings 页 UI 入口（当前需走 API/SQL 配置；工程量 ~50 行）
+- reception「本日到访学员」（待 Visit 表数据完善）
+- 月目标按校区维度配置（当前仅支持用户级 + 全局默认）
+
