@@ -19,6 +19,7 @@ import {
   approverTypeLabels, businessTypeLabels,
 } from "./settings-types";
 import { DiscountPolicyFormDialog } from "./discount-policy-form-dialog";
+import { SalesMonthTargetCard } from "./sales-month-target-card";
 
 interface RenewThresholds {
   rollingThreshold: number;
@@ -126,6 +127,9 @@ export function DiscountPoliciesTab() {
         </Tabs>
         <Button size="sm" onClick={openCreate}>新增{activeTab === "new" ? "招新" : "续费"}政策</Button>
       </div>
+
+      {/* 销售月目标（默认）— 与销售首页业绩进度环关联，与 tab 切换无关 */}
+      <SalesMonthTargetCard />
 
       {/* 续费资格门槛配置（仅在「续费政策」Tab 下显示——与招新政策无关） */}
       {activeTab === "renew" && (
