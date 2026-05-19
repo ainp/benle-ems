@@ -1446,3 +1446,153 @@
     - **prod cache 验证 trick**：`unstable_cache({revalidate:60})` 命中无法看 hit/miss header，靠"二次响应远快于首次"间接验证。本次 campus-matrix `?compare=yoy` 首次 184ms / 二次 24ms = 7.7x 加速 = 缓存生效；这类 perf 假设要在 verify 脚本里跑两次同 URL 用 Date.now() diff
     - **Read 才能 Edit 的工具陷阱**：Edit 工具要求 file 在本会话被 Read 过。批量 Edit 8+ 文件时必须先 grep 找定位 + Read 全部目标行号确认 old_string 精确字符串 + 并行 Edit；否则 9 个 Edit 8 失败要重读再做，浪费 round-trip
     - **关联**：lessons #103（SKU 优惠档未配跳过）+ #138（行级过滤陷阱）+ #140（schema 漂移 SOP）+ #161（优惠政策 v2 valueB nullable）
+
+166. **Tab 标题 fallback 到「页面」+ 内部链接漏 `/api` 前缀 双反模式（2026-05-18 prod 已上线）**
+    - **症状 A**：浏览器 tab 栏访问 `/reports/exec`/`/reports/sales/funnel` 等 19 条二级路径都显示「页面」字面量；`use-tab-store.ts:getTabTitle()` 末尾 `return "页面"` fallback 命中
+    - **根因 A**：`ROUTE_TITLES` 与 `layout.tsx` 的 sub-nav `TABS` 是**两份各自 hardcode 的真理来源**——sub-nav 一改作者只改 layout，tab title 跟不上。同款半成品症状参见 lessons #141（schema 铺好 UI 没接通）
+    - **修法 A**：抽 `src/lib/sub-nav-config.ts` 纯数据 export 4 组 `{path,label}[]`；4 个 layout 改 `import { EXEC_REPORT_TABS as TABS }`；`use-tab-store.ts` 顶部 import + `...Object.fromEntries(ALL.map(t=>[t.path,t.label]))` 运行时合并进 `ROUTE_TITLES`。一级路径仍硬码（sidebar 也用，独立来源更稳）
+    - **症状 B**：站内消息「PDF 经营周报」点击跳 `/reports/exec/weekly-pdf?from=...&to=...` 404
+    - **根因 B**：API 路由是 `/api/reports/exec/weekly-pdf`（GET 返回 inline PDF blob），但 `weekly-report-notification.ts:68` 写 link 时漏 `/api` 前缀；`reports/page.tsx:76` 枢纽页 href 也漏。**两层 bug**：① 当前代码 cron 还在写错 ② DB 历史 6 条通知 body.link 已是错值
+    - **修法 B**：① 两处 hardcode 加 `/api` 前缀（覆盖未来）② 写一次性 admin backfill 接口 `/api/admin/backfill-weekly-pdf-link` 扫 `notification.type=weekly_report_ready` + `body.link` 不以 `/api/` 开头 + 以 `/reports/exec/weekly-pdf` 开头的，统一 `link='/api'+oldLink`。prod 6/6 已修
+    - **「内部链接漏 /api 前缀」反模式辨识**：项目中 API 路由都是 `/api/...`，但**容易和页面路由混淆**（页面路由 `/reports/exec/...` 走 dashboard layout）。规则：**任何写在 cron / service / 通知 body 中的 link 字符串，如果是 GET 数据接口，必须以 `/api/` 开头**；如果是页面跳转，绝不带 `/api/`。Code review 时 grep `link.*=.*"/reports` / `link.*=.*"/orders"` 这类常见混淆
+    - **抽配置的"对齐时机"陷阱**：本次先改了 `ROUTE_TITLES`（部署 prod 让 tab 显示「销售工作台」），再做 sub-nav config 抽取时发现 sub-nav 历史 label 是「我的工作台」——**两个真理源被合并时必须先确认保留哪边**。本次问用户后决定保留 sub-nav 历史文案，避免单方面改已上线 UI
+    - **关联**：lessons #141（半成品接通工程量）+ #154（小程序 mini-workbench 同源 tab badge）
+### #167 — BullMQ + Redis cron 治理迁移完整经验沉淀
+**背景**：用户反馈"cron 没有任何的规划、文档"，决策方案 C：BullMQ + Redis + Bull Board 一次性全量迁移 8 任务（outbox-worker + release/expire 间隔型 + 5 个时间表型）。本次 lessons 留 4 条踩坑实录。
+
+#### 167-A：webpack externals 兼容 Next.js 默认 externals 类型
+- **症状**：`serverExternalPackages` 配了 bullmq + ioredis + express + @bull-board，build 仍报 `Module not found: Can't resolve 'crypto'` 等 Node 内置模块缺失（trace 指向 bullmq/express/cookie-signature/etag）
+- **根因**：`serverExternalPackages` 对 Server Components / Route Handlers 生效，但 instrumentation.ts 走的是 webpack server bundle；我先用 `if (Array.isArray(config.externals)) externals.push({...})` 错误判断—— Next.js 默认 `config.externals` 是 **function 不是 array**，Array.isArray 直接 false 跳过 push
+- **修复**：用函数式 externals + regex 匹配，兼容三种情况（array / function / null）：
+  ```ts
+  const ourExternal = ({ request }, callback) => {
+    if (request && /^(bullmq|ioredis|express|@bull-board\/.+)(\/.*)?$/.test(request)) {
+      return callback(null, "commonjs " + request);
+    }
+    callback();
+  };
+  config.externals = Array.isArray(orig) ? [ourExternal, ...orig] : orig ? [ourExternal, orig] : [ourExternal];
+  ```
+- **同时保留** `serverExternalPackages`（让 standalone tracing 把这些包跟踪到产物 node_modules）
+- **关联**：lessons #109 dynamic import 隔离 wechat-pay 重模块的思路类似
+
+#### 167-B：dev Docker 容器 webpack OOM
+- **症状**：build 阶段 `Creating an optimized production build ...` 之后直接 `Killed`，反复 restart loop
+- **根因**：Docker Desktop 默认 3.8 GB 总内存，主机上同时跑了 *-claude 系列（5 个）+ *-codex 系列（7 个）+ 历史 frontend/backend/db-claude（3 个），其他容器分摊 ~1.2GB → app-claude 仅剩 ~2.5GB → webpack 大型 bundle 编译触发 cgroup OOM-kill
+- **diagnose 工具**：`docker stats --no-stream` 看实时占用；`docker info | grep "Total Memory"` 看 Docker 总配额
+- **修复**：① `NODE_OPTIONS=--max-old-space-size=4096` 调大 V8 堆上限（必要但非充分） ② 临时 `docker stop` 同主机不在用的 codex 系列容器释放 ~600MB ③ next.config.ts 用环境变量条件化 `typescript.ignoreBuildErrors: process.env.SKIP_TYPECHECK === "true"`，dev 设 `SKIP_TYPECHECK=true` 跳 tsc 子进程（主机 `npx tsc --noEmit` 单独跑校验类型）；prod 不设此变量
+- **教训**：**dev Docker 容器内存预算必须显式考虑 webpack OOM**。CI/prod 通常配置 ≥4GB，但本地 Docker Desktop 默认偏小。Build 阶段优化 ≠ runtime 优化
+
+#### 167-C：BullMQ 调度策略两种形态混合
+- **挑战**：outbox-worker 原 setInterval 5 秒（亚分钟粒度），其余 7 个任务 cron 表达式（分钟粒度）
+- **设计**：catalog.ts 用 union type 表达：`schedule: { cron: string; tz: "Asia/Shanghai" } | { every: number }`；scheduler.ts 根据 type guard 分支
+  ```ts
+  const repeat = isCronSchedule(cfg.schedule)
+    ? { pattern: cfg.schedule.cron, tz: cfg.schedule.tz }
+    : { every: cfg.schedule.every };
+  ```
+- **好处**：未来加新任务（如每 30 秒 / 每 12 小时）都能容纳，无需改 catalog 类型；docs/cron-catalog.md 表格相应分组（高频间隔型 / 定时间隔型 / 定时时间表型）
+
+#### 167-D：Bull Board UI 嵌入 Next.js App Router 的 sidecar 模式
+- **难点**：@bull-board/express 需要 Express middleware，Next.js Route Handler 是 Web Standard Request/Response，桥接复杂
+- **直接接 fastify/hono adapter**：仍有桥接难度
+- **采用方案**：sidecar 模式 —— instrumentation 同进程内启动 expressApp 监听 `127.0.0.1:3003`（容器外不暴露），Next.js Route Handler `/admin/jobs/board/[[...path]]/route.ts` 做 super_admin 鉴权后用 fetch 反代
+- **关键细节**：① 用 dynamic import + webpackIgnore 加载 express 和 @bull-board 避免 webpack 静态分析 ② Route Handler 放 `src/app/admin/jobs/board/...` 而非 `(dashboard)` 路由组，避免 Next.js 包裹 React layout（Bull Board 是独立 HTML UI） ③ 反代时 `init.body = await req.arrayBuffer() + duplex: "half"`，去掉 transfer-encoding / content-encoding 避免 Next.js 双重压缩
+- **风险**：sidecar 监听同进程多线程时若 close 不干净有 port 占用风险；好在 instrumentation.register 仅启动一次
+
+#### 167-E：单一文档真理源 + prebuild lint 强制同步
+- **痛点**：用户原话「这次要把 cron 维护的文档也一并生成」+「每次升级修改 cron 时都要保证同步更新」
+- **设计三层防御**：① TypeScript 类型强约束（catalog.ts 缺字段编译失败） ② lint 脚本（catalog.ts ↔ docs/cron-catalog.md 的 name 集合一致） ③ package.json prebuild hook（`npm run build` 自动触发，不一致 exit 1）
+- **写进 MEMORY.md 铁律 20**：每次会话开头加载，永久遵循
+- **可复用模板**：此机制（"代码与文档绑定的 lint"）将来适用于其它「单一真理源」场景：menu/permission/role mapping 等
+
+### #168 — ssh-deploy 把本地 .env.production.local 覆盖到 VPS 是高危陷阱
+**症状**：BullMQ prod 部署后 meilisearch-claude unhealthy（"master key 0 bytes"），app-claude 也卡在 Created 状态没启动。caddy-claude 还在跑但后端全断。
+
+**根因**：`deploy.sh ssh-deploy` 步骤 6 行为是 `scp .env.production.local → VPS:/opt/ems/.env.production.local`，**整文件覆盖**。本地 .env.production.local 历来仅保存 dev 视角认为需要的字段（这次只有 `REDIS_PASSWORD`）；prod VPS 上的 .env.production.local 才是真正的密钥仓库（含 POSTGRES_PASSWORD / AUTH_SECRET / MEILI_MASTER_KEY / 微信 / 支付宝 / 七牛 30 个 key）。本次仅在本地加 REDIS_PASSWORD 没意识到这种"覆盖式同步"会清空所有 prod 密钥。
+
+**急救路径**：① ssh 上 VPS 看 `/opt/ems/*.bak*`，发现 2026-04-18 备份（prod 首次部署当天）保留完整 key 列表 ② shell 拼接：`cp .bak.20260426-110247 → .env.production.local; cat .bak.before-restore-20260517-232303 >> .env.production.local; echo "REDIS_PASSWORD=$NEW" >> .env.production.local` 一行重建 30 key ③ docker compose up -d 全部 Healthy 恢复。
+
+**深层修复**（应在 deploy.sh 加保护，本期未做，TODO 列入下次迭代）：
+1. **合并模式**：deploy.sh 改成"读本地 .env.production.local 抽 key → 用 ssh sed 仅在 VPS 文件中 upsert 这些 key"，不全文覆盖
+2. **VPS 自动备份**：scp 之前先 `ssh "cp .env.production.local .env.production.local.bak.$(date +%s)"`，避免要找远古备份
+3. **本地 .env.production.local 的角色明确化**：当前模糊（既不是完整 prod 配置也不是占位模板）；建议加 lint：本地 .env.production.local 必须**完整**或**完全不存在**，禁止只含 1-2 个 key 的"半成品"
+4. **deploy 检测**：scp 前 diff 本地 vs VPS，key 数量减少超过阈值（如 -3）就 abort 并提示 "本地 .env.production.local 只有 N key，VPS 有 M key，确认覆盖？"
+
+**关联**：CLAUDE.md 铁律 5 "现有测试数据和密码逻辑绝不擅自修改" 应扩展到 prod 密钥；secrets management 反模式。
+
+### #169 — 本地 .env.production.local 角色统一：完整镜像 VPS（lessons #168 的务实补救方案）
+**触发**：lessons #168 末尾列出 4 项「深层修复」（合并模式 / 自动备份 / 角色明确化 / diff 阈值），但都需要改 deploy.sh + 写额外脚本。用户在 2026-05-18 选择更轻量的方案：**本地 .env.production.local 改为 VPS 文件的完整镜像**，根本消除"半成品本地覆盖完整 VPS"的可能性。
+
+**决策与权衡**：
+- ✅ 选择：本地维护完整 33 key（与 VPS 100% 一致），deploy.sh 的整文件 scp 不再造成清空——因为本地 = VPS，覆盖等于无操作
+- ⚠️ 接受的残留风险（用户明确同意）：① **密钥本地化**：开发机失窃 = 33 个 prod 密钥全数泄露（含微信支付私钥/支付宝私钥/七牛 AK-SK/AUTH_SECRET）② **单边修改漂移**：若未来在 VPS 上直接改 env（如轮换密钥），忘了同步回本地，下次 deploy 会用本地旧值覆盖——lessons #168 P0 重演
+- ❌ 没选：合并模式 + diff 阈值 + 自动备份组合拳。原因是当前只有 1 个开发者 + 不会单边在 VPS 改 env，可接受
+- **延迟到将来再做的硬措施**：(a) 多开发者协作时必须切换到合并模式 (b) 密钥本地化风险若加大（如开发机进非可控环境），改用 1Password / Doppler / SOPS 这类外部 secrets manager
+
+**操作 SOP（VPS → 本地拉取一次性同步）**：
+```bash
+# 1. 备份本地现有（可能是半成品）
+cp .env.production.local .env.production.local.bak.before-vps-pull.$(date +%Y%m%d-%H%M%S)
+
+# 2. 拉到中间文件
+scp -P 22 deploy@ems.ben-le.cn:/opt/ems/.env.production.local ./.env.production.local.from-vps
+
+# 3. 校对 key 数 + 共有 key 值一致性（防误覆盖）
+grep -cE '^[A-Z_][A-Z0-9_]*=' .env.production.local           # 旧值
+grep -cE '^[A-Z_][A-Z0-9_]*=' .env.production.local.from-vps  # 新值（应显著更多）
+# 对本地原有的每个 key，校对 VPS 上同名 key 的值一致（避免远端有旧值覆盖本地新值）
+diff <(grep '^REDIS_PASSWORD=' .env.production.local) \
+     <(grep '^REDIS_PASSWORD=' .env.production.local.from-vps)
+
+# 4. 一致后覆盖（scp 自动保留 600 权限）
+mv .env.production.local.from-vps .env.production.local
+```
+
+**.gitignore 加固**（关键配套）：
+```
+.env.production.local      # 已有
+.env.production.local.*    # 新增：拦截 .from-vps / .bak.* 等所有衍生文件
+.env.*.bak                 # 新增：通配所有 env 备份
+.env.*.bak.*               # 新增：通配带时间戳的备份
+```
+**反例**：若不加 `.env.production.local.*`，备份文件（含 33 个真实 prod 密钥）会被 `git status` 列为 untracked → 任何粗心 `git add .` 都会全数入库 → 推 GitHub 后即使删除也无法挽回。
+
+**养成的新习惯**：
+- VPS 上手动改了任何 env（如 SSH 上去 `vi .env.production.local` 加新 key、轮换密钥）→ **立刻 scp 回本地**，否则下次 deploy 必踩
+- 新开发者上手前必须先跑一次 VPS → 本地拉取 SOP（写进 docs/deploy-guide.md TODO）
+
+**关联**：lessons #168（症状级修复）的务实续集；铁律 5 (prod 密钥保护) + 铁律 17 (代码改动必部署，但部署前必须确认 env 一致)。
+
+### #170 — BullMQ RepeatableJob.id ≠ Queue.add 时传入的 jobId（/simplify P0 #15 修复引入的 prod regression）
+**症状**：/simplify 8 项修复后 dev 17/17 全绿，部署 prod 跑 verify-bullmq-prod.mjs 反而**比修复前更糟**——7 个 cron job 的 `nextRunAt` 全 null（dev 验证脚本没检查 nextRunAt 所以漏检了）。线上效果：release-pending / expire-payments / weekly-report 等所有 cron 全部停摆，worker 进程在跑但调度器空了。
+
+**根因**：BullMQ `q.add(name, data, { jobId: "repeat:foo", repeat: { pattern, tz } })` 时**`jobId` 参数被忽略**——因为 repeat job 每次触发都会用 hash(pattern, name, tz) 生成新 Job 的内部 id。`q.getRepeatableJobs()` 返回的 `RepeatableJob.id` 是 BullMQ 内部 hash 出来的（或 null），跟我们传入的 jobId 参数无关。
+
+我修 #15 时把 scrubObsoleteSchedulers 改成 `filter((r) => r.id !== expectedJobId)`，等于把**所有当前正常的 RepeatJob 都判定为 obsolete**，scheduler 注册后被自己的 scrub 立刻删光。
+
+**为什么 dev 漏检 / prod 立刻爆**：
+- dev 启动日志显示 `清理过期 RepeatJob: outbox-worker (id=null) ×8` —— 这本来是修复正确的"证据"，但实际上是 bug 的指纹。我看到日志只觉得「scrub 在工作」，没察觉「为什么 8 个全都被清了」
+- dev verify 脚本只验 counts.completed > 0（这个数会在 RepeatJob 删之前累积，加 worker 也在继续把 delayed 队列里的 job 跑完），完全没查 `nextRunAt`
+- prod verify 脚本恰好检查了 nextRunAt（且容差 5 min），所以同一 bug 在 prod 立刻全红
+
+**修复**：scrubObsoleteSchedulers 改用 `(name, pattern, every)` 三元组跟 catalog 比对——这才是它的真实用途（清理改 cron 表达式后的旧 RepeatJob 残留）。
+
+```ts
+// 正确版（按 pattern/every 比对）
+const obsolete = repeatables.filter((r) => {
+  if (r.name !== cfg.name) return true;
+  if (expectedPattern !== null && r.pattern !== expectedPattern) return true;
+  if (expectedEvery !== null && (r.every == null || Number(r.every) !== expectedEvery)) return true;
+  return false;
+});
+```
+
+**反模式 1（API 误读）**：BullMQ 文档把 `q.add()` 的 `jobId` 参数和 `RepeatableJob.id` 字段都叫 "id"，但它们语义完全不同——前者是普通 Job 的去重 id（repeat 时被忽略），后者是 RepeatableJob 的内部 hash key。**别假定相同字段名 = 相同含义，必须 console.log 实际返回值验证**。
+
+**反模式 2（验证脚本设计漏洞）**：dev 验证脚本只看 counts/操作链路通不通，没验「调度器实际在排下一次触发」这个核心不变量。**任何调度系统的 verify 必须断言「nextRunAt > now」**——否则 scheduler 失效但 worker 还能跑现存 job 的假象会蒙混过关。
+
+**修补**：verify-bullmq-dev.mjs 加 nextRunAt 断言（7 个 cron job 必须 nextRunAt > now - 5min）。
+
+**关联**：lessons #167 (BullMQ 治理迁移本身) 的隐藏陷阱；CLAUDE.md 铁律 18 (Playwright 验证) 的强化案例——验证脚本断言密度决定 bug 暴露概率。
+

@@ -10,6 +10,9 @@ out/
 .env.local
 .env.development.local
 .env.production.local
+.env.production.local.*
+.env.*.bak
+.env.*.bak.*
 
 # 系统文件
 .DS_Store

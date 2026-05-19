@@ -2085,3 +2085,60 @@ DB 操作（事务内）：
   2. 申请发件邮箱 + 添加 SPF/DKIM/DMARC DNS 记录（防进垃圾箱）
   3. 申请发件白名单（公司域名 noreply@yourdomain）
 - **替代方案**（已实现）：站内消息红点（P2.1）+ PDF 手动下载（W6）已覆盖核心场景
+
+---
+
+## BullMQ Cron 治理迁移（2026-05-18 启动）
+
+### 背景
+- 现有 9 个 cron 任务用 `src/lib/cron/index.ts` 自实现的 setInterval 包装，分散在 `weekly/monthly/yearly-report-notification.ts` 等 9 个文件，无单一文档真理源，无可观测性，无手动触发能力，dev 默认不跑，5 个时间表型任务用「1h 自检 + 窗口判定」劣化模拟 cron 表达式。
+- 用户决策：**方案 C** — BullMQ + Redis + Bull Board，**一次性全量迁移**，Redis 专用容器（与未来业务缓存 Redis 物理隔离），Redis 必须密码保护，Bull Board UI 仅 super_admin 可见。
+- 用户硬要求：**这次必须把 cron 维护文档一并生成**，且每次修改 cron 必须同步更新文档（写进铁律 20）。
+
+### 设计决策（已用户确认）
+1. Redis 容器：`redis-claude`，dev 端口 26379 / prod 端口 26380，Redis 7-alpine + requirepass + AOF + Volume + 仅内网
+2. UI：Bull Board 嵌入 `/admin/jobs`，复用 NextAuth + RBAC，仅 super_admin
+3. 迁移节奏：一次性全部迁移（用户选择）
+4. dev 默认启动 cron（避免 lessons #166 prod-only bug）
+5. 文档同步：`catalog.ts` ↔ `docs/cron-catalog.md` 一致校验 lint，挂 prebuild hook
+
+### 实施清单
+- [x] T1 起草 `docs/cron-catalog.md` 单一文档真理源（含 9 任务清单 + 操作手册 + 多实例保证 + 旧↔新对照表 + 变更日志）
+- [ ] T2 本节（todo.md 计划落地）
+- [ ] T3 `docker-compose.dev.yml` + `docker-compose.prod.yml` 增加 redis-claude 服务（铁律 8 端口 + 铁律 5.3.4 零公网 + 铁律 5.3.6 Volume）
+- [ ] T4 npm install bullmq + ioredis + @bull-board/api + @bull-board/nextjs + @bull-board/ui
+- [ ] T5 写 `src/lib/jobs/{redis,queue,worker,scheduler,catalog}.ts` 骨架（catalog 类型强约束）
+- [ ] T6 写 `scripts/check-cron-catalog-sync.mjs` + `package.json` 加 `prebuild` hook
+- [ ] T7 迁移 9 任务到 `src/lib/jobs/definitions/`：
+  - [ ] T7.1 outbox-worker → 队列驱动 Worker（保留 DB FOR UPDATE SKIP LOCKED 兜底）
+  - [ ] T7.2 release-pending → RepeatJob `*/1 * * * *`
+  - [ ] T7.3 expire-payments → RepeatJob `*/10 * * * *`
+  - [ ] T7.4 daily-metrics → RepeatJob `0 1 * * *` Asia/Shanghai
+  - [ ] T7.5 report-snapshot → RepeatJob `0 1 * * *` Asia/Shanghai
+  - [ ] T7.6 抽 `runReportNotification(period)` helper，统一 weekly/monthly/yearly
+  - [ ] T7.7 weekly → `0 9 * * 1` Asia/Shanghai
+  - [ ] T7.8 monthly → `0 9 1 * *` Asia/Shanghai
+  - [ ] T7.9 yearly → `0 10 1 1 *` Asia/Shanghai
+  - [ ] T7.10 删 `src/lib/cron/shanghai-time.ts`（cron 表达式自带 tz）
+- [ ] T8 `/admin/jobs` Bull Board 嵌入页 + super_admin 鉴权
+- [ ] T9 删 `src/lib/cron/` 整个旧目录 + 删 ENABLE_CRON 环境变量 + 改 instrumentation.ts 调用新入口
+- [ ] T10 更新 CLAUDE.md + MEMORY.md + INSTRUCTIONS.md 加**铁律 20**（cron 改动必须同步 catalog + docs）；lessons.md 加迁移经验沉淀
+- [ ] T11 dev 验证：BullMQ 手动触发 9 任务全过 + Playwright `/admin/jobs` super_admin 准入 + 单任务手动重跑成功
+- [ ] T12 prod ssh-deploy + Playwright prod 验证（仅只读，铁律 12）
+
+### 风险与回滚
+| 风险 | 缓解 |
+|---|---|
+| BullMQ Asia/Shanghai 时区历史 bug | 锁定 BullMQ ≥5.x + dev 跨日验证 + prod Playwright 验证一次次日凌晨触发 |
+| 一次性迁移失败影响多个任务 | 保留 git revert 一键回滚；prod 部署前 dev 验证 ≥48h 跑通若干个周期 |
+| Redis 容器挂导致全部 cron 停 | AOF + restart:unless-stopped + healthcheck；本期暂不告警，后续接 Sentry |
+| outbox 切换期事件重复消费 | 旧 setInterval 容器一次性切换到新 worker（一次性迁移决策），单容器无并发；BullMQ 内置 jobId 去重 |
+
+### Done Criteria（验收标准）
+- [ ] dev 环境 `npm run build` 通过且 prebuild lint 校验 catalog ↔ docs 一致
+- [ ] dev 环境 `/admin/jobs` 可见 9 个队列，每个手动触发成功
+- [ ] dev 环境观察 ≥24h，repeat job 按 cron 表达式精准触发，DB 副作用与旧版一致
+- [ ] prod 部署后 Playwright 验证 `/admin/jobs` 可登录 + outbox-worker 持续消费 + 至少 1 个 RepeatJob 在 Bull Board UI 上显示「next run at」正确
+- [ ] 铁律 20 入 MEMORY.md，docs/cron-catalog.md 变更日志追加初版条目
+- [ ] 旧 `src/lib/cron/` 目录已删，全仓 grep 无残留引用
+
