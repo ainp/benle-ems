@@ -105,7 +105,7 @@ export function Sidebar() {
         <ul className="space-y-1">
           {visibleItems.map((item) => {
             const isActive = item.href === "/"
-              ? pathname === "/"
+              ? pathname === "/" || pathname.startsWith("/home/")
               : pathname === item.href || pathname.startsWith(item.href + "/");
             return (
               <li key={item.href}>

@@ -105,6 +105,12 @@ export const useTabStore = create<TabStore>()(
  */
 const ROUTE_TITLES: Record<string, string> = {
   "/": "首页",
+  "/home/admin": "首页",
+  "/home/campus": "首页",
+  "/home/finance": "首页",
+  "/home/sales": "首页",
+  "/home/teacher": "首页",
+  "/home/reception": "首页",
   "/marketing": "线索管理",
   "/students": "学生管理",
   "/schoolin": "校英 SchoolIn",
