@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { ALL_REPORT_SUB_NAV_TABS } from "@/lib/sub-nav-config";
 
 const MAX_TABS = 15;
 
@@ -98,7 +99,10 @@ export const useTabStore = create<TabStore>()(
   )
 );
 
-/** 路由 → Tab 标题映射 */
+/** 路由 → Tab 标题映射
+ *
+ * 一级路径手写；reports/* 子页 sub-nav 从 sub-nav-config 运行时合并，避免重复维护。
+ */
 const ROUTE_TITLES: Record<string, string> = {
   "/": "首页",
   "/marketing": "线索管理",
@@ -110,8 +114,12 @@ const ROUTE_TITLES: Record<string, string> = {
   "/classes": "班级排课",
   "/remedials": "补课管理",
   "/class-hours": "课时管理",
+  "/notifications": "站内消息",
   "/reports": "数据报表",
+  "/reports/legacy": "报表归档",
   "/settings": "系统设置",
+  "/admin/jobs": "任务管理",
+  ...Object.fromEntries(ALL_REPORT_SUB_NAV_TABS.map((t) => [t.path, t.label])),
 };
 
 /** 动态路由标题匹配规则 */

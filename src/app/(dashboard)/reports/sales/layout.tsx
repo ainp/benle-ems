@@ -3,14 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-
-const TABS = [
-  { path: "/reports/sales", label: "我的工作台" },
-  { path: "/reports/sales/funnel", label: "线索漏斗" },
-  { path: "/reports/sales/leaderboard", label: "业绩榜" },
-  { path: "/reports/sales/renew", label: "续费率" },
-  { path: "/reports/sales/visit-conversion", label: "到访转化" },
-];
+import { SALES_REPORT_TABS as TABS } from "@/lib/sub-nav-config";
 
 export default function SalesReportsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();

@@ -3,12 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-
-const TABS = [
-  { path: "/reports/teaching", label: "我的班级" },
-  { path: "/reports/teaching/attendance", label: "出勤热力" },
-  { path: "/reports/teaching/efficiency", label: "教师人效" },
-];
+import { TEACHING_REPORT_TABS as TABS } from "@/lib/sub-nav-config";
 
 export default function TeachingReportsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();

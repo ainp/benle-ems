@@ -3,13 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-
-const TABS = [
-  { path: "/reports/finance", label: "营收日报" },
-  { path: "/reports/finance/in-flight", label: "在途资金" },
-  { path: "/reports/finance/monthly", label: "月度对账" },
-  { path: "/reports/finance/refund", label: "退款分析" },
-];
+import { FINANCE_REPORT_TABS as TABS } from "@/lib/sub-nav-config";
 
 export default function FinanceReportsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();

@@ -3,14 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-
-const TABS = [
-  { path: "/reports/exec", label: "公司大盘" },
-  { path: "/reports/exec/campus-matrix", label: "校区对比" },
-  { path: "/reports/exec/revenue-timeline", label: "收入时间线" },
-  { path: "/reports/exec/anomalies", label: "对账异常" },
-  { path: "/reports/exec/balance-sheet", label: "资产负债" },
-];
+import { EXEC_REPORT_TABS as TABS } from "@/lib/sub-nav-config";
 
 export default function ExecReportsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
