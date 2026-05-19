@@ -36,6 +36,7 @@ export type RangePreset =
   | "lastMonth"
   | "thisSemester"
   | "thisYear"
+  | "lastYear"
   | "custom";
 
 export const PRESET_LABELS: Record<RangePreset, string> = {
@@ -47,6 +48,7 @@ export const PRESET_LABELS: Record<RangePreset, string> = {
   lastMonth: "上月",
   thisSemester: "本学期",
   thisYear: "本年",
+  lastYear: "去年",
   custom: "自定义",
 };
 
@@ -84,6 +86,10 @@ export function presetToRange(preset: RangePreset, anchor: Date = new Date()): D
     }
     case "thisYear":
       return { from: startOfYear(anchor), to: endOfYear(anchor) };
+    case "lastYear": {
+      const ly = addYears(anchor, -1);
+      return { from: startOfYear(ly), to: endOfYear(ly) };
+    }
     case "thisSemester":
       return semesterRangeOf(anchor);
   }

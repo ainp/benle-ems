@@ -32,11 +32,17 @@ interface ListResp {
 const TYPE_LABELS: Record<string, string> = {
   sales_low_balance: "课时告急（销售）",
   parent_renewal_urgent: "课时告急（续费）",
+  weekly_report_ready: "经营周报",
+  monthly_report_ready: "经营月报",
+  yearly_report_ready: "经营年报",
 };
 
 const TYPE_BADGE_COLOR: Record<string, string> = {
   sales_low_balance: "#e67e22",
   parent_renewal_urgent: "#c0392b",
+  weekly_report_ready: "#3498db",
+  monthly_report_ready: "#0f766e",
+  yearly_report_ready: "#b45309",
 };
 
 function formatTime(iso: string) {
@@ -122,7 +128,9 @@ export default function NotificationsPage() {
             const courseName = typeof body.courseName === "string" ? body.courseName : null;
             const modeLabel = typeof body.deliveryModeLabel === "string" ? body.deliveryModeLabel : null;
             const remaining = typeof body.remainingHours === "number" ? body.remainingHours : null;
-            const actionHint = typeof body.actionHint === "string" ? body.actionHint : null;
+            const actionHint = typeof body.actionHint === "string"
+              ? body.actionHint
+              : (typeof body.hint === "string" ? body.hint : null);
             return (
               <View
                 key={n.id}

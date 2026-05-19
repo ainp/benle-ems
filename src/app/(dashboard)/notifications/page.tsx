@@ -29,6 +29,8 @@ const TYPE_LABELS: Record<string, string> = {
   sales_low_balance: "学生课时告急（销售）",
   parent_renewal_urgent: "学生课时告急（家长）",
   weekly_report_ready: "经营周报",
+  monthly_report_ready: "经营月报",
+  yearly_report_ready: "经营年报",
 };
 
 export default function NotificationsPage() {
@@ -103,6 +105,8 @@ export default function NotificationsPage() {
               <SelectItem value="sales_low_balance">{TYPE_LABELS.sales_low_balance}</SelectItem>
               <SelectItem value="parent_renewal_urgent">{TYPE_LABELS.parent_renewal_urgent}</SelectItem>
               <SelectItem value="weekly_report_ready">{TYPE_LABELS.weekly_report_ready}</SelectItem>
+              <SelectItem value="monthly_report_ready">{TYPE_LABELS.monthly_report_ready}</SelectItem>
+              <SelectItem value="yearly_report_ready">{TYPE_LABELS.yearly_report_ready}</SelectItem>
             </SelectContent>
           </Select>
           <Button
@@ -132,11 +136,18 @@ export default function NotificationsPage() {
               const modeLabel = typeof body.deliveryModeLabel === "string" ? body.deliveryModeLabel : null;
               const remaining = typeof body.remainingHours === "number" ? body.remainingHours : null;
               const link = typeof body.link === "string" ? body.link : null;
-              const hint = typeof body.hint === "string" ? body.hint : null;
+              const hint = typeof body.actionHint === "string"
+                ? body.actionHint
+                : (typeof body.hint === "string" ? body.hint : null);
               const handleRowClick = async () => {
                 if (!link) return;
                 if (!n.readAt) await handleMarkRead(n.id);
-                window.location.href = link;
+                // PDF 等 /api/ 链接走新标签，避免当前页 1~2 秒无反馈卡住
+                if (link.startsWith("/api/")) {
+                  window.open(link, "_blank", "noopener");
+                } else {
+                  window.location.href = link;
+                }
               };
               return (
                 <div
@@ -151,7 +162,7 @@ export default function NotificationsPage() {
                         {TYPE_LABELS[n.type] ?? n.type}
                       </Badge>
                       <span className="text-xs text-muted-foreground">
-                        {new Date(n.createdAt).toLocaleString("zh-CN")}
+                        {new Date(n.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
                       </span>
                     </div>
                     <div className="mt-1.5 text-sm font-medium">{n.title}</div>

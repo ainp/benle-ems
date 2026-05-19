@@ -61,6 +61,40 @@ export async function getExecDashboard(filters: ExecFilters): Promise<ExecDashbo
   };
 }
 
+/**
+ * mom/yoy 对比快照：只算「带 range 才有意义」的 4 个变化指标。
+ * 月报对比表用；避开 getExecDashboard 里 inFlight/activeStudent（当前快照、与 range 无关）
+ * 和 trend（对比表用不到）的无谓查询。
+ */
+export interface ExecCompareSnapshot {
+  reconciledRevenue: number;
+  reconciledCount: number;
+  monthPeriodsConsumed: number;
+  renewOrderRate: number;
+}
+
+export async function getExecCompareSnapshot(filters: ExecFilters): Promise<ExecCompareSnapshot> {
+  const { range, campusId } = filters;
+  const [revenueKpi, renewRate, consumed] = await Promise.all([
+    getRevenueDailyKPI({ campusId, range }),
+    getRenewRate(range, campusId),
+    prisma.classHourLedger.aggregate({
+      where: {
+        entryType: "ATTENDANCE",
+        createdAt: { gte: range.from, lte: range.to },
+        ...(campusId ? { classHour: { campusId } } : {}),
+      },
+      _sum: { delta: true },
+    }),
+  ]);
+  return {
+    reconciledRevenue: revenueKpi.reconciledRevenue,
+    reconciledCount: revenueKpi.reconciledCount,
+    monthPeriodsConsumed: -(consumed._sum.delta ?? 0),
+    renewOrderRate: renewRate.renewOrderRate,
+  };
+}
+
 /** 按日聚合营收（仅 reconciled）— Trend 用 */
 async function getRevenueTrend(range: DateRange, campusId?: string): Promise<Array<{ date: string; revenue: number }>> {
   const where: Record<string, unknown> = {

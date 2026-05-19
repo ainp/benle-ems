@@ -73,7 +73,9 @@ const GROUPS: ReportGroup[] = [
       { title: "收入时间线", href: "/reports/exec/revenue-timeline", icon: TrendingUp, desc: "按月真实收入累计" },
       { title: "对账异常台账", href: "/reports/exec/anomalies", icon: ShieldAlert, desc: "三出口分流统计" },
       { title: "学员资产负债表", href: "/reports/exec/balance-sheet", icon: Layers, desc: "校区汇总预收/真实收入/退费/ARPU" },
-      { title: "PDF 经营周报", href: "/reports/exec/weekly-pdf", icon: FileSpreadsheet, desc: "默认上周；点击直接下载 PDF" },
+      { title: "PDF 经营周报", href: "/api/reports/exec/weekly-pdf", icon: FileSpreadsheet, desc: "默认上周；生成需 1-2 秒，请稍候" },
+      { title: "PDF 经营月报", href: "/api/reports/exec/monthly-pdf", icon: FileSpreadsheet, desc: "默认上月（自然月）；含同比/环比对比；生成需 1-2 秒" },
+      { title: "PDF 经营年报", href: "/api/reports/exec/yearly-pdf", icon: FileSpreadsheet, desc: "默认去年（自然年）；含 12 个月趋势；生成需 1-2 秒" },
     ],
   },
 ];
@@ -119,21 +121,28 @@ export default function ReportsHubPage() {
             <p className="text-xs text-muted-foreground">{group.description}</p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {group.links.map((link) => (
-              <Link key={link.href} href={link.href}>
-                <Card className={cn("hover:shadow-md transition-shadow cursor-pointer h-full")}>
-                  <CardContent className="flex items-start gap-3 p-4">
-                    <div className="rounded-md bg-muted p-2 mt-0.5">
-                      <link.icon className="size-4 text-muted-foreground" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium text-sm">{link.title}</p>
-                      <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">{link.desc}</p>
-                    </div>
-                  </CardContent>
-                </Card>
-              </Link>
-            ))}
+            {group.links.map((link) => {
+              const isApi = link.href.startsWith("/api/");
+              return (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  {...(isApi ? { target: "_blank", rel: "noopener" } : {})}
+                >
+                  <Card className={cn("hover:shadow-md transition-shadow cursor-pointer h-full")}>
+                    <CardContent className="flex items-start gap-3 p-4">
+                      <div className="rounded-md bg-muted p-2 mt-0.5">
+                        <link.icon className="size-4 text-muted-foreground" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-sm">{link.title}</p>
+                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">{link.desc}</p>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </Link>
+              );
+            })}
           </div>
         </section>
       ))}

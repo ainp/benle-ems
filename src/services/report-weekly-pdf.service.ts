@@ -10,18 +10,8 @@
 import { renderPdf } from "./pdf-render.service";
 import { getExecDashboard, getCampusMatrix, getReconcileAnomalies } from "./report-exec.service";
 import { getSalesLeaderboard } from "./report-sales.service";
+import { yuan, escapeHtml, ymd } from "./report-pdf-helpers";
 import type { DateRange } from "@/lib/date-range";
-
-const yuan = (cents: number) => `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
-const escapeHtml = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
-
-function ymd(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
 
 export interface WeeklyPdfOptions {
   range: DateRange;
