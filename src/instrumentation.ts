@@ -1,28 +1,28 @@
 /**
  * Next.js 15 instrumentation hook
- * - 仅在 nodejs runtime 启动 cron jobs
- * - Edge runtime / build 时跳过（避免引入 Node 模块导致 build 失败）
+ * - 仅在 nodejs runtime 启动 BullMQ 任务系统
+ * - Edge runtime / build 时跳过
  *
  * 触发时机：每次 server 启动一次（Docker 容器启动 / 重启）
+ *
+ * 文档：docs/cron-catalog.md（铁律 20）
  */
 
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
 
-  // 仅在生产或显式开启时启动 cron（避免本地 dev 频繁重启刷屏）
-  const enableCron =
-    process.env.NODE_ENV === "production" || process.env.ENABLE_CRON === "true";
-  if (!enableCron) {
-    console.log("[instrumentation] cron 未启用（NODE_ENV != production 且 ENABLE_CRON != true）");
+  // 唯一开关：REDIS_URL 缺失即跳过；其他场景一律启动
+  // 紧急关闭：移除容器 REDIS_URL 环境变量重启
+  if (!process.env.REDIS_URL) {
+    console.warn("[instrumentation] REDIS_URL 未配置，跳过 BullMQ 启动");
     return;
   }
 
   try {
-    const { startCronJobs } = await import("./lib/cron");
-    await startCronJobs();
-    console.log("[instrumentation] cron jobs 已启动");
+    const { startJobSystem } = await import("./lib/jobs");
+    await startJobSystem();
+    console.log("[instrumentation] BullMQ 任务系统已启动");
   } catch (e) {
-    // cron 启动失败不应阻塞 server，仅记录
-    console.error("[instrumentation] cron 启动失败:", e);
+    console.error("[instrumentation] BullMQ 启动失败:", e);
   }
 }

@@ -45,7 +45,7 @@ export function LedgerDialog({ open, onOpenChange, target, entries, loading }: L
                     <div>
                       <p className="text-sm">{entry.description || "-"}</p>
                       <p className="text-xs text-muted-foreground">
-                        {new Date(entry.createdAt).toLocaleString("zh-CN")}
+                        {new Date(entry.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
                       </p>
                     </div>
                   </div>

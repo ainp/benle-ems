@@ -45,6 +45,37 @@ services:
       timeout: 5s
       retries: 3
 
+  # BullMQ 任务调度专用 Redis（cron 治理）
+  # 与未来业务缓存 Redis 物理隔离，故障域独立
+  # AOF everysec 持久化：意外重启最多丢失 1 秒未持久化的 repeat 触发记录
+  redis-claude:
+    image: redis:7-alpine
+    container_name: redis-claude
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:26379:6379"  # 仅环回，app 走 docker 内网 redis-claude:6379
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:-ems_redis_dev_2026}
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction  # BullMQ 不允许任意淘汰，否则会丢任务
+    volumes:
+      - redis_data_dev:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-ems_redis_dev_2026}
+
   chromium-claude:
     image: ghcr.io/browserless/chromium:latest
     container_name: chromium-claude
@@ -120,6 +151,13 @@ services:
       - QINIU_SECRET_KEY=${QINIU_SECRET_KEY}
       - QINIU_BUCKET=${QINIU_BUCKET}
       - QINIU_CDN_URL=${QINIU_CDN_URL}
+      # BullMQ 任务调度（REDIS_URL 存在即启动；缺失则跳过）
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-ems_redis_dev_2026}@redis-claude:6379
+      # 调大 Node 堆上限：避免 type-check 阶段 OOM（BullMQ + 现有项目体积接近 2GB 上限）
+      - NODE_OPTIONS=--max-old-space-size=4096
+      # dev Docker 容器内存小（Docker Desktop 默认 3.8G），跳过 tsc 子进程；
+      # 主机 npx tsc --noEmit 单独跑校验类型；prod 不设此变量
+      - SKIP_TYPECHECK=true
     command: sh -c "npm install --include=dev && npx prisma generate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js"
     depends_on:
       postgres-claude:
@@ -127,6 +165,8 @@ services:
       meilisearch-claude:
         condition: service_healthy
       chromium-claude:
+        condition: service_healthy
+      redis-claude:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
@@ -155,3 +195,4 @@ volumes:
   meilisearch_data_dev:
   app_node_modules:
   app_next_cache:
+  redis_data_dev:

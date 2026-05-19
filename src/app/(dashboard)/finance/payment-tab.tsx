@@ -71,8 +71,8 @@ export function PaymentTab({
                   <TableCell><Badge variant={st.variant}>{st.label}</Badge></TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     {p.successTime
-                      ? new Date(p.successTime).toLocaleString("zh-CN")
-                      : new Date(p.createdAt).toLocaleString("zh-CN")}
+                      ? new Date(p.successTime).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })
+                      : new Date(p.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
                   </TableCell>
                   <TableCell className="text-right">
                     {p.status === 0 && (

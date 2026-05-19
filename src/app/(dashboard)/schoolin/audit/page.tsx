@@ -89,7 +89,7 @@ export default function SchoolInAuditPage() {
             {!loading && data.length === 0 && <tr><td colSpan={8} className="p-4 text-center text-muted-foreground">无审计记录</td></tr>}
             {data.map((row) => (
               <tr key={row.id} className="border-t hover:bg-muted/30">
-                <td className="p-2 whitespace-nowrap">{new Date(row.createdAt).toLocaleString("zh-CN")}</td>
+                <td className="p-2 whitespace-nowrap">{new Date(row.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</td>
                 <td className="p-2 font-mono text-xs">{row.userId.slice(0, 12)}...</td>
                 <td className="p-2"><Badge variant="outline">{SCHOOLIN_AUDIT_ACTION_LABELS[row.action]}</Badge></td>
                 <td className="p-2"><Badge variant={row.source === "mini" ? "secondary" : "outline"}>{row.source}</Badge></td>

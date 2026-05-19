@@ -247,7 +247,7 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
                     <TableCell className="text-right font-medium">{formatMoney(r.refundPrice)}</TableCell>
                     <TableCell>{r.operator?.nickname || "-"}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">
-                      {new Date(r.createdAt).toLocaleString("zh-CN")}
+                      {new Date(r.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
                     </TableCell>
                     <TableCell><Badge variant={st.variant}>{st.label}</Badge></TableCell>
                     <TableCell className="text-right">
@@ -477,7 +477,7 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
               ) : target.approveComment ? (
                 <div className="rounded-md bg-muted/40 p-2 text-xs">
                   <div className="text-muted-foreground">
-                    {target.approver?.nickname || "-"} · {target.approvedAt ? new Date(target.approvedAt).toLocaleString("zh-CN") : ""}
+                    {target.approver?.nickname || "-"} · {target.approvedAt ? new Date(target.approvedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : ""}
                   </div>
                   <div className="mt-1">{target.approveComment}</div>
                 </div>

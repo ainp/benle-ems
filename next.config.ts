@@ -8,7 +8,47 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // 修复 standalone 产物路径（避免 workspace root 推断错误）
   outputFileTracingRoot: __dirname,
-  serverExternalPackages: ["@prisma/client"],
+  // dev Docker 容器内存小（Docker Desktop 3.8G 多容器分摊），build 阶段 tsc 子进程易 OOM
+  // 主机已用 npx tsc --noEmit 验证类型；prod 不设此变量
+  typescript: {
+    ignoreBuildErrors: process.env.SKIP_TYPECHECK === "true",
+  },
+  serverExternalPackages: [
+    "@prisma/client",
+    // BullMQ 依赖 Node 内置 child_process/net/worker_threads，必须 external
+    "bullmq",
+    "ioredis",
+    // Bull Board sidecar 链路
+    "express",
+    "@bull-board/api",
+    "@bull-board/express",
+  ],
+
+  // serverExternalPackages 对 Server Components 生效，但 instrumentation.ts
+  // 走的是 webpack server build；用函数式 externals 兼容 Next.js 默认 externals 类型
+  webpack: (config, { isServer }) => {
+    if (isServer) {
+      const EXTERNAL_PATTERN = /^(bullmq|ioredis|express|@bull-board\/.+)(\/.*)?$/;
+      const ourExternal = (
+        { request }: { request?: string },
+        callback: (err?: Error | null, result?: string) => void,
+      ) => {
+        if (request && EXTERNAL_PATTERN.test(request)) {
+          return callback(null, "commonjs " + request);
+        }
+        callback();
+      };
+      const orig = config.externals;
+      if (Array.isArray(orig)) {
+        config.externals = [ourExternal, ...orig];
+      } else if (orig) {
+        config.externals = [ourExternal, orig];
+      } else {
+        config.externals = [ourExternal];
+      }
+    }
+    return config;
+  },
 
   // 安全 & 压缩
   poweredByHeader: false,

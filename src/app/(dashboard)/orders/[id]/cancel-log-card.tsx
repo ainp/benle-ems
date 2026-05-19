@@ -90,7 +90,7 @@ export function CancelLogCard({ order, onUndone }: Props) {
           <span>{order.cancelledBy?.nickname ?? order.cancelLog?.operator?.nickname ?? "系统"}</span>
           <span className="text-muted-foreground">·</span>
           <span className="text-muted-foreground">
-            {new Date(order.cancelledAt).toLocaleString("zh-CN")}
+            {new Date(order.cancelledAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
           </span>
         </div>
 

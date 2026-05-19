@@ -199,7 +199,7 @@ export function HomeworkDetailDialog({ open, onOpenChange, homeworkId, onUpdated
                           <TableCell className="font-medium">{s.student.name}</TableCell>
                           <TableCell><Badge variant={st.variant}>{st.label}</Badge></TableCell>
                           <TableCell className="text-sm">
-                            {s.submittedAt ? new Date(s.submittedAt).toLocaleString("zh-CN") : "-"}
+                            {s.submittedAt ? new Date(s.submittedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "-"}
                           </TableCell>
                           <TableCell>{s.score !== null ? `${s.score}分` : "-"}</TableCell>
                           <TableCell className="text-right">

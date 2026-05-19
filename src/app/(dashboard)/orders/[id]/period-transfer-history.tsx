@@ -114,7 +114,7 @@ export function PeriodTransferHistory({ periodId, onChanged }: Props) {
           {records?.length === 0 && <div className="text-[10px] text-muted-foreground">无转期记录</div>}
           {records?.map((t) => {
             const status = deriveStatus(t);
-            const date = new Date(t.createdAt).toLocaleString("zh-CN", { hour12: false });
+            const date = new Date(t.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
             return (
               <div key={t.id} className="py-0.5">
                 <div className="text-[10px] flex flex-wrap items-center gap-1.5">

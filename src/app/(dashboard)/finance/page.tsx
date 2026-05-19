@@ -244,8 +244,8 @@ export default function FinancePage() {
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
                           {p.successTime
-                            ? new Date(p.successTime).toLocaleString("zh-CN")
-                            : new Date(p.createdAt).toLocaleString("zh-CN")}
+                            ? new Date(p.successTime).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })
+                            : new Date(p.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
                         </TableCell>
                         <TableCell className="text-right space-x-1">
                           {/* reviewStatus > 0 都允许查看（=1 可对账操作；=2/=3 只读历史） */}

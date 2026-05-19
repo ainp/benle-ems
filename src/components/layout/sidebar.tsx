@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Users, GraduationCap, ShoppingCart, Calendar, Clock,
-  BarChart3, Settings, Megaphone, CreditCard, Home, CalendarClock, Network,
+  BarChart3, Settings, Megaphone, CreditCard, Home, CalendarClock, Network, ListChecks,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CampusSwitcher } from "./campus-switcher";
@@ -20,6 +20,7 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   permission?: string;
   hideForRoles?: string[];
+  superAdminOnly?: boolean;
 }
 
 const navItems: NavItem[] = [
@@ -34,12 +35,13 @@ const navItems: NavItem[] = [
   { title: "课时管理", href: "/class-hours", icon: Clock, permission: "class-hours:read" },
   { title: "数据报表", href: "/reports", icon: BarChart3, permission: "reports:read" },
   { title: "系统设置", href: "/settings", icon: Settings },
+  { title: "任务管理", href: "/admin/jobs", icon: ListChecks, superAdminOnly: true },
 ];
 
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { session, can, roles } = useAuth();
+  const { session, can, roles, isSuperAdmin } = useAuth();
   const { openTab, setActive } = useTabStore();
   const { campusId } = useCampusStore();
   const [pendingRemedialCount, setPendingRemedialCount] = useState(0);
@@ -63,6 +65,7 @@ export function Sidebar() {
   }, [campusId, can]);
 
   const visibleItems = navItems.filter((item) => {
+    if (item.superAdminOnly && !isSuperAdmin) return false;
     if (item.permission && !can(item.permission)) return false;
     if (item.hideForRoles?.some((r) => roles.includes(r as never))) return false;
     return true;

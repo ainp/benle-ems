@@ -296,7 +296,7 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
                   {payment.reviewTime && (
                     <div className="col-span-2">
                       <span className="text-muted-foreground">时间：</span>
-                      {new Date(payment.reviewTime).toLocaleString("zh-CN")}
+                      {new Date(payment.reviewTime).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
                     </div>
                   )}
                   {payment.reviewComment && (
@@ -319,7 +319,7 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
                     {payment.reviewTime && (
                       <div>
                         <span className="text-muted-foreground">时间：</span>
-                        {new Date(payment.reviewTime).toLocaleString("zh-CN")}
+                        {new Date(payment.reviewTime).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
                       </div>
                     )}
                     {payment.reviewComment && (

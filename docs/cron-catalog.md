@@ -1,0 +1,130 @@
+# Cron 任务目录（单一文档真理源）
+
+> **本文档与 `src/lib/jobs/catalog.ts` 是同一份事实的两种表达。任何 cron 任务的新增、修改、删除必须同步更新两处。否则 `npm run build` 阶段的 `prebuild` lint 脚本会阻断部署（铁律 20）。**
+
+## 0. 总览与设计原则
+
+| 维度 | 选型 |
+|---|---|
+| 调度引擎 | **BullMQ ≥ 5.x** + ioredis |
+| 存储后端 | **redis-claude** 容器（专用，与未来业务缓存 Redis 物理隔离） |
+| 时区 | **Asia/Shanghai**（每个 RepeatJob 显式声明，不依赖容器 TZ） |
+| 启动入口 | `src/instrumentation.ts` → `src/lib/jobs/scheduler.ts` |
+| 可视化 | Bull Board，路径 `/admin/jobs`，仅 `super_admin` 可见 |
+| 多实例安全 | BullMQ 内置 jobId 去重 + 各 job DB 层幂等键双保险 |
+| 失败处理 | 指数退避重试 → dead-letter（保留 7 天）→ Sentry 告警（后续） |
+| dev 默认 | 启用（lessons #166 周报 link bug 是典型 prod-only 漏检的反例） |
+| prod 默认 | 启用 |
+
+### 设计原则
+1. **cron 表达式即文档**：摒弃旧版"每 1h 自检 + 内部窗口判定"的劣化模拟，所有时间表型任务直接用 cron 表达式精准触发。
+2. **catalog 类型强约束**：`{name, cron, description, owner, idempotencyKey, runbook, manualTriggerable}` 字段缺失即 TypeScript 编译失败。
+3. **文档与代码绑定**：本表与 `catalog.ts` 由 `scripts/check-cron-catalog-sync.mjs` 强一致校验。
+
+---
+
+## 1. 任务清单
+
+### 1.1 高频间隔型（Worker，无 cron 表达式）
+
+| name | 触发 | 描述 | owner | 幂等键 | Runbook |
+|---|---|---|---|---|---|
+| `outbox-worker` | 队列驱动 / 入队即消费 | 消费 `outbox_events` 表的 pending 事件，按 topic 分发到 handler。失败指数退避重试 5 次后进入 dead-letter | 后端架构 | DB `outbox_events.status` + `FOR UPDATE SKIP LOCKED` | 查看失败：进 `/admin/jobs` → outbox-worker → Failed Tab；手动重试单条；批量重试用 SQL `UPDATE outbox_events SET status='pending', nextRetryAt=NOW(), retryCount=0 WHERE id=...` |
+
+### 1.2 定时间隔型（RepeatJob，每 X 分钟）
+
+| name | cron 表达式 | 描述 | owner | 幂等键 | Runbook |
+|---|---|---|---|---|---|
+| `release-pending` | `*/1 * * * *` | 撤销窗口（15 分钟）过期释放：优惠券/优惠码/定金/支付单回到可用状态 | 订单/退款 | `pendingReleaseAt` 字段判 null 后清空 | 极少失败；若卡住手动触发 `/admin/jobs` → release-pending → Add Job |
+| `expire-payments` | `*/10 * * * *` | 关闭过期支付单 + 自动取消 24h 未支付订单 | 订单/支付 | Payment `status=0 + expireTime<now`、Order `status=0 + createdAt<24h`（updateMany 条件本身去重）；副作用：cancelOrder 内部已检查课时是否消耗 | 跳过的"已消耗课时"订单需财务手动走退款；查 prod 日志 grep `[cron:expire-payments]` |
+
+### 1.3 定时时间表型（RepeatJob，每日/周/月/年）
+
+| name | cron 表达式 (TZ=Asia/Shanghai) | 描述 | owner | 幂等键 | Runbook |
+|---|---|---|---|---|---|
+| `daily-metrics` | `0 1 * * *` | 凌晨 1 点：计算昨日取消量 + 3σ 异常检测，写入 `metrics_daily` 表 | 报表/运营 | `unique(metric,date,campusId)` | 漏跑：用 BullMQ 手动 `Add Job` 传 `{date:'2026-05-17'}` 重跑 |
+| `report-snapshot` | `0 1 * * *` | 凌晨 1 点：构建昨日财务报表快照（reconciled / in_flight / deferred / earned / goods / refund.type_*） | 报表/财务 | `report._sentinel` 哨兵行 | 重算：删除目标日的 `metrics_daily WHERE metric LIKE 'report.%' AND date=...` 后手动触发 |
+| `weekly-report-notification` | `0 9 * * 1` | 周一 09:00：给所有 super_admin/campus_admin 推送上周经营周报站内消息 + PDF 下载链接 | 报表/通知 | `Notification.relatedType+relatedId`（上周一 ISO 日期） | 漏推/重推：先 `DELETE FROM notifications WHERE relatedType='weekly_report' AND relatedId=...` 再手动触发；底层 helper：`runReportNotification('weekly')` |
+| `monthly-report-notification` | `0 9 1 * *` | 每月 1 号 09:00：上月经营月报推送 + PDF 链接 | 报表/通知 | `relatedId=YYYY-MM`（上月） | 同 weekly |
+| `yearly-report-notification` | `0 10 1 1 *` | 1 月 1 日 10:00（错峰 monthly 09:00）：去年经营年报推送 + PDF 链接 | 报表/通知 | `relatedId=YYYY`（去年） | 同 weekly |
+
+> **未来扩展位**：若新增日报/季报/半年报，**只需** 在 `catalog.ts` 增加配置 + 复用 `runReportNotification(period)` helper + 本表追加一行，无需新建文件。
+
+---
+
+## 2. 操作手册
+
+### 2.1 新增一个 cron 任务（标准流程）
+1. 在 `src/lib/jobs/definitions/<name>.ts` 写业务函数 `export async function run(payload?): Promise<void>`
+2. 在 `src/lib/jobs/catalog.ts` 注册：
+   ```ts
+   {
+     name: "my-new-job",
+     cron: "0 3 * * *",
+     description: "每日凌晨 3 点 xxxxx",
+     owner: "yourname",
+     idempotencyKey: "...",
+     runbook: "...",
+     manualTriggerable: true,
+     handler: () => import("./definitions/my-new-job").then(m => m.run),
+   }
+   ```
+3. **同步在本文档"1. 任务清单"对应小节追加一行**
+4. `npm run build`：prebuild lint 会校验 catalog ↔ 本文档一致
+5. dev 验证 → ssh-deploy → Playwright prod 验证
+
+### 2.2 修改 / 删除任务
+- 改 cron 表达式 / 描述：catalog.ts + 本文档同步改 → prebuild lint 验证
+- 删除任务：catalog.ts 删条目 + 本文档删行 + 旧的历史 RepeatJob 在 BullMQ 中需要手动清理（管理 UI `/admin/jobs` 找到目标 RepeatJob → Remove）
+
+### 2.3 紧急停止某个任务
+- `/admin/jobs` → 选目标队列 → "Pause Queue"（无需部署）
+- 修复后 → "Resume Queue"
+
+### 2.4 手动重跑（补数据 / 验证）
+- `/admin/jobs` → 选目标队列 → "Add Job" → 填 payload（如 `{date:'2026-05-15'}`）→ 立即触发
+
+### 2.5 排查失败
+- `/admin/jobs` → "Failed" Tab 查异常栈
+- prod 容器日志：`docker logs app-claude 2>&1 | grep '[job:<name>]'`
+- DB 副作用核对：用各 job 的"幂等键"列定位 DB 行
+
+---
+
+## 3. 多实例与一致性保证
+
+| 场景 | 保护机制 |
+|---|---|
+| 多 app-claude 容器副本并发拉同一个 repeat job | BullMQ 用 `jobId = name:timestamp` 全局唯一，并发只会成功一个 |
+| 单个 worker 处理中崩溃 | BullMQ `stalled` 检测 + 自动 requeue（默认 30s） |
+| 业务层重复执行风险 | 各 job 在业务函数内部仍维持原幂等键（unique 约束 / sentinel / relatedId 等）— 双保险 |
+| Redis 重启数据丢失 | AOF `everysec` 持久化 + Volume 挂载；丢的是最近 ≤1s 内未持久化的 repeat 触发，DB 层幂等保证不重复执行业务副作用 |
+
+---
+
+## 4. 与旧 `src/lib/cron/` 的对照表
+
+| 旧实现 | 新实现 | 改动点 |
+|---|---|---|
+| `setInterval(fn, ms)` + index.ts 注册 | BullMQ `Queue.add('name', payload, { repeat: { pattern, tz } })` | 删 setInterval；cron 表达式取代毫秒间隔 |
+| `runOnStart=false` + 1h 自检 + 内部窗口判定 | cron 表达式精准触发 | 删 shanghai-time.ts；删 weekly/monthly/yearly 三件套中的 `shouldTrigger` 判定 |
+| `try { await fn() } catch console.error` | BullMQ 内置重试 + dead-letter | 失败状态变可视化（/admin/jobs） |
+| 三件套 `computeWindow + notifyAdmins + link` 重复 | 抽 `runReportNotification(period: 'weekly'\|'monthly'\|'yearly')` helper | 消除 P2 重复 |
+| `ENABLE_CRON=true` 才在 dev 启动 | dev 默认启动 | 提前发现 prod-only bug（lessons #166 反例） |
+| 容器重启延迟最长 1h 触发 | repeat job 持久化在 Redis，重启 0 滞后 | 解决 P3 |
+
+---
+
+## 5. 变更日志（每次 cron 修改必须追加一行）
+
+| 日期 | 变更 | 操作人 |
+|---|---|---|
+| 2026-05-18 | 初版：从 `src/lib/cron/` setInterval 迁至 BullMQ；8 任务全量迁移（outbox-worker + 7 RepeatJob）；新增 Bull Board 管理 UI；dev 17/17 + prod 22/22 全绿 | ainp |
+
+---
+
+## 6. 相关文档
+- 实施清单：`tasks/todo.md`（本次迁移工程）
+- 经验沉淀：`tasks/lessons.md`
+- 部署手册：`docs/deploy-guide.md`
+- 铁律 20：见 `CLAUDE.md` / `MEMORY.md`

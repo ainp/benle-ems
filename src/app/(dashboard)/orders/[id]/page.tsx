@@ -265,12 +265,12 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">创建时间</span>
-              <span>{new Date(order.createdAt).toLocaleString("zh-CN")}</span>
+              <span>{new Date(order.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</span>
             </div>
             {order.payTime && (
               <div className="flex justify-between">
                 <span className="text-muted-foreground">支付时间</span>
-                <span>{new Date(order.payTime).toLocaleString("zh-CN")}</span>
+                <span>{new Date(order.payTime).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</span>
               </div>
             )}
             {order.remark && (
@@ -295,7 +295,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                 {order.approval.approvedAt && (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">审批时间</span>
-                    <span>{new Date(order.approval.approvedAt).toLocaleString("zh-CN")}</span>
+                    <span>{new Date(order.approval.approvedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</span>
                   </div>
                 )}
               </>
@@ -493,8 +493,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                   </div>
                   {r.reason && <div className="text-xs text-muted-foreground">原因：{r.reason}</div>}
                   <div className="text-xs text-muted-foreground">
-                    申请：{new Date(r.createdAt).toLocaleString("zh-CN")}
-                    {r.approvedAt && `　审批：${new Date(r.approvedAt).toLocaleString("zh-CN")}（${r.approver?.nickname || "-"}）`}
+                    申请：{new Date(r.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}
+                    {r.approvedAt && `　审批：${new Date(r.approvedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（${r.approver?.nickname || "-"}）`}
                   </div>
                 </div>
               );

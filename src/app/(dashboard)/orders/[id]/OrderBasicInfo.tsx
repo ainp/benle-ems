@@ -28,12 +28,12 @@ export function OrderBasicInfo({ order }: { order: OrderDetail }) {
         </div>
         <div className="flex justify-between">
           <span className="text-muted-foreground">创建时间</span>
-          <span>{new Date(order.createdAt).toLocaleString("zh-CN")}</span>
+          <span>{new Date(order.createdAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</span>
         </div>
         {order.payTime && (
           <div className="flex justify-between">
             <span className="text-muted-foreground">支付时间</span>
-            <span>{new Date(order.payTime).toLocaleString("zh-CN")}</span>
+            <span>{new Date(order.payTime).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}</span>
           </div>
         )}
         {order.remark && (
