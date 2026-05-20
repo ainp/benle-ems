@@ -1873,3 +1873,30 @@ dev 验证 `verify-home-multi-campus-dev.mjs` 实测：聚合 in-flight=3 = camp
 
 **Why dev 端点不能复用 `NODE_ENV` 守卫**：dev 容器 `NODE_ENV=production`（standalone build 需要，lessons #141），改用 `DATABASE_URL.includes("ems_prod")` 推断环境（dev pg user=ems，prod=ems_prod）。`.env*` 切换更可靠。
 
+---
+
+### #182 — 多租户冗余字段切 schema NOT NULL = 全仓 TS 类型必填的连锁炸；用 cron 监控替代
+
+**场景**：M1.2 想给 13 张表 organizationId 从 `String?` 切 `String` 后加 `ALTER COLUMN SET NOT NULL` migration，dev 端 migration 应用成功 + drift 检测过；**但 prisma generate 后 TS 类型变成必填，全仓 22 个文件 68 处 prisma.xx.create 调用编译失败**（dev/prod build 都过不去）：
+
+```
+Property 'organizationId' is missing in type '{...}' but required in type 'LeadUncheckedCreateInput'
+```
+
+**Why**：Prisma 的 schema 字段必填性 = TS 类型必填性 是绑定的，没有"DB NOT NULL + TS optional"的折衷。即使运行时有 Client Extension（M1.1）兜底注入，prisma 类型层先一步报错。
+
+**评估的三条路**：
+- A) 全仓改 ~70 处 `create.data.organizationId = ...`（显式传，最规范但 1.5~2h 工作量）
+- B) 回退到 `String?`（schema/DB 都 nullable），靠 Extension（M1.1）+ 未来 RLS policy（M1.3）+ 监控 cron 三重兜底（侵入 0）
+- C) 混合：schema nullable + DB NOT NULL + drift 检测白名单（违反铁律 19，不行）
+
+**选 B**：因为 RLS policy "organizationId = current_setting" 时 NULL 行天然不可见 = 等价 NOT NULL；显式传 70 处是过度工程化。
+
+**B 路径配套（必须做齐）**：
+1. **回退完整**：`git checkout schema.prisma` + 删 migration 目录 + 删 `_prisma_migrations` 那行 + dev DB `ALTER COLUMN DROP NOT NULL` + campuses FK 回滚 `SET NULL`（schema 改 String 还顺手改了 organization Organization 关联非空，FK 隐式从 SET NULL → RESTRICT，回退别忘）
+2. **加 monitor cron**：每小时全量扫 13 表 NULL UNION ALL count，任何残留写 Notification 给 super_admin；幂等键用 `YYYY-MM-DDTHH` 小时粒度去重（同小时不重复推）
+3. **测试构造**：制造 NULL 行最简单是 `UPDATE leads SET "organizationId" = NULL WHERE id = ...`（不要 INSERT，会被 Extension 立即回填）；测完立即 UPDATE 回填 + DELETE 测试 notifications
+4. **catalog 同步**（铁律 20）：`src/lib/jobs/catalog.ts` + `docs/cron-catalog.md` 两侧加 monitor-organization-null
+
+**通用 lesson**：任何"加 NOT NULL 约束"操作前先评估 TS 类型层影响 — 不只是数据库迁移，而是全仓签名的隐性连锁。一旦评估出需改 >20 处，就要严肃考虑放弃 schema NOT NULL，转用"运行时兜底 + 监控告警 + RLS 等价语义"。
+
