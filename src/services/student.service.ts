@@ -7,6 +7,12 @@ import type {
   StudentFormInput,
 } from "@/schemas/student";
 import { normalizeSchoolClass } from "@/lib/school-class-normalize";
+import {
+  upsertStudentDoc,
+  deleteStudentDoc,
+  upsertLeadDoc,
+  fireSearchSync,
+} from "./search.service";
 
 /**
  * 同校区重名校验：在指定校区内查找同名（不区分大小写、忽略首尾空格）的有效学生
@@ -59,8 +65,8 @@ export async function createStudent(
     grade: detailFields.grade as string | undefined,
     schoolClass: detailFields.schoolClass as string | undefined,
   }));
-  return prisma.$transaction(async (tx) => {
-    const student = await tx.student.create({
+  const result = await prisma.$transaction(async (tx) => {
+    const s = await tx.student.create({
       data: {
         name: trimmedName,
         nickname,
@@ -71,25 +77,28 @@ export async function createStudent(
       },
     });
 
-    // 同步创建详情表
     await tx.studentDetail.create({
-      data: { studentId: student.id, ...detailFields },
+      data: { studentId: s.id, ...detailFields },
     });
 
-    // 始终创建线索（课程顾问可为空，后续可由管理员指定）
+    let leadId: string | null = null;
     if (campusId) {
-      await tx.lead.create({
+      const lead = await tx.lead.create({
         data: {
-          studentId: student.id,
+          studentId: s.id,
           campusId,
           salesUserId: opts.salesUserId || null,
           createdById: opts.createdById || opts.salesUserId || null,
         },
       });
+      leadId = lead.id;
     }
 
-    return student;
+    return { student: s, leadId };
   });
+  fireSearchSync("student:create", upsertStudentDoc(result.student.id));
+  if (result.leadId) fireSearchSync("lead:from-student-create", upsertLeadDoc(result.leadId));
+  return result.student;
 }
 
 /** 查询学生列表 */
@@ -246,7 +255,7 @@ export async function updateStudent(id: string, input: UpdateStudentInput) {
     }
     input = { ...input, name: trimmedName };
   }
-  return prisma.student.update({
+  const updated = await prisma.student.update({
     where: { id },
     data: {
       ...(input.name && { name: input.name }),
@@ -256,6 +265,16 @@ export async function updateStudent(id: string, input: UpdateStudentInput) {
       ...(input.birthday && { birthday: new Date(input.birthday) }),
     },
   });
+  fireSearchSync("student:update", upsertStudentDoc(id));
+  // lead 索引内嵌 student.name/mobile，事务外 fire-and-forget 异步刷新，不阻塞主路径返回
+  fireSearchSync(
+    "lead:from-student-update",
+    (async () => {
+      const lead = await prisma.lead.findFirst({ where: { studentId: id }, select: { id: true } });
+      if (lead) await upsertLeadDoc(lead.id);
+    })(),
+  );
+  return updated;
 }
 
 /** 更新学生详细信息 */
@@ -285,8 +304,8 @@ export async function updateStudentDetail(studentId: string, input: UpdateStuden
 
 /** 删除学生（软删除） */
 export async function deleteStudent(id: string) {
-  return prisma.$transaction(async (tx) => {
-    const student = await tx.student.update({
+  const student = await prisma.$transaction(async (tx) => {
+    const s = await tx.student.update({
       where: { id },
       data: { deletedAt: new Date() },
     });
@@ -295,8 +314,10 @@ export async function deleteStudent(id: string) {
       where: { studentId: id, deprecated: false },
       data: { deprecated: true, periodRemains: 0, tuitionRemains: 0 },
     });
-    return student;
+    return s;
   });
+  fireSearchSync("student:delete", deleteStudentDoc(id));
+  return student;
 }
 
 /**

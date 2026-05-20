@@ -3,6 +3,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { ALL_REPORT_SUB_NAV_TABS } from "@/lib/sub-nav-config";
+import { HOME_ROLES } from "@/lib/home-role";
+
+const HOME_ROLE_REGEX = new RegExp(`^/home/(${HOME_ROLES.join("|")})$`);
 
 const MAX_TABS = 15;
 
@@ -92,25 +95,36 @@ export const useTabStore = create<TabStore>()(
     }),
     {
       name: "ems-tabs",
-      version: 2,
-      // 版本升级时清空旧数据，确保首页 Tab 正确
+      version: 3,
+      // 版本升级时清空旧数据，确保首页 Tab 正确（v3：归一化 /home/{role} 到 /，清理双首页残留）
       migrate: () => ({ tabs: [HOME_TAB], activeKey: "/" }),
     }
   )
 );
 
+/** 是否属于首页路由族（/ 或 /home/{role}）
+ *
+ * 首页改造后 / 会客户端 redirect 到 /home/{role}，6 个角色首页共享同一个不可关闭 tab。
+ */
+export function isHomeRoute(pathname: string): boolean {
+  return pathname === "/" || HOME_ROLE_REGEX.test(pathname);
+}
+
+/** 路由归一化：首页族统一归一化为 "/"，其余原样返回。
+ *
+ * 用于 tab key 与 keep-alive cache key，保证整组首页共用一个 tab 槽位。
+ */
+export function normalizeTabKey(pathname: string): string {
+  return isHomeRoute(pathname) ? "/" : pathname;
+}
+
 /** 路由 → Tab 标题映射
  *
  * 一级路径手写；reports/* 子页 sub-nav 从 sub-nav-config 运行时合并，避免重复维护。
+ * 注意：/home/{role} 6 个路径经 normalizeTabKey 归一化为 "/" 后才查表，不必单独登记。
  */
 const ROUTE_TITLES: Record<string, string> = {
   "/": "首页",
-  "/home/admin": "首页",
-  "/home/campus": "首页",
-  "/home/finance": "首页",
-  "/home/sales": "首页",
-  "/home/teacher": "首页",
-  "/home/reception": "首页",
   "/marketing": "线索管理",
   "/students": "学生管理",
   "/schoolin": "校英 SchoolIn",
@@ -138,9 +152,10 @@ const DYNAMIC_TITLES: Array<{ pattern: RegExp; title: string }> = [
 ];
 
 export function getTabTitle(pathname: string): string {
-  if (ROUTE_TITLES[pathname]) return ROUTE_TITLES[pathname];
+  const key = normalizeTabKey(pathname);
+  if (ROUTE_TITLES[key]) return ROUTE_TITLES[key];
   for (const { pattern, title } of DYNAMIC_TITLES) {
-    if (pattern.test(pathname)) return title;
+    if (pattern.test(key)) return title;
   }
   return "页面";
 }

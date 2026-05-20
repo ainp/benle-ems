@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { sendApprovalResultNotification } from "./wechat-notification.service";
 import { generateClassHoursForOrder } from "./class-hour-generator";
+import { upsertOrderDoc, upsertRefundDoc, fireSearchSync } from "./search.service";
 
 function genRefundNo(): string {
   const d = new Date();
@@ -123,6 +124,7 @@ export async function approveOrder(
 
   // 异步推送审批结果通知到微信（不阻塞审批流程）
   void sendApprovalResultNotification(orderId, "approved");
+  fireSearchSync("order:approve", upsertOrderDoc(orderId));
 }
 
 /** 拒绝审批 */
@@ -131,6 +133,7 @@ export async function rejectOrder(
   approverUserId: string,
   comment: string
 ) {
+  let createdRefundId: string | null = null;
   await prisma.$transaction(async (tx) => {
     await tx.orderApproval.update({
       where: { orderId },
@@ -181,7 +184,7 @@ export async function rejectOrder(
           select: { id: true },
         });
         if (!existingRefund) {
-          await tx.refund.create({
+          const createdRefund = await tx.refund.create({
             data: {
               no: genRefundNo(),
               refundType: 5,
@@ -205,6 +208,7 @@ export async function rejectOrder(
               } as Prisma.InputJsonValue,
             },
           });
+          createdRefundId = createdRefund.id;
         }
 
         await tx.orderStatusLog.create({
@@ -239,8 +243,11 @@ export async function rejectOrder(
     }
   });
 
-  // 异步推送审批结果通知到微信
   void sendApprovalResultNotification(orderId, "rejected");
+  fireSearchSync("order:reject", upsertOrderDoc(orderId));
+  if (createdRefundId) {
+    fireSearchSync("refund:from-approval-reject", upsertRefundDoc(createdRefundId));
+  }
 }
 
 /** 查询待我审批的订单 */

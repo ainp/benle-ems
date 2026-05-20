@@ -111,6 +111,10 @@ export async function PUT(req: NextRequest, ctx: RouteContext) {
       console.error(`[合同PDF] 生成失败: ${id}`, err)
     );
 
+    // 同步搜索索引（合同状态由 0 → 1）
+    const { upsertAgreementDoc, fireSearchSync } = await import("@/services/search.service");
+    fireSearchSync(`upsertAgreementDoc(sign-route:${id})`, upsertAgreementDoc(id));
+
     return success({ id: updated.id, status: updated.status, signedAt: updated.signedAt });
   } catch (e) {
     const message = e instanceof Error ? e.message : "签署失败";

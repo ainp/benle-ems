@@ -5,6 +5,7 @@ import { createOrderApproval } from "./order-approval.service";
 import { sendApprovalNotification } from "./wechat-notification.service";
 import { activatePendingTransfers } from "./period-transfer.service";
 import { autoJudgeOrderBusinessType } from "./discount-eligibility";
+import { upsertOrderDoc, fireSearchSync } from "./search.service";
 
 // ========== 订单号生成 ==========
 
@@ -237,6 +238,7 @@ export async function createOrder(input: CreateOrderInput, ctx?: { userId?: stri
     }
   }
 
+  fireSearchSync("order:create", upsertOrderDoc(order.id));
   return order;
 }
 
@@ -379,5 +381,6 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) 
     }
   }
 
+  fireSearchSync("order:resubmit", upsertOrderDoc(orderId));
   return { success: true, needApproval };
 }

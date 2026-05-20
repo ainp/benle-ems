@@ -2,14 +2,16 @@ import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { createClassroomSchema } from "@/schemas/class";
 import { queryClassrooms, createClassroom } from "@/services/classroom.service";
-import { success, error } from "@/lib/api-response";
+import { success, error, forbidden } from "@/lib/api-response";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
-async function handleGet(request: NextRequest, _ctx: AuthContext) {
+async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
-    const campusId = request.nextUrl.searchParams.get("campusId") || undefined;
+    const campusId = resolveCampusFilter(ctx, request.nextUrl.searchParams.get("campusId"));
     const data = await queryClassrooms(campusId);
     return success(data);
   } catch (e) {
+    if (e instanceof CampusForbiddenError) return forbidden(e.message);
     const message = e instanceof Error ? e.message : "查询教室失败";
     return error("INTERNAL_ERROR", message, 500);
   }

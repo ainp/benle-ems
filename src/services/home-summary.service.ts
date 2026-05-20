@@ -23,8 +23,55 @@ const SCHEDULE_STATUS_MAP: Record<number, "upcoming" | "ongoing" | "finished"> =
   2: "finished",
 };
 
+/**
+ * HomeSummaryParams
+ *
+ * - campusIds 优先：长度 > 0 → 校区并集过滤（admin/campus/finance/receptionist 多校区用户的默认聚合行为）
+ * - campusIds 缺省时 fallback 到 campusId 单值（向后兼容旧调用方）
+ * - 两者皆空 → 不加 campus filter（admin 全公司聚合 / sales/teacher 跨校区视图）
+ */
 export interface HomeSummaryParams {
   campusId?: string;
+  campusIds?: string[];
+}
+
+// ============== 多校区子句 helper ==============
+
+/**
+ * 把 params 推导为标准化 campusIds 数组（null = 不过滤）。
+ * Why: 销售/教师跨校区聚合（lessons #172）与多校区财务/校管默认并集共用此入口。
+ */
+function resolveCampusIds(params: HomeSummaryParams): string[] | null {
+  if (params.campusIds && params.campusIds.length > 0) return params.campusIds;
+  if (params.campusId) return [params.campusId];
+  return null;
+}
+
+/**
+ * 按 campusIds 构造 Prisma 各处 where 子句 + raw SQL 子句。
+ * - campusIds=null → 全部子句为"无过滤"形态
+ * - campusIds=非空 → 使用 `IN (...)` 过滤
+ *
+ * Prisma.raw(alias) 安全：alias 由 collector 写死，非用户输入。
+ */
+function buildCampusClauses(campusIds: string[] | null) {
+  const inFilter = campusIds && campusIds.length > 0 ? { in: campusIds } : undefined;
+  const hasFilter = inFilter !== undefined;
+  return {
+    hasFilter,
+    /** 单点提示用：仅在 1 个校区时显示「本校区在读」，否则「全公司/多校区」 */
+    isSingleCampus: hasFilter && campusIds!.length === 1,
+    orderFilter: hasFilter ? ({ order: { campusId: inFilter } } as const) : undefined,
+    refundCampusFilter: hasFilter ? ({ payment: { order: { campusId: inFilter } } } as const) : {},
+    orderWhere: hasFilter ? ({ campusId: inFilter } as const) : {},
+    classStudentWhere: hasFilter ? ({ class: { campusId: inFilter } } as const) : {},
+    scheduleWhere: hasFilter ? ({ campusId: inFilter } as const) : {},
+    campusFilter: hasFilter ? ({ campusId: inFilter } as const) : {},
+    rawSqlClause(alias: string): Prisma.Sql {
+      if (!hasFilter) return Prisma.empty;
+      return Prisma.sql`AND ${Prisma.raw(`"${alias}"`)}."campusId" IN (${Prisma.join(campusIds!)})`;
+    },
+  };
 }
 
 // ============== 通用结构 ==============
@@ -151,11 +198,9 @@ export interface HomeSummaryDataMap {
  *   - 退费 = Refund.approvalStatus=1 + approvedAt 本月
  */
 export async function collectAdminSummary(_ctx: AuthContext, params: HomeSummaryParams): Promise<AdminHomeSummary> {
-  const campusId = params.campusId;
-  const orderFilter = campusId ? { order: { campusId } } : undefined;
-  const refundCampusFilter = campusId ? { payment: { order: { campusId } } } : {};
-  const orderWhere = campusId ? { campusId } : {};
-  const classStudentWhere = campusId ? { class: { campusId } } : {};
+  const campusIds = resolveCampusIds(params);
+  const clauses = buildCampusClauses(campusIds);
+  const { orderFilter, refundCampusFilter, orderWhere, classStudentWhere } = clauses;
 
   const now = new Date();
   const monthStart = startOfMonth(now);
@@ -231,7 +276,7 @@ export async function collectAdminSummary(_ctx: AuthContext, params: HomeSummary
       GROUP BY o."campusId"
     ) rev ON c.id = rev.campus_id
     WHERE c."deletedAt" IS NULL
-      ${campusId ? Prisma.sql`AND c.id = ${campusId}` : Prisma.empty}
+      ${campusIds && campusIds.length > 0 ? Prisma.sql`AND c.id IN (${Prisma.join(campusIds)})` : Prisma.empty}
     ORDER BY c."name";
   `;
   const campusComparison = campusRows.map((r) => ({
@@ -308,11 +353,13 @@ export async function collectAdminSummary(_ctx: AuthContext, params: HomeSummary
  * Why: 单次缺勤可能是请假，累计 ≥2 才是真正风险信号。用 raw SQL groupBy + having 一次拿。
  */
 async function getRepeatAbsentStudents(
-  campusId: string | undefined,
+  campusIds: string[] | null,
   teacherUserId: string | undefined,
 ): Promise<DataListPayload[]> {
   const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
-  const campusClause = campusId ? Prisma.sql`AND s."campusId" = ${campusId}` : Prisma.empty;
+  const campusClause = campusIds && campusIds.length > 0
+    ? Prisma.sql`AND s."campusId" IN (${Prisma.join(campusIds)})`
+    : Prisma.empty;
   // 教师范围：学生通过 ClassStudent + Class.teachers 关联到当前教师
   const teacherClause = teacherUserId
     ? Prisma.sql`AND EXISTS (
@@ -359,8 +406,10 @@ async function getRepeatAbsentStudents(
  * 学员预警 helper：课时余额 ≤2 的学员（按 student × course sum periodRemains，最多 5 条）。
  * Why: ClassHour 一行一个来源，单个学生在一门课上可能有多行（多次订购）。raw SQL groupBy 一次聚合 + HAVING ≤2。
  */
-async function getLowBalanceStudents(campusId: string | undefined): Promise<DataListPayload[]> {
-  const campusClause = campusId ? Prisma.sql`AND ch."campusId" = ${campusId}` : Prisma.empty;
+async function getLowBalanceStudents(campusIds: string[] | null): Promise<DataListPayload[]> {
+  const campusClause = campusIds && campusIds.length > 0
+    ? Prisma.sql`AND ch."campusId" IN (${Prisma.join(campusIds)})`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<
     Array<{ student_id: string; student_name: string; course_id: string | null; course_name: string | null; remaining: bigint }>
   >`
@@ -407,12 +456,9 @@ async function getFailedJobsCount(): Promise<number> {
  * 与 admin 同口径，但锁定 campusId（campus_admin 非超管必传）。
  */
 export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummaryParams): Promise<CampusHomeSummary> {
-  const campusId = params.campusId;
-  const orderFilter = campusId ? { order: { campusId } } : undefined;
-  const refundCampusFilter = campusId ? { payment: { order: { campusId } } } : {};
-  const orderWhere = campusId ? { campusId } : {};
-  const classStudentWhere = campusId ? { class: { campusId } } : {};
-  const scheduleWhere = campusId ? { campusId } : {};
+  const campusIds = resolveCampusIds(params);
+  const clauses = buildCampusClauses(campusIds);
+  const { orderFilter, refundCampusFilter, orderWhere, classStudentWhere, scheduleWhere } = clauses;
 
   const now = new Date();
   const monthStart = startOfMonth(now);
@@ -473,11 +519,12 @@ export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummar
       },
     }),
     // 待安排补课：复用 remedial.service.countPendingAttendances（与 /api/remedials/pending 同口径）
-    countPendingAttendances(campusId).catch(() => 0),
+    // 多校区时取首个 id；countPendingAttendances 内部按单值过滤，多校区聚合留待该 service 单独适配
+    countPendingAttendances(campusIds?.[0]).catch(() => 0),
     // 学员预警：近 14 天累计缺勤 ≥2
-    getRepeatAbsentStudents(campusId, undefined),
+    getRepeatAbsentStudents(campusIds, undefined),
     // 学员预警：课时余额 ≤2
-    getLowBalanceStudents(campusId),
+    getLowBalanceStudents(campusIds),
     // 退费待审批（财务转为 TodoCard）
     prisma.refund.count({ where: { approvalStatus: 0, ...refundCampusFilter } }),
   ]);
@@ -490,7 +537,7 @@ export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummar
 
   return {
     kpis: [
-      { label: "在校学员", value: activeStudentsRows.length, unit: "人", hint: campusId ? "本校区在读" : "全公司在读" },
+      { label: "在校学员", value: activeStudentsRows.length, unit: "人", hint: clauses.isSingleCampus ? "本校区在读" : clauses.hasFilter ? "多校区在读" : "全公司在读" },
       { label: "本月新签", value: monthNewOrders._count ?? 0, unit: "单", hint: formatYuan(monthNewOrders._sum.payPrice ?? 0) },
       { label: "本月营收", value: formatYuan(monthRevenue._sum.price ?? 0), hint: `${monthRevenue._count ?? 0} 笔已对账` },
       { label: "本周到课率", value: `${attendanceRate}%`, hint: `${presentAtt}/${totalAtt} 出勤` },
@@ -516,9 +563,8 @@ export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummar
 
 export async function collectFinanceSummary(ctx: AuthContext, params: HomeSummaryParams): Promise<FinanceHomeSummary> {
   // 行级过滤：通过 payment.order.campusId（与 finance-refund.service.ts queryRefunds 同口径）
-  const orderFilter = params.campusId ? { order: { campusId: params.campusId } } : undefined;
-  // 对 Refund 而言通过 payment.order.campusId 过滤
-  const refundCampusFilter = params.campusId ? { payment: { order: { campusId: params.campusId } } } : {};
+  const campusIds = resolveCampusIds(params);
+  const { orderFilter, refundCampusFilter } = buildCampusClauses(campusIds);
 
   const now = new Date();
   const monthStart = startOfMonth(now);
@@ -698,23 +744,25 @@ export async function collectSalesSummary(ctx: AuthContext, params: HomeSummaryP
   // 行级过滤：sales 角色强制 salesUserId=ctx.userId；管理层切到 /home/sales 视角 salesUserId=undefined（看全部）
   const isSalesRole = ctx.roles.includes("sales") && !ctx.isSuperAdmin;
   const salesUserId = isSalesRole ? ctx.userId : undefined;
-  // 销售视角下「我的业绩」跨校区聚合（销售可能跨校区跟单）；管理层视角按校区下钻
-  const campusId = isSalesRole ? undefined : params.campusId;
+  // 销售视角下「我的业绩」跨校区聚合（lessons #172：销售可能跨校区跟单，强制清空 campusIds）；
+  // 管理层视角按 params 校区下钻（支持多校区并集）
+  const campusIds = isSalesRole ? null : resolveCampusIds(params);
+  const { campusFilter: campusOrderFilter } = buildCampusClauses(campusIds);
 
   const todayStart = startOfTodayShanghai();
   const monthStart = startOfMonth(todayStart);
 
-  // 线索过滤的 campus（lead-board.service 必填 campusId，super_admin 无 campus 时聚合全部）
+  // 线索过滤的 campus（lead-board.service 必填 campusId 数组，super_admin 无 campus 时聚合全部）
   let leadCampusFilter: string | string[];
-  if (campusId) leadCampusFilter = campusId;
-  else {
+  if (campusIds && campusIds.length > 0) {
+    leadCampusFilter = campusIds.length === 1 ? campusIds[0] : campusIds;
+  } else {
     const allCampuses = await prisma.campus.findMany({ select: { id: true } });
     leadCampusFilter = allCampuses.map((c) => c.id);
   }
 
   // 销售 / 学员订单过滤
   const orderSellerFilter = salesUserId ? { sellerId: salesUserId } : {};
-  const campusOrderFilter = campusId ? { campusId } : {};
 
   // 月目标：sales 角色查自己 user-specific 优先；管理层切到 sales 视角查 default
   const monthTargetCents = await getSalesMonthTargetCents(salesUserId);
@@ -848,8 +896,8 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
   // 教师角色行级过滤：classes.teachers.some.userId=ctx.userId（与 student.service queryStudents 同口径）
   const isTeacherRole = ctx.roles.includes("teacher") && !ctx.isSuperAdmin;
   const teacherUserId = isTeacherRole ? ctx.userId : undefined;
-  // 教师跨校区聚合（同 sales 设计，名下班级可能跨校区）；管理层视角按校区下钻
-  const campusId = isTeacherRole ? undefined : params.campusId;
+  // 教师跨校区聚合（同 sales 设计，名下班级可能跨校区）；管理层视角按 params 校区下钻（多校区并集）
+  const campusIds = isTeacherRole ? null : resolveCampusIds(params);
 
   const todayStart = startOfTodayShanghai();
   const todayEnd = new Date(todayStart);
@@ -864,10 +912,7 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
   const scheduleTeacherFilter = teacherUserId
     ? { OR: [{ teacherId: teacherUserId }, { class: { teachers: { some: { userId: teacherUserId } } } }] }
     : {};
-  const homeworkClassFilter = teacherUserId
-    ? { class: { teachers: { some: { userId: teacherUserId } } } }
-    : {};
-  const campusFilter = campusId ? { campusId } : {};
+  const { campusFilter } = buildCampusClauses(campusIds);
 
   const [todaySchedules, weekSchedules, homeworkPending, weekAttendances, monthFinishedSchedules, repeatAbsent] = await Promise.all([
     // 今日课表
@@ -898,10 +943,17 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
       },
     }),
     // 未批作业（HomeworkStudent.status=1 已提交未批改）
+    // 注意 class 字段必须合并写，不能 spread 两个 { class: ... } —— 后者会整体覆盖前者，
+    // 导致 teacher 过滤静默丢失（当前 isTeacherRole 时 campusIds=null 兜底，但合并写法更稳健）。
     prisma.homeworkStudent.count({
       where: {
         status: 1,
-        homework: { ...homeworkClassFilter, ...(campusId ? { class: { campusId } } : {}) },
+        homework: {
+          class: {
+            ...(teacherUserId ? { teachers: { some: { userId: teacherUserId } } } : {}),
+            ...(campusIds && campusIds.length > 0 ? { campusId: { in: campusIds } } : {}),
+          },
+        },
       },
     }),
     // 本周考勤聚合（到课率）
@@ -928,7 +980,7 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
       _count: true,
     }),
     // 学员预警：近 14 天累计缺勤 ≥2（教师视角，按 class.teachers 过滤学生范围）
-    getRepeatAbsentStudents(campusId, teacherUserId),
+    getRepeatAbsentStudents(campusIds, teacherUserId),
   ]);
 
   // 计算本周到课率
@@ -973,8 +1025,8 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
  * 前台首页：今日校区课表（接待家长来访可查）+ 本日到访（M6 阶段暂留空，未来接 Visit 表）。
  */
 export async function collectReceptionSummary(_ctx: AuthContext, params: HomeSummaryParams): Promise<ReceptionHomeSummary> {
-  const campusId = params.campusId;
-  const scheduleWhere = campusId ? { campusId } : {};
+  const campusIds = resolveCampusIds(params);
+  const { scheduleWhere } = buildCampusClauses(campusIds);
 
   const todayStart = startOfTodayShanghai();
   const todayEnd = new Date(todayStart);

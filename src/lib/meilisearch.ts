@@ -11,4 +11,11 @@ export const INDEXES = {
   STUDENTS: "students",
   LEADS: "leads",
   ORDERS: "orders",
+  CLASSES: "classes",
+  AGREEMENTS: "agreements",
+  USERS: "users",
+  REFUNDS: "refunds",
+  DISCOUNT_POLICIES: "discount_policies",
+  COURSE_SKUS: "course_skus",
+  RECONCILIATIONS: "reconciliations",
 } as const;

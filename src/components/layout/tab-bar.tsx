@@ -4,8 +4,8 @@ import { useRef, useState, useEffect, useCallback } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { X, Home, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
-import { cachedPageKeys, cachedPageStates } from "./tab-keep-alive";
+import { useTabStore, getTabTitle, normalizeTabKey } from "@/hooks/use-tab-store";
+import { cachedPageKeys, cachedPageStates, getLastRealHomePath } from "./tab-keep-alive";
 
 /** Tab 栏组件：显示已打开的标签页，支持右键菜单 */
 export function TabBar() {
@@ -16,9 +16,10 @@ export function TabBar() {
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
-  // 路由变化时自动注册 Tab
+  // 路由变化时自动注册 Tab（首页族 /home/{role} 归一化到 "/" 复用单一不可关闭首页 tab）
   useEffect(() => {
-    openTab(pathname, getTabTitle(pathname));
+    const key = normalizeTabKey(pathname);
+    openTab(key, getTabTitle(key));
   }, [pathname, openTab]);
 
   // 滚动状态检测
@@ -43,9 +44,11 @@ export function TabBar() {
     if (key !== activeKey) {
       setActive(key);
       // 已缓存页面：恢复 history state + 派发 popstate 让 Next.js 同步更新路由上下文
+      // 首页 tab key="/" 但 URL 需还原为最近真实 home 路径，避免再触发 / → /home/{role} redirect 闪烁
       if (cachedPageKeys.has(key)) {
         const savedState = cachedPageStates.get(key);
-        window.history.replaceState(savedState ?? null, "", key);
+        const targetUrl = key === "/" ? getLastRealHomePath() : key;
+        window.history.replaceState(savedState ?? null, "", targetUrl);
         window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
       } else {
         router.push(key);
@@ -65,7 +68,8 @@ export function TabBar() {
       if (next) {
         if (cachedPageKeys.has(next.key)) {
           const savedState = cachedPageStates.get(next.key);
-          window.history.replaceState(savedState ?? null, "", next.key);
+          const targetUrl = next.key === "/" ? getLastRealHomePath() : next.key;
+          window.history.replaceState(savedState ?? null, "", targetUrl);
           window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
         } else {
           router.push(next.key);
@@ -171,7 +175,8 @@ function TabContextMenu({ x, y, tabKey, closable, onClose }: {
     const { activeKey } = useTabStore.getState();
     if (cachedPageKeys.has(activeKey)) {
       const savedState = cachedPageStates.get(activeKey);
-      window.history.replaceState(savedState ?? null, "", activeKey);
+      const targetUrl = activeKey === "/" ? getLastRealHomePath() : activeKey;
+      window.history.replaceState(savedState ?? null, "", targetUrl);
       window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
     } else {
       router.push(activeKey);

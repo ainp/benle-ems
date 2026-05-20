@@ -1,10 +1,11 @@
 import { NextRequest } from "next/server";
 import { studentFormSchema, studentQuerySchema } from "@/schemas/student";
 import { createStudent, queryStudents } from "@/services/student.service";
-import { success, paginated, error } from "@/lib/api-response";
+import { success, paginated, error, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { hasPermission } from "@/lib/permissions";
 import { getDataScope } from "@/lib/data-scope";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 /** GET /api/students — 查询学生列表 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
@@ -45,8 +46,10 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const salesUserId = scope === "sales" ? ctx.userId : undefined;
     const teacherUserId = scope === "teacher" ? ctx.userId : undefined;
 
+    const campusId = resolveCampusFilter(ctx, sp.get("campusId"));
+
     const parsed = studentQuerySchema.safeParse({
-      campusId: sp.get("campusId"),
+      campusId,
       page: sp.get("page"),
       pageSize: sp.get("pageSize"),
       keyword: sp.get("keyword") || undefined,
@@ -61,6 +64,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const result = await queryStudents(parsed.data);
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
+    if (e instanceof CampusForbiddenError) return forbidden(e.message);
     const message = e instanceof Error ? e.message : "查询学生失败";
     return error("INTERNAL_ERROR", message, 500);
   }

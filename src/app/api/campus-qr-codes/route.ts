@@ -2,20 +2,27 @@ import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
 import { campusQrCodeSchema } from "@/schemas/finance";
-import { success, error } from "@/lib/api-response";
+import { success, error, forbidden } from "@/lib/api-response";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 /** GET /api/campus-qr-codes?campusId=xxx — 查询校区应急码 */
-async function handleGet(request: NextRequest) {
-  const campusId = request.nextUrl.searchParams.get("campusId");
-  const where: Record<string, unknown> = {};
-  if (campusId) where.campusId = campusId;
+async function handleGet(request: NextRequest, ctx: AuthContext) {
+  try {
+    const campusId = resolveCampusFilter(ctx, request.nextUrl.searchParams.get("campusId"));
+    const where: Record<string, unknown> = {};
+    if (campusId) where.campusId = campusId;
 
-  const data = await prisma.campusQrCode.findMany({
-    where,
-    orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
-    include: { campus: { select: { id: true, name: true } } },
-  });
-  return success(data);
+    const data = await prisma.campusQrCode.findMany({
+      where,
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
+      include: { campus: { select: { id: true, name: true } } },
+    });
+    return success(data);
+  } catch (e) {
+    if (e instanceof CampusForbiddenError) return forbidden(e.message);
+    const message = e instanceof Error ? e.message : "查询失败";
+    return error("INTERNAL_ERROR", message, 500);
+  }
 }
 
 /** POST /api/campus-qr-codes — 新增应急码 */

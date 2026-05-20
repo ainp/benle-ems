@@ -10,6 +10,7 @@ import type { periodRefundRequestSchema } from "@/schemas/finance";
 import * as Balance from "./class-hour-balance.service";
 import { recycleUnconsumedClassHours } from "./class-hour-generator";
 import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-helpers";
+import { upsertRefundDoc, fireSearchSync, fireRefundSync as fireRefund } from "./search.service";
 type PeriodRefundInput = z.infer<typeof periodRefundRequestSchema>;
 
 // ========== 编号生成 ==========
@@ -36,7 +37,7 @@ export async function createRefund(input: CreateRefundInput) {
   const totalRefunded = (refunded._sum.refundPrice || 0) + input.refundPrice;
   if (totalRefunded > payment.price) throw new Error("退款总额不能超过支付金额");
 
-  return prisma.refund.create({
+  const created = await prisma.refund.create({
     data: {
       no: generateRefundNo(),
       paymentId: input.paymentId,
@@ -45,6 +46,8 @@ export async function createRefund(input: CreateRefundInput) {
       status: 0,
     },
   });
+  fireSearchSync(`upsertRefundDoc(create)`, upsertRefundDoc(created.id));
+  return created;
 }
 
 /** 查询退款列表 */
@@ -128,7 +131,7 @@ export async function createClassHourRefundRequest(
   input: ClassHourRefundExecuteInput,
   operatorId?: string,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const refund = await prisma.$transaction(async (tx) => {
     const quote = await Balance.calculateRefund(tx, input.studentId, input.courseId, input.refundPeriods);
 
     // 若关联 paymentId：校验退款总额不超过支付金额（含待审批）
@@ -170,6 +173,8 @@ export async function createClassHourRefundRequest(
       },
     });
   });
+  fireRefund("class-hour-create", refund.id);
+  return refund;
 }
 
 /**
@@ -177,7 +182,7 @@ export async function createClassHourRefundRequest(
  * 仅记账（status 保持 0=未打款），后续迭代接入线上退款时置为 10
  */
 export async function approveClassHourRefund(refundId: string, approverId: string, comment?: string) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({ where: { id: refundId } });
     if (!refund) throw new Error("退款记录不存在");
     if (refund.refundType !== 1) throw new Error("仅课时退款可通过此接口审批");
@@ -210,6 +215,8 @@ export async function approveClassHourRefund(refundId: string, approverId: strin
       refundAmount: result.totalAmount,
     };
   });
+  fireRefund("class-hour-approve", result.refundId);
+  return result;
 }
 
 /**
@@ -231,7 +238,7 @@ export async function approveApprovalRejectedRefund(
   approverId: string,
   comment?: string,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({
       where: { id: refundId },
       include: {
@@ -394,6 +401,8 @@ export async function approveApprovalRejectedRefund(
       recycledClassHourCount: recycledCount,
     };
   });
+  fireRefund("approval-rejected-approve", result.refundId);
+  return result;
 }
 
 /**
@@ -416,7 +425,7 @@ export async function approveReconcileMismatchRefund(
   approverId: string,
   comment?: string,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({
       where: { id: refundId },
       include: {
@@ -574,6 +583,8 @@ export async function approveReconcileMismatchRefund(
       recycledClassHourCount: recycledCount,
     };
   });
+  fireRefund("reconcile-mismatch-approve", result.refundId);
+  return result;
 }
 
 /** 审批拒绝：仅更新状态，不动 ClassHour */
@@ -582,7 +593,7 @@ export async function rejectClassHourRefund(refundId: string, approverId: string
   if (!refund) throw new Error("退款记录不存在");
   if (refund.approvalStatus !== 0) throw new Error("仅待审批状态可操作");
 
-  return prisma.refund.update({
+  const updated = await prisma.refund.update({
     where: { id: refundId },
     data: {
       approvalStatus: 2,
@@ -591,6 +602,8 @@ export async function rejectClassHourRefund(refundId: string, approverId: string
       approveComment: comment,
     },
   });
+  fireRefund("class-hour-reject", refundId);
+  return updated;
 }
 
 /** 查询课时退款列表（带审批状态筛选） */
@@ -775,7 +788,7 @@ export async function createPeriodRefundRequest(
   input: PeriodRefundInput,
   ctx: { userId: string; isSuperAdmin: boolean; roles: string[] },
 ) {
-  return prisma.$transaction(async (tx) => {
+  const refund = await prisma.$transaction(async (tx) => {
     // 守卫：仅 Order.status=10 允许（与整单退费一致；防 UI 绕过）
     const guardItem = await tx.orderItem.findUnique({
       where: { id: input.orderItemId },
@@ -900,6 +913,8 @@ export async function createPeriodRefundRequest(
       },
     });
   });
+  fireRefund("period-create", refund.id);
+  return refund;
 }
 
 /**
@@ -915,7 +930,7 @@ export async function createPeriodRefundRequest(
  *  - 全期退完 → Order.status 10→40
  */
 export async function approvePeriodRefund(refundId: string, approverId: string, comment?: string) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({ where: { id: refundId } });
     if (!refund) throw new Error("退款记录不存在");
     if (refund.refundType !== 2) throw new Error("仅按期退费可走此接口");
@@ -1120,6 +1135,8 @@ export async function approvePeriodRefund(refundId: string, approverId: string, 
 
     return { refundId, refundPeriods: totalHours, refundAmount: plan.actualTotal, mode: plan.mode };
   });
+  fireRefund("period-approve", result.refundId);
+  return result;
 }
 
 // ========== 整单退费（Phase 4 — 多期 SKU 一键退） ==========
@@ -1238,7 +1255,7 @@ export async function createOrderRefundRequest(
   },
   ctx: { userId: string; isSuperAdmin: boolean; roles: string[] },
 ) {
-  return prisma.$transaction(async (tx) => {
+  const refund = await prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
       include: {
@@ -1322,6 +1339,8 @@ export async function createOrderRefundRequest(
       },
     });
   });
+  fireRefund("order-create", refund.id);
+  return refund;
 }
 
 /**
@@ -1333,7 +1352,7 @@ export async function createOrderRefundRequest(
  * - Order.status: 10→40（已退费终态）
  */
 export async function approveOrderRefund(refundId: string, approverId: string, comment?: string) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({ where: { id: refundId } });
     if (!refund) throw new Error("退款记录不存在");
     if (refund.refundType !== 3) throw new Error("仅整单退费可走此接口");
@@ -1453,11 +1472,13 @@ export async function approveOrderRefund(refundId: string, approverId: string, c
       refundAmount: refund.refundPrice,
     };
   });
+  fireRefund("order-approve", result.refundId);
+  return result;
 }
 
 /** 确认退款成功（模拟） */
 export async function confirmRefund(refundId: string) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({
       where: { id: refundId },
       include: { payment: true },
@@ -1488,4 +1509,6 @@ export async function confirmRefund(refundId: string) {
 
     return { success: true };
   });
+  fireRefund("confirm", refundId);
+  return result;
 }

@@ -47,6 +47,7 @@
 | `weekly-report-notification` | `0 9 * * 1` | 周一 09:00：给所有 super_admin/campus_admin 推送上周经营周报站内消息 + PDF 下载链接 | 报表/通知 | `Notification.relatedType+relatedId`（上周一 ISO 日期） | 漏推/重推：先 `DELETE FROM notifications WHERE relatedType='weekly_report' AND relatedId=...` 再手动触发；底层 helper：`runReportNotification('weekly')` |
 | `monthly-report-notification` | `0 9 1 * *` | 每月 1 号 09:00：上月经营月报推送 + PDF 链接 | 报表/通知 | `relatedId=YYYY-MM`（上月） | 同 weekly |
 | `yearly-report-notification` | `0 10 1 1 *` | 1 月 1 日 10:00（错峰 monthly 09:00）：去年经营年报推送 + PDF 链接 | 报表/通知 | `relatedId=YYYY`（去年） | 同 weekly |
+| `search-reindex` | `0 3 * * *` | 凌晨 3 点：全量重建 Meilisearch students/leads/orders 索引（兜底增量同步漂移） | 搜索/平台 | Meili addDocuments 幂等 by `primaryKey=id`；`initSearchIndexes` catch 创建冲突 | 失败：检查 `meilisearch-claude` 容器健康；手动触发 `POST /api/admin/search/init`（仅 super_admin）或 `/admin/jobs → search-reindex → Add Job` |
 
 > **未来扩展位**：若新增日报/季报/半年报，**只需** 在 `catalog.ts` 增加配置 + 复用 `runReportNotification(period)` helper + 本表追加一行，无需新建文件。
 
@@ -120,6 +121,7 @@
 | 日期 | 变更 | 操作人 |
 |---|---|---|
 | 2026-05-18 | 初版：从 `src/lib/cron/` setInterval 迁至 BullMQ；8 任务全量迁移（outbox-worker + 7 RepeatJob）；新增 Bull Board 管理 UI；dev 17/17 + prod 22/22 全绿 | ainp |
+| 2026-05-19 | 新增 `search-reindex` 每日 03:00 全量重建 Meilisearch 索引（兜底 student/lead/order CRUD fire-and-forget 增量同步漂移） | ainp |
 
 ---
 

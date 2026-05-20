@@ -2,13 +2,19 @@
 
 import { Suspense, useRef, useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { useTabStore } from "@/hooks/use-tab-store";
+import { useTabStore, normalizeTabKey, isHomeRoute } from "@/hooks/use-tab-store";
 
-/** 已缓存页面 key 集合，供 TabBar 判断是否需要完整导航 */
+/** 已缓存页面 key 集合，供 TabBar 判断是否需要完整导航。key 已经过 normalizeTabKey 归一化。 */
 export const cachedPageKeys = new Set<string>();
 
-/** 缓存每个页面首次访问时的 history.state，供 Tab 切换时恢复 */
+/** 缓存每个 tab key 首次访问时的 history.state，供 Tab 切换时恢复。 */
 export const cachedPageStates = new Map<string, unknown>();
+
+/** 记录最近一次访问的真实首页 URL（如 /home/admin），用于点击 "/" tab 时还原 URL 避免触发 redirect 闪烁 */
+let lastRealHomePath = "/";
+export function getLastRealHomePath(): string {
+  return lastRealHomePath;
+}
 
 /**
  * 抛出永不 resolve 的 Promise，使 Suspense 子树挂起。
@@ -44,13 +50,19 @@ function Freeze({ freeze, children }: { freeze: boolean; children: React.ReactNo
  */
 export function TabKeepAlive({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const cacheKey = normalizeTabKey(pathname);
   const { tabs, activeKey } = useTabStore();
   const cachedPages = useRef(new Map<string, React.ReactNode>());
 
-  // 仅首次访问时缓存 children
-  if (!cachedPages.current.has(pathname)) {
-    cachedPages.current.set(pathname, children);
-    cachedPageKeys.add(pathname);
+  // 同步记录最近一次真实首页 URL，用于 handleClick("/") 还原 URL 防 redirect 闪烁
+  if (isHomeRoute(pathname) && pathname !== "/") {
+    lastRealHomePath = pathname;
+  }
+
+  // 仅首次访问时缓存 children（按归一化 key，首页族 6 路由共享同一缓存槽位）
+  if (!cachedPages.current.has(cacheKey)) {
+    cachedPages.current.set(cacheKey, children);
+    cachedPageKeys.add(cacheKey);
   }
 
   // 清理已关闭 Tab 的缓存
@@ -62,10 +74,10 @@ export function TabKeepAlive({ children }: { children: React.ReactNode }) {
     }
   }
 
-  // 保存每个页面的 history.state，用于 Tab 切换时恢复 Next.js 路由上下文
+  // 保存每个 tab key 的 history.state，用于 Tab 切换时恢复 Next.js 路由上下文
   useEffect(() => {
-    cachedPageStates.set(pathname, window.history.state);
-  }, [pathname]);
+    cachedPageStates.set(cacheKey, window.history.state);
+  }, [cacheKey]);
 
   // KeepAlive 防护：清除 Radix Dialog 残留的 body pointer-events: none
   useEffect(() => {

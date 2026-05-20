@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { createLeadSchema, leadQuerySchema } from "@/schemas/lead";
 import { createLead, queryLeads } from "@/services/lead.service";
-import { success, paginated, error } from "@/lib/api-response";
+import { success, paginated, error, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { getDataScope } from "@/lib/data-scope";
+import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 
 /** GET /api/leads — 查询线索列表 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
@@ -16,8 +17,10 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       ? ctx.userId
       : searchParams.get("salesUserId") || undefined;
 
+    const campusId = resolveCampusFilter(ctx, searchParams.get("campusId"));
+
     const parsed = leadQuerySchema.safeParse({
-      campusId: searchParams.get("campusId"),
+      campusId,
       page: searchParams.get("page"),
       pageSize: searchParams.get("pageSize"),
       keyword: searchParams.get("keyword") || undefined,
@@ -33,6 +36,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const result = await queryLeads(parsed.data);
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
+    if (e instanceof CampusForbiddenError) return forbidden(e.message);
     const message = e instanceof Error ? e.message : "查询线索失败";
     return error("INTERNAL_ERROR", message, 500);
   }

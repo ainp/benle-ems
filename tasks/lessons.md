@@ -1673,3 +1673,160 @@ Prisma 的 `groupBy + having` 对 `_sum.x.lte` 支持有限（一些 Prisma 版�
 
 **关联**：lessons #155（schoolin 销售校友查询的多对多 groupBy 优化）—— 同类问题，N+1 → 1 的工程模式都适用。
 
+### #174 — 搜索历史用 localStorage 不写后端的判定边界
+**全局搜索 M5 搜索历史方案**：每用户独立、不需要跨设备、不影响其他用户、纯前端 UX → 用 localStorage 不需要后端表。
+
+**评估清单（满足 4 条则选 localStorage）**：
+- ✅ 数据天然属于"本设备 + 本用户"语义（搜索历史/最近浏览/草稿/编辑器偏好）
+- ✅ 单设备使用占主流（不需要切设备同步）
+- ✅ 量级小（这里 5 条，每条 < 100 字节）
+- ✅ 丢了不致命（清缓存也只是历史归零，不影响功能）
+
+**反面例子**（不应走 localStorage）：销售/教师跨设备打卡记录、合同草稿、订单 cart —— 这些丢了客户/财务追责，必须后端。
+
+**实现要点**：
+- 模块级 helper（`readHistory/writeHistory/upsertHistory`）放组件外面，**避免每次 render 重建闭包**
+- 写入用 `useRef<string>` 锁防止"同一关键词每次按键都更新 ts"（debounce 触发 N 次但 trim 后相等只写 1 次）
+- 读取时 `JSON.parse` 必须 `try/catch` + 类型校验（用户可能手动改 localStorage）
+- `try/catch writeHistory` 兜底容量超限（5 × 100 字节虽然不会爆，但浏览器隐私模式 localStorage 可能完全不可写）
+- 重置 dialog 时清 `lastWrittenRef.current=""` 避免下次唤起带状态污染
+
+**反模式**：
+- 直接 localStorage 写入而不 trim/去重 → 同关键词残留 5 条占满
+- 不做类型校验 → 用户改 localStorage 注 `[{}]` 导致 UI 渲染崩
+- "热搜词"用 localStorage → 这是跨用户聚合，必须后端表
+
+### #175 — 审计日志写入的 fire-and-forget 模式（路由层 vs service 层）
+**M5 写 SearchAuditLog 设计决策**：审计写入应该在**路由层**而非 service 层，让 service 保持纯函数。
+
+**为什么不在 service 层**：
+- service 不应该感知 `ip` / `userAgent` / `request.headers` —— 这些是 HTTP 层的概念
+- service 不该测量"路由层响应时长"（service 内部可能有缓存，时长不包含序列化/网络开销）
+- 多入口（Cmd+K / 旧 GlobalSearch / 未来移动端）都调同一个 service，但只有 HTTP 路由层有这些上下文
+
+**实现要点**：
+```ts
+function fireSearchAudit(input) {
+  prisma.searchAuditLog.create({ data: { ... } })
+    .catch((e) => console.error("[search-audit] write failed:", e));
+}
+
+async function handleGet(request, ctx) {
+  const startedAt = Date.now();
+  const result = await globalSearch(q, opts);
+  const queryDurationMs = Date.now() - startedAt;
+  fireSearchAudit({
+    userId: ctx.userId, role: ctx.roles[0] ?? "unknown",
+    q, hitCount: result.totalHits, queryDurationMs,
+    ip: request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
+      ?? request.headers.get("x-real-ip") ?? null,
+    userAgent: request.headers.get("user-agent"),
+  });
+  return success(result);
+}
+```
+
+**关键细节**：
+- **不 await** —— 审计写失败绝不能拖垮搜索响应。`.catch` 只 log 不抛
+- **slice 截断防 VARCHAR 溢出**：q→200 / ip→50 / userAgent→500（DB 列定义同步）
+- **`x-forwarded-for` 取第一个**（split + trim）—— Cloudflare/Caddy 反代后可能链式累加 `client_ip, proxy1_ip, proxy2_ip`
+- **`role` 取 `ctx.roles[0]`**（多角色用户挑首个，fallback "unknown" 防 NOT NULL 违约）
+- 表索引设计：`(createdAt)` 时序查询 / `(userId, createdAt)` 个人轨迹 / `(hitCount)` 零命中分析
+
+**反模式**：
+- `await prisma.create()` 阻塞响应 —— 审计 DB 慢/挂会拖垮主流程
+- service 内部接 `Request` 参数 —— 把 HTTP 关注点泄漏到业务层
+- 不截断字段长度 → 用户 UA 超 500 字符 prisma 抛错（hard crash）
+
+### #176 — VPS ssh + docker exec psql 的引号嵌套陷阱（base64 兜底法）
+**prod 验证脚本里频繁踩坑**：`ssh deploy@host 'cd /opt && ... psql -c "SELECT ..."'` 在 SQL 含单引号（如 `'public.search_audit_logs'`）或双引号（如 `"userId"`）时全 break。
+
+**三层嵌套**：
+1. 本地 zsh（Node `execSync` 走 zsh）
+2. ssh 远端 bash（接收完整命令字符串）
+3. docker exec psql（接收 -c 后的 SQL 字符串）
+
+每层都有自己的引号/转义规则，硬手写 escape 必然有遗漏。
+
+**Bug 表现**：
+- 本地 `$()` 被 zsh 提前展开（`echo $(...)` 在本地执行了！）
+- 远端 `\"userId\"` 在 base64 解码后是 `\"userId\"`，psql 把 `\"` 当成元命令 `\u`/`\d` 报 invalid command
+- 远端 SQL 含 `'public.x'` 会闭合外层单引号
+
+**最干净的兜底法**：
+```js
+function sshPsql(sql) {
+  // 把整段远端 shell 脚本 base64 编码，本地 zsh 不会展开任何 $；远端 bash -c 解码后执行
+  const b64 = Buffer.from(sql).toString("base64");
+  const remoteScript = `cd /opt/ems && set -a && source .env.production.local && set +a && \
+    echo ${b64} | base64 -d > /tmp/q.sql && \
+    docker cp /tmp/q.sql postgres-claude:/tmp/q.sql && \
+    docker exec -e PGPASSWORD=$POSTGRES_PASSWORD postgres-claude \
+      psql -U $POSTGRES_USER -d $POSTGRES_DB -t -A -f /tmp/q.sql`;
+  const remoteB64 = Buffer.from(remoteScript).toString("base64");
+  const cmd = `ssh -p 22 deploy@host 'echo ${remoteB64} | base64 -d | bash'`;
+  return execSync(cmd, { encoding: "utf8", shell: "/bin/zsh" }).trim();
+}
+```
+
+**关键点**：
+- **本地 cmd 用单引号包裹**（防 `$` 展开）
+- **远端用 `-f /tmp/q.sql`**（从文件读 SQL）而非 `-c "$SQL"`（避免再一层引号嵌套）
+- **base64 整段编码**（不只 SQL，整个远端脚本都编码）
+
+**适用范围**：所有「本地 → ssh → docker exec → psql」三层场景，复杂 SQL 一律走 base64-from-file。简单 SQL（无引号无 `$`）可以省事用 `psql -c`。
+
+**关联**：lessons #136（prismaExec base64 工具技巧）—— 同款思路，把复杂载荷编码成 base64 透传。
+
+### #177 — Playwright prod 验证脚本里改 search 关键词避免假阴
+**M5 prod 验证第一次跑 `q=admin` 返回 totalHits=0** —— 不是 bug 是数据：admin 用户在 username 字段有 `admin`，但 Meili 中文分词器对纯英文短词的索引边界处理弱，加上 `users` 索引可能只索引 nickname 不索引 username。
+
+**症状**：dev `q=admin` 命中 2 条，prod 命中 0 条 → 不是 bug 是 prod 数据不同 + 索引语义差异。
+
+**判定步骤**：
+1. 先 `ssh + docker exec psql` 看 prod 真实数据（`SELECT username, nickname FROM users LIMIT 3`）
+2. 选数据**真正存在**且**高频**的关键词作为搜索 fixture（如 `测试` / `教师` / 校区名）
+3. 不要假定 dev 测试数据和 prod 一样
+
+**Playwright prod 验证脚本通用要点**：
+- ✅ 用 prod 真实但稳定存在的关键词（如 dictionary 字典词、固定测试账号名）
+- ✅ 至少跑 2 个关键词验证（一个保证命中、一个保证零命中）
+- ❌ 不要假设 dev 数据 = prod 数据
+- ❌ 不要用 super_admin 账号名作为搜索目标（被多种 role/visibility 规则过滤掉）
+
+**通用反模式**：dev 跑通就 push prod 不做 prod fixture 调研 → "代码对，数据对不上"
+
+### #178 — `resolveCampusFilter` 单值 fallback `campusIds[0]` 是多校区用户的隐藏 bug
+
+**场景**：M6-B 修复前，`/api/home/summary` 路由用 `resolveCampusFilter(ctx, sp.get("campusId"))`：
+- super_admin 未传 → returns `undefined`（OK，service 内部不过滤）
+- 多校区 finance 未传 → fallback **`ctx.campusIds[0]`**（只见第 1 个校区，其他校区数据**静默丢失**）
+
+**关键测试断言（必须包含一致性校验）**：
+1. 不传 campusId → 聚合数 A
+2. 传 campusId=campus_1 → 单值 B1
+3. 传 campusId=campus_3 → 单值 B2
+4. **A === B1 + B2** 才算多校区聚合正确（修复前 A === B1）
+
+dev 验证 `verify-home-multi-campus-dev.mjs` 实测：聚合 in-flight=3 = campus_1(1) + campus_3(2) ✅。
+
+**根治方案**：route 层换 `resolveCampusFilterMulti` 返回 `string[]`，service 内部用 `{ in: campusIds }` + raw SQL `IN (${Prisma.join(campusIds)})`。helper 抽 `buildCampusClauses(campusIds: string[] | null)` 一次产出 6 个 where 子句，保证多 collector 一致。
+
+**反模式判定**：API 入口看到 `resolveCampusFilter`（单值版）的列表/聚合查询，问"如果用户持 2 个校区会怎样" — 若答案是"只看一个"就是 bug。详情/创建/单值下钻才该用单值版。
+
+### #179 — service 层零信任原则：不要假设"id 难猜=安全"
+
+**场景**：M6-A 修复前，`createAgreement(input)`、`signAgreement(id)`、`queryAgreements(input)` 完全无 ctx 守卫——sales 用户通过 `orders:write` 权限直通后，传任意 orderId 即可越权创建/签他人合同。原代码假设"cuid 不可枚举" + "前端 UI 不会显示他人订单" 兜底，但：
+1. 内部接口被绕过的可能性永远存在
+2. 行级数据安全依赖前端是反模式
+3. agreement 还有 GET 列表，缺 ctx 过滤就直接泄露全公司合同
+
+**正确的模式**：service 层接 `AgreementScope { campusIds, sellerId, isSuperAdmin }` 纯数据（不依赖 next-auth），route 层 buildAgreementScope(ctx) 拍扁。`assertOrderAccessible(orderId, scope)` 三重校验：
+1. `!isSuperAdmin && campusIds.length > 0 && !campusIds.includes(order.campusId)` → 403
+2. `sellerId !== null && order.sellerId !== sellerId` → 403（sales 行级）
+3. 查询时 where 同时拼 `order.campusId IN [...]` + `order.sellerId = ...`
+
+**字段陷阱**：Order 模型用 `sellerId`（不是 `salesUserId`，那是 Lead 模型的字段）；改造时一定要 grep prisma schema 确认字段名。
+
+**通用扩展**：M6-C 同步发现 6 个 list route 都漏 `resolveCampusFilter` 越权守卫（leads/coupons/classrooms/promotion-codes/campus-qr-codes/students）— 这类 P0 容易"个个都看着没事，串起来就成灾"。**修复策略**：route 层入口加 try/catch resolveCampusFilter，CampusForbiddenError → return forbidden(e.message)；不动 service 层签名。最小侵入但闭合数据越权口子。
+

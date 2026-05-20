@@ -311,6 +311,12 @@ export async function signAndGenerateAgreements(
     console.error(`[合同签署][后台] 整体处理失败 order=${order.no}`, err),
   );
 
+  // 同步搜索索引：所有新建合同 doc 上链
+  const { upsertAgreementDoc, fireSearchSync } = await import("./search.service");
+  for (const aid of agreementIds) {
+    fireSearchSync(`upsertAgreementDoc(generate:${order.no})`, upsertAgreementDoc(aid));
+  }
+
   console.log(
     `[合同签署] 订单 ${order.no}: 一次签署生成 ${agreementIds.length} 份合同（签名图 + PDF 异步处理中）`
   );

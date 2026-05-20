@@ -3,11 +3,15 @@
  *
  * 根据用户角色决定数据可见范围：
  * - all: 超级管理员，无任何过滤
- * - campus: 校区级（campus_admin / finance / receptionist），按 campusId 过滤
- * - sales: 销售人员，只看自己名下数据
- * - teacher: 教师，只看自己任教的班级/排课
+ * - campus: 校区级（campus_admin / finance / receptionist），按 ctx.campusIds 多校区并集过滤；
+ *   单一真理源参见 `docs/role-permission-matrix.md` 第 1 节
+ * - sales: 销售人员，campus + 行级（sellerId = ctx.userId）双重过滤
+ * - teacher: 教师，campus + 行级（ClassTeacher.userId = ctx.userId）双重过滤
  *
  * 后端 AuthContext 与前端 useAuth 共用此函数，保证 RBAC 单一真源（避免角色优先级前后端漂移）。
+ *
+ * receptionist 适配（M6 单一真理源）：receptionist 走 "campus" scope，与 campus_admin/finance 同一档；
+ * 权限差异通过 `permissions.ts` 表达（receptionist 缺 settings / finance:write / reports.* / schoolin 4 类）。
  */
 
 import type { RoleCode } from "./permissions";

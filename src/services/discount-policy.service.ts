@@ -3,6 +3,11 @@ import type {
   CreateDiscountPolicyInput,
   UpdateDiscountPolicyInput,
 } from "@/schemas/discount-policy";
+import {
+  upsertDiscountPolicyDoc,
+  deleteDiscountPolicyDoc,
+  fireSearchSync,
+} from "./search.service";
 
 // ========== 查询 ==========
 
@@ -76,12 +81,16 @@ export async function getDiscountPolicyById(id: string) {
 
 /** 创建优惠政策 */
 export async function createDiscountPolicy(input: CreateDiscountPolicyInput) {
-  return prisma.discountPolicy.create({ data: input });
+  const created = await prisma.discountPolicy.create({ data: input });
+  fireSearchSync(`upsertDiscountPolicyDoc(create)`, upsertDiscountPolicyDoc(created.id));
+  return created;
 }
 
 /** 更新优惠政策 */
 export async function updateDiscountPolicy(id: string, input: UpdateDiscountPolicyInput) {
-  return prisma.discountPolicy.update({ where: { id }, data: input });
+  const updated = await prisma.discountPolicy.update({ where: { id }, data: input });
+  fireSearchSync(`upsertDiscountPolicyDoc(update)`, upsertDiscountPolicyDoc(id));
+  return updated;
 }
 
 /** 删除优惠政策（仅允许删除无订单引用、无 SKU 绑定的） */
@@ -96,5 +105,7 @@ export async function deleteDiscountPolicy(id: string) {
   if (skuCount > 0) {
     throw new Error(`该续费政策被 ${skuCount} 个课程规格(SKU)绑定为续费档位，请先在 SKU 表单中解除绑定再删除`);
   }
-  return prisma.discountPolicy.delete({ where: { id } });
+  const deleted = await prisma.discountPolicy.delete({ where: { id } });
+  fireSearchSync(`deleteDiscountPolicyDoc(${id})`, deleteDiscountPolicyDoc(id));
+  return deleted;
 }

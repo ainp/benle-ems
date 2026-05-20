@@ -10,6 +10,12 @@ import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
 import type { AlipayNotifyData } from "@/lib/alipay";
 import { generateRefundNo } from "./finance-refund.service";
+import {
+  upsertReconciliationDoc, upsertRefundDoc,
+  fireSearchSync,
+  fireRefundSync as fireRefund,
+  fireReconciliationSync as fireReconciliation,
+} from "./search.service";
 
 // ========== 编号生成 ==========
 
@@ -182,6 +188,7 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
   if (result.pdfIds.length > 0) {
     triggerAgreementPdfGenerationAsync(result.pdfIds);
   }
+  fireReconciliation("create-offline", result.payment.id);
   return result.payment;
 }
 
@@ -371,6 +378,7 @@ export async function reviewOfflinePayment(
   if (transferActivationPdfIds.length > 0) {
     triggerAgreementPdfGenerationAsync(transferActivationPdfIds);
   }
+  fireReconciliation("review", paymentId);
   return result;
 }
 
@@ -391,7 +399,7 @@ export async function markReconcileAnomaly(
   reviewerUserId: string,
   reviewComment: string
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     if (payment.reviewStatus !== 1) throw new Error("当前状态不允许标记异常");
@@ -442,6 +450,8 @@ export async function markReconcileAnomaly(
 
     return { success: true };
   });
+  fireReconciliation("mark-anomaly", paymentId);
+  return result;
 }
 
 // ========== 对账异常出口（reviewStatus=3 后的三种处理路径） ==========
@@ -548,6 +558,7 @@ export async function reapproveReconcileAnomaly(
   if (transferActivationPdfIds.length > 0) {
     triggerAgreementPdfGenerationAsync(transferActivationPdfIds);
   }
+  fireReconciliation("reapprove", paymentId);
   return result;
 }
 
@@ -574,7 +585,7 @@ export async function createReconcileMismatchRefund(
   actualAmount: number,
   reviewComment: string,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     assertReconcileAnomalyState(payment, "金额不符退款");
@@ -702,6 +713,9 @@ export async function createReconcileMismatchRefund(
       delta: payment.price - actualAmount,
     };
   });
+  fireReconciliation("mismatch-refund-create", paymentId);
+  fireRefund("reconcile-mismatch-create", result.refundId);
+  return result;
 }
 
 /**
@@ -725,7 +739,7 @@ export async function closeReconcileLost(
   reviewerUserId: string,
   reviewComment: string,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new Error("支付单不存在");
     assertReconcileAnomalyState(payment, "确认丢账并关闭");
@@ -854,6 +868,8 @@ export async function closeReconcileLost(
       },
     };
   });
+  fireReconciliation("close-lost", paymentId);
+  return result;
 }
 
 // ========== 微信支付（Native 扫码） ==========

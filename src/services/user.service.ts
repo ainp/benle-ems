@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { hash } from "bcryptjs";
+import { upsertUserDoc, deleteUserDoc, fireSearchSync } from "./search.service";
 
 // ========== 用户管理 ==========
 
@@ -64,8 +65,8 @@ export async function createUser(data: {
   }
   const passwordHash = await hash(password, 12);
 
-  return prisma.$transaction(async (tx) => {
-    const user = await tx.user.create({
+  const user = await prisma.$transaction(async (tx) => {
+    const created = await tx.user.create({
       data: {
         ...userData,
         username,
@@ -78,17 +79,20 @@ export async function createUser(data: {
     // 写入角色关联
     if (roleIds && roleIds.length > 0) {
       await tx.userRole.createMany({
-        data: roleIds.map((roleId) => ({ userId: user.id, roleId })),
+        data: roleIds.map((roleId) => ({ userId: created.id, roleId })),
       });
     }
     // 写入多校区关联
     if (campusIds && campusIds.length > 0) {
       await tx.userCampus.createMany({
-        data: campusIds.map((cId) => ({ userId: user.id, campusId: cId })),
+        data: campusIds.map((cId) => ({ userId: created.id, campusId: cId })),
       });
     }
-    return user;
+    return created;
   });
+
+  fireSearchSync(`upsertUserDoc(create)`, upsertUserDoc(user.id));
+  return user;
 }
 
 export async function updateUser(id: string, data: {
@@ -104,7 +108,7 @@ export async function updateUser(id: string, data: {
 }, operatorId?: string) {
   const { roleIds, campusId, campusIds, password, username, ...userData } = data;
 
-  return prisma.$transaction(async (tx) => {
+  const user = await prisma.$transaction(async (tx) => {
     const updateData: Record<string, unknown> = { ...userData };
     let credentialChanged = false;
 
@@ -171,17 +175,22 @@ export async function updateUser(id: string, data: {
 
     return user;
   });
+
+  fireSearchSync(`upsertUserDoc(update)`, upsertUserDoc(id));
+  return user;
 }
 
 /** 硬删除用户（有业务数据关联时拒绝删除） */
 export async function deleteUser(id: string) {
-  return prisma.$transaction(async (tx) => {
+  const deleted = await prisma.$transaction(async (tx) => {
     // 先删除角色和校区关联（Cascade 关系）
     await tx.userRole.deleteMany({ where: { userId: id } });
     await tx.userCampus.deleteMany({ where: { userId: id } });
     // 硬删除用户——如果有订单/作业等外键引用，Prisma 会抛出外键约束错误
     return tx.user.delete({ where: { id } });
   });
+  fireSearchSync(`deleteUserDoc(${id})`, deleteUserDoc(id));
+  return deleted;
 }
 
 // ========== 角色管理 ==========

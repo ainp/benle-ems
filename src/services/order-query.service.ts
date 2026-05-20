@@ -3,6 +3,7 @@ import type { UpdateOrderInput, OrderQueryInput, CancelOrderInput } from "@/sche
 import type { CancelReasonCode } from "@/lib/order-cancel-reasons";
 import { isPhase2EnabledForCampus } from "@/lib/feature-flags";
 import { UNDO_CANCEL_WINDOW_MINUTES } from "@/lib/cancel-window";
+import { upsertOrderDoc, deleteOrderDoc, fireSearchSync } from "./search.service";
 
 // 注意：本文件不直接 import wechat-pay/alipay，避免被 cron / instrumentation 链路把
 // Node 内置模块（crypto/fs）拉进 Edge candidate 导致 build 失败。
@@ -295,10 +296,12 @@ export async function getOrderById(id: string) {
 
 /** 更新订单 */
 export async function updateOrder(id: string, input: UpdateOrderInput) {
-  return prisma.order.update({
+  const order = await prisma.order.update({
     where: { id },
     data: input,
   });
+  fireSearchSync("order:update", upsertOrderDoc(id));
+  return order;
 }
 
 // ========== 订单取消 ==========
@@ -538,6 +541,7 @@ export async function cancelOrder(
     };
   });
 
+  fireSearchSync("order:cancel", upsertOrderDoc(id));
   return {
     ...result.updated,
     releasedAmounts: result.releasedAmounts,
@@ -592,7 +596,7 @@ export async function undoCancelOrder(
     throw new Error("该订单使用硬释放模式取消，无法撤销（请重新创建订单）");
   }
 
-  return prisma.$transaction(async (tx) => {
+  const restored = await prisma.$transaction(async (tx) => {
     // 1) 清除冻结标记（恢复优惠券/优惠码/定金的可用性）
     await tx.coupon.updateMany({
       where: { orderId: id, pendingReleaseAt: { not: null } },
@@ -612,7 +616,7 @@ export async function undoCancelOrder(
       data: { status: 0, pendingReleaseAt: null },
     });
     // 3) 恢复订单状态
-    const restored = await tx.order.update({
+    const updated = await tx.order.update({
       where: { id },
       data: {
         status: lastLog.fromStatus,
@@ -647,8 +651,10 @@ export async function undoCancelOrder(
         },
       },
     });
-    return restored;
+    return updated;
   });
+  fireSearchSync("order:undo-cancel", upsertOrderDoc(id));
+  return restored;
 }
 
 // ========== 订单删除 ==========
@@ -661,8 +667,10 @@ export async function deleteOrder(id: string) {
     throw new Error("已付款订单不允许删除（status=5 待对账 / 10 已对账 / 40 已退费）");
   }
 
-  return prisma.order.update({
+  const updated = await prisma.order.update({
     where: { id },
     data: { deletedAt: new Date() },
   });
+  fireSearchSync("order:delete", deleteOrderDoc(id));
+  return updated;
 }

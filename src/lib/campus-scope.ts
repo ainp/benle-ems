@@ -56,3 +56,33 @@ export function canAccessCampus(ctx: AuthContext, entityCampusId: string | null 
   if (!entityCampusId) return false;
   return ctx.campusIds.includes(entityCampusId);
 }
+
+/**
+ * 搜索 / 聚合 API 多校区并集解析（与 resolveCampusFilter 单值版互补）
+ *
+ * - super_admin：requested 存在 → [requested]；否则 → []（不过滤）
+ * - 非 super_admin + campusIds 空 → throw（防误展示）
+ * - 非 super_admin + 传 requested 越权 → throw
+ * - 非 super_admin + 传 requested 命中 → [requested]（切到单校区视图）
+ * - 非 super_admin + 没传 → ctx.campusIds（全部并集）
+ *
+ * @returns 空数组 = 不加 campus filter；非空 = filter `campusId IN [...]`
+ */
+export function resolveCampusFilterMulti(
+  ctx: AuthContext,
+  requestedCampusId: string | null | undefined,
+): string[] {
+  if (ctx.isSuperAdmin) {
+    return requestedCampusId ? [requestedCampusId] : [];
+  }
+  if (ctx.campusIds.length === 0) {
+    throw new CampusForbiddenError("用户未绑定任何校区");
+  }
+  if (requestedCampusId) {
+    if (!ctx.campusIds.includes(requestedCampusId)) {
+      throw new CampusForbiddenError();
+    }
+    return [requestedCampusId];
+  }
+  return ctx.campusIds;
+}

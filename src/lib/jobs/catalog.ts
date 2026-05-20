@@ -127,6 +127,16 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     manualTriggerable: true,
     handler: async () => (await import("./definitions/report-notification")).runYearly,
   },
+  {
+    name: "search-reindex",
+    schedule: { cron: "0 3 * * *", tz: APP_TZ },
+    description: "凌晨 3 点：全量重建 Meilisearch students/leads/orders 索引（兜底增量同步漂移）",
+    owner: "搜索/平台",
+    idempotencyKey: "Meili addDocuments 幂等 by primaryKey=id；initSearchIndexes catch 创建冲突",
+    runbook: "失败：检查 meilisearch-claude 容器健康；手动触发 /api/admin/search/init（仅 super_admin）或 /admin/jobs → search-reindex → Add Job",
+    manualTriggerable: true,
+    handler: async () => (await import("./definitions/search-reindex")).rebuildAllSearchIndexes,
+  },
 ] as const;
 
 const JOB_INDEX: Map<string, JobConfig> = new Map(

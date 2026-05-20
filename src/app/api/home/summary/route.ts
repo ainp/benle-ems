@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error } from "@/lib/api-response";
-import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
+import { resolveCampusFilterMulti, CampusForbiddenError } from "@/lib/campus-scope";
 import { isHomeRole, inferHomeRole, type HomeRole } from "@/lib/home-role";
 import { collectHomeSummary, type HomeSummary } from "@/services/home-summary.service";
 
@@ -21,8 +21,9 @@ interface CacheEntry {
  */
 const cache = new Map<string, CacheEntry>();
 
-function cacheKey(userId: string, role: HomeRole, campusId: string | undefined, isSuperAdmin: boolean): string {
-  return `${userId}|${role}|${campusId ?? "_"}|${isSuperAdmin ? "S" : "N"}`;
+function cacheKey(userId: string, role: HomeRole, campusIds: string[], isSuperAdmin: boolean): string {
+  const sortedIds = campusIds.slice().sort().join(",");
+  return `${userId}|${role}|${sortedIds || "_"}|${isSuperAdmin ? "S" : "N"}`;
 }
 
 function setCache(key: string, entry: CacheEntry) {
@@ -37,9 +38,9 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
 
-    let campusId: string | undefined;
+    let campusIds: string[];
     try {
-      campusId = resolveCampusFilter(ctx, sp.get("campusId"));
+      campusIds = resolveCampusFilterMulti(ctx, sp.get("campusId"));
     } catch (e) {
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
@@ -54,14 +55,14 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       return error("FORBIDDEN", "无权限查看全公司视图", 403);
     }
 
-    const key = cacheKey(ctx.userId, role, campusId, ctx.isSuperAdmin);
+    const key = cacheKey(ctx.userId, role, campusIds, ctx.isSuperAdmin);
     const now = Date.now();
     const hit = cache.get(key);
     if (hit && now - hit.at < CACHE_WINDOW_MS) {
       return success({ ...hit.value, meta: { cached: true, generatedAt: hit.at } });
     }
 
-    const summary = await collectHomeSummary(ctx, role, { campusId });
+    const summary = await collectHomeSummary(ctx, role, { campusIds });
     setCache(key, { at: now, value: summary });
 
     return success({ ...summary, meta: { cached: false, generatedAt: now } });

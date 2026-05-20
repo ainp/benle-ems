@@ -4,6 +4,10 @@ import type {
   CreateCourseInput, UpdateCourseInput, CreateSkuInput, UpdateSkuInput,
   PeriodTemplateInput, CourseQueryInput,
 } from "@/schemas/course";
+import {
+  upsertCourseSkuDoc, deleteCourseSkuDoc,
+  fireSearchSync,
+} from "./search.service";
 
 // ========== 课程 SPU ==========
 
@@ -130,7 +134,7 @@ async function assertRenewalPolicyValid(
 /** 添加 SKU（含期模板，事务内） */
 export async function createSku(input: CreateSkuInput) {
   const period = sumPeriod(input.periodTemplates);
-  return prisma.$transaction(async (tx) => {
+  const sku = await prisma.$transaction(async (tx) => {
     await assertRenewalPolicyValid(tx, input.renewalDiscountPolicyId);
     return tx.courseSku.create({
       data: {
@@ -154,12 +158,14 @@ export async function createSku(input: CreateSkuInput) {
       select: SKU_WITH_TEMPLATES_SELECT,
     });
   });
+  fireSearchSync(`upsertCourseSkuDoc(create)`, upsertCourseSkuDoc(sku.id));
+  return sku;
 }
 
 /** 更新 SKU（含期模板，整批替换，事务内） */
 export async function updateSku(id: string, input: UpdateSkuInput) {
   const period = sumPeriod(input.periodTemplates);
-  return prisma.$transaction(async (tx) => {
+  const sku = await prisma.$transaction(async (tx) => {
     await assertRenewalPolicyValid(tx, input.renewalDiscountPolicyId);
     await tx.courseSkuPeriodTemplate.deleteMany({ where: { skuId: id } });
     return tx.courseSku.update({
@@ -184,13 +190,17 @@ export async function updateSku(id: string, input: UpdateSkuInput) {
       select: SKU_WITH_TEMPLATES_SELECT,
     });
   });
+  fireSearchSync(`upsertCourseSkuDoc(update)`, upsertCourseSkuDoc(id));
+  return sku;
 }
 
 /** 删除 SKU */
 export async function deleteSku(id: string) {
   const orderCount = await prisma.orderItem.count({ where: { skuId: id } });
   if (orderCount > 0) throw new Error("该规格已被订单使用，无法删除");
-  return prisma.courseSku.delete({ where: { id } });
+  const deleted = await prisma.courseSku.delete({ where: { id } });
+  fireSearchSync(`deleteCourseSkuDoc(${id})`, deleteCourseSkuDoc(id));
+  return deleted;
 }
 
 /** 获取全部课程简要（下拉框用） */

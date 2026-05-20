@@ -6,6 +6,13 @@ import type {
   ClassQueryInput,
 } from "@/schemas/class";
 import { isCourseSeasonal } from "@/lib/course-mode";
+import {
+  upsertClassDoc,
+  deleteClassDoc,
+  upsertStudentDoc,
+  upsertStudentDocs,
+  fireSearchSync,
+} from "./search.service";
 
 /**
  * 解析班级 season/seasonYear：
@@ -127,12 +134,12 @@ export async function createClass(input: CreateClassInput, options?: { createdBy
   const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const no = generateClassNo();
 
-  return prisma.$transaction(async (tx) => {
+  const cls = await prisma.$transaction(async (tx) => {
     const resolved = rest.courseId
       ? await resolveCourseSeasonality(tx, rest.courseId, season, seasonYear)
       : { season: season ?? null, seasonYear: seasonYear ?? null };
 
-    const cls = await tx.class.create({
+    const created = await tx.class.create({
       data: {
         ...rest,
         season: resolved.season,
@@ -147,15 +154,18 @@ export async function createClass(input: CreateClassInput, options?: { createdBy
     if (teacherIds && teacherIds.length > 0) {
       await tx.classTeacher.createMany({
         data: teacherIds.map((t) => ({
-          classId: cls.id,
+          classId: created.id,
           userId: t.userId,
           type: t.type,
         })),
       });
     }
 
-    return cls;
+    return created;
   });
+
+  fireSearchSync(`upsertClassDoc(create)`, upsertClassDoc(cls.id));
+  return cls;
 }
 
 /** 更新班级 */
@@ -163,7 +173,7 @@ export async function updateClass(id: string, input: UpdateClassInput) {
   const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const seasonalFieldsTouched = rest.courseId !== undefined || season !== undefined || seasonYear !== undefined;
 
-  return prisma.$transaction(async (tx) => {
+  const cls = await prisma.$transaction(async (tx) => {
     let resolvedSeason: string | null | undefined;
     let resolvedSeasonYear: number | null | undefined;
     if (seasonalFieldsTouched) {
@@ -189,7 +199,7 @@ export async function updateClass(id: string, input: UpdateClassInput) {
       }
     }
 
-    const cls = await tx.class.update({
+    const updated = await tx.class.update({
       where: { id },
       data: {
         ...rest,
@@ -214,8 +224,12 @@ export async function updateClass(id: string, input: UpdateClassInput) {
       }
     }
 
-    return cls;
+    return updated;
   });
+
+  // upsertClassDoc 内部已同步重算该班所有在读学生的 teacherUserIds
+  fireSearchSync(`upsertClassDoc(update)`, upsertClassDoc(id));
+  return cls;
 }
 
 /** 硬删除班级（含关联作业和 R2 文件清理） */
@@ -300,6 +314,9 @@ export async function deleteClass(id: string, options?: { isTeacherOnly?: boolea
       });
     }
   }
+
+  // 同步索引：删除班级 doc + 触发受影响学生 teacherUserIds 重算
+  fireSearchSync(`deleteClassDoc(${id})`, deleteClassDoc(id));
 }
 
 /** 查询班级学生列表（通过 ClassStudent 报名表） */
@@ -360,7 +377,7 @@ export async function getClassStudents(classId: string) {
  * 副作用（双向联动）：达标学生的匹配 OrderItemPeriod.classId 自动写为当前班级。
  */
 export async function enrollStudents(classId: string, studentIds: string[]) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const cls = await tx.class.findUnique({
       where: { id: classId },
       select: { id: true, maxStudent: true, courseId: true, season: true, seasonYear: true, deduct: true },
@@ -377,7 +394,7 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
     const activeSet = new Set(activeExisting.map((e) => e.studentId));
     const candidateIds = studentIds.filter((id) => !activeSet.has(id));
     if (candidateIds.length === 0) {
-      return { enrolled: 0, skipped: studentIds.length, skippedDetail, periodsLinked: 0 };
+      return { enrolled: 0, skipped: studentIds.length, skippedDetail, periodsLinked: 0, qualifiedIds: [] as string[] };
     }
 
     const pickedByStudent = new Map<string, { periodId: string; createdAt: Date; seqNo: number; remain: number }>();
@@ -435,7 +452,7 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
     }
 
     if (qualifiedIds.length === 0) {
-      return { enrolled: 0, skipped: studentIds.length - activeSet.size, skippedDetail, periodsLinked: 0 };
+      return { enrolled: 0, skipped: studentIds.length - activeSet.size, skippedDetail, periodsLinked: 0, qualifiedIds };
     }
 
     // 容量校验（按达标者数算，避免不达标者无意义占用名额）
@@ -483,15 +500,26 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
       skipped: studentIds.length - qualifiedIds.length,
       skippedDetail,
       periodsLinked: linkRes.count,
+      qualifiedIds,
     };
   });
+
+  if (result.qualifiedIds.length > 0) {
+    fireSearchSync(
+      `upsertStudentDocs(enroll:${classId})`,
+      upsertStudentDocs(result.qualifiedIds),
+    );
+  }
+  return result;
 }
 
 /** 移除班级学生 */
 export async function unenrollStudent(classId: string, studentId: string) {
-  return prisma.classStudent.delete({
+  const res = await prisma.classStudent.delete({
     where: { classId_studentId: { classId, studentId } },
   });
+  fireSearchSync(`upsertStudentDoc(unenroll:${classId})`, upsertStudentDoc(studentId));
+  return res;
 }
 
 /** 获取所有班级（下拉简要） */

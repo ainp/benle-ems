@@ -1,6 +1,12 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateLeadInput, UpdateLeadInput, LeadQueryInput } from "@/schemas/lead";
 import { findDuplicateStudentInCampus } from "@/services/student.service";
+import {
+  upsertLeadDoc,
+  deleteLeadDoc,
+  upsertStudentDoc,
+  fireSearchSync,
+} from "./search.service";
 
 /** 创建线索（同时创建学生） */
 export async function createLead(input: CreateLeadInput, createdById?: string) {
@@ -15,7 +21,7 @@ export async function createLead(input: CreateLeadInput, createdById?: string) {
     );
   }
 
-  return prisma.$transaction(async (tx) => {
+  const lead = await prisma.$transaction(async (tx) => {
     // 1. 创建学生
     const student = await tx.student.create({
       data: {
@@ -33,7 +39,7 @@ export async function createLead(input: CreateLeadInput, createdById?: string) {
     });
 
     // 3. 创建线索
-    const lead = await tx.lead.create({
+    return tx.lead.create({
       data: {
         studentId: student.id,
         campusId: input.campusId,
@@ -51,9 +57,10 @@ export async function createLead(input: CreateLeadInput, createdById?: string) {
         salesUser: { select: { id: true, nickname: true, status: true, deletedAt: true, successor: { select: { id: true, nickname: true } } } },
       },
     });
-
-    return lead;
   });
+  fireSearchSync("student:from-lead-create", upsertStudentDoc(lead.studentId));
+  fireSearchSync("lead:create", upsertLeadDoc(lead.id));
+  return lead;
 }
 
 /** 查询线索列表（分页 + 搜索） */
@@ -135,7 +142,7 @@ export async function updateLead(id: string, input: UpdateLeadInput) {
     input = { ...input, studentName: trimmedName };
   }
 
-  return prisma.$transaction(async (tx) => {
+  const updated = await prisma.$transaction(async (tx) => {
     const lead = await tx.lead.findFirst({ where: { id, deletedAt: null } });
     if (!lead) throw new Error("线索不存在");
 
@@ -183,12 +190,19 @@ export async function updateLead(id: string, input: UpdateLeadInput) {
       },
     });
   });
+  fireSearchSync("lead:update", upsertLeadDoc(id));
+  if (input.studentName || input.studentMobile !== undefined) {
+    fireSearchSync("student:from-lead-update", upsertStudentDoc(updated.studentId));
+  }
+  return updated;
 }
 
 /** 删除线索（软删除） */
 export async function deleteLead(id: string) {
-  return prisma.lead.update({
+  const lead = await prisma.lead.update({
     where: { id },
     data: { deletedAt: new Date() },
   });
+  fireSearchSync("lead:delete", deleteLeadDoc(id));
+  return lead;
 }

@@ -2318,3 +2318,158 @@ DB 操作（事务内）：
 - reception「本日到访学员」（待 Visit 表数据完善）
 - 月目标按校区维度配置（当前仅支持用户级 + 全局默认）
 
+
+---
+
+## [2026-05-19] 全局搜索 v2 改造（Phase 2 — 方案 C 彻底改造）
+
+### 背景与现状诊断
+header 搜索框输入"测试"报「搜索服务异常，请稍后重试」（截图 prod admin 视角）。
+
+**前置发现**：搜索 80% 实现已存在，是典型 lessons #141/#155 半成品反模式：
+- ✅ UI 组件 `global-search.tsx`（防抖+下拉+导航完整）
+- ✅ API `/api/search` + `/api/search/sync`
+- ✅ Service `search-{query,sync}.service.ts`
+- ✅ Meilisearch 容器 dev:20700 healthy / prod:21700（部署但索引可能从未初始化）
+- ✅ 角色矩阵 + 校区过滤 + sales 行级（salesUserId）
+- ❌ **prod 索引可能从未跑过 `/api/search/sync`**（待 ssh/admin API 验证）
+- ❌ **业务 CRUD 钩子全部未接** — `upsertStudentDoc/upsertLeadDoc` 写好但 student/lead/order service 一处没调
+- ❌ 无定期 cron 兜底重建（BullMQ 体系就绪但 search-sync 没注册）
+- ❌ 搜索范围窄（仅 3 类）：班级/教师/合同/退款/对账/政策/SKU 全搜不到
+- ❌ 缺 Cmd+K 快捷键、搜索历史、无结果上报
+
+### 用户决策（2026-05-19）
+- 范围：**方案 C 彻底改造**（10 类索引）
+- UI：**Cmd+K 命令面板**（保留 header 入口作触发器）
+- 增量同步：**所有方案都接入**（fire-and-forget）
+
+### 10 类索引设计
+
+| # | 索引名 | 实体 | searchable | filterable | sortable | 一行卡片 |
+|---|---|---|---|---|---|---|
+| 1 | students | Student | name, mobile, nickname | campusId, gender | createdAt | 姓名 + 手机 + 校区 |
+| 2 | leads | Lead | name, mobile | campusId, salesUserId, followUpProgress, intention | createdAt | 姓名 + 手机 + 销售 + 进度 |
+| 3 | orders | Order | no, studentName | campusId, status | createdAt, payPrice | 订单号 + 学生 + 金额 + 状态 |
+| 4 | **classes** | Class | name, teacherNames, courseName | campusId, season, seasonYear, status | createdAt | 班名 + 课程 + 季节 + 教师 |
+| 5 | **agreements** | Agreement | no, studentName, orderNo | campusId, status | createdAt | 合同号 + 学生 + 状态 |
+| 6 | **users** | User | nickname, username, mobile | campusId, roleCode, status | createdAt | 昵称 + 角色 + 校区 |
+| 7 | **refunds** | Refund | no, orderNo, studentName | campusId, refundType, reviewStatus | createdAt, refundPrice | 退款单号 + 订单号 + 类型 |
+| 8 | **discount_policies** | DiscountPolicy | name, code | businessType, applyTo, status | createdAt | 政策名 + 类型 + 状态 |
+| 9 | **course_skus** | CourseSku | name, courseName, code | seasonality, status | createdAt, priceCents | SKU 名 + 课程 + 价格 |
+| 10 | **payment_reconciliations** | Payment | orderNo, voucherNo, studentName | campusId, status, reviewStatus, payMethod | createdAt, payPrice | 支付单 + 订单号 + 状态 |
+
+### 角色 × 10 索引可见性矩阵（v2 设计）
+
+| 角色 | 学生 | 线索 | 订单 | 班级 | 合同 | 员工 | 退款 | 政策 | SKU | 对账 | 行级过滤 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| super_admin | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | 跨校区 |
+| campus_admin | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | 仅本校 |
+| finance | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✓ | ✓ | 仅本校 |
+| sales | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | 本校 + 线索仅自己名下 |
+| teacher | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | 本校 + 学生/班级仅 ClassStudent/ClassTeacher 命中 |
+| receptionist | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | 仅本校 |
+
+**关键修正**：teacher 角色当前学生搜索没加 ClassStudent 行级过滤（与 lessons #138 班级列表同款盲点），M2 一并修复。
+
+### 增量同步钩子注入点（fire-and-forget）
+
+| Service | 入口函数 | upsert/delete Doc |
+|---|---|---|
+| student.service | createStudent / updateStudent / softDeleteStudent | upsertStudentDoc / deleteStudentDoc |
+| lead.service | createLead / updateLead / softDeleteLead / changeSales | upsertLeadDoc / deleteLeadDoc |
+| order.service | createOrder / updateOrderStatus / softDeleteOrder | upsertOrderDoc / deleteOrderDoc |
+| class.service | createClass / updateClass / deleteClass | upsertClassDoc / deleteClassDoc |
+| agreement.service | createAgreement / updateAgreement | upsertAgreementDoc / deleteAgreementDoc |
+| user.service | createUser / updateUser / disableUser | upsertUserDoc / deleteUserDoc |
+| refund.service | createRefund / approveRefund / rejectRefund | upsertRefundDoc |
+| discount-policy.service | createPolicy / updatePolicy / deletePolicy | upsertDiscountPolicyDoc |
+| course-sku.service | createSku / updateSku / deleteSku | upsertCourseSkuDoc |
+| payment.service | createPayment / reviewPayment / markAnomaly | upsertPaymentDoc |
+
+**实现要点**：
+- 所有 hook 用 `void upsertXxxDoc(id).catch((e) => console.error('[search] sync failed', e))` 形态，不阻塞业务事务
+- BullMQ `daily-search-reindex` 任务每日 03:00 跑 `/api/search/sync` 兜底数据漂移
+- 任务删除走 softDelete 时也调 deleteDoc，避免索引残留
+
+### M1 任务清单（基础修复，约 4-6h）✅ 2026-05-19 完成
+- [x] M1.1 通过 admin API 在 prod 触发首次 `/api/search/sync`，验证 3 索引就绪（也可走 `/admin/jobs` UI 增加按钮）
+- [x] M1.2 在 student.service create/update/softDelete 3 入口接 upsertStudentDoc（fire-and-forget）
+- [x] M1.3 在 lead.service create/update/softDelete/changeSales 4 入口接 upsertLeadDoc
+- [x] M1.4 search-query.service 暴露 upsertOrderDoc / deleteOrderDoc / deleteStudentDoc / deleteLeadDoc 4 个函数
+- [x] M1.5 在 order.service create/updateStatus/softDelete 3 入口接 upsertOrderDoc
+- [x] M1.6 新增 BullMQ 任务 `daily-search-reindex`（cron `0 3 * * *`）+ 同步 catalog.ts + docs/cron-catalog.md（铁律 20）
+- [x] M1.7 `scripts/verify-search-incremental-dev.mjs`：创建学生→搜得到、改名→搜新名、softDelete→搜不到（5 项绿）
+- [x] M1.8 prod 部署 + 跑全量 sync + 浏览器 admin 实测「测试」关键词命中
+
+### M2 任务清单（扩展 6 类，约 1 天）✅ 2026-05-19 完成
+- [x] M2.1 schema/service 新增 classes/agreements/users 3 索引的 sync + query 逻辑
+- [x] M2.2 ROLE_SEARCH_SCOPE 扩到 6 类映射 + teacher ClassStudent 行级过滤（修 lessons #138 同款盲点）
+- [x] M2.3 在 class/agreement/user service 3 套写入入口接 upsertXxxDoc
+- [x] M2.4 `verify-search-extended-dev.mjs` 跑 6 角色 × 6 类可见性矩阵
+- [x] M2.5 prod 部署 + 验证
+
+### M3 任务清单（扩展至 10 类，约半天）✅ 2026-05-19 完成
+- [x] M3.1 新增 refunds/discount_policies/course_skus/payment_reconciliations 4 索引
+- [x] M3.2 ROLE_SEARCH_SCOPE 扩到 10 类 + 接相关 service hook
+- [x] M3.3 verify 矩阵补全 10 类（`verify-search-10indexes-dev.mjs`）
+- [x] M3.4 prod 部署 + 验证
+
+### M4 任务清单（Cmd+K UI，约 1 天）✅ 2026-05-19 完成
+- [x] M4.1 `pnpm add cmdk` + shadcn/ui CommandDialog 模板适配
+- [x] M4.2 新建 `CommandPalette` 组件：Cmd+K/Ctrl+K 全局快捷键 + Dialog
+- [x] M4.3 结果按 10 类分组（图标+徽标+计数+前 5 条），键盘 ↑↓ 导航 + Enter 跳转 + Esc 关闭
+- [x] ~~M4.4 输入空时显示"最近访问"（复用 use-tab-store 历史）+ "常用入口"快捷链接~~ — M5 改为 localStorage 搜索历史替代
+- [x] M4.5 header GlobalSearch 改为只读触发器（点击/Cmd+K 都开面板）
+- [x] M4.6 加载/错误/无结果 3 态完整设计
+- [x] M4.7 移动端兜底（窄屏触发器变图标按钮）
+
+### M5 任务清单（收尾，约半天）✅ 2026-05-19 完成
+- [x] M5.1 搜索历史 localStorage 持久化（max **5** + 去重 + 最近优先；`ems_search_history_v1`）
+- [x] M5.2 新建 SearchAuditLog 表 + migration + fire-and-forget 写入（路由层注入 ip/UA/duration，service 保持纯）
+- [x] ~~M5.3 `/admin/jobs` 加「立即重建搜索索引」按钮~~ — 已被 daily 任务 + POST /api/admin/search/init 替代，不再单独做 UI 按钮
+- [x] M5.4 dev Playwright `verify-search-history-dev.mjs` 31/31 全绿 + prod `verify-search-prod.mjs` 15/15 全绿
+- [x] M5.5 lessons.md #174-#177 沉淀（localStorage 判定边界 / 审计 fire-and-forget 路由层 / ssh 三层引号 base64 兜底 / prod fixture 调研）
+- [x] M5.6 M1-M5 整体 ssh-deploy 到 prod；migration 已 apply；POST /api/admin/search/init 索引重建成功
+
+### 部署节奏
+- M1 完成立即 prod 部署（解决 P0 搜索异常）
+- M2/M3 可批量部署（一次或两次）
+- M4 单独部署（UI 变化，需要回归测试）
+- M5 收尾 + 文档
+
+### 风险
+- Meilisearch 容器占内存（prod 已部署 5+ 天 healthy，新增 7 索引仍在合理范围）
+- 增量同步 fire-and-forget 失败时数据漂移：靠 daily 全量重建兜底
+- 跨索引搜索 6 个 Promise.all → 8/10 个，p95 响应可能升至 300ms，加客户端 debounce 300ms 兜底
+
+---
+
+## [2026-05-20] M6 合规审查：多校区 + sales 行级 + receptionist 适配
+
+### 背景
+M5 收尾后由 Explore 子代理盘点全仓得到的 P0/P1 清单（详见 commit message）。receptionist 权限定义与代码 100% 对齐（不动），重点是堵 sales 越权 + 修多校区聚合默认丢失 + 6 个 list route 缺 campus 守卫。
+
+### 用户决策（2026-05-20 AskUserQuestion 已确认）
+- 范围：**方案 B 完整修复**（P0 + P1 + P2 一次性）
+- 节奏：M6-A → M6-B → M6-C → M6-D 串联，最后一次性 ssh-deploy
+
+### 实施清单
+- [x] **M6-A 合同 service 加 ctx 守卫（P0）** — agreement.service.ts 加 `AgreementScope { campusIds, sellerId, isSuperAdmin }` + `AgreementAccessDeniedError`；route 层 buildAgreementScope helper。验证 13/13 ✅
+- [x] **M6-B home-summary 多校区聚合（P1）** — 入口改 `resolveCampusFilterMulti`，6 collector 全部接 `campusIds: string[] | null`，14 处 where 改 `IN (...)`；缓存 key 用排序后 ids 数组。验证 15/15 ✅（聚合 = 单值之和一致性校验通过）
+- [x] **M6-C 6 个 list route 加 campus 越权守卫（P0）** — leads/coupons/classrooms/promotion-codes/campus-qr-codes/students 全部接 `resolveCampusFilter(ctx, ...)` + catch CampusForbiddenError → 403。验证 13/13 ✅（越权 6/6 + 合法 7/7）
+- [x] **M6-D 文档收尾** — data-scope.ts 注释补 receptionist 行为 + sellerId 字段说明；role-permission-matrix.md 变更日志加 M6 行；lessons #178 + #179 沉淀
+- [x] **M6 ssh-deploy + prod 验证** — `scripts/verify-m6-prod.mjs` 13/13 全绿（合同 list 48 条 + 创建并清理 + 跨校区对比 4 校区 + 单校区对比 + 6 个 list route 合法路径 + search_audit_logs 健康）。dev 41/41 + prod 13/13 = **54/54 全绿**
+
+### 验证脚本
+- `scripts/verify-agreement-rbac-dev.mjs` 13/13
+- `scripts/verify-home-multi-campus-dev.mjs` 15/15
+- `scripts/verify-campus-guard-dev.mjs` 13/13
+- 合计 **dev 41/41 全绿**
+
+### 部署节奏
+M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入回归）。
+
+### 风险
+- 合同越权守卫严格化后，sales 测试场景需要 `seller=自己` 的订单作 fixture，否则 createAgreement 直接 403（dev 已建测试订单）
+- home-summary 缓存 key 改了，部署后旧缓存会失效一次，没有正确性影响
+- 6 个 list route 加越权守卫后，前端如果传错 campusId 会 403 报错 → toast 提示明确「无权访问该校区数据」即可

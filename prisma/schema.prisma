@@ -575,6 +575,28 @@ model SchoolInAuditLog {
   @@map("schoolin_audit_logs")
 }
 
+/// 全局搜索审计日志（M5）— 用于「热搜词 / 零命中词 / 响应时长 P95」三类运营分析
+model SearchAuditLog {
+  id              BigInt   @id @default(autoincrement())
+  userId          String   @db.VarChar(50)
+  /// 触发搜索时的角色快照（super_admin / campus_admin / finance / sales / teacher / receptionist）
+  role            String   @db.VarChar(30)
+  /// 查询词原文（不裁剪）
+  q               String   @db.VarChar(200)
+  /// 全部 10 类索引命中数之和（0 = 零命中，运营关注词）
+  hitCount        Int      @default(0)
+  /// 服务端实际耗时（毫秒）— 用于响应时长 P95 监控
+  queryDurationMs Int      @default(0)
+  ip              String?  @db.VarChar(50)
+  userAgent       String?  @db.VarChar(500)
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([hitCount])
+  @@map("search_audit_logs")
+}
+
 /// 学生标签
 model StudentTag {
   id        String  @id @default(cuid())
