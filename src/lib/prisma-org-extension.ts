@@ -1,0 +1,260 @@
+// M1.1 Prisma Client Extension：12 张业务表写入时自动派生 organizationId
+//
+// 触发时机：create / createMany / upsert（仅 upsert 的 create 分支）
+// 跳过条件：调用方已显式传 organizationId（包括 null —— 等于显式声明孤儿，由调用方负责）
+//
+// 派生规则（与 M0 backfill route 严格对齐）：
+//   A 类 7 表（有 campusId）：JOIN campuses → 取 organizationId；
+//     campusId 缺失（Student 可空）则兜底 HQ
+//   B 类 5 表（无/可空 campusId）：按硬规则推 + HQ 兜底
+//     Payment   : order → deposit.campus → HQ
+//     Refund    : campus → payment → HQ
+//     Agreement : order → HQ
+//     Attendance: schedule → HQ
+//     Homework  : class → schedule → HQ
+//
+// Why 接 Extension 而非显式传：
+//   1. 50+ service 文件 createXxx 调用面太广，零侵入加固 ORM 层是最稳的兜底
+//   2. M1.2 加 NOT NULL 后，任何漏传 organizationId 的旧 service 调用都会被本 Extension 顶上
+//   3. 显式传是未来可选优化（service 知道 orgId 时省一次 JOIN）
+//
+// Why HQ 兜底：业务边界外的孤儿（Refund 无 campus/payment、Payment 无 order/deposit）
+// 数量极少（M0 prod 数据 0 行触发），兜底 HQ 比 NOT NULL 写入失败更可控。
+//
+// 性能：
+//   - HQ.id 进程缓存 5min（变化频率 ~ 永不）
+//   - campusId → orgId 进程缓存 60s（campus 增删极少；多副本部署也最多滞后 60s）
+//   - order/payment/schedule/class 不缓存：实例数大，查一次的成本可接受
+
+import { PrismaClient } from "@prisma/client";
+
+const HQ_CACHE_TTL_MS = 5 * 60_000;
+const CAMPUS_CACHE_TTL_MS = 60_000;
+
+let _hqOrgId: string | null = null;
+let _hqOrgIdExpires = 0;
+const campusOrgCache = new Map<string, { orgId: string | null; expires: number }>();
+
+// 测试钩子：用例间隔离缓存（生产环境不会被调用）
+export function __resetOrgDerivationCache() {
+  _hqOrgId = null;
+  _hqOrgIdExpires = 0;
+  campusOrgCache.clear();
+}
+
+async function getHqOrgId(client: PrismaClient): Promise<string> {
+  const now = Date.now();
+  if (_hqOrgId && _hqOrgIdExpires > now) return _hqOrgId;
+  const hq = await client.organization.findUnique({
+    where: { code: "HQ" },
+    select: { id: true },
+  });
+  if (!hq) {
+    throw new Error(
+      "[prisma-org-extension] HQ Organization 不存在；请先调用 POST /api/admin/backfill-organization-layer { dryRun:false } 初始化",
+    );
+  }
+  _hqOrgId = hq.id;
+  _hqOrgIdExpires = now + HQ_CACHE_TTL_MS;
+  return hq.id;
+}
+
+async function getOrgIdByCampus(client: PrismaClient, campusId: string): Promise<string | null> {
+  const now = Date.now();
+  const cached = campusOrgCache.get(campusId);
+  if (cached && cached.expires > now) return cached.orgId;
+  const campus = await client.campus.findUnique({
+    where: { id: campusId },
+    select: { organizationId: true },
+  });
+  const orgId = campus?.organizationId ?? null;
+  campusOrgCache.set(campusId, { orgId, expires: now + CAMPUS_CACHE_TTL_MS });
+  return orgId;
+}
+
+async function getOrgIdByOrder(client: PrismaClient, orderId: string): Promise<string | null> {
+  const o = await client.order.findUnique({ where: { id: orderId }, select: { organizationId: true } });
+  return o?.organizationId ?? null;
+}
+
+async function getOrgIdByDeposit(client: PrismaClient, depositId: string): Promise<string | null> {
+  const d = await client.deposit.findUnique({ where: { id: depositId }, select: { campusId: true } });
+  if (!d?.campusId) return null;
+  return getOrgIdByCampus(client, d.campusId);
+}
+
+async function getOrgIdByPayment(client: PrismaClient, paymentId: string): Promise<string | null> {
+  const p = await client.payment.findUnique({ where: { id: paymentId }, select: { organizationId: true } });
+  return p?.organizationId ?? null;
+}
+
+async function getOrgIdBySchedule(client: PrismaClient, scheduleId: string): Promise<string | null> {
+  const s = await client.schedule.findUnique({ where: { id: scheduleId }, select: { organizationId: true } });
+  return s?.organizationId ?? null;
+}
+
+async function getOrgIdByClass(client: PrismaClient, classId: string): Promise<string | null> {
+  const c = await client.class.findUnique({ where: { id: classId }, select: { organizationId: true } });
+  return c?.organizationId ?? null;
+}
+
+type ModelName =
+  | "Lead" | "Visit" | "Student" | "Order" | "Class" | "Schedule" | "ClassHour"
+  | "Payment" | "Refund" | "Agreement" | "Attendance" | "Homework";
+
+// data 是 prisma create 的 args.data 单条对象。connect 形态会被 prisma 校验，extension 这里只看 scalar FK
+interface CreateData {
+  organizationId?: string | null;
+  campusId?: string | null;
+  orderId?: string | null;
+  depositId?: string | null;
+  paymentId?: string | null;
+  scheduleId?: string | null;
+  classId?: string | null;
+}
+
+/**
+ * 核心派生函数：不返回 null（要么得到 orgId，要么 HQ 兜底）
+ *
+ * 若调用方已显式传 organizationId（包括 null），跳过派生让调用方自负；
+ * 这是 backdoor —— 通常用于 backfill 脚本或测试。
+ */
+async function deriveOrgId(client: PrismaClient, model: ModelName, data: CreateData): Promise<string | undefined> {
+  // 已显式声明（含 null = 故意写孤儿），不覆盖
+  if (Object.prototype.hasOwnProperty.call(data, "organizationId")) {
+    return undefined;
+  }
+
+  switch (model) {
+    case "Lead":
+    case "Visit":
+    case "Order":
+    case "Class":
+    case "Schedule":
+    case "ClassHour":
+    case "Student": {
+      if (data.campusId) {
+        const orgId = await getOrgIdByCampus(client, data.campusId);
+        if (orgId) return orgId;
+      }
+      return await getHqOrgId(client);
+    }
+    case "Payment": {
+      if (data.orderId) {
+        const orgId = await getOrgIdByOrder(client, data.orderId);
+        if (orgId) return orgId;
+      }
+      if (data.depositId) {
+        const orgId = await getOrgIdByDeposit(client, data.depositId);
+        if (orgId) return orgId;
+      }
+      return await getHqOrgId(client);
+    }
+    case "Refund": {
+      if (data.campusId) {
+        const orgId = await getOrgIdByCampus(client, data.campusId);
+        if (orgId) return orgId;
+      }
+      if (data.paymentId) {
+        const orgId = await getOrgIdByPayment(client, data.paymentId);
+        if (orgId) return orgId;
+      }
+      return await getHqOrgId(client);
+    }
+    case "Agreement": {
+      if (data.orderId) {
+        const orgId = await getOrgIdByOrder(client, data.orderId);
+        if (orgId) return orgId;
+      }
+      return await getHqOrgId(client);
+    }
+    case "Attendance": {
+      if (data.scheduleId) {
+        const orgId = await getOrgIdBySchedule(client, data.scheduleId);
+        if (orgId) return orgId;
+      }
+      return await getHqOrgId(client);
+    }
+    case "Homework": {
+      if (data.classId) {
+        const orgId = await getOrgIdByClass(client, data.classId);
+        if (orgId) return orgId;
+      }
+      if (data.scheduleId) {
+        const orgId = await getOrgIdBySchedule(client, data.scheduleId);
+        if (orgId) return orgId;
+      }
+      return await getHqOrgId(client);
+    }
+  }
+}
+
+// 模型名 → prisma client 上的属性名（首字母小写）
+const MODELS: Array<{ pascal: ModelName; camel: string }> = [
+  { pascal: "Lead", camel: "lead" },
+  { pascal: "Visit", camel: "visit" },
+  { pascal: "Student", camel: "student" },
+  { pascal: "Order", camel: "order" },
+  { pascal: "Class", camel: "class" },
+  { pascal: "Schedule", camel: "schedule" },
+  { pascal: "ClassHour", camel: "classHour" },
+  { pascal: "Payment", camel: "payment" },
+  { pascal: "Refund", camel: "refund" },
+  { pascal: "Agreement", camel: "agreement" },
+  { pascal: "Attendance", camel: "attendance" },
+  { pascal: "Homework", camel: "homework" },
+];
+
+/**
+ * 给 PrismaClient 套 organizationId 自动派生 Extension
+ *
+ * 用法：const prisma = withOrgDerivation(new PrismaClient())
+ *
+ * Why 用 client 而非 hook 内的 query：派生函数需要查 campus/order/payment 等只读表，
+ * 这些表不在拦截列表内，用 unextended client 简单且不会递归。
+ */
+export function withOrgDerivation<T extends PrismaClient>(client: T) {
+  const queryHooks = Object.fromEntries(
+    MODELS.map(({ pascal, camel }) => [
+      camel,
+      {
+        async create({ args, query }: { args: { data: CreateData }; query: (a: unknown) => Promise<unknown> }) {
+          const orgId = await deriveOrgId(client, pascal, args.data);
+          if (orgId !== undefined) {
+            args.data = { ...args.data, organizationId: orgId };
+          }
+          return query(args);
+        },
+        async createMany({ args, query }: { args: { data: CreateData | CreateData[] }; query: (a: unknown) => Promise<unknown> }) {
+          const isArray = Array.isArray(args.data);
+          const list = isArray ? (args.data as CreateData[]) : [args.data as CreateData];
+          const filled = await Promise.all(
+            list.map(async (d) => {
+              const orgId = await deriveOrgId(client, pascal, d);
+              return orgId !== undefined ? { ...d, organizationId: orgId } : d;
+            }),
+          );
+          args.data = isArray ? filled : filled[0];
+          return query(args);
+        },
+        async upsert({ args, query }: { args: { create: CreateData; update: unknown; where: unknown }; query: (a: unknown) => Promise<unknown> }) {
+          const orgId = await deriveOrgId(client, pascal, args.create);
+          if (orgId !== undefined) {
+            args.create = { ...args.create, organizationId: orgId };
+          }
+          return query(args);
+        },
+      },
+    ]),
+  );
+
+  // Why cast as PrismaClient: $extends 返回 DynamicClientExtensionThis，与全仓 50+ 处接收
+  // PrismaClient/TransactionClient 的辅助函数签名不兼容。运行时行为完全保留（hook 实际执行），
+  // 仅在类型层退回到基础 PrismaClient 接口。
+  // Why query: queryHooks as any：Object.fromEntries 推断为 index signature，
+  // 而 $extends.query 期望 mapped type 关联到具体 model key —— 这里运行时 key 都正确，仅类型层无法表达
+  return client.$extends({
+    name: "auto-derive-organization-id",
+    query: queryHooks as never,
+  }) as unknown as T;
+}
