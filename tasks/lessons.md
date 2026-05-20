@@ -1900,3 +1900,52 @@ Property 'organizationId' is missing in type '{...}' but required in type 'LeadU
 
 **通用 lesson**：任何"加 NOT NULL 约束"操作前先评估 TS 类型层影响 — 不只是数据库迁移，而是全仓签名的隐性连锁。一旦评估出需改 >20 处，就要严肃考虑放弃 schema NOT NULL，转用"运行时兜底 + 监控告警 + RLS 等价语义"。
 
+---
+
+### #183 — PG Row Level Security 接入的四个常被踩的坑
+
+**场景**：M1.3 给 12 张多租户表加 RLS policy + ENABLE/FORCE + helper（withOrgScope/withRlsBypass），dev 期间踩了 4 个坑。
+
+**坑 1：superuser/bypassrls 自动绕过 policy**
+- dev 的 ems / prod 的 ems_prod 默认 `rolsuper=t rolbypassrls=t`，PG 内置直接绕过所有 policy。即使 `ALTER TABLE x FORCE ROW LEVEL SECURITY` 也救不了 superuser。
+- 验证：`SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname='ems'`
+- 修复：建非 super role `ems_app`（NOLOGIN NOSUPERUSER NOBYPASSRLS），授必要 DML 权限，helper 内 `SET LOCAL ROLE ems_app` 切到该 role 让 policy 生效。superuser 默认可以 SET ROLE 到任何 role，无需额外 GRANT。
+
+**坑 2：`current_setting(name, true)` 返回 NULL 不是 ''**
+- PG 文档：`current_setting('app.xxx', missing_ok=true)` 在 setting 不存在时返回 **NULL**（不是空字符串）。
+- `NULL != 'true'` 在 SQL 三值逻辑中 = NULL（不是 true），policy USING 整段 OR 链结果 NULL → PG 视为 false → 拒绝。
+- 现象：fail-open 模式（默认不设 enforce_rls）下表突然 0 行可见，业务全挂。
+- 修复：用 `IS DISTINCT FROM`（null-safe 不等）：
+  ```sql
+  current_setting('app.enforce_rls', true) IS DISTINCT FROM 'true'  -- NULL IS DISTINCT FROM 'true' = true ✓
+  ```
+  `bypass_rls` 用 `IS NOT DISTINCT FROM 'true'` 替代 `= 'true'`。
+
+**坑 3：`set_config(name, value, true)` 必须在 transaction 内**
+- third arg `true` 表示 LOCAL（只在当前 transaction 有效）。
+- 没有 transaction 时 set_config(local=true) 静默无效。helper 必须用 `prisma.$transaction` 包：
+  ```ts
+  prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`SET LOCAL ROLE ems_app`);
+    await tx.$executeRawUnsafe(`SELECT set_config('app.current_org_id', $1, true)`, orgId);
+    return fn(tx);
+  });
+  ```
+- fn 必须接收 tx 参数；fn 内用 `tx.lead.findMany` 而非 `prisma.lead.findMany`，否则不在同 connection/transaction → set_config 不生效。
+
+**坑 4：fail-open vs deny-by-default 部署阶段选择**
+- 业务 service 全仓未接 withOrgScope 时，policy 直接 deny-by-default → 部署即业务全挂。
+- M1.3 部署阶段必须用 fail-open（policy USING 第一段 `enforce_rls IS DISTINCT FROM 'true'` 默认通过），feature flag (`ENABLE_RLS=false`) 默认关，helper bypass 直跑业务。
+- 真正接入 M2/M3 时 ENABLE_RLS=true 单 service 试点，全仓接入后再考虑改 deny-by-default。
+
+**dev/prod 验证模板（5 场景 raw SQL，docker exec -i + stdin pipe 多行脚本）**：
+1. fail-open 默认 → 全行
+2. enforce_rls=true 无 org_id → 0 行（policy 正确拒绝）
+3. enforce_rls + 真 org_id → 命中行
+4. enforce_rls + 假 org_id → 0 行
+5. enforce_rls + bypass → 全行
+
+`SET LOCAL` 不支持 subquery（如 `SET LOCAL app.x = (SELECT...)` 语法错），必须用 `SELECT set_config('app.x', (SELECT...), true)`。
+
+**helper 类型约束**：tx 参数类型用 `Omit<PrismaClient, "$connect"|"$disconnect"|"$on"|"$transaction"|"$use"|"$extends">`，与 prisma 6 InteractiveTransactionClient 兼容。
+
