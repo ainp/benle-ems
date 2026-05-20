@@ -19,6 +19,7 @@ const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 const note = (m) => console.log(`ℹ️  ${m}`);
 
 function psql(sql) {
+  // SQL 来自硬编码白名单（无外部输入），JSON.stringify 防止 shell 吃掉 `"`/`$`
   return execSync(
     `docker exec postgres-claude psql -U ems -d ems -t -A -c ${JSON.stringify(sql)}`,
     { encoding: "utf8" },
@@ -32,12 +33,17 @@ const TABLES = [
 ];
 
 function nullCounts() {
+  // 一次 docker exec 拿全部（13 表 NULL 计数 + course_skus null/total），避免 15× 进程冷启动
+  const unions = [
+    ...TABLES.map((t) => `SELECT '${t}' AS k, count(*) AS v FROM "${t}" WHERE "organizationId" IS NULL`),
+    `SELECT 'course_skus_null' AS k, count(*) AS v FROM "course_skus" WHERE "organizationId" IS NULL`,
+    `SELECT 'course_skus_total' AS k, count(*) AS v FROM "course_skus"`,
+  ].join(" UNION ALL ");
   const out = {};
-  for (const t of TABLES) {
-    out[t] = parseInt(psql(`SELECT count(*) FROM "${t}" WHERE "organizationId" IS NULL`), 10);
+  for (const line of psql(unions).split("\n")) {
+    const [k, v] = line.split("|");
+    if (k) out[k.trim()] = parseInt(v, 10);
   }
-  out.course_skus_null = parseInt(psql(`SELECT count(*) FROM "course_skus" WHERE "organizationId" IS NULL`), 10);
-  out.course_skus_total = parseInt(psql(`SELECT count(*) FROM "course_skus"`), 10);
   return out;
 }
 
@@ -146,4 +152,11 @@ function nullCounts() {
   }
 
   await browser.close();
+
+  // 结尾汇总：避免末尾 ✅ 视觉色淹没中段失败
+  if (process.exitCode === 1) {
+    console.log("\n❌ 存在失败项，详见上方 ❌ 行");
+  } else {
+    console.log("\n🎉 全部断言通过");
+  }
 })();
