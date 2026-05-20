@@ -128,6 +128,16 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     handler: async () => (await import("./definitions/report-notification")).runYearly,
   },
   {
+    name: "monitor-organization-null",
+    schedule: { cron: "0 * * * *", tz: APP_TZ },
+    description: "每小时扫 13 张多租户表 organizationId NULL；任何残留即推 super_admin 站内消息（M1.2 B 路径兜底）",
+    owner: "加盟模式 / 平台",
+    idempotencyKey: "Notification.type='org_null_alert' + relatedId=YYYY-MM-DDTHH（小时粒度去重）",
+    runbook: "收告警后：POST /api/admin/backfill-organization-layer { dryRun:false } 立即回填；扫 service 层找绕过 Extension 的 raw SQL 入口",
+    manualTriggerable: true,
+    handler: async () => (await import("./definitions/monitor-organization-null")).monitorOrganizationNull,
+  },
+  {
     name: "search-reindex",
     schedule: { cron: "0 3 * * *", tz: APP_TZ },
     description: "凌晨 3 点：全量重建 Meilisearch students/leads/orders 索引（兜底增量同步漂移）",
