@@ -1830,3 +1830,26 @@ dev 验证 `verify-home-multi-campus-dev.mjs` 实测：聚合 in-flight=3 = camp
 
 **通用扩展**：M6-C 同步发现 6 个 list route 都漏 `resolveCampusFilter` 越权守卫（leads/coupons/classrooms/promotion-codes/campus-qr-codes/students）— 这类 P0 容易"个个都看着没事，串起来就成灾"。**修复策略**：route 层入口加 try/catch resolveCampusFilter，CampusForbiddenError → return forbidden(e.message)；不动 service 层签名。最小侵入但闭合数据越权口子。
 
+### #180 — 多租户冗余字段 backfill 必须按"数据所有权链"分三层执行 + 兜底所有孤儿
+
+**场景**：加盟模式 M0 给 14 张表加 `organizationId` 冗余字段（plan_franchise.md），首次跑 backfill 发现 13 张表中：
+- 11 张顺利回填（campuses + 8 张直挂 campusId 的 + Order、Agreement 等通过 1 跳推导）
+- **payments 漏 6 行**：`status=30` 且无 orderId 无 depositId 的孤儿（旧系统脏数据/取消订单残骸）
+- **refunds 漏 275 行**：refund 模型 `campusId` 设计上就是 `nullable`（按期退 refundType=2 / 审批拒退 refundType=5 / 对账金额不符 refundType=6 三类业务的 campusId 在创建时就不填，业务侧通过 paymentId 间接关联）
+
+**Why**：冗余字段（`Order.organizationId` 这种）的 backfill 假设是"业务表 → 强 FK 直挂 → 上级 Campus"，但实际业务模型里很多关联是**弱关联**（nullable / 跨表跳）。盲目按"campus 推"会漏掉所有 nullable 链。
+
+**How to apply**：写 backfill 之前必须按"数据所有权 graph"分层：
+1. **直接层**：`Campus → HQ`（一次写死）
+2. **A 类**：业务表 `campusId NOT NULL` 的 → JOIN campus（leads / visits / students / orders / classes / schedules / class_hours）
+3. **B 类**：业务表无 `campusId` 但有 1 跳关联的 → JOIN 前驱表（payments→order, agreements→order, attendances→schedule, homeworks→class）— 前提是前驱表已经在 A 类阶段回填好
+4. **C 类（兜底）**：B 类某些字段也 nullable（如 `Refund.campusId / paymentId` 都可空、`Payment.orderId / depositId` 都可空）→ 多路径分支 + 最后未命中的孤儿统一挂 HQ。`UPDATE payments SET "organizationId" = ${hqOrgId} WHERE "organizationId" IS NULL` 兜底语句必须存在。
+
+**verify 必备 4 件套**：
+- baseline NULL counts vs dry-run beforeCounts 严格相等
+- execute 后 updatedCounts 严格等于 baseline
+- 二次 dry-run NULL counts 全 0
+- 抽查一致性：`SELECT count(*) FROM business JOIN campus WHERE business.organizationId != campus.organizationId` 必须 0
+
+**通用警示**：任何"冗余字段一次性 backfill"都要先用 `SELECT count(*) FILTER (WHERE 关键 FK IS NULL)` 摸底每张表的孤儿数（lessons #138 教训：把"事件型代理键"当成可见性前置条件会数据全空）。看到非零孤儿就给 backfill 加兜底分支，绝不靠"反正应该有 FK"想当然。
+
