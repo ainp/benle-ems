@@ -1853,3 +1853,23 @@ dev 验证 `verify-home-multi-campus-dev.mjs` 实测：聚合 in-flight=3 = camp
 
 **通用警示**：任何"冗余字段一次性 backfill"都要先用 `SELECT count(*) FILTER (WHERE 关键 FK IS NULL)` 摸底每张表的孤儿数（lessons #138 教训：把"事件型代理键"当成可见性前置条件会数据全空）。看到非零孤儿就给 backfill 加兜底分支，绝不靠"反正应该有 FK"想当然。
 
+---
+
+### #181 — Prisma Client Extension 接入要做四件型修补，否则 50+ 处签名连锁炸
+
+**场景**：M1.1 给 `prisma` 套 `withOrgDerivation` Extension 自动派生 organizationId，`new PrismaClient()` → `$extends({ query: {...} })` 后类型从 `PrismaClient` 变成 `DynamicClientExtensionThis<...>`，全仓 50+ 处把 prisma/tx 传给签名 `(prisma: PrismaClient) => ...` 的辅助函数全部报错 TS2345（"missing $on/$connect/$disconnect/$transaction/$extends"）。
+
+**Why**：Prisma 6 的 `$extends` 返回的不是 `PrismaClient`，是缩减版客户端类型（去掉了 5 个 lifecycle 方法）。任何接受 `PrismaClient` 入参的现有签名都不兼容。重写所有签名工作量极大。
+
+**How to apply**：套 Extension 必须做四件型修补：
+1. **export 处 cast 回 `PrismaClient`**：`return withOrgDerivation(base) as unknown as PrismaClient`。运行时行为完全保留（hook 仍执行），仅类型层退回基础接口，避免全仓侵入。
+2. **`Object.fromEntries` 喂 `$extends.query` 推不出 mapped type**：必须 `query: queryHooks as never`（或 as any）。`$extends.query` 期望 `{ Lead: {...}, Order: {...}, ... }` 这种 mapped type，但 `Object.fromEntries` 推断成 `{ [k: string]: ... }` index signature 不被接受。
+3. **缓存键设计**：HQ.id 用 5min TTL（变化频率近永不），campusId→orgId 用 60s LRU（多副本最多滞后 60s），订单/支付/排课/班级**不缓存**（实例数大、cache invalidate 难维护）。
+4. **`tx`（事务客户端）不走 Extension hook**：`prisma.$transaction(async (tx) => { tx.lead.create(...) })` 里 `tx` 是裸客户端，extension 不生效。因此涉及 organizationId 的写入要么用 `prisma.xx.create` 顶层，要么 service 层显式传 `organizationId`。这是 Prisma 已知限制，不能靠 hook 兜底事务内写入。
+
+**dev/prod 验证策略分层**：
+- **dev**：写 `/api/admin/dev-test-org-derivation` 端点（DATABASE_URL 含 `ems_prod` → 403 守卫），跑 12 model + edge cases（explicit-null/upsert/createMany）共 19 case；每个 create 后 LIFO cleanup 不留垃圾。
+- **prod**：dev-only 端点被守卫拒绝；改为**回归验证** — 部署后立刻跑 M0 backfill prod 脚本（dry-run beforeCounts + execute updatedCounts 都应全 0），证明 extension 自部署起 100% 覆盖业务路径无新 NULL 残留。这是"被动 + 主动"双重证据：被动观察 NULL 不增长 + 主动回填确认没东西可回填。
+
+**Why dev 端点不能复用 `NODE_ENV` 守卫**：dev 容器 `NODE_ENV=production`（standalone build 需要，lessons #141），改用 `DATABASE_URL.includes("ems_prod")` 推断环境（dev pg user=ems，prod=ems_prod）。`.env*` 切换更可靠。
+
