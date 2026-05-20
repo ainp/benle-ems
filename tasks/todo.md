@@ -1,5 +1,29 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## ⭐ 加盟模式改造（Franchise Mode v1） — 2026-05-20 启动规划
+
+> 详细方案: [tasks/plan_franchise.md](./plan_franchise.md)
+> 状态: **草案待审批** — 严禁在用户明确批准前编写任何代码
+
+- [x] **M0 准备** — schema + migration + backfill 脚本（2026-05-20 dev 全绿）
+  - [x] M0.1 schema.prisma 加 5 张新表（Organization / FranchiseAgreement / FranchiseSettlement / UserOrganization / DataExportJob）
+  - [x] M0.2 14 张表加 organizationId? 冗余列（Campus + CourseSku 带 FK；12 张业务表纯冗余）
+  - [x] M0.3 migration `20260520120000_add_organization_layer` 生成 + dev 应用 + db:check-drift 全一致
+  - [x] M0.4 admin API `/api/admin/backfill-organization-layer`（dry-run + execute，含 Payment 孤儿兜底 + Refund 从 payment 兜底）
+  - [x] M0.5 verify script `verify-backfill-organization-layer-dev.mjs` 9/9 全绿（HQ Org 单例 + 5278 行业务表回填 + course_skus 保持 null + 一致性抽查）
+- [ ] M1 数据层 — Prisma middleware 自动 organizationId 推导 + 业务表切 NOT NULL + 启用 PG RLS（2-3 周）
+- [ ] M2 应用层 — getOrgScope + RBAC 扩展 + 加盟商 CRUD UI（3-4 周）
+- [ ] M3 财务体系 — 分润计算 BullMQ + FranchiseSettlement UI（2-3 周）
+- [ ] M4 数据移交 + 收尾 — DataExportJob + 离场流程 + Playwright A/B（2 周）
+
+**关键决策（用户已确认 2026-05-20）**:
+- 业务形态 = 区域代理（一加盟商多校区） → 必须引入 Organization 层
+- 资金流 = 加盟商自收 + 月结分润 → 复用 CampusPaymentApp 合规
+- 数据所有权 = 共有（双向） → 新建 DataExportJob + 合同明文
+- 小程序品牌 = 单一品牌（白牌 SaaS） → 不做多 AppId
+
+---
+
 ## Phase 1：深度研究与逆向
 
 ### 任务 4.1：线索与学生管理
