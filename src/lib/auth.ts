@@ -30,7 +30,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
               include: { role: true },
             },
             userCampuses: {
-              select: { campusId: true },
+              select: { campusId: true, campus: { select: { organizationId: true } } },
+            },
+            userOrganizations: {
+              select: { organizationId: true, scopeRole: true },
             },
           },
         });
@@ -44,15 +47,29 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
         if (!isValid) return null;
 
+        const roles = user.userRoles.map((ur) => ur.role.code);
+        const scopeRoles = user.userOrganizations.map((uo) => uo.scopeRole);
+        const orgScopeAll =
+          roles.includes("super_admin") ||
+          scopeRoles.some((r) => r === "hq_admin" || r === "hq_finance" || r === "hq_bd");
+        const userOrgIds = user.userOrganizations.map((uo) => uo.organizationId);
+        const campusOrgIds = user.userCampuses
+          .map((uc) => uc.campus?.organizationId)
+          .filter((id): id is string => Boolean(id));
+        const orgIds = Array.from(new Set([...userOrgIds, ...campusOrgIds]));
+
         return {
           id: user.id,
           name: user.nickname,
           email: user.email,
           image: user.avatar,
-          roles: user.userRoles.map((ur) => ur.role.code),
+          roles,
           campusIds: user.userCampuses.map((uc) => uc.campusId),
           credentialVersion: user.credentialVersion,
           mustChangePassword: user.mustChangePassword,
+          orgIds,
+          orgScopeAll,
+          scopeRoles,
         };
       },
     }),
@@ -61,11 +78,15 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     async jwt({ token, user }) {
       if (user) {
         // 首次登录：从 authorize 返回值写入 token
+        const u = user as Record<string, unknown>;
         token.id = user.id;
-        token.roles = (user as Record<string, unknown>).roles as string[] ?? [];
-        token.campusIds = (user as Record<string, unknown>).campusIds as string[] ?? [];
-        token.credentialVersion = (user as Record<string, unknown>).credentialVersion as number ?? 0;
-        token.mustChangePassword = (user as Record<string, unknown>).mustChangePassword as boolean ?? false;
+        token.roles = (u.roles as string[]) ?? [];
+        token.campusIds = (u.campusIds as string[]) ?? [];
+        token.credentialVersion = (u.credentialVersion as number) ?? 0;
+        token.mustChangePassword = (u.mustChangePassword as boolean) ?? false;
+        token.orgIds = (u.orgIds as string[]) ?? [];
+        token.orgScopeAll = (u.orgScopeAll as boolean) ?? false;
+        token.scopeRoles = (u.scopeRoles as string[]) ?? [];
         token.dbCheckedAt = Date.now();
       } else {
         const lastChecked = (token.dbCheckedAt as number) || 0;
@@ -80,7 +101,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
               deletedAt: true,
               credentialVersion: true,
               userRoles: { include: { role: { select: { code: true } } } },
-              userCampuses: { select: { campusId: true } },
+              userCampuses: { select: { campusId: true, campus: { select: { organizationId: true } } } },
+              userOrganizations: { select: { organizationId: true, scopeRole: true } },
             },
           });
           if (!dbUser || dbUser.status !== 1 || dbUser.deletedAt) {
@@ -92,8 +114,19 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             token.disabled = true;
             return token;
           }
-          token.roles = dbUser.userRoles.map((ur) => ur.role.code);
+          const roles = dbUser.userRoles.map((ur) => ur.role.code);
+          const scopeRoles = dbUser.userOrganizations.map((uo) => uo.scopeRole);
+          const userOrgIds = dbUser.userOrganizations.map((uo) => uo.organizationId);
+          const campusOrgIds = dbUser.userCampuses
+            .map((uc) => uc.campus?.organizationId)
+            .filter((id): id is string => Boolean(id));
+          token.roles = roles;
           token.campusIds = dbUser.userCampuses.map((uc) => uc.campusId);
+          token.orgIds = Array.from(new Set([...userOrgIds, ...campusOrgIds]));
+          token.orgScopeAll =
+            roles.includes("super_admin") ||
+            scopeRoles.some((r) => r === "hq_admin" || r === "hq_finance" || r === "hq_bd");
+          token.scopeRoles = scopeRoles;
           token.dbCheckedAt = now;
         }
       }
@@ -113,6 +146,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           roles: (token.roles as string[]) ?? [],
           campusIds: (token.campusIds as string[]) ?? [],
           mustChangePassword: (token.mustChangePassword as boolean) ?? false,
+          orgIds: (token.orgIds as string[]) ?? [],
+          orgScopeAll: (token.orgScopeAll as boolean) ?? false,
+          scopeRoles: (token.scopeRoles as string[]) ?? [],
         },
         expires: session.expires,
       };

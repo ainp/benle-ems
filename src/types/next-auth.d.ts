@@ -10,6 +10,12 @@ declare module "next-auth" {
       roles: string[];
       campusIds: string[];
       mustChangePassword: boolean;
+      /** M2.2 加盟模式：可见 organization id 集合（受限模式）；orgScopeAll=true 时忽略此字段 */
+      orgIds: string[];
+      /** M2.2 加盟模式：true=可见所有 Organization（super_admin / hq_*）；false=仅 orgIds */
+      orgScopeAll: boolean;
+      /** M2.2 加盟模式：用户在各 Organization 内的 scopeRole（hq_admin / hq_finance / franchisee_owner 等） */
+      scopeRoles: string[];
     };
   }
 }
@@ -21,5 +27,8 @@ declare module "next-auth/jwt" {
     campusIds?: string[];
     credentialVersion?: number;
     mustChangePassword?: boolean;
+    orgIds?: string[];
+    orgScopeAll?: boolean;
+    scopeRoles?: string[];
   }
 }

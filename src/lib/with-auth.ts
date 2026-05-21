@@ -11,6 +11,12 @@ export interface AuthContext {
   roles: RoleCode[];
   campusIds: string[];
   isSuperAdmin: boolean;
+  /** M2.2 加盟模式：可见 Organization id 集合（受限模式下 service 层用 withOrgScope 兜底过滤） */
+  orgIds: string[];
+  /** M2.2 加盟模式：true=可见所有 Organization（super_admin / hq_*）；false=仅 orgIds */
+  orgScopeAll: boolean;
+  /** M2.2 加盟模式：用户在各 Organization 内的 scopeRole（hq_admin / franchisee_owner 等） */
+  scopeRoles: string[];
 }
 
 interface WithAuthOptions {
@@ -66,6 +72,9 @@ export function withAuth(
         roles,
         campusIds,
         isSuperAdmin: isSuperAdmin(roles),
+        orgIds: session.user.orgIds ?? [],
+        orgScopeAll: session.user.orgScopeAll ?? false,
+        scopeRoles: session.user.scopeRoles ?? [],
       };
 
       if (routeContext !== undefined) {
