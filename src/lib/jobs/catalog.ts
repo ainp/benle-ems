@@ -153,7 +153,7 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     description: "每月 1 号 02:00：扫所有活跃加盟商，自动生成上月月度分润（status=1 待确认）+ 推送加盟商「请确认」站内消息；失败/无协议主体汇总告警 super_admin",
     owner: "加盟模式 / 财务",
     idempotencyKey: "FranchiseSettlement (organizationId, periodMonth) 唯一约束 + force=false；通知 relatedId=pending:<settlementId>",
-    runbook: "失败 org 列表见 super_admin 站内消息（type=franchise_settlement_cron_summary）；单独补跑：/admin/jobs → franchise-monthly-settlement → Add Job 可传 payload {periodMonth:'YYYY-MM'}，或登录 /admin/franchise/settlements 手动「生成本月月结」选目标 org",
+    runbook: "失败 org 列表见 super_admin 站内消息（type=franchise_settlement_cron_summary）；补跑：/admin/jobs → franchise-monthly-settlement → 传 payload {periodMonth:'YYYY-MM'}；白名单单跑：payload {periodMonth, organizationIds:['orgId1']}；prod 通路验证：payload {dryRun:true} 仅扫主体不写库不发通知",
     manualTriggerable: true,
     handler: async () => (await import("./definitions/franchise-monthly-settlement")).runFranchiseMonthlySettlement,
   },

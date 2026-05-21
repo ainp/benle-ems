@@ -1,8 +1,11 @@
 #!/usr/bin/env node
-// M3-A 第三批 prod smoke：
-//   仅验证 cron 注册 + payload 透传通路 + Bull Board 可见性
-//   不实际触发月结生成（避免污染 prod 真实加盟商数据/通知）
-//   触发用 periodMonth=2099-12（远未来无收入数据），cron 完成后 zero side effect
+// M3-A 第三批 prod smoke（v3 — Codex stop-time review 修复后）：
+//   仅验证 cron 注册 + payload 透传通路 + Bull Board 可见性 + worker 健康
+//   触发用 {dryRun:true} 让 cron handler 仅扫主体不调 service 不写库不发通知
+//
+// 旧版（v2）用 periodMonth=2099-12 — 当时 prod 无活跃加盟商所以侥幸没污染，
+// 但只要将来真实加盟商 status=1 + agreement.effectiveTo>2099-12 就会触发月结写入
+// + franchisee_pending 站内消息推送，定时炸弹。改 dryRun 杜绝该路径。
 //
 // 跑法：node scripts/verify-franchise-cron-and-notify-prod.mjs
 
@@ -69,7 +72,7 @@ async function main() {
     if (rowVisible) ok("Case 5 /admin/jobs UI 列表显示 franchise-monthly-settlement 任务");
     else fail("Case 5 /admin/jobs UI 缺该任务行");
 
-    // Case 6: payload 透传 — 用远未来 2099-12 避免污染 prod 数据
+    // Case 6: payload 透传 — dryRun=true 走 cron 全部通路但零副作用
     const before = await page.evaluate(async () => {
       const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");
       const x = await r.json();
@@ -79,18 +82,30 @@ async function main() {
       const r = await fetch("/api/admin/jobs/franchise-monthly-settlement", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "run", payload: { periodMonth: "2099-12" } }),
+        body: JSON.stringify({ action: "run", payload: { dryRun: true } }),
       });
       return { status: r.status, json: await r.json() };
     });
-    if (runResp.status === 200 && runResp.json?.data?.payload?.periodMonth === "2099-12") {
-      ok(`Case 6 payload 透传 OK: jobId=${runResp.json.data.jobId} payload.periodMonth=2099-12`);
+    if (runResp.status === 200 && runResp.json?.data?.payload?.dryRun === true) {
+      ok(`Case 6 payload 透传 OK: jobId=${runResp.json.data.jobId} payload.dryRun=true（零副作用模式）`);
     } else fail(`Case 6 payload 透传失败：${JSON.stringify(runResp)}`);
 
-    // Case 7: BullMQ worker 完成（远未来无数据，无副作用，但 worker 应完成 job）
+    // Case 7: BullMQ worker 完成（dryRun 仅扫主体打印计数，不调 service）
     const tick = await waitForCompletedTick(page, "franchise-monthly-settlement", before);
-    if (tick) ok(`Case 7 prod BullMQ worker 在 ${tick.waitedMs}ms 内完成 job（completed:${before}→${tick.completed}）`);
+    if (tick) ok(`Case 7 prod BullMQ worker 在 ${tick.waitedMs}ms 内完成 dryRun job（completed:${before}→${tick.completed}）`);
     else fail("Case 7 prod BullMQ worker 20s 内未完成 job — 可能 worker 死了或 redis 不通");
+
+    // Case 8: 零副作用断言 — dryRun 后近 5 分钟应无新 settlement 记录
+    const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const recentSettle = await page.evaluate(async () => {
+      const r = await fetch("/api/franchise-settlements?page=1&pageSize=100");
+      const x = await r.json();
+      return x?.data ?? [];
+    });
+    const newAfterSmoke = recentSettle.filter((s) => s.createdAt && s.createdAt > fiveMinAgo);
+    if (newAfterSmoke.length === 0) {
+      ok("Case 8 零副作用断言：近 5 分钟无新 settlement 记录（dryRun 通路验证 = ZERO 写入）");
+    } else fail(`Case 8 零副作用断言失败：dryRun 后近 5 分钟新增 ${newAfterSmoke.length} 条 settlement: ${JSON.stringify(newAfterSmoke.map((s) => s.id))}`);
 
     await ctx.close();
   } finally {

@@ -252,6 +252,51 @@ async function main() {
     if (summaryCount >= 1) ok(`Case 1.6 cron summary 告警已推送（orgB 无协议被识别） count=${summaryCount}`);
     else fail(`Case 1.6 cron summary 应 ≥1 条，实际 ${summaryCount}`);
 
+    // ========== Case 1.7：dryRun 模式零副作用断言 ==========
+    const before17 = await page.evaluate(async () => {
+      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");
+      const j = await r.json();
+      return j?.data?.counts?.completed ?? 0;
+    });
+    const settlementCountBefore = Number(psql(`SELECT COUNT(*) FROM franchise_settlements`));
+    const notifyCountBefore = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type LIKE 'franchise_settlement%'`));
+    const dryResp = await page.evaluate(async () => {
+      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "run", payload: { dryRun: true } }),
+      });
+      return { status: r.status, json: await r.json() };
+    });
+    if (dryResp.status === 200 && dryResp.json?.data?.payload?.dryRun === true) {
+      ok("Case 1.7a dryRun payload 透传 OK");
+    } else fail(`Case 1.7a dryRun 入队失败：${JSON.stringify(dryResp)}`);
+    await waitForJobCompleted(page, "franchise-monthly-settlement", before17);
+    const settlementCountAfter = Number(psql(`SELECT COUNT(*) FROM franchise_settlements`));
+    const notifyCountAfter = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type LIKE 'franchise_settlement%'`));
+    if (settlementCountBefore === settlementCountAfter && notifyCountBefore === notifyCountAfter) {
+      ok(`Case 1.7b dryRun 零副作用断言：settlement=${settlementCountAfter}（unchanged）+ notify=${notifyCountAfter}（unchanged）`);
+    } else fail(`Case 1.7b dryRun 应零副作用，但 settlement: ${settlementCountBefore}→${settlementCountAfter}，notify: ${notifyCountBefore}→${notifyCountAfter}`);
+
+    // ========== Case 1.8：organizationIds 白名单过滤为空集时零副作用 ==========
+    const before18 = await page.evaluate(async () => {
+      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");
+      const j = await r.json();
+      return j?.data?.counts?.completed ?? 0;
+    });
+    await page.evaluate(async () => {
+      await fetch("/api/admin/jobs/franchise-monthly-settlement", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "run", payload: { organizationIds: ["__NO_ORG__"], periodMonth: "2099-01" } }),
+      });
+    });
+    await waitForJobCompleted(page, "franchise-monthly-settlement", before18);
+    const notifyCount18 = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type LIKE 'franchise_settlement%'`));
+    if (notifyCount18 === notifyCountAfter) {
+      ok(`Case 1.8 organizationIds 白名单（['__NO_ORG__']）→ 0 主体命中 → 0 副作用（notify 计数 unchanged）`);
+    } else fail(`Case 1.8 白名单过滤失效：notify ${notifyCountAfter}→${notifyCount18}`);
+
     // ========== Case 2：cron 二次触发幂等 ==========
     const before2 = await page.evaluate(async () => {
       const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");

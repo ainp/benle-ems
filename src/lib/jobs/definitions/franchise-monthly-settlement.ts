@@ -10,6 +10,11 @@
  * 幂等：service `(orgId, periodMonth)` 唯一约束 + force=false → 已存在则抛 ALREADY_EXISTS，
  *      正常跑算 noop（计入 already-exists 列表，不视为失败）
  *
+ * Payload：
+ *  - periodMonth?: 'YYYY-MM' — 覆盖默认「上月」用于补跑
+ *  - dryRun?: boolean — 仅扫主体打印计数，不调 service 不写库不发通知（prod smoke 用）
+ *  - organizationIds?: string[] — 仅处理指定主体（白名单补跑，避免一次跑全量）
+ *
  * Runbook：失败 org 列表见 super_admin 站内消息（type=franchise_settlement_cron_summary）；
  *         单独补跑：/admin/franchise/settlements → 生成本月月结 → 选目标 org（人工兜底）
  */
@@ -42,21 +47,38 @@ interface SettlementResult {
 }
 
 export async function runFranchiseMonthlySettlement(payload?: Record<string, unknown>): Promise<void> {
-  // 允许 manual 触发时覆盖 periodMonth（YYYY-MM）方便补跑
   const periodMonth = (payload?.periodMonth as string | undefined) ?? previousMonth();
+  const dryRun = payload?.dryRun === true;
+  const filterOrgIds = Array.isArray(payload?.organizationIds)
+    ? (payload?.organizationIds as unknown[]).filter((x): x is string => typeof x === "string")
+    : null;
+
+  const where: Record<string, unknown> = { type: "franchisee", status: 1, deletedAt: null };
+  if (filterOrgIds) where.id = { in: filterOrgIds.length > 0 ? filterOrgIds : ["__NO_ORG__"] };
 
   const orgs = await prisma.organization.findMany({
-    where: { type: "franchisee", status: 1, deletedAt: null },
+    where,
     select: { id: true, code: true, name: true },
     orderBy: { code: "asc" },
   });
 
+  const prefix = dryRun ? "[job:franchise-monthly-settlement][DRY-RUN]" : "[job:franchise-monthly-settlement]";
+
   if (orgs.length === 0) {
-    console.log(`[job:franchise-monthly-settlement] 无活跃加盟商，period=${periodMonth} 跳过`);
+    console.log(`${prefix} 无活跃加盟商（filter=${filterOrgIds ? JSON.stringify(filterOrgIds) : "all"}），period=${periodMonth} 跳过`);
     return;
   }
 
-  console.log(`[job:franchise-monthly-settlement] 开始处理 ${orgs.length} 加盟商，period=${periodMonth}`);
+  console.log(`${prefix} 开始处理 ${orgs.length} 加盟商，period=${periodMonth}`);
+
+  // dryRun：仅打印将要处理的主体，绝不调 service / 不写库 / 不发通知（prod smoke 安全通路验证）
+  if (dryRun) {
+    for (const org of orgs) {
+      console.log(`${prefix}   - ${org.code} / ${org.name} (id=${org.id})`);
+    }
+    console.log(`${prefix} 完成（零副作用，未生成任何月结/通知）`);
+    return;
+  }
 
   const systemScope = {
     isHq: true,
@@ -83,7 +105,7 @@ export async function runFranchiseMonthlySettlement(payload?: Record<string, unk
         }
       }
       const msg = e instanceof Error ? e.message : String(e);
-      console.error(`[job:franchise-monthly-settlement] ${org.code}/${org.name} 失败：${msg}`);
+      console.error(`${prefix} ${org.code}/${org.name} 失败：${msg}`);
       results.push({ orgId: org.id, orgCode: org.code, orgName: org.name, status: "failed", message: msg });
     }
   }
@@ -94,7 +116,7 @@ export async function runFranchiseMonthlySettlement(payload?: Record<string, unk
   const failed = results.filter((r) => r.status === "failed");
 
   console.log(
-    `[job:franchise-monthly-settlement] period=${periodMonth} 完成：` +
+    `${prefix} period=${periodMonth} 完成：` +
       `生成=${generated.length} / 已存在=${alreadyExists.length} / 无协议=${noAgreement.length} / 失败=${failed.length}`,
   );
 
