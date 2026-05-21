@@ -1,0 +1,156 @@
+"use client";
+
+import { useEffect, useState, useMemo } from "react";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+} from "@/components/ui/dialog";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import { useMutation } from "@/hooks/use-fetch";
+import { toast } from "sonner";
+
+export interface UserOrganizationRow {
+  id: string;
+  userId: string;
+  organizationId: string;
+  scopeRole: string;
+  createdAt: string;
+  user?: { id: string; username: string; nickname: string; status: number; deletedAt: string | null };
+  organization?: { id: string; code: string; name: string; type: "direct" | "franchisee"; status: number };
+}
+
+interface UserOption { id: string; username: string; nickname: string }
+interface OrgOption { id: string; code: string; name: string; type: "direct" | "franchisee" }
+
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSuccess: () => void;
+}
+
+const SCOPE_ROLES = [
+  { value: "hq_admin", label: "hq_admin（HQ 运营总监）", orgType: "direct" as const },
+  { value: "hq_finance", label: "hq_finance（HQ 财务总监）", orgType: "direct" as const },
+  { value: "hq_bd", label: "hq_bd（HQ 加盟 BD 经理）", orgType: "direct" as const },
+  { value: "franchisee_owner", label: "franchisee_owner（加盟商所有者）", orgType: "franchisee" as const },
+  { value: "franchisee_admin", label: "franchisee_admin（加盟商授权管理员）", orgType: "franchisee" as const },
+];
+
+export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Props) {
+  const [users, setUsers] = useState<UserOption[]>([]);
+  const [orgs, setOrgs] = useState<OrgOption[]>([]);
+  const [userId, setUserId] = useState("");
+  const [organizationId, setOrganizationId] = useState("");
+  const [scopeRole, setScopeRole] = useState("");
+  const { mutate } = useMutation();
+
+  useEffect(() => {
+    if (!open) return;
+    setUserId(""); setOrganizationId(""); setScopeRole("");
+    // 拉用户列表（settings:read 已对所有 super_admin/hq_admin 开放）
+    fetch("/api/users?simple=true")
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.success && Array.isArray(j.data)) {
+          setUsers(j.data.map((u: { id: string; username: string; nickname: string }) => ({
+            id: u.id, username: u.username, nickname: u.nickname,
+          })));
+        }
+      })
+      .catch(() => {});
+    fetch("/api/organizations")
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.success && Array.isArray(j.data)) {
+          setOrgs(j.data.map((o: OrgOption) => ({ id: o.id, code: o.code, name: o.name, type: o.type })));
+        }
+      })
+      .catch(() => {});
+  }, [open]);
+
+  // scopeRole 决定可选 org 列表（hq_* → direct；franchisee_* → franchisee）
+  const filteredOrgs = useMemo(() => {
+    if (!scopeRole) return orgs;
+    const sr = SCOPE_ROLES.find((s) => s.value === scopeRole);
+    if (!sr) return orgs;
+    return orgs.filter((o) => o.type === sr.orgType);
+  }, [scopeRole, orgs]);
+
+  // scopeRole 变化时如果当前 organizationId 不在 filteredOrgs 内，清空
+  useEffect(() => {
+    if (!organizationId) return;
+    if (!filteredOrgs.find((o) => o.id === organizationId)) setOrganizationId("");
+  }, [scopeRole, filteredOrgs, organizationId]);
+
+  async function handleSubmit() {
+    if (!userId) { toast.error("请选择用户"); return; }
+    if (!scopeRole) { toast.error("请选择 scopeRole"); return; }
+    if (!organizationId) { toast.error("请选择主体"); return; }
+    const result = await mutate("/api/user-organizations", "POST", {
+      userId, organizationId, scopeRole,
+    });
+    if (result) {
+      toast.success("授权创建成功");
+      onOpenChange(false); onSuccess();
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>新增授权</DialogTitle></DialogHeader>
+        <div className="space-y-4">
+          <div>
+            <Label>用户 <span className="text-red-500">*</span></Label>
+            <Select value={userId} onValueChange={setUserId}>
+              <SelectTrigger><SelectValue placeholder="选择用户" /></SelectTrigger>
+              <SelectContent>
+                {users.map((u) => (
+                  <SelectItem key={u.id} value={u.id}>
+                    {u.nickname} <span className="text-xs text-muted-foreground">（{u.username}）</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label>scopeRole <span className="text-red-500">*</span></Label>
+            <Select value={scopeRole} onValueChange={setScopeRole}>
+              <SelectTrigger><SelectValue placeholder="选择 scopeRole" /></SelectTrigger>
+              <SelectContent>
+                {SCOPE_ROLES.map((s) => (
+                  <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label>主体 <span className="text-red-500">*</span></Label>
+            <Select value={organizationId} onValueChange={setOrganizationId} disabled={!scopeRole}>
+              <SelectTrigger><SelectValue placeholder={scopeRole ? "选择主体" : "请先选 scopeRole"} /></SelectTrigger>
+              <SelectContent>
+                {filteredOrgs.map((o) => (
+                  <SelectItem key={o.id} value={o.id}>
+                    {o.name} <span className="text-xs text-muted-foreground font-mono">（{o.code}）</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {scopeRole && filteredOrgs.length === 0 && (
+              <p className="text-xs text-muted-foreground mt-1">
+                没有匹配类型的主体（{scopeRole.startsWith("hq_") ? "direct" : "franchisee"}）
+              </p>
+            )}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
+          <Button onClick={handleSubmit}>创建</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
