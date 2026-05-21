@@ -27,18 +27,26 @@ export type RoleCode = (typeof ROLES)[keyof typeof ROLES];
  *   - service 层 isSuperAdmin(ctx.roles) 仍精确反映 user_roles 表（hq_admin 不会被错认为 super_admin 跳过行级 RLS）
  *   - 只在 withAuth({permission}) 链路上把 scopeRole 视作等价 role 让权限点放行
  *
- * 投影表设计原则：scopeRole 给到"最小够用"的等价 role，避免无意越权：
- *   - hq_admin   → super_admin（HQ 老大；同时 franchise:* 通过此命中）
- *   - hq_finance → finance（HQ 财务等价）
- *   - hq_bd      → sales（加盟拓展类销售，能用 schoolin / marketing）
- *   - franchisee_owner / franchisee_admin → campus_admin（加盟商在自己主体内 = 分校 admin 角色）
+ * 投影表设计原则：仅当 scopeRole 的语义范围 ⊆ 投影目标 role.code 的语义范围 时才能投影；
+ * 否则越权风险（per-org 角色被错升为 cross-org 等价 role）。
+ *
+ * HQ Layer 投影（安全）：
+ *   - hq_admin   → super_admin（HQ 是单租户期的全部，多租户期 HQ scope = 全公司财务/运营，
+ *                  + 行级 orgScope 兜底数据可见性；自然覆盖 franchise:*）
+ *   - hq_finance → finance（HQ 财务全局视角；行级 orgScope 兜底）
+ *   - hq_bd      → sales（加盟拓展，对应 marketing/schoolin；行级 orgScope 兜底）
+ *
+ * ORG Layer 不投影（Codex review #187：franchisee_* per-org 范围不能投影成全局 role）：
+ *   - franchisee_owner / franchisee_admin 不在表内
+ *   - 若投影成 campus_admin，会让该加盟商管理员在 hasPermission 层被视作全局 campus_admin，
+ *     扩大 API 表面积（service 若用 ctx.roles=[] 行级兜底则数据空，但若有 service 误用
+ *     getEffectiveRoles 做行级判定 → 跨加盟商越权）
+ *   - 加盟商内功能由专属 franchise:tenant-* 权限点（M3 阶段定义）+ 行级 orgScope 共同治理
  */
 const SCOPE_ROLE_PROJECTION: Record<string, readonly RoleCode[]> = {
   hq_admin: ["super_admin"],
   hq_finance: ["finance"],
   hq_bd: ["sales"],
-  franchisee_owner: ["campus_admin"],
-  franchisee_admin: ["campus_admin"],
 };
 
 /** 把 scopeRole 投影并 union 到 role.code 集合 */

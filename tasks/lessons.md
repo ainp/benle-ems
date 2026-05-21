@@ -2029,3 +2029,26 @@ Property 'organizationId' is missing in type '{...}' but required in type 'LeadU
 - **校验 + 派生必须看同一个字段**：派生方（auth.ts orgScopeAll）只看 scopeRole.startsWith("hq_")，所以校验方（createUserOrganization）就必须保证 hq_* scopeRole 只能挂到 orgScopeAll 派生预期的那个单点（HQ）。两侧字段不一致 = 隐藏越权面。修复前先查："这个授权写入后，会被哪段代码用作派生输入？派生方校验的是哪个字段？写入方校验的是哪个字段？两个字段一致吗？"
 - **UI 过滤是 UX 保护不是安全保护**：filteredOrgs 收紧到 code='HQ' 是为了引导操作员不犯错，service 强校验才是安全边界。改 service 必须先做，UI 是顺手收紧。反过来只改 UI 不改 service = 安全裸奔。
 - **Codex stop-time review 是三抓利器**：本次同一文件 commit 后第三次 review 仍抓到漏洞（第一次 #184 抓 RLS+backfill 闭环；第二次 #185 抓 tx Extension + body 注入；第三次 #186 抓 scopeRole 兼容性误判）。**每次大改动后 review 必跑，且 review 自己也要被 review**——本次甚至是同一文件不同时段被审 3 轮才彻底干净，证明 review 不是一次买断。
+
+---
+
+### #187 — Codex stop-time review 四抓：scopeRole 全局投影越权（per-org 角色错升为 cross-org）
+
+**症状**：M2.3d 投影 + franchise:* 权限点（commit dc573c4）dev 9/9 + prod smoke 4/4 全绿。Codex stop-time review 又抓出一条：`SCOPE_ROLE_PROJECTION` 把 `franchisee_owner / franchisee_admin → campus_admin` 投影，引入越权。
+
+**根因**：scopeRole 的语义本是「**在某个 organization 内**的角色」（per-org），而 role.code 是「**全局**的角色」（cross-org）。投影时若不区分两者范围：
+- HQ Layer 投影**安全**：hq_* 的语义范围 = HQ scope = 单租户期全公司 / 多租户期 HQ 主体（行级 orgScope 兜底），投影成 super_admin/finance/sales 等全局 role 不会越权。
+- ORG Layer 投影**越权**：franchisee_owner/admin 的语义范围 = **某个加盟商主体内**；投影成全局 campus_admin 后：
+  1. 在 hasPermission 层被视作全局 campus_admin → API 表面积扩大
+  2. 当前 service 层用 `ctx.roles=[]` + `ctx.campusIds=[]` 兜底，所以**实际数据可见性**仍为空（因为 `isPrivilegedForRowFilter` 和 `validateCampusAccess` 都看 ctx.roles 而非 effective roles）
+  3. 但**潜在攻击面**：未来若有 service 误用 `getEffectiveRoles` 做行级判定（或新增 service 忘记走 ctx.campusIds 兜底），franchisee_admin 立刻在所有加盟商之间横向越权
+
+**修复方案**：撤回 `franchisee_owner / franchisee_admin` 投影（投影表只剩 hq_* 三条）。投影表注释明文写清"为何 HQ Layer 可投影 / ORG Layer 不能投影"，并指出加盟商内功能由专属 franchise:tenant-* 权限点（M3 阶段定义）+ 行级 orgScope 共同治理。
+
+**验证策略**：dev 验证脚本扩 D 段（在已有 hq_admin 投影成功后，把同一 user_organizations 行 UPDATE 为 franchisee_owner → 重新登录 → 访问 franchise:* 应继续 403 + 访问 settings:write 应继续 403）。同测试位复用避免新建关系。
+
+**复盘要点**：
+- **scopeRole ≠ role.code 是因为范围维度不同**：role.code 是「能不能干这件事」的全局开关；scopeRole 是「在哪个组织内能干」的范围限定。任何"前者向后者投影"必须先证明 scopeRole 的范围 ⊆ role.code 的范围。HQ scope = 全局（在 HQ 单租户假设下）所以能投；franchisee scope = per-org 所以不能投。
+- **"行级兜底了所以投影安全"是脆弱论证**：现在 service 用 ctx.roles 兜底 = OK，但代码层面留下了越权面，新人写 service 时若误用 effective roles 就立刻爆。**API 表面积**这种横切风险，靠"未来记得不要犯错"是不可持续的，必须从权限矩阵根部限定。
+- **Codex review 四抓**：同一 M2 子里程碑系列被 review 抓 4 次（#184 RLS+backfill / #185 tx Extension+body 注入 / #186 必要充分条件 / #187 投影范围越权），印证「review 不是一次买断」+「投影/降权类机制要被特别细审，因为容易引入跨边界越权」。
+- **Codex stop-time review 已成主要漏洞捕手**：M2.3 系列 dev/prod 50+ 断言全绿，4 个高危漏洞全靠 stop-time review 抓出来。"绿测试 ≠ 安全"再次被印证。

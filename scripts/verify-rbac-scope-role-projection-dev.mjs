@@ -153,6 +153,43 @@ try {
     });
     if (c3.status === 200) ok("C3 sales+hq_admin GET /api/users?simple=true → 200（simple 模式仅需登录）");
     else fail(`C3 sales+hq_admin 即便 simple 模式也失败：${c3.status}`);
+
+    // ===== 段 D: franchisee_* 撤回投影守护（Codex review #187）=====
+    // 撤换 sales 的 scopeRole 为 franchisee_owner → 重登录 → franchise:* 应继续 403
+    psql(`UPDATE user_organizations SET "scopeRole" = 'franchisee_owner' WHERE id = '${tempUoId}'`);
+    note(`段 D 准备：sales 改挂 franchisee_owner（${tempUoId}），验证未被投影成 campus_admin`);
+
+    const salesCtx3 = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    const salesPage3 = await salesCtx3.newPage();
+    await salesPage3.goto(`${BASE}/login`);
+    await salesPage3.fill('input[name="username"], input[type="text"]', salesUsername);
+    await salesPage3.fill('input[type="password"]', "abc123");
+    await salesPage3.click('button[type="submit"]');
+    await salesPage3.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+
+    const d1 = await salesPage3.evaluate(async () => {
+      const r = await fetch("/api/organizations");
+      return { status: r.status };
+    });
+    if (d1.status === 403) ok("D1 sales+franchisee_owner GET /api/organizations → 403（撤回投影守护）");
+    else fail(`D1 franchisee_* 被错误投影：${d1.status}`);
+
+    // 同时验证 sales+franchisee_owner 不会越权拿 campus_admin 等价权限
+    // settings:write 矩阵 = [super_admin, campus_admin]
+    // 用 holidays POST（permission: settings:write）做越权探测
+    const d2 = await salesPage3.evaluate(async () => {
+      const r = await fetch("/api/holidays", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "FAIL_TEST_HOLIDAY", date: "2099-01-01" }),
+      });
+      return { status: r.status };
+    });
+    if (d2.status === 403) {
+      ok(`D2 sales+franchisee_owner POST /api/holidays (settings:write) → 403（未被错升为 campus_admin）`);
+    } else {
+      fail(`D2 franchisee_* 被错误投影成 campus_admin：${d2.status}（应 403）`);
+    }
   }
 
 } finally {
