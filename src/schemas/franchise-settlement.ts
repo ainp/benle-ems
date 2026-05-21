@@ -1,0 +1,74 @@
+import { z } from "zod";
+
+/**
+ * FranchiseSettlement API 入参白名单（M3.1）
+ *
+ * .strict() 拒绝未知字段（参 lessons #185）
+ *
+ * 状态机：
+ *   1=已生成待确认 → 2=加盟商已确认 → 3=已付款 → 5=已核销
+ *                          ↓ (任一方)        ↓
+ *                          4=争议中 ←─────────┘
+ *   说明：
+ *     - 0 是占位（"待生成"），生成后直接进 1，不会落库为 0
+ *     - 争议中可以回到 1（修订后重发待确认）
+ */
+
+const PERIOD_MONTH = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "periodMonth 格式必须为 YYYY-MM");
+
+export const generateSettlementSchema = z
+  .object({
+    organizationId: z.string().min(1, "缺少 organizationId"),
+    periodMonth: PERIOD_MONTH,
+    /** 重新生成时覆盖现有记录（仅 status=1 待确认时允许） */
+    force: z.boolean().optional().default(false),
+  })
+  .strict();
+
+export const listSettlementsSchema = z
+  .object({
+    organizationId: z.string().min(1).optional(),
+    periodMonth: PERIOD_MONTH.optional(),
+    status: z.coerce.number().int().min(0).max(5).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(200).default(20),
+  })
+  .strict();
+
+export const markPaidSchema = z
+  .object({
+    id: z.string().min(1),
+    invoiceNo: z.string().trim().max(100).optional(),
+    invoiceUrl: z.string().trim().max(500).optional(),
+    remark: z.string().trim().max(2000).optional(),
+  })
+  .strict();
+
+export const markDisputeSchema = z
+  .object({
+    id: z.string().min(1),
+    remark: z.string().trim().min(10, "争议说明至少 10 字").max(2000),
+  })
+  .strict();
+
+export const simpleActionSchema = z
+  .object({ id: z.string().min(1) })
+  .strict();
+
+export type GenerateSettlementInput = z.infer<typeof generateSettlementSchema>;
+export type ListSettlementsInput = z.infer<typeof listSettlementsSchema>;
+export type MarkPaidInput = z.infer<typeof markPaidSchema>;
+export type MarkDisputeInput = z.infer<typeof markDisputeSchema>;
+
+/** UTC 月边界 helper（periodMonth 'YYYY-MM' → [start, end)） */
+export function periodMonthRange(periodMonth: string): { start: Date; end: Date; year: number; month: number } {
+  const [y, m] = periodMonth.split("-").map(Number);
+  return {
+    start: new Date(Date.UTC(y, m - 1, 1, 0, 0, 0, 0)),
+    end: new Date(Date.UTC(y, m, 1, 0, 0, 0, 0)),
+    year: y,
+    month: m,
+  };
+}
