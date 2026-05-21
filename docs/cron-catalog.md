@@ -49,6 +49,7 @@
 | `yearly-report-notification` | `0 10 1 1 *` | 1 月 1 日 10:00（错峰 monthly 09:00）：去年经营年报推送 + PDF 链接 | 报表/通知 | `relatedId=YYYY`（去年） | 同 weekly |
 | `search-reindex` | `0 3 * * *` | 凌晨 3 点：全量重建 Meilisearch students/leads/orders 索引（兜底增量同步漂移） | 搜索/平台 | Meili addDocuments 幂等 by `primaryKey=id`；`initSearchIndexes` catch 创建冲突 | 失败：检查 `meilisearch-claude` 容器健康；手动触发 `POST /api/admin/search/init`（仅 super_admin）或 `/admin/jobs → search-reindex → Add Job` |
 | `monitor-organization-null` | `0 * * * *` | 每小时扫 13 张多租户表 organizationId NULL；任何残留即推 super_admin 站内消息（M1.2 B 路径兜底 Prisma Extension 漏点） | 加盟模式 / 平台 | `Notification.type='org_null_alert' + relatedId=YYYY-MM-DDTHH`（小时粒度去重） | 收告警后：`POST /api/admin/backfill-organization-layer { dryRun:false }` 立即回填；扫 service 层找绕过 Extension 的 raw SQL 入口 |
+| `franchise-monthly-settlement` | `0 2 1 * *` | 每月 1 号 02:00：扫所有活跃加盟商（type=franchisee + status=1）自动生成上月月度分润（status=1 待确认）+ 推送加盟商「请确认」站内消息；失败/无协议主体汇总告警 super_admin（type=franchise_settlement_cron_summary） | 加盟模式 / 财务 | `FranchiseSettlement (organizationId, periodMonth)` 唯一约束 + `force=false`；触发后通知幂等键 = `pending:<settlementId>` | 失败 org 列表见 super_admin 站内消息；单独补跑：`/admin/jobs → franchise-monthly-settlement → Add Job` 可传 payload `{periodMonth:'YYYY-MM'}`，或登录 `/admin/franchise/settlements` 手动「生成本月月结」选目标 org（仅 super_admin/hq_finance） |
 
 > **未来扩展位**：若新增日报/季报/半年报，**只需** 在 `catalog.ts` 增加配置 + 复用 `runReportNotification(period)` helper + 本表追加一行，无需新建文件。
 
@@ -124,6 +125,7 @@
 | 2026-05-18 | 初版：从 `src/lib/cron/` setInterval 迁至 BullMQ；8 任务全量迁移（outbox-worker + 7 RepeatJob）；新增 Bull Board 管理 UI；dev 17/17 + prod 22/22 全绿 | ainp |
 | 2026-05-19 | 新增 `search-reindex` 每日 03:00 全量重建 Meilisearch 索引（兜底 student/lead/order CRUD fire-and-forget 增量同步漂移） | ainp |
 | 2026-05-20 | 新增 `monitor-organization-null` 每小时扫 13 表 organizationId NULL（M1.2 B 路径决策后兜底 Prisma Client Extension 漏点；告警走站内消息小时粒度去重） | ainp |
+| 2026-05-21 | M3-A 第三批：新增 `franchise-monthly-settlement` 每月 1 号 02:00 自动生成全部活跃加盟商上月月度分润；service 层 5 个状态机入口（generate/confirm/markPaid/markDispute/reopenFromDispute）接通站内消息触达（franchisee 端 + HQ 财务双端）；新增 `notify-franchise-users` + `notify-hq-finance` 两个通知 helper（按 UserOrganization.scopeRole 推送，区别于 RBAC role 的 notifyAdmins） | ainp |
 
 ---
 

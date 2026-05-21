@@ -147,6 +147,16 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     manualTriggerable: true,
     handler: async () => (await import("./definitions/search-reindex")).rebuildAllSearchIndexes,
   },
+  {
+    name: "franchise-monthly-settlement",
+    schedule: { cron: "0 2 1 * *", tz: APP_TZ },
+    description: "每月 1 号 02:00：扫所有活跃加盟商，自动生成上月月度分润（status=1 待确认）+ 推送加盟商「请确认」站内消息；失败/无协议主体汇总告警 super_admin",
+    owner: "加盟模式 / 财务",
+    idempotencyKey: "FranchiseSettlement (organizationId, periodMonth) 唯一约束 + force=false；通知 relatedId=pending:<settlementId>",
+    runbook: "失败 org 列表见 super_admin 站内消息（type=franchise_settlement_cron_summary）；单独补跑：/admin/jobs → franchise-monthly-settlement → Add Job 可传 payload {periodMonth:'YYYY-MM'}，或登录 /admin/franchise/settlements 手动「生成本月月结」选目标 org",
+    manualTriggerable: true,
+    handler: async () => (await import("./definitions/franchise-monthly-settlement")).runFranchiseMonthlySettlement,
+  },
 ] as const;
 
 const JOB_INDEX: Map<string, JobConfig> = new Map(

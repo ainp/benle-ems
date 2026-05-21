@@ -64,11 +64,16 @@ async function handlePost(req: NextRequest, ctx: AuthContext, route: RouteCtx) {
   if (!cfg) return notFound(`未知任务: ${name}`);
 
   let action: JobAction;
+  let payload: Record<string, unknown> = {};
   try {
     const body = await req.json();
     const raw = body?.action;
     if (!isJobAction(raw)) return error("BAD_REQUEST", `未知 action: ${String(raw)}`, 400);
     action = raw;
+    // 可选 payload：仅 action=run 时透传给 worker handler（如 franchise-monthly-settlement {periodMonth:'YYYY-MM'} 补跑）
+    if (body && typeof body.payload === "object" && body.payload !== null) {
+      payload = body.payload as Record<string, unknown>;
+    }
   } catch {
     return error("BAD_REQUEST", "body 必须是 JSON 且含 action 字段", 400);
   }
@@ -78,8 +83,8 @@ async function handlePost(req: NextRequest, ctx: AuthContext, route: RouteCtx) {
     switch (action) {
       case "run": {
         if (!cfg.manualTriggerable) return error("FORBIDDEN", "该任务禁止手动触发", 403);
-        const job = await q.add(`${name}:manual`, {}, { removeOnComplete: { age: 24 * 3600, count: 100 } });
-        return success({ jobId: job.id, queuedAt: new Date().toISOString() });
+        const job = await q.add(`${name}:manual`, payload, { removeOnComplete: { age: 24 * 3600, count: 100 } });
+        return success({ jobId: job.id, queuedAt: new Date().toISOString(), payload });
       }
       case "pause": {
         await q.pause();
