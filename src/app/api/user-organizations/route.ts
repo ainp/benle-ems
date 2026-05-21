@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { success, error, forbidden, serverError } from "@/lib/api-response";
-import { isSuperAdmin } from "@/lib/permissions";
+import { success, error, serverError } from "@/lib/api-response";
 import {
   listUserOrganizations,
   createUserOrganization,
@@ -12,17 +11,14 @@ import { createUserOrganizationSchema } from "@/schemas/user-organization";
 /**
  * /api/user-organizations — 用户授权管理（M2.3c）
  *
- * 权限：仅 super_admin / hq_admin（与 /api/organizations 同档）
+ * 权限：franchise:write（M2.3d）
+ *   - GET/POST/DELETE 均要求 franchise:write 权限
+ *   - 投影命中：scopeRole=hq_admin → super_admin（命中 franchise:write 矩阵）
+ *   - 读列表也要 write 权限：因为列表包含敏感 scopeRole 分配明细，read 阶段也只对 HQ 总部老大开放
  */
 
-function isHqAdminOrSuper(ctx: AuthContext): boolean {
-  if (isSuperAdmin(ctx.roles)) return true;
-  return ctx.scopeRoles?.includes("hq_admin") ?? false;
-}
-
-async function handleGet(_req: NextRequest, ctx: AuthContext) {
+async function handleGet(_req: NextRequest, _ctx: AuthContext) {
   try {
-    if (!isHqAdminOrSuper(ctx)) return forbidden("仅 super_admin / hq_admin 可查看");
     const rows = await listUserOrganizations();
     return success(rows);
   } catch (e) {
@@ -30,9 +26,8 @@ async function handleGet(_req: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handlePost(request: NextRequest, ctx: AuthContext) {
+async function handlePost(request: NextRequest, _ctx: AuthContext) {
   try {
-    if (!isHqAdminOrSuper(ctx)) return forbidden("仅 super_admin / hq_admin 可授权");
     const body = await request.json();
     const parsed = createUserOrganizationSchema.safeParse(body);
     if (!parsed.success) {
@@ -47,9 +42,8 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handleDelete(request: NextRequest, ctx: AuthContext) {
+async function handleDelete(request: NextRequest, _ctx: AuthContext) {
   try {
-    if (!isHqAdminOrSuper(ctx)) return forbidden("仅 super_admin / hq_admin 可撤销授权");
     const id = request.nextUrl.searchParams.get("id");
     if (!id) return error("VALIDATION_ERROR", "缺少授权 ID");
     await deleteUserOrganization(id);
@@ -59,6 +53,6 @@ async function handleDelete(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-export const GET = withAuth(handleGet);
-export const POST = withAuth(handlePost);
-export const DELETE = withAuth(handleDelete);
+export const GET = withAuth(handleGet, { permission: "franchise:write" });
+export const POST = withAuth(handlePost, { permission: "franchise:write" });
+export const DELETE = withAuth(handleDelete, { permission: "franchise:write" });

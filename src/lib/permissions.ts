@@ -1,6 +1,12 @@
 /**
  * 角色权限定义
- * 6 种角色：super_admin / campus_admin / sales / teacher / finance / receptionist
+ * 6 种 role.code（user_roles 表）：super_admin / campus_admin / sales / teacher / finance / receptionist
+ *
+ * 加盟模式（M2.3d）：另有 5 个 scopeRole（user_organizations 表）正交存在：
+ *   - HQ Layer: hq_admin / hq_finance / hq_bd
+ *   - ORG Layer: franchisee_owner / franchisee_admin
+ * 通过 getEffectiveRoles() 单点投影成等价 role.code 进入 hasPermission 链路，
+ * 矩阵内 franchise:* 权限点显式声明给 super_admin（hq_admin 经投影命中）。
  */
 
 export const ROLES = {
@@ -13,6 +19,40 @@ export const ROLES = {
 } as const;
 
 export type RoleCode = (typeof ROLES)[keyof typeof ROLES];
+
+/**
+ * scopeRole → role.code 投影规则（M2.3d）
+ *
+ * 投影只影响 hasPermission 的粗粒度判定，不影响 ctx.roles / ctx.isSuperAdmin / 行级过滤：
+ *   - service 层 isSuperAdmin(ctx.roles) 仍精确反映 user_roles 表（hq_admin 不会被错认为 super_admin 跳过行级 RLS）
+ *   - 只在 withAuth({permission}) 链路上把 scopeRole 视作等价 role 让权限点放行
+ *
+ * 投影表设计原则：scopeRole 给到"最小够用"的等价 role，避免无意越权：
+ *   - hq_admin   → super_admin（HQ 老大；同时 franchise:* 通过此命中）
+ *   - hq_finance → finance（HQ 财务等价）
+ *   - hq_bd      → sales（加盟拓展类销售，能用 schoolin / marketing）
+ *   - franchisee_owner / franchisee_admin → campus_admin（加盟商在自己主体内 = 分校 admin 角色）
+ */
+const SCOPE_ROLE_PROJECTION: Record<string, readonly RoleCode[]> = {
+  hq_admin: ["super_admin"],
+  hq_finance: ["finance"],
+  hq_bd: ["sales"],
+  franchisee_owner: ["campus_admin"],
+  franchisee_admin: ["campus_admin"],
+};
+
+/** 把 scopeRole 投影并 union 到 role.code 集合 */
+export function getEffectiveRoles(
+  roles: readonly string[],
+  scopeRoles: readonly string[]
+): RoleCode[] {
+  const eff = new Set<string>(roles);
+  for (const sr of scopeRoles) {
+    const mapped = SCOPE_ROLE_PROJECTION[sr];
+    if (mapped) for (const r of mapped) eff.add(r);
+  }
+  return Array.from(eff) as RoleCode[];
+}
 
 /** 模块级权限定义 */
 const PERMISSIONS: Record<string, RoleCode[]> = {
@@ -77,6 +117,17 @@ const PERMISSIONS: Record<string, RoleCode[]> = {
 
   // 校英 SchoolIn（跨销售/跨校区学生校友查询；显式 bypass 销售行级过滤）
   "schoolin:read": ["super_admin", "campus_admin", "sales"],
+
+  // 加盟商管理（M2.3d）
+  // 读：HQ 运营 + HQ BD 经理对接加盟商时需要看名单
+  //     hq_admin 投影 = super_admin（已命中）；hq_bd 投影 = sales（不够，需显式给 sales 一项也不合适——
+  //     方案：franchise:read 显式列出 sales 仅在 BD 投影场景命中，但本地一线销售 user_roles=sales
+  //     一样能 GET，会泄露主体清单 → 不可取。
+  //     最终：franchise:read 仅给 super_admin，hq_bd 暂不开 read（管 BD 主要在编辑而非读列表，
+  //     M2.4 加盟协议管理再视情况开放）。
+  // 写：仅 HQ 总部老大（投影成 super_admin 命中）
+  "franchise:read": ["super_admin"],
+  "franchise:write": ["super_admin"],
 };
 
 /** 检查用户角色是否有权限 */

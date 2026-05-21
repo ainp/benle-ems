@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { Session } from "next-auth";
 import { auth } from "./auth";
-import { hasPermission, isSuperAdmin, type RoleCode } from "./permissions";
+import { hasPermission, isSuperAdmin, getEffectiveRoles, type RoleCode } from "./permissions";
 import { unauthorized, forbidden } from "./api-response";
 
 /** 认证上下文，注入到 handler 中 */
@@ -60,10 +60,14 @@ export function withAuth(
 
       const roles = (session.user.roles ?? []) as RoleCode[];
       const campusIds = session.user.campusIds ?? [];
+      const scopeRoles = session.user.scopeRoles ?? [];
 
-      // 权限检查
-      if (options?.permission && !hasPermission(roles, options.permission)) {
-        return forbidden(`无权限: ${options.permission}`);
+      // 权限检查：scopeRole 经 getEffectiveRoles 投影后与 user_roles 取并集再判定（M2.3d）
+      if (options?.permission) {
+        const effective = getEffectiveRoles(roles, scopeRoles);
+        if (!hasPermission(effective, options.permission)) {
+          return forbidden(`无权限: ${options.permission}`);
+        }
       }
 
       const authCtx: AuthContext = {
@@ -74,7 +78,7 @@ export function withAuth(
         isSuperAdmin: isSuperAdmin(roles),
         orgIds: session.user.orgIds ?? [],
         orgScopeAll: session.user.orgScopeAll ?? false,
-        scopeRoles: session.user.scopeRoles ?? [],
+        scopeRoles,
       };
 
       if (routeContext !== undefined) {

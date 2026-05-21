@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
-import { success, error, forbidden, serverError } from "@/lib/api-response";
-import { isSuperAdmin } from "@/lib/permissions";
+import { success, error, serverError } from "@/lib/api-response";
 import {
   listOrganizations,
   createOrganization,
@@ -13,18 +12,14 @@ import { createOrganizationSchema, updateOrganizationSchema } from "@/schemas/or
 /**
  * /api/organizations — 加盟商管理（M2.3）
  *
- * 权限：仅 super_admin / hq_admin（hq_admin scopeRole 由 ctx.scopeRoles 派生，
- *   M2.3d RBAC 落地后改用 permission 字段）。当前阶段沿用 isSuperAdmin 守卫，与 backfill 同档。
+ * 权限：franchise:read / franchise:write（M2.3d）
+ *   - franchise:read 矩阵 = [super_admin]
+ *   - franchise:write 矩阵 = [super_admin]
+ *   - scopeRole=hq_admin 经 getEffectiveRoles 投影成 super_admin 命中
  */
 
-function isHqAdminOrSuper(ctx: AuthContext): boolean {
-  if (isSuperAdmin(ctx.roles)) return true;
-  return ctx.scopeRoles?.includes("hq_admin") ?? false;
-}
-
-async function handleGet(_req: NextRequest, ctx: AuthContext) {
+async function handleGet(_req: NextRequest, _ctx: AuthContext) {
   try {
-    if (!isHqAdminOrSuper(ctx)) return forbidden("仅 super_admin / hq_admin 可查看加盟商");
     const orgs = await listOrganizations();
     return success(orgs);
   } catch (e) {
@@ -32,9 +27,8 @@ async function handleGet(_req: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handlePost(request: NextRequest, ctx: AuthContext) {
+async function handlePost(request: NextRequest, _ctx: AuthContext) {
   try {
-    if (!isHqAdminOrSuper(ctx)) return forbidden("仅 super_admin / hq_admin 可创建加盟商");
     const body = await request.json();
     const parsed = createOrganizationSchema.safeParse(body);
     if (!parsed.success) {
@@ -49,9 +43,8 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handlePut(request: NextRequest, ctx: AuthContext) {
+async function handlePut(request: NextRequest, _ctx: AuthContext) {
   try {
-    if (!isHqAdminOrSuper(ctx)) return forbidden("仅 super_admin / hq_admin 可修改加盟商");
     const body = await request.json();
     const parsed = updateOrganizationSchema.safeParse(body);
     if (!parsed.success) {
@@ -66,9 +59,8 @@ async function handlePut(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handleDelete(request: NextRequest, ctx: AuthContext) {
+async function handleDelete(request: NextRequest, _ctx: AuthContext) {
   try {
-    if (!isHqAdminOrSuper(ctx)) return forbidden("仅 super_admin / hq_admin 可删除加盟商");
     const id = request.nextUrl.searchParams.get("id");
     if (!id) return error("VALIDATION_ERROR", "缺少 organization ID");
     await softDeleteOrganization(id);
@@ -78,7 +70,7 @@ async function handleDelete(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-export const GET = withAuth(handleGet);
-export const POST = withAuth(handlePost);
-export const PUT = withAuth(handlePut);
-export const DELETE = withAuth(handleDelete);
+export const GET = withAuth(handleGet, { permission: "franchise:read" });
+export const POST = withAuth(handlePost, { permission: "franchise:write" });
+export const PUT = withAuth(handlePut, { permission: "franchise:write" });
+export const DELETE = withAuth(handleDelete, { permission: "franchise:write" });
