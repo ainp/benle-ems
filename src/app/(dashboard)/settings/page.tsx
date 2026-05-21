@@ -17,6 +17,7 @@ import { QrCodesTab } from "./qr-codes-tab";
 import { HolidaysTab } from "./holidays-tab";
 import { TransfersTab } from "./transfers-tab";
 import { ProxySettingsTab } from "./proxy-settings-tab";
+import { FranchiseTab } from "./franchise-tab";
 import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
 
 const PAGE_KEY = "/settings";
@@ -55,6 +56,7 @@ export default function SettingsPage() {
           {isAdmin && <TabsTrigger value="qr-codes">应急码管理</TabsTrigger>}
           {isAdmin && <TabsTrigger value="transfers">转岗记录</TabsTrigger>}
           {isSuperAdmin && <TabsTrigger value="proxy">代理设置</TabsTrigger>}
+          {isSuperAdmin && <TabsTrigger value="franchise">加盟商</TabsTrigger>}
         </TabsList>
 
         {isSuperAdmin && <TabsContent value="campuses" className="flex-1 min-h-0"><CampusesTab /></TabsContent>}
@@ -69,6 +71,7 @@ export default function SettingsPage() {
         {isAdmin && <TabsContent value="qr-codes" className="flex-1 min-h-0"><QrCodesTab /></TabsContent>}
         {isAdmin && <TabsContent value="transfers" className="flex-1 min-h-0"><TransfersTab /></TabsContent>}
         {isSuperAdmin && <TabsContent value="proxy" className="flex-1 min-h-0"><ProxySettingsTab /></TabsContent>}
+        {isSuperAdmin && <TabsContent value="franchise" className="flex-1 min-h-0"><FranchiseTab /></TabsContent>}
       </Tabs>
     </div>
   );
