@@ -52,6 +52,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const orgScopeAll =
           roles.includes("super_admin") ||
           scopeRoles.some((r) => r === "hq_admin" || r === "hq_finance" || r === "hq_bd");
+        // M3-A：财务专属身份（super_admin 兼任 OR HQ 财务）— 仅这两类可触发生成/核销/重置月结
+        const isHqFinance =
+          roles.includes("super_admin") || scopeRoles.includes("hq_finance");
         const userOrgIds = user.userOrganizations.map((uo) => uo.organizationId);
         const campusOrgIds = user.userCampuses
           .map((uc) => uc.campus?.organizationId)
@@ -70,6 +73,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           orgIds,
           orgScopeAll,
           scopeRoles,
+          isHqFinance,
         };
       },
     }),
@@ -87,6 +91,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.orgIds = (u.orgIds as string[]) ?? [];
         token.orgScopeAll = (u.orgScopeAll as boolean) ?? false;
         token.scopeRoles = (u.scopeRoles as string[]) ?? [];
+        token.isHqFinance = (u.isHqFinance as boolean) ?? false;
         token.dbCheckedAt = Date.now();
       } else {
         const lastChecked = (token.dbCheckedAt as number) || 0;
@@ -127,6 +132,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             roles.includes("super_admin") ||
             scopeRoles.some((r) => r === "hq_admin" || r === "hq_finance" || r === "hq_bd");
           token.scopeRoles = scopeRoles;
+          token.isHqFinance =
+            roles.includes("super_admin") || scopeRoles.includes("hq_finance");
           token.dbCheckedAt = now;
         }
       }
@@ -149,6 +156,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           orgIds: (token.orgIds as string[]) ?? [],
           orgScopeAll: (token.orgScopeAll as boolean) ?? false,
           scopeRoles: (token.scopeRoles as string[]) ?? [],
+          isHqFinance: (token.isHqFinance as boolean) ?? false,
         },
         expires: session.expires,
       };

@@ -16,6 +16,8 @@ declare module "next-auth" {
       orgScopeAll: boolean;
       /** M2.2 加盟模式：用户在各 Organization 内的 scopeRole（hq_admin / hq_finance / franchisee_owner 等） */
       scopeRoles: string[];
+      /** M3-A：总部财务身份（roles 含 super_admin OR scopeRoles 含 hq_finance）— 用于切片生成/核销/重置三动作 */
+      isHqFinance: boolean;
     };
   }
 }
@@ -30,5 +32,6 @@ declare module "next-auth/jwt" {
     orgIds?: string[];
     orgScopeAll?: boolean;
     scopeRoles?: string[];
+    isHqFinance?: boolean;
   }
 }

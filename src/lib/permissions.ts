@@ -126,15 +126,15 @@ const PERMISSIONS: Record<string, RoleCode[]> = {
   // 校英 SchoolIn（跨销售/跨校区学生校友查询；显式 bypass 销售行级过滤）
   "schoolin:read": ["super_admin", "campus_admin", "sales"],
 
-  // 加盟商管理（M2.3d）
-  // 读：HQ 运营 + HQ BD 经理对接加盟商时需要看名单
-  //     hq_admin 投影 = super_admin（已命中）；hq_bd 投影 = sales（不够，需显式给 sales 一项也不合适——
-  //     方案：franchise:read 显式列出 sales 仅在 BD 投影场景命中，但本地一线销售 user_roles=sales
-  //     一样能 GET，会泄露主体清单 → 不可取。
-  //     最终：franchise:read 仅给 super_admin，hq_bd 暂不开 read（管 BD 主要在编辑而非读列表，
-  //     M2.4 加盟协议管理再视情况开放）。
-  // 写：仅 HQ 总部老大（投影成 super_admin 命中）
-  "franchise:read": ["super_admin"],
+  // 加盟商管理（M2.3d + M3-A 修正）
+  // 读：HQ 全角色都需要看加盟商名单（hq_admin 投影=super_admin 命中；hq_finance 投影=finance 命中）。
+  //     hq_bd 投影=sales，故对一线 sales 仍是 deny；hq_bd 走自家 UserOrganization 管 BD 加盟商关系。
+  //     M3-A：HQ 财务月结页要先调 /api/organizations 拉加盟商下拉，必须给 finance 投影路径放行，
+  //          否则生成路径直接 403（Codex stop-time review 指出）。
+  //     一线 finance 也能看 organization 元数据，但金额/列表数据走 organizationScope 行级过滤兜底。
+  // 写：仅 HQ 总部老大（投影成 super_admin 命中）；财务专属写动作（生成/核销/重置月结）由 service 层
+  //     用 ctx.isHqFinance 单独守卫，避免 hq_admin/hq_bd 越权触发财务动作。
+  "franchise:read": ["super_admin", "finance"],
   "franchise:write": ["super_admin"],
 };
 

@@ -31,8 +31,11 @@ import {
 // ====== 类型 ======
 
 export interface FranchiseSettlementScope {
-  /** hq_admin / hq_finance / super_admin 视角，全部可见且可执行所有动作 */
+  /** HQ 视角（super_admin / hq_admin / hq_finance / hq_bd），全部可见但写动作受 isHqFinance 限制 */
   isHq: boolean;
+  /** M3-A：总部财务身份（super_admin OR hq_finance）— 仅这两类可触发生成/核销/重置（写动作）
+   *  hq_admin / hq_bd 仅可读 + 代签（confirm/markPaid/markDispute），不可触发财务结算动作 */
+  isHqFinance: boolean;
   /** 非 HQ 时，仅这些 orgIds 内的记录可见 */
   orgIds: string[];
   /** 当前操作者 userId（审计用，预留） */
@@ -201,8 +204,8 @@ export async function pickActiveAgreement(organizationId: string, periodMonth: s
 
 export async function generateSettlement(input: GenerateSettlementInput, scope: FranchiseSettlementScope) {
   assertScopeRead(scope, input.organizationId);
-  // 非 HQ 不能生成（生成是总部财务职责）
-  if (!scope.isHq) throw new FranchiseSettlementError("仅总部财务可生成月结", "FORBIDDEN");
+  // M3-A：仅总部财务可生成（super_admin 或 hq_finance；hq_admin/hq_bd 仅可读+代签）
+  if (!scope.isHqFinance) throw new FranchiseSettlementError("仅总部财务可生成月结", "FORBIDDEN");
 
   // 1) 主体必须存在 + type=franchisee
   const org = await prisma.organization.findFirst({
@@ -351,9 +354,9 @@ export async function markPaid(input: MarkPaidInput, scope: FranchiseSettlementS
   return toPlain(updated);
 }
 
-/** 已核销：3 → 5（仅 HQ 财务） */
+/** 已核销：3 → 5（仅 HQ 财务，super_admin 或 hq_finance） */
 export async function reconcileSettlement(id: string, scope: FranchiseSettlementScope) {
-  if (!scope.isHq) throw new FranchiseSettlementError("仅总部财务可核销月结", "FORBIDDEN");
+  if (!scope.isHqFinance) throw new FranchiseSettlementError("仅总部财务可核销月结", "FORBIDDEN");
   const row = await loadForAction(id, scope);
   if (row.status !== 3) throw new FranchiseSettlementError(`仅 status=3 已付款 可核销，当前 status=${row.status}`, "INVALID_STATE");
   const updated = await prisma.franchiseSettlement.update({
@@ -376,9 +379,9 @@ export async function markDispute(input: MarkDisputeInput, scope: FranchiseSettl
   return toPlain(updated);
 }
 
-/** 争议态回到待确认：4 → 1（仅 HQ，便于修订后重发） */
+/** 争议态回到待确认：4 → 1（仅 HQ 财务，super_admin 或 hq_finance，便于修订后重发） */
 export async function reopenFromDispute(id: string, scope: FranchiseSettlementScope) {
-  if (!scope.isHq) throw new FranchiseSettlementError("仅总部财务可重置争议", "FORBIDDEN");
+  if (!scope.isHqFinance) throw new FranchiseSettlementError("仅总部财务可重置争议", "FORBIDDEN");
   const row = await loadForAction(id, scope);
   if (row.status !== 4) throw new FranchiseSettlementError(`仅 status=4 争议中 可重置，当前 status=${row.status}`, "INVALID_STATE");
   const updated = await prisma.franchiseSettlement.update({

@@ -17,6 +17,8 @@ export interface AuthContext {
   orgScopeAll: boolean;
   /** M2.2 加盟模式：用户在各 Organization 内的 scopeRole（hq_admin / franchisee_owner 等） */
   scopeRoles: string[];
+  /** M3-A：总部财务身份（super_admin OR hq_finance）— 用于生成/核销/重置月结的细粒度守卫 */
+  isHqFinance: boolean;
 }
 
 interface WithAuthOptions {
@@ -79,6 +81,7 @@ export function withAuth(
         orgIds: session.user.orgIds ?? [],
         orgScopeAll: session.user.orgScopeAll ?? false,
         scopeRoles,
+        isHqFinance: session.user.isHqFinance ?? false,
       };
 
       if (routeContext !== undefined) {

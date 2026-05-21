@@ -269,11 +269,11 @@ try {
   //   当前 status=2，应只见「标记已付款」+「标记争议」，不应见 HQ 专属按钮
   await ownerPage.locator('table tbody tr').filter({ hasText: PERIOD_MONTH }).first().locator('button', { hasText: "详情" }).click();
   await ownerPage.waitForSelector('text=月结详情', { timeout: 5000 }).catch(() => {});
-  const hqOnlyReconcile = ownerPage.locator('button', { hasText: "核销 (HQ)" });
-  const hqOnlyReopen = ownerPage.locator('button', { hasText: "重置为待确认 (HQ)" });
+  const hqOnlyReconcile = ownerPage.locator('button', { hasText: "核销 (财务)" });
+  const hqOnlyReopen = ownerPage.locator('button', { hasText: "重置为待确认 (财务)" });
   if ((await hqOnlyReconcile.count()) === 0 && (await hqOnlyReopen.count()) === 0) {
-    ok("Case15 franchisee_owner 详情 Dialog 不出现 HQ 专属按钮（核销/重置）");
-  } else fail(`Case15 owner 不该见 HQ 按钮: reconcile=${await hqOnlyReconcile.count()} reopen=${await hqOnlyReopen.count()}`);
+    ok("Case15 franchisee_owner 详情 Dialog 不出现 HQ 财务专属按钮（核销/重置）");
+  } else fail(`Case15 owner 不该见 HQ 财务按钮: reconcile=${await hqOnlyReconcile.count()} reopen=${await hqOnlyReopen.count()}`);
 
   await ownerCtx.close();
 

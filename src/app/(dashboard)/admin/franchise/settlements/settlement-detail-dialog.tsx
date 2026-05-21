@@ -3,12 +3,15 @@
 /**
  * 月结详情 Dialog（金额面板 + 状态时间线 + 协议字段对照 + 操作区）
  *
- * 操作按钮按 status + 视角 (HQ/franchisee) 动态启用：
- *   - status=1 待确认 → 确认 / 争议 / [HQ] 重生成
+ * 操作按钮按 status + 视角动态启用（Codex stop-time review 修正）：
+ *   - status=1 待确认 → 确认 / 争议
  *   - status=2 已确认 → 标记已付款 / 争议
- *   - status=3 已付款 → [HQ] 核销 / 争议
- *   - status=4 争议中 → [HQ] 重置为待确认
+ *   - status=3 已付款 → [HQ 财务] 核销 / 争议
+ *   - status=4 争议中 → [HQ 财务] 重置为待确认
  *   - status=5 已核销 → 终态只读
+ *
+ * isHq    = orgScopeAll（super_admin / hq_admin / hq_finance / hq_bd 都为 true）
+ * isHqFinance = super_admin OR hq_finance（仅这两类可触发财务写动作）
  */
 
 import { useEffect, useState } from "react";
@@ -56,11 +59,13 @@ function fmtDt(iso: string | null | undefined) {
 interface Props {
   settlementId: string | null;
   isHq: boolean;
+  /** M3-A：仅 super_admin / hq_finance 可触发核销/重置 */
+  isHqFinance: boolean;
   onClose: () => void;
   onChanged: () => void;
 }
 
-export function SettlementDetailDialog({ settlementId, isHq, onClose, onChanged }: Props) {
+export function SettlementDetailDialog({ settlementId, isHq, isHqFinance, onClose, onChanged }: Props) {
   const [row, setRow] = useState<SettlementDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [acting, setActing] = useState<string | null>(null);
@@ -220,9 +225,9 @@ export function SettlementDetailDialog({ settlementId, isHq, onClose, onChanged 
                 {/* status=3 已付款 */}
                 {row.status === 3 && (
                   <>
-                    {isHq && (
+                    {isHqFinance && (
                       <Button size="sm" onClick={() => doSimpleAction("reconcile", "已核销")} disabled={acting !== null}>
-                        核销 (HQ)
+                        核销 (财务)
                       </Button>
                     )}
                     <Button size="sm" variant="destructive" onClick={() => setDisputeDlgOpen(true)} disabled={acting !== null}>
@@ -230,11 +235,15 @@ export function SettlementDetailDialog({ settlementId, isHq, onClose, onChanged 
                     </Button>
                   </>
                 )}
-                {/* status=4 争议中 → 仅 HQ 重置 */}
-                {row.status === 4 && isHq && (
+                {/* status=4 争议中 → 仅 HQ 财务可重置 */}
+                {row.status === 4 && isHqFinance && (
                   <Button size="sm" onClick={() => doSimpleAction("reopen", "已重置为待确认")} disabled={acting !== null}>
-                    重置为待确认 (HQ)
+                    重置为待确认 (财务)
                   </Button>
+                )}
+                {/* status=4 争议但当前不是 HQ 财务 → 提示等待 */}
+                {row.status === 4 && !isHqFinance && (
+                  <span className="text-xs text-muted-foreground self-center">争议态：等待总部财务介入重置</span>
                 )}
                 {/* status=5 已核销 → 终态只读 */}
                 {row.status === 5 && (

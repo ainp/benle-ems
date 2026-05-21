@@ -1,13 +1,14 @@
 "use client";
 
 /**
- * 加盟分润 — 月度月结管理（M3-A 第二批）
+ * 加盟分润 — 月度月结管理（M3-A 第二批 + Codex stop-time review 修正）
  *
  * 路径：/admin/franchise/settlements
  *
- * 双视角自适应（前端按 session.scopeRoles + orgScopeAll 切片，后端 API 已二次守卫）：
- *   - HQ（orgScopeAll=true）：看全部加盟商 + 多 1 列加盟商名 + 可生成/核销/重置
- *   - franchisee_owner/admin：仅看自家 + 隐藏生成/核销/重置 + 可确认/付款/争议
+ * 三档视角切片（前端按 session 字段切片，后端 service 已细粒度二次守卫）：
+ *   - HQ 财务（isHqFinance=true，含 super_admin / hq_finance）：可生成 / 核销 / 重置
+ *   - HQ 其他（orgScopeAll=true 但非 isHqFinance，含 hq_admin / hq_bd）：可看全部 + 代签 confirm/markPaid/dispute
+ *   - franchisee_owner/admin：仅看自家 + confirm/markPaid/dispute
  *   - 其他角色：路由级拒绝访问（提示无权限）
  */
 
@@ -75,6 +76,7 @@ function thisMonth() {
 export default function FranchiseSettlementsPage() {
   const { data: session, status: sessionStatus } = useSession();
   const isHq = session?.user?.orgScopeAll ?? false;
+  const isHqFinance = session?.user?.isHqFinance ?? false;
   const scopeRoles = session?.user?.scopeRoles ?? [];
   const isFranchisee = scopeRoles.some((r) => r === "franchisee_owner" || r === "franchisee_admin");
   const hasAccess = isHq || isFranchisee;
@@ -157,12 +159,14 @@ export default function FranchiseSettlementsPage() {
         <div>
           <h1 className="text-2xl font-semibold">加盟分润月结</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            {isHq
-              ? "总部视角：可生成月结、核销已付款、重置争议；加盟商主动确认 / 标记付款 / 提争议。"
-              : "加盟商视角：仅可见自家月结；核对金额后确认、标记已付款、必要时提交争议。"}
+            {isHqFinance
+              ? "总部财务视角：可生成月结、核销已付款、重置争议；加盟商主动确认 / 标记付款 / 提争议。"
+              : isHq
+                ? "总部视角（非财务）：可看全部月结并代签 confirm/付款/争议；生成、核销、重置仅限总部财务。"
+                : "加盟商视角：仅可见自家月结；核对金额后确认、标记已付款、必要时提交争议。"}
           </p>
         </div>
-        {isHq && (
+        {isHqFinance && (
           <Button size="sm" onClick={() => setGenerateOpen(true)}>生成本月月结</Button>
         )}
       </div>
@@ -274,10 +278,11 @@ export default function FranchiseSettlementsPage() {
       <SettlementDetailDialog
         settlementId={detailId}
         isHq={isHq}
+        isHqFinance={isHqFinance}
         onClose={() => setDetailId(null)}
         onChanged={() => { load(); }}
       />
-      {isHq && (
+      {isHqFinance && (
         <SettlementGenerateDialog
           open={generateOpen}
           onOpenChange={setGenerateOpen}

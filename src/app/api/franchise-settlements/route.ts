@@ -22,7 +22,12 @@ import {
  */
 
 export function buildSettlementScope(ctx: AuthContext): FranchiseSettlementScope {
-  return { isHq: ctx.orgScopeAll, orgIds: ctx.orgIds, userId: ctx.userId };
+  return {
+    isHq: ctx.orgScopeAll,
+    isHqFinance: ctx.isHqFinance,
+    orgIds: ctx.orgIds,
+    userId: ctx.userId,
+  };
 }
 
 const FRANCHISEE_SCOPE_ROLES = new Set(["franchisee_owner", "franchisee_admin"]);
