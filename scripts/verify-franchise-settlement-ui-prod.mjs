@@ -43,6 +43,10 @@ let settlementId = null;
 
 async function cleanup() {
   try {
+    if (settlementId) {
+      // M3-A v3：清理 5 档状态机通知，同 verify-franchise-settlement-prod.mjs
+      psqlRemote(`DELETE FROM notifications WHERE "relatedType" = 'franchise_settlement' AND ("relatedId" = 'pending:${settlementId}' OR "relatedId" = 'confirmed:${settlementId}' OR "relatedId" = 'paid:${settlementId}' OR "relatedId" = 'disputed:${settlementId}' OR "relatedId" = 'reopened:${settlementId}')`);
+    }
     if (testOrgId) {
       psqlRemote(`DELETE FROM franchise_settlements WHERE "organizationId" = '${testOrgId}'`);
       psqlRemote(`DELETE FROM franchise_agreements WHERE "organizationId" = '${testOrgId}'`);

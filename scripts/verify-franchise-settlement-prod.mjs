@@ -44,6 +44,12 @@ let settlementId = null;
 
 async function cleanup() {
   try {
+    if (settlementId) {
+      // M3-A v3：清理 5 档状态机通知（pending/confirmed/paid/disputed/reopened）+ cron_summary
+      // Why: confirm/markPaid 等 service 入口会触达 notifyHqFinance 写真实站内消息给 prod super_admin，
+      //      cleanup 漏删会让 super_admin 收到测试残留工单
+      psqlRemote(`DELETE FROM notifications WHERE "relatedType" = 'franchise_settlement' AND ("relatedId" = 'pending:${settlementId}' OR "relatedId" = 'confirmed:${settlementId}' OR "relatedId" = 'paid:${settlementId}' OR "relatedId" = 'disputed:${settlementId}' OR "relatedId" = 'reopened:${settlementId}')`);
+    }
     if (testOrgId) {
       psqlRemote(`DELETE FROM franchise_settlements WHERE "organizationId" = '${testOrgId}'`);
       psqlRemote(`DELETE FROM franchise_agreements WHERE "organizationId" = '${testOrgId}'`);
