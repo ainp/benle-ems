@@ -25,6 +25,8 @@ export interface UserOrganizationRow {
 interface UserOption { id: string; username: string; nickname: string }
 interface OrgOption { id: string; code: string; name: string; type: "direct" | "franchisee" }
 
+const HQ_CODE = "HQ"; // hq_* scopeRole 仅能挂这一个主体（service 强校验）
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -71,12 +73,14 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Pr
       .catch(() => {});
   }, [open]);
 
-  // scopeRole 决定可选 org 列表（hq_* → direct；franchisee_* → franchisee）
+  // scopeRole 决定可选 org 列表
+  //   hq_*         → 仅 code='HQ' 的主体（type=direct 不充分，见 service 锁死注释）
+  //   franchisee_* → 所有 type='franchisee' 主体
   const filteredOrgs = useMemo(() => {
     if (!scopeRole) return orgs;
-    const sr = SCOPE_ROLES.find((s) => s.value === scopeRole);
-    if (!sr) return orgs;
-    return orgs.filter((o) => o.type === sr.orgType);
+    if (scopeRole.startsWith("hq_")) return orgs.filter((o) => o.code === HQ_CODE);
+    if (scopeRole.startsWith("franchisee_")) return orgs.filter((o) => o.type === "franchisee");
+    return orgs;
   }, [scopeRole, orgs]);
 
   // scopeRole 变化时如果当前 organizationId 不在 filteredOrgs 内，清空
@@ -141,7 +145,7 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Pr
             </Select>
             {scopeRole && filteredOrgs.length === 0 && (
               <p className="text-xs text-muted-foreground mt-1">
-                没有匹配类型的主体（{scopeRole.startsWith("hq_") ? "direct" : "franchisee"}）
+                没有匹配的主体（{scopeRole.startsWith("hq_") ? "总部 HQ" : "加盟商"}）
               </p>
             )}
           </div>

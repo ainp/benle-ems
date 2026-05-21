@@ -6,8 +6,11 @@ import type { CreateUserOrganizationInput } from "@/schemas/user-organization";
  *
  * 行为约定：
  *  - listUserOrganizations: 全表 + JOIN user/organization 展示
- *  - createUserOrganization: scopeRole 与 organization.type 兼容性校验：
- *      hq_*       → 仅能挂到 type=direct（HQ）
+ *  - createUserOrganization: scopeRole 与 organization 兼容性校验：
+ *      hq_*       → 仅能挂到 code='HQ' 的主体（type=direct 仅是必要条件，不充分）
+ *                   Why: auth.ts 中 orgScopeAll = scopeRoles.some(hq_*)，
+ *                   若允许 hq_admin 挂到非 HQ 的 direct 主体（未来若新增分公司等），
+ *                   该用户立即获得全局 scope 派生 → 越权。锁死 HQ 主体单一入口。
  *      franchisee_* → 仅能挂到 type=franchisee
  *      （同时校验 user / organization 存在 + 未软删）
  *  - deleteUserOrganization: 软删除概念不适用（关系表），直接 delete
@@ -40,10 +43,11 @@ export async function createUserOrganization(input: CreateUserOrganizationInput)
   if (!user) throw new Error("用户不存在或已停用");
   if (!org) throw new Error("主体不存在");
 
-  // scopeRole 与 org.type 兼容性
+  // scopeRole 与 org 兼容性
   const isHqRole = scopeRole.startsWith("hq_");
   const isFranchiseeRole = scopeRole.startsWith("franchisee_");
-  if (isHqRole && org.type !== "direct") {
+  if (isHqRole && org.code !== "HQ") {
+    // 锁死 HQ 单一入口：见服务头注释「为何不能只校验 type=direct」
     throw new Error(`${scopeRole} 仅能挂到总部（HQ）主体`);
   }
   if (isFranchiseeRole && org.type !== "franchisee") {

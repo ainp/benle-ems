@@ -2011,3 +2011,21 @@ Property 'organizationId' is missing in type '{...}' but required in type 'LeadU
 - **API 直传 body 是经典缺陷面**：route 直接 `await request.json()` → service 直接 `{ ...data }` → Prisma 接受任何 schema 内合法字段，包括关键归属字段 organizationId。所有 settings:write 等高权限路径必须 Zod `.strict()` 白名单，禁止透传未知字段；区分 `unrecognized_keys` 与 `invalid_type` 返回不同 error code 让审计日志一眼看出"恶意注入"还是"普通参数错"。
 - **Codex review 二次捕手生效**：第一次 review 抓 P1/P2；fix commit 跑 adversarial 再抓 H1/H2 —— 印证"重大改动后必跑 review，且每次 fix 自己也要被 review"。本次后启用了 codex review-gate 让 stop 时自动跑，新一轮反馈进入闭环。
 - **多租户改造的"Extension 派生清单"必须配 grep 静态断言**：仅靠 review 不够；新增 model 时除了 catalog + Extension 注册，还要在 dev 验证脚本里加一条 grep 断言「该 model 所有 tx.X.create 周边必含 organizationId 字段」，编译期类型 + 运行时 helper + 静态 grep 三重防御。
+
+---
+
+### #186 — Codex stop-time review 三抓：scopeRole 兼容性校验把"必要条件"误当"充分条件"= 全局越权
+
+**症状**：M2.3c 用户授权 sub-tab + UserOrganization CRUD（commit 178bfa0）dev 13/13 + prod 8/8 全绿；Codex stop-time review 又抓出一条：service `createUserOrganization` 中 hq_* 校验写为 `if (isHqRole && org.type !== "direct") throw`，仅校验 `type === "direct"`。但 `Organization.type` 是 String，未来若管理员通过 `POST /api/organizations` 创建第二个 type='direct' 主体（分公司/集团子公司等），允许 hq_admin 挂上去 → `auth.ts:orgScopeAll = scopeRoles.some(r => r==="hq_admin"||...)` 立即派生 true → 该用户获得**全局所有主体** scope → 越权。
+
+**修复方案**：
+- service 改 `if (isHqRole && org.code !== "HQ")` 锁死 HQ 单一主体（code 唯一 + organization.service 已拒创建 code='HQ'，所以"HQ"是稳定的逻辑常量）
+- UI `user-organization-form-dialog.tsx:filteredOrgs` 同步：hq_* 选项仅展示 `code === 'HQ'`，franchisee_* 展示 `type === 'franchisee'`
+- service 头注释明文解释"为何不能只校验 type=direct"，避免未来 refactor 误改回去
+- dev/prod 验证脚本各加 Case 「准备第二 direct 主体 → 挂 hq_admin → 应拒」，即 dev 14/14 + prod 9/9
+
+**复盘要点**：
+- **"必要条件 ≠ 充分条件"是 scopeRole 校验的经典陷阱**：HQ 主体的 type 必然是 direct，但 type=direct 的主体不一定是 HQ。涉及"全局 scope 派生"的关系表，授权校验必须用**业务身份字段**（code='HQ'）而不是**结构字段**（type='direct'），结构字段约束太松，注定有第二个实例。同类场景：`super_admin` 角色识别用 role.code 而非 role.name；`HQ` 校区识别用 code 前缀而非 name。
+- **校验 + 派生必须看同一个字段**：派生方（auth.ts orgScopeAll）只看 scopeRole.startsWith("hq_")，所以校验方（createUserOrganization）就必须保证 hq_* scopeRole 只能挂到 orgScopeAll 派生预期的那个单点（HQ）。两侧字段不一致 = 隐藏越权面。修复前先查："这个授权写入后，会被哪段代码用作派生输入？派生方校验的是哪个字段？写入方校验的是哪个字段？两个字段一致吗？"
+- **UI 过滤是 UX 保护不是安全保护**：filteredOrgs 收紧到 code='HQ' 是为了引导操作员不犯错，service 强校验才是安全边界。改 service 必须先做，UI 是顺手收紧。反过来只改 UI 不改 service = 安全裸奔。
+- **Codex stop-time review 是三抓利器**：本次同一文件 commit 后第三次 review 仍抓到漏洞（第一次 #184 抓 RLS+backfill 闭环；第二次 #185 抓 tx Extension + body 注入；第三次 #186 抓 scopeRole 兼容性误判）。**每次大改动后 review 必跑，且 review 自己也要被 review**——本次甚至是同一文件不同时段被审 3 轮才彻底干净，证明 review 不是一次买断。

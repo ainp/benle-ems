@@ -25,7 +25,9 @@ function psql(sql) {
 }
 
 const TEST_ORG_CODE = `T_FR_M23C_${Date.now()}`;
+const TEST_DIRECT_B_CODE = `T_DIRECT_B_${Date.now()}`;
 let createdOrgId = null;
+let createdDirectBId = null;
 let createdUoId = null;
 const restoreAdminHqAdmin = { needed: false, userId: null, organizationId: null };
 
@@ -38,6 +40,10 @@ async function cleanup() {
     if (createdOrgId) {
       psql(`DELETE FROM organizations WHERE id = '${createdOrgId}'`);
       note(`cleanup: 删测试主体 ${createdOrgId}`);
+    }
+    if (createdDirectBId) {
+      psql(`DELETE FROM organizations WHERE id = '${createdDirectBId}'`);
+      note(`cleanup: 删测试第二 direct 主体 ${createdDirectBId}`);
     }
     if (restoreAdminHqAdmin.needed) {
       psql(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('cuid_restore_${Date.now()}', '${restoreAdminHqAdmin.userId}', '${restoreAdminHqAdmin.organizationId}', 'hq_admin', NOW()) ON CONFLICT ("userId", "organizationId") DO NOTHING`);
@@ -250,6 +256,37 @@ async function cleanup() {
         // 守卫挂了 → 立即手工补回避免 dev 真没了 hq_admin
         psql(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('cuid_emerg_${Date.now()}', '${testAdminUserId}', '${hqId}', 'hq_admin', NOW()) ON CONFLICT ("userId", "organizationId") DO NOTHING`);
       }
+    }
+
+    // ===== Case 12: 越权防御 — hq_admin 挂到第二个 type='direct' 主体（非 HQ）应拒 =====
+    // 触发条件：当前 service 必须仅校验 org.code === 'HQ'，不能只看 type === 'direct'，
+    // 否则该用户立即获得 orgScopeAll=true 派生 → 全局越权
+    const directBRes = await page.evaluate(async (code) => {
+      const r = await fetch("/api/organizations", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, name: `测试分公司-${code}`, type: "direct" }),
+      });
+      return { status: r.status, json: await r.json() };
+    }, TEST_DIRECT_B_CODE);
+    if (directBRes.status === 200 && directBRes.json?.success && directBRes.json.data?.id) {
+      createdDirectBId = directBRes.json.data.id;
+      const c12 = await page.evaluate(async ({ userId, orgId }) => {
+        const r = await fetch("/api/user-organizations", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ userId, organizationId: orgId, scopeRole: "hq_admin" }),
+        });
+        return { status: r.status, json: await r.json() };
+      }, { userId: adminUserId, orgId: createdDirectBId });
+      if (c12.status !== 200 || !c12.json?.success) {
+        ok(`Case12 越权防御：拒绝 hq_admin → 第二 direct 主体（${c12.json?.error?.message ?? "—"}）`);
+      } else {
+        fail(`Case12 ❌ 越权未拦截：hq_admin 挂到非 HQ direct 主体居然通过`);
+        if (c12.json?.data?.id) psql(`DELETE FROM user_organizations WHERE id = '${c12.json.data.id}'`);
+      }
+    } else {
+      fail(`Case12 准备第二 direct 主体失败: ${JSON.stringify(directBRes)}`);
     }
 
     // ===== Case 11: 设置页 加盟商 tab 内有「用户授权」sub-tab =====
