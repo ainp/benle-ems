@@ -10,17 +10,23 @@ import {
 import { createOrganizationSchema, updateOrganizationSchema } from "@/schemas/organization";
 
 /**
- * /api/organizations — 加盟商管理（M2.3）
+ * /api/organizations — 加盟商管理（M2.3 + M3-A v2 行级裁剪）
  *
- * 权限：franchise:read / franchise:write（M2.3d）
- *   - franchise:read 矩阵 = [super_admin]
+ * 权限：franchise:read / franchise:write
+ *   - franchise:read 矩阵 = [super_admin, finance]
  *   - franchise:write 矩阵 = [super_admin]
  *   - scopeRole=hq_admin 经 getEffectiveRoles 投影成 super_admin 命中
+ *   - scopeRole=hq_finance 经投影成 finance 命中（M3-A 修正）
+ *
+ * GET 列表的行级裁剪：service 层按 ctx.orgScopeAll | ctx.orgIds 过滤
+ *   - HQ 角色 orgScopeAll=true 看全部
+ *   - 一线 finance / campus_admin orgScopeAll=false 仅看自家所属 org
+ *   Why M3-A v2: Codex stop-time review 指出 finance 拿到 franchise:read 后会跨主体看全部加盟商
  */
 
-async function handleGet(_req: NextRequest, _ctx: AuthContext) {
+async function handleGet(_req: NextRequest, ctx: AuthContext) {
   try {
-    const orgs = await listOrganizations();
+    const orgs = await listOrganizations({ orgScopeAll: ctx.orgScopeAll, orgIds: ctx.orgIds });
     return success(orgs);
   } catch (e) {
     return serverError(e, "查询加盟商列表失败");

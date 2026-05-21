@@ -2,18 +2,32 @@ import { prisma } from "@/lib/prisma";
 import type { CreateOrganizationInput, UpdateOrganizationInput } from "@/schemas/organization";
 
 /**
- * Organization service（M2.3 加盟商管理）
+ * Organization service（M2.3 加盟商管理 + M3-A v2 行级裁剪）
  *
  * 行为约定：
- *  - listOrganizations: 仅返回非软删除 + 按 type/createdAt 排序
+ *  - listOrganizations(scope): 按 orgScopeAll | orgIds 行级裁剪
+ *    - HQ（super_admin / hq_admin / hq_finance / hq_bd → orgScopeAll=true）看全部
+ *    - 受限模式（一线 finance / sales / campus_admin → orgScopeAll=false）仅看自家所属 org
+ *    Why M3-A v2: franchise:read 扩到 finance 后，一线 finance（非 HQ 财务）不能再调到全公司
+ *    加盟商列表（Codex stop-time review 指出的跨主体资料泄露）
  *  - createOrganization: code 唯一约束由 DB 兜底；HQ code 保留位
  *  - updateOrganization: code/type 不可改（牵涉 RLS + 数据归属）
  *  - softDeleteOrganization: HQ 不可删；含活跃 Campus 不可删（避免孤儿）
  */
 
-export async function listOrganizations() {
+export interface OrganizationListScope {
+  orgScopeAll: boolean;
+  orgIds: string[];
+}
+
+export async function listOrganizations(scope: OrganizationListScope) {
+  const where: Record<string, unknown> = { deletedAt: null };
+  if (!scope.orgScopeAll) {
+    // 受限：仅可见 orgIds 内主体；orgIds 为空时返回空集（用 IN [__NONE__] 兜底）
+    where.id = { in: scope.orgIds.length > 0 ? scope.orgIds : ["__NO_ORG__"] };
+  }
   return prisma.organization.findMany({
-    where: { deletedAt: null },
+    where,
     orderBy: [{ type: "asc" }, { createdAt: "asc" }],
     include: {
       bdManager: { select: { id: true, nickname: true } },

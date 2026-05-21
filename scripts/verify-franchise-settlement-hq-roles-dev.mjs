@@ -51,12 +51,14 @@ const PERIOD_MONTH = (() => {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 })();
 const TEST_ORG_CODE = `T_FS_HQ_${STAMP}`;
+const TEST_ORG_CODE_B = `T_FS_HQ_B_${STAMP}`; // 第二个加盟商，验证跨主体拦截
 const FIN_USER = `__e2e_fs_hq_fin_${STAMP}`;
 const ADM_USER = `__e2e_fs_hq_adm_${STAMP}`;
 const BD_USER  = `__e2e_fs_hq_bd_${STAMP}`;
+const LINE_FIN_USER = `__e2e_fs_line_fin_${STAMP}`; // 一线 finance（非 HQ，挂加盟商 B 校区）
 const PASS = "abc123";
 
-const cleanup = { orgId: null, campusId: null, agId: null, settlementId: null,
+const cleanup = { orgId: null, orgIdB: null, campusId: null, campusIdB: null, agId: null, settlementId: null,
   studentId: null, orderId: null, itemId: null, periodId: null, paymentId: null,
   userIds: [] };
 
@@ -72,11 +74,14 @@ async function doCleanup() {
     if (cleanup.studentId) psql(`DELETE FROM students WHERE id = '${cleanup.studentId}'`);
     for (const uid of cleanup.userIds) {
       psql(`DELETE FROM user_organizations WHERE "userId" = '${uid}'`);
+      psql(`DELETE FROM user_campuses WHERE "userId" = '${uid}'`);
       psql(`DELETE FROM user_roles WHERE "userId" = '${uid}'`);
       psql(`DELETE FROM users WHERE id = '${uid}'`);
     }
     if (cleanup.campusId) psql(`DELETE FROM campuses WHERE id = '${cleanup.campusId}'`);
+    if (cleanup.campusIdB) psql(`DELETE FROM campuses WHERE id = '${cleanup.campusIdB}'`);
     if (cleanup.orgId) psql(`DELETE FROM organizations WHERE id = '${cleanup.orgId}'`);
+    if (cleanup.orgIdB) psql(`DELETE FROM organizations WHERE id = '${cleanup.orgIdB}'`);
     note("cleanup 完成");
   } catch (e) { console.error("[cleanup]", e.message); }
 }
@@ -86,12 +91,21 @@ function seedFixture() {
   const script = `
     const stamp = ${STAMP};
     const pwHash = await hash('${PASS}', 12);
-    // 1) 加盟商 + 协议 + Payment
+    const financeRole = await p.role.findFirst({ where: { code: 'finance' }, select: { id: true } });
+    if (!financeRole) { console.error('NO_FINANCE_ROLE'); process.exit(1); }
+    // 1) 加盟商 A + 协议 + Payment（HQ 财务测试主力夹具）
     const org = await p.organization.create({ data: {
       code: '${TEST_ORG_CODE}', name: 'M3 HQ 边界测试-' + stamp, type: 'franchisee', status: 1,
     }});
     const campus = await p.campus.create({ data: {
       name: 'M3 HQ 测试校区-' + stamp, organizationId: org.id, status: 1,
+    }});
+    // 1b) 加盟商 B + 校区（用于挂一线 finance，验跨主体拦截）
+    const orgB = await p.organization.create({ data: {
+      code: '${TEST_ORG_CODE_B}', name: 'M3 HQ B 主体-' + stamp, type: 'franchisee', status: 1,
+    }});
+    const campusB = await p.campus.create({ data: {
+      name: 'M3 HQ B 校区-' + stamp, organizationId: orgB.id, status: 1,
     }});
     const ag = await p.franchiseAgreement.create({ data: {
       organizationId: org.id, contractNo: 'FS-HQ-' + stamp,
@@ -138,12 +152,19 @@ function seedFixture() {
       mobile: '13912' + (stamp % 100000),
       userOrganizations: { create: [{ organizationId: '${HQ_ORG_ID}', scopeRole: 'hq_bd' }] },
     }, select: { id: true } });
+    // 3) 一线 finance（加盟商 B 校区财务，无 HQ scopeRole，orgScopeAll=false）— 验跨主体拦截
+    const lineFin = await p.user.create({ data: {
+      username: '${LINE_FIN_USER}', passwordHash: pwHash, nickname: '一线财务 B-' + stamp, status: 1,
+      mobile: '13913' + (stamp % 100000),
+      userRoles: { create: [{ roleId: financeRole.id }] },
+      userCampuses: { create: [{ campusId: campusB.id }] },
+    }, select: { id: true } });
 
     console.log(JSON.stringify({
-      orgId: org.id, campusId: campus.id, agId: ag.id,
+      orgId: org.id, orgIdB: orgB.id, campusId: campus.id, campusIdB: campusB.id, agId: ag.id,
       studentId: stu.id, orderId: order.id, itemId: item.id,
       periodId: period.id, paymentId: pay.id,
-      finId: fin.id, admId: adm.id, bdId: bd.id,
+      finId: fin.id, admId: adm.id, bdId: bd.id, lineFinId: lineFin.id,
     }));
   `;
   const out = prismaExec(script).trim().split("\n").pop();
@@ -162,11 +183,12 @@ const browser = await chromium.launch({ headless: true });
 await (async () => {
 try {
   const fx = seedFixture();
-  cleanup.orgId = fx.orgId; cleanup.campusId = fx.campusId; cleanup.agId = fx.agId;
+  cleanup.orgId = fx.orgId; cleanup.orgIdB = fx.orgIdB;
+  cleanup.campusId = fx.campusId; cleanup.campusIdB = fx.campusIdB; cleanup.agId = fx.agId;
   cleanup.studentId = fx.studentId; cleanup.orderId = fx.orderId; cleanup.itemId = fx.itemId;
   cleanup.periodId = fx.periodId; cleanup.paymentId = fx.paymentId;
-  cleanup.userIds = [fx.finId, fx.admId, fx.bdId];
-  ok(`Case0 注入加盟商 ${TEST_ORG_CODE} + Payment + 3 个 HQ 子角色账号（finance/admin/bd）`);
+  cleanup.userIds = [fx.finId, fx.admId, fx.bdId, fx.lineFinId];
+  ok(`Case0 注入 2 个加盟商 + Payment + 4 个测试账号（HQ finance/admin/bd + 一线 finance）`);
 
   // ============ hq_finance 视角：完整路径打通 ============
   {
@@ -315,11 +337,77 @@ try {
     await ctx.close();
   }
 
+  // ============ 一线 finance（B 主体校区财务）：行级裁剪兜底拒跨主体 ============
+  //   franchise:read 命中（finance 在矩阵内）→ /api/organizations 200，
+  //   但 service listOrganizations 按 orgScopeAll=false + orgIds=[orgB] 行级裁剪 →
+  //   只能看到 orgB 自家，看不到 orgA / HQ / 其他加盟商（Codex stop-time review v2 修复）
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    const page = await ctx.newPage();
+    await login(page, LINE_FIN_USER, PASS);
+
+    const orgsResp = await page.evaluate(async () => {
+      const r = await fetch("/api/organizations");
+      return { status: r.status, json: await r.json() };
+    });
+    if (orgsResp.status === 200 && Array.isArray(orgsResp.json?.data)) {
+      const ids = orgsResp.json.data.map((o) => o.id);
+      const hasSelf = ids.includes(cleanup.orgIdB);
+      const leakedHq = ids.includes(HQ_ORG_ID);
+      const leakedA = ids.includes(cleanup.orgId);
+      if (hasSelf && !leakedHq && !leakedA && ids.length <= 2) {
+        ok(`Case4.1 一线 finance /api/organizations 仅返回自家所属 org（${ids.length} 条，含 orgB ✓，不含 HQ/orgA）`);
+      } else {
+        fail(`Case4.1 跨主体泄露！ids=${JSON.stringify(ids)} hasSelf=${hasSelf} leakedHq=${leakedHq} leakedA=${leakedA}`);
+      }
+    } else fail(`Case4.1 一线 finance /api/organizations 应 200，实际 ${JSON.stringify(orgsResp)}`);
+
+    // settlement 路由：一线 finance 不在 HQ 也不在 franchisee_*，应被 assertCanAccessSettlements 拒
+    const sListResp = await page.evaluate(async () => (await fetch("/api/franchise-settlements")).status);
+    if (sListResp === 403) ok("Case4.2 一线 finance GET /api/franchise-settlements → 403（非 HQ + 非 franchisee_*，settlement 路由准入拒）");
+    else fail(`Case4.2 一线 finance settlement 列表应 403，实际 ${sListResp}`);
+
+    const lineFinGen = await page.evaluate(async ({ orgId }) => {
+      const r = await fetch("/api/franchise-settlements", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ organizationId: orgId, periodMonth: "2099-03" }),
+      });
+      return { status: r.status, json: await r.json() };
+    }, { orgId: cleanup.orgId });
+    if (lineFinGen.status === 403) ok("Case4.3 一线 finance POST generate → 403（双层守卫兜底）");
+    else fail(`Case4.3 一线 finance generate 应 403，实际 ${JSON.stringify(lineFinGen)}`);
+
+    await ctx.close();
+  }
+
+  // ============ hq_finance 二次复核：仍能看全部加盟商（cleanup 已经把 orgA 删了，跑前再生成一条） ============
+  //   仅断言：hq_finance 视角 /api/organizations 至少能命中 HQ + orgB（确认行级裁剪没误伤 HQ 视角）
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    const page = await ctx.newPage();
+    await login(page, FIN_USER, PASS);
+    const orgsResp = await page.evaluate(async () => {
+      const r = await fetch("/api/organizations");
+      return { status: r.status, json: await r.json() };
+    });
+    if (orgsResp.status === 200 && Array.isArray(orgsResp.json?.data)) {
+      const ids = orgsResp.json.data.map((o) => o.id);
+      const seesHq = ids.includes(HQ_ORG_ID);
+      const seesA = ids.includes(cleanup.orgId);
+      const seesB = ids.includes(cleanup.orgIdB);
+      if (seesHq && seesA && seesB && ids.length >= 3) {
+        ok(`Case5 hq_finance 仍看全部主体（${ids.length} 条，含 HQ + orgA + orgB ✓）— 行级裁剪未误伤 HQ`);
+      } else fail(`Case5 hq_finance 应看到全部主体，ids=${JSON.stringify(ids)}`);
+    } else fail(`Case5 hq_finance /api/organizations 应 200，实际 ${JSON.stringify(orgsResp)}`);
+    await ctx.close();
+  }
+
 } finally {
   await browser.close();
   await doCleanup();
 }
 })();
 
-if (process.exitCode === 1) console.log("\n❌ M3-A HQ 三子角色边界 dev 存在失败项");
-else console.log("\n🎉 M3-A HQ 三子角色边界 dev 全部断言通过（finance 全通 / admin 可读但写 403 / bd 仅可读）");
+if (process.exitCode === 1) console.log("\n❌ M3-A HQ 三子角色 + 一线 finance 边界 dev 存在失败项");
+else console.log("\n🎉 M3-A HQ 三子角色 + 一线 finance 跨主体拦截 dev 全部断言通过");
