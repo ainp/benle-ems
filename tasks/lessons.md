@@ -1949,3 +1949,42 @@ Property 'organizationId' is missing in type '{...}' but required in type 'LeadU
 
 **helper 类型约束**：tx 参数类型用 `Omit<PrismaClient, "$connect"|"$disconnect"|"$on"|"$transaction"|"$use"|"$extends">`，与 prisma 6 InteractiveTransactionClient 兼容。
 
+
+---
+
+### #184 — Codex review 是真实漏洞的捕手：多租户底座 + backfill 全闭环 = 三层兜底缺一不可
+
+**症状**：M0 backfill 写完后 13 表 NULL 全 0，验证脚本全绿。codex review 跑 `3e94ddc..HEAD` 11 commits 后捞出两条 P1/P2 漏洞，全部成立。
+
+**P1 — backfill 缺孤儿 refund HQ 兜底**：`route.ts:executeBackfill` 对 refunds 只做 `campusId JOIN + paymentId JOIN` 两步；schema 允许两 FK 同时为 NULL（按期退/审批拒退/对账金额不符场景），M0 跑完后剩余孤儿 refunds 仍 NULL，二次 dry-run 不归零，未来 RLS 启用后这些退款不可见。
+
+**P2 — Campus 未在 Extension 派生清单**：M1.1 Extension 只覆盖 12 张业务表（Lead/Visit/Student/Order/Class/Schedule/ClassHour/Payment/Refund/Agreement/Attendance/Homework），底座 Campus 漏掉。`createCampus()` 仅写 `{ ...data, status: 1 }`，新建校区落库 organizationId=NULL → M1.2 monitor cron 必报警 → 后续业务表通过该校区推 orgId 全部断链。
+
+**修复方案**：
+- P1：仿 payments 的"三步法"在 refunds 推完两条 JOIN 后加 HQ 兜底 + console.warn：
+  ```ts
+  const refundsOrphan = await prisma.$executeRaw`
+    UPDATE refunds SET "organizationId" = ${hqOrgId} WHERE "organizationId" IS NULL
+  `;
+  if (Number(refundsOrphan) > 0) console.warn(`[backfill] refunds 孤儿兜底 HQ: ${...}`);
+  ```
+  返回值 `refunds: campus + payment + orphan` 三段相加。
+- P2：把 Campus 加入 Extension 的 ModelName 联合 + MODELS 数组 + deriveOrgId switch；Campus 无前驱表，default `return await getHqOrgId(client)`；调用方显式传 organizationId 时跳过派生（加盟商分配场景预留）。**Service 层零改动**（`createCampus()` 不动）— 把派生收敛到 Extension 是最干净的位置。
+
+**派生清单从此包含 13 张**：底座 Campus + 业务 12 张。
+
+**Why 验证策略**：
+- **dev 三件套**：
+  1. 复用 verify-org-derivation-dev.mjs 端点（dev-test-org-derivation 加 `Campus/no-org→HQ` 用例 → 20/20）
+  2. 新写 verify-codex-p1-refund-orphan-dev.mjs：raw SQL 注入孤儿 refund（绕过 Extension，模拟"已存在的孤儿"）→ backfill execute → 断言 organizationId 落 HQ → 硬删除清理
+  3. 回归 verify-backfill-organization-layer-dev.mjs（13 表 0/0 不变）
+- **prod 三件套**：
+  1. 重跑 verify-org-derivation-prod.mjs（dev-only 端点 403 + dry-run 0 + execute 0 + SQL 0/orders 一致/HQ 单例 = Extension 100% 覆盖 prod 业务路径）
+  2. 新写 verify-codex-p1-refund-orphan-prod.mjs（同 dev 思路 ssh + docker exec）
+  3. P2 prod 不写注入式脚本（Campus 无法走 SQL 测 Extension，且 deleteCampus 是软删除会留垃圾）— 靠 `campuses.organizationId NULL = 0`（M0 已清零）+ Extension 升级覆盖未来写入 + 代码 review 三重保障。
+
+**复盘要点**：
+- **Codex review 不是仪式而是真捕手**：M1 系列 4 个子里程碑全部 dev/prod 全绿、80+ 断言通过，仍漏掉了"backfill 末端孤儿"和"底座表未派生"两个真实漏洞。**关键 review 节点（M0→M1.1 这种状态机推进）必须跑一次端到端 review**。
+- **lessons #180 的"按所有权链分三层 + 兜底所有孤儿"重新被印证**：refunds 的 schema 允许 campusId 和 paymentId 同时 NULL → 必须有第三步 HQ 兜底，否则就不算"全闭环"。检查任何按 JOIN 推 orgId 的表时：所有 FK 都 nullable？是 → 必加 HQ 兜底。
+- **Extension 派生清单必须覆盖底座表**：底座表（Campus/User/Course 等无 campusId 的"根级"实体）的 orgId 来源永远是"默认 HQ + 调用方显式覆盖"。任何新增底座表都要主动问：Extension 派生清单加了吗？
+- **dev 测试端点是 P 级验证最佳载体**：复用一个 dev-only 端点（带 `if (dbUrl.includes("ems_prod")) return forbidden(...)` 守卫）跑 N 个边角 case，每条 LIFO cleanup，PR review 时改一个文件加一个 case 就行，不要为每条 case 新建端点。

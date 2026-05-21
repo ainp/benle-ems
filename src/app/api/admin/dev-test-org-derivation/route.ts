@@ -52,6 +52,13 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     });
     cleanup.push(() => prisma.student.delete({ where: { id: student.id } }));
 
+    // ===== 底座 Campus（P2 修复）=====
+    const testCampus = await prisma.campus.create({
+      data: { name: `__t_camp_${ts}`, shortName: `__t${ts % 100000}`, status: 1 },
+    });
+    cleanup.push(() => prisma.campus.delete({ where: { id: testCampus.id } }));
+    cases.push({ name: "Campus/no-org→HQ", expectedOrgId: hq.id, actualOrgId: testCampus.organizationId, ok: testCampus.organizationId === hq.id });
+
     // ===== A 类 7 表 =====
     const lead = await prisma.lead.create({ data: { studentId: student.id, campusId: campus.id } });
     cleanup.push(() => prisma.lead.delete({ where: { id: lead.id } }));

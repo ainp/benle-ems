@@ -4,6 +4,7 @@
 // 跳过条件：调用方已显式传 organizationId（包括 null —— 等于显式声明孤儿，由调用方负责）
 //
 // 派生规则（与 M0 backfill route 严格对齐）：
+//   底座 Campus  ：HQ 兜底（创建校区无前驱表可推，默认归 HQ；加盟商分配场景显式传 orgId 覆盖）
 //   A 类 7 表（有 campusId）：JOIN campuses → 取 organizationId；
 //     campusId 缺失（Student 可空）则兜底 HQ
 //   B 类 5 表（无/可空 campusId）：按硬规则推 + HQ 兜底
@@ -99,6 +100,7 @@ async function getOrgIdByClass(client: PrismaClient, classId: string): Promise<s
 }
 
 type ModelName =
+  | "Campus"
   | "Lead" | "Visit" | "Student" | "Order" | "Class" | "Schedule" | "ClassHour"
   | "Payment" | "Refund" | "Agreement" | "Attendance" | "Homework";
 
@@ -126,6 +128,10 @@ async function deriveOrgId(client: PrismaClient, model: ModelName, data: CreateD
   }
 
   switch (model) {
+    case "Campus": {
+      // Campus 是底座 — 无前驱表，默认归 HQ；加盟商分配场景调用方应显式传 organizationId
+      return await getHqOrgId(client);
+    }
     case "Lead":
     case "Visit":
     case "Order":
@@ -191,6 +197,7 @@ async function deriveOrgId(client: PrismaClient, model: ModelName, data: CreateD
 
 // 模型名 → prisma client 上的属性名（首字母小写）
 const MODELS: Array<{ pascal: ModelName; camel: string }> = [
+  { pascal: "Campus", camel: "campus" },
   { pascal: "Lead", camel: "lead" },
   { pascal: "Visit", camel: "visit" },
   { pascal: "Student", camel: "student" },

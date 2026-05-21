@@ -195,6 +195,15 @@ async function executeBackfill(hqOrgId: string): Promise<BackfillCounts> {
     UPDATE refunds r SET "organizationId" = p."organizationId"
     FROM payments p WHERE r."paymentId" = p.id AND r."organizationId" IS NULL
   `;
+  // 孤儿 refund（无 campusId 无 paymentId）兜底挂 HQ —— 仿 payments 第三步；
+  // Why：按期退/审批拒退/对账金额不符场景下 schema 允许两 FK 同时空，否则 backfill 验证无法达到「13 表全 0」
+  const refundsOrphan = await prisma.$executeRaw`
+    UPDATE refunds SET "organizationId" = ${hqOrgId}
+    WHERE "organizationId" IS NULL
+  `;
+  if (Number(refundsOrphan) > 0) {
+    console.warn(`[backfill-organization-layer] refunds 孤儿兜底挂 HQ: ${Number(refundsOrphan)} 行`);
+  }
 
   const agreements = await prisma.$executeRaw`
     UPDATE agreements a SET "organizationId" = o."organizationId"
@@ -221,7 +230,7 @@ async function executeBackfill(hqOrgId: string): Promise<BackfillCounts> {
     schedules: aCounts.schedules ?? 0,
     classHours: aCounts.classHours ?? 0,
     payments: Number(paymentsFromOrder) + Number(paymentsFromDeposit) + Number(paymentsOrphan),
-    refunds: Number(refundsFromCampus) + Number(refundsFromPayment),
+    refunds: Number(refundsFromCampus) + Number(refundsFromPayment) + Number(refundsOrphan),
     agreements: Number(agreements),
     attendances: Number(attendances),
     homeworks: Number(homeworks),
