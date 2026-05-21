@@ -13,70 +13,11 @@
 - **回溯更新义务**：在后续阶段（4.2 订单流、4.3 教务闭环等）探索中，如果发现了新的字段、枚举值、表关联等信息元素，**必须立即回溯更新**前面阶段的研究文档（`research_leads.md`、`output/schema/student_leads.md` 等）
 - **文档是活的**：Phase 1 的所有研究文档不是一次性产出物，而是随着探测深入持续演进的"活文档"
 
-## 探测旧系统注意事项
+## 旧系统逆向探测期发现 → 已归档
 
-### 系统架构发现
-- **前端框架**：Vue 3 + Element Plus（基于芋道源码 yudao-cloud 二次开发）
-- **API 基础路径**：`https://api.beloveddrama.com/admin-api/`
-- **认证方式**：多租户(tenant-id: 1) + Bearer Token
-- **前端 URL**：`https://ems.beloveddrama.com`
-- **字典数据一次性加载**：系统启动时通过 `/system/dict-data/list-all-simple` 加载全部 186 种字典类型，数据量极大
-
-### Playwright 探测经验
-1. **登录时不需要手动处理验证码**：系统有 blockPuzzle 滑块验证码，但 Playwright 自动化时似乎被跳过了
-2. **Element Plus 弹窗遮挡问题**：在弹窗打开状态下，底层按钮无法被点击，即使使用 `force: true` 也可能失败（dialog 的 overlay 拦截了 pointer events）
-3. **需要使用 Escape 键关闭弹窗**：但 Escape 关闭弹窗后操作底层元素前需要等待（`waitForTimeout`）
-4. **el-select 下拉选项获取方法**：需要通过 `page.evaluate()` 查找 `.el-popper` 或 `.el-select-dropdown` 中的 `.el-select-dropdown__item`，而非直接在 select 元素上查找
-5. **下拉选项可能依赖前置选择**：课程顾问、班主任等下拉框需要先选择校区后才有选项数据
-6. **列表页面默认不加载数据**：线索列表需要先选择校区并点击搜索后才会发起 API 请求
-7. **API 响应体需要足够大的截取长度**：字典数据响应体很大，30KB 截取会导致 JSON 解析失败，需要至少 100KB
-
-### 数据模型注意事项
-1. **线索与学生是 1:1 关系**：每创建一条线索自动创建一个 StudentInfo 记录
-2. **同一手机号可对应多条线索**：一个家长(userId)可为多个孩子创建不同线索(不同 studentId)
-3. **校区(dept)是核心数据隔离维度**：几乎所有查询都需要先选择校区
-4. **渠道是两级结构**：主渠道(7类) → 细分渠道(80+项)
-5. **细分渠道名称中嵌入了年份和活动名**：会持续膨胀，是技术债
-6. **编辑表单有 Bug**："董事长优惠类别"字段出现了两次
-
-## 数据模型相关教训
-- 旧系统 API 路径规律：模块化路径如 `/marketing/leads/page`、`/system/dept/list-all-simple`
-- 所有实体都有 `tenant_id` 字段用于多租户隔离
-- 所有实体都有审计字段：`creator`、`create_time`、`updater`、`update_time`、`deleted`
-- `creator`/`updater` 是字符串类型的用户 ID（不是 BIGINT）
-
-### 订单与支付模型发现（任务 4.2）
-1. **系统基于芋道商城(yudao-mall)二开**：保留了 SPU/SKU、物流、售后等商城概念，教育场景下重新赋义
-2. **金额单位不一致**：trade_order/trade_order_item 用"分"(INT)存储价格，但 trade_order_discount_log 的 beforePrice/discountPrice 用"元"(INT)
-3. **adjustPrice 符号不一致**：订单表中 adjustPrice 是负数表示减价，但订单项表中是正数表示优惠额度
-4. **支付渠道核心是 supervise（第三方监管平台）**：教育行业资金监管需求，每个校区对应不同法人主体的支付应用
-5. **合同数据存在单个 JSON 字段(formData)**：包含学生信息、家长信息、课程信息、价格明细、电子签名URL等全部数据
-6. **优惠体系四层叠加**：组合优惠→优惠券→优惠码→调价申请(+钱包抵扣)，每层在 orderItem 中有独立字段
-7. **菜单结构极其庞大**：系统侧边栏有 200+ 个菜单项（含AI模块、打卡练习、知识库等非核心功能）
-
-### Playwright 探测经验补充
-8. **弹窗遮挡是主要障碍**：Element Plus 的 dialog overlay 会拦截所有 pointer events，需要先关闭弹窗才能点击底层元素
-9. **page.goto 比菜单导航更可靠**：直接通过 URL 访问页面成功率高于通过侧边栏菜单导航
-10. **localStorage ACCESS_TOKEN 存储格式特殊**：token 被封装在 JSON 对象中（带 c/e 等元数据字段），不能直接作为 Bearer Token 使用
-11. **网络拦截是最可靠的数据获取方式**：page.on('response') 拦截比 page.evaluate 内 fetch 更稳定，因为不需要手动处理 token
-
-### 教务模块探测经验（任务 4.3）
-12. **URL猜测不可靠**：教务模块的页面路由完全无法猜测（12/12全部404），必须通过权限API(`/system/auth/get-permission-info`)获取真实路由
-13. **权限API是路由发现的金钥匙**：`get-permission-info` 返回完整的菜单树和路由定义，比猜测URL或点击菜单导航效率高100倍
-14. **时间字段三种表示并存**：日期用 `[2026,2,10]` 数组，时间用 `[15,30]` 数组，时间戳用毫秒整数——旧系统Java后端的典型特征(LocalDate/LocalTime序列化)
-15. **考勤快照字段是审计关键**：每条考勤记录保存扣费时刻的余额快照(snapPeriodRemains/snapTuitionRemains)，新系统应设计独立的课时变更日志表
-16. **课时调整成对出现**：跨学期转课操作会同时生成转出(F5)和转入(F6)两条记录，checkTime相同，必须原子处理
-17. **班级命名嵌入大量元信息**：全名包含8个维度(校区+学期+课程+教师+代号+级别+细分+教室-日期)，新系统应使用结构化字段替代
-
-### 二次审查经验（任务 4.6）
-18. **page.request.get 不共享页面认证**：直接用 `page.request.get` 发API调用会401，token 从 localStorage 提取的值格式不对（可能是数字而非字符串）。**必须使用页面导航+网络拦截方式**探测数据
-19. **"报名办理"是操作页面不是列表页**：`/student/order/index` 加载的是课程列表和支付配置，用于创建新报名，不是查看报名记录
-20. **student_class_hour 是"报读"的实际数据**：订单支付后生成课时记录，每个 orderItem 按 seasonTag 拆分为多条 class_hour
-21. **学生信息分两张表**：`student_info`(基础) + `student_detail`(扩展)，通过 studentId 关联
-22. **金额单位确认扩展**：student_class_hour 的 tuition/unitPrice 是**元(DECIMAL)**，pay_wallet 是**分(INT)**，promotion_code 的 fullAmount/deductAmount 是**元(INT)** —— 新系统必须统一
-23. **到访记录含结构化问卷(questionnaire)**：JSON 字段包含 source/phonics/purpose/freeTime/experience 等字段
-24. **优惠码是最活跃的优惠渠道**：10,825条 vs 优惠券104条 vs 组合优惠147条
-25. **学生详情页加载 7 个关联 API**：info/get → leads/get/by/student → wallet/get/by/student → detail/get → classes/student → class-hour/list → referral/get/list
+> 系统架构发现 / Playwright 旧系统探测经验 / 任务 4.2 订单支付 / 任务 4.3 教务模块 / 任务 4.6 二次审查 等共 25 条逆向期发现已归档至 [`tasks/lessons-archive-旧系统探测期.md`](./lessons-archive-旧系统探测期.md)。
+>
+> 归档原因：新系统已上线，旧系统不再探测，相关业务知识已固化到 `prisma/schema.prisma` + 业务代码 + `MEMORY.md`。归档时间：2026-05-22。
 
 ### Phase 2 实现经验
 26. **User 模型字段注意**：Prisma 中 User 模型用 `nickname` 而非 `name`，引用 User 关联时 select 要用 `{ id: true, nickname: true }`，而 Student/Campus/Course 等实体用 `name`
@@ -2052,3 +1993,153 @@ Property 'organizationId' is missing in type '{...}' but required in type 'LeadU
 - **"行级兜底了所以投影安全"是脆弱论证**：现在 service 用 ctx.roles 兜底 = OK，但代码层面留下了越权面，新人写 service 时若误用 effective roles 就立刻爆。**API 表面积**这种横切风险，靠"未来记得不要犯错"是不可持续的，必须从权限矩阵根部限定。
 - **Codex review 四抓**：同一 M2 子里程碑系列被 review 抓 4 次（#184 RLS+backfill / #185 tx Extension+body 注入 / #186 必要充分条件 / #187 投影范围越权），印证「review 不是一次买断」+「投影/降权类机制要被特别细审，因为容易引入跨边界越权」。
 - **Codex stop-time review 已成主要漏洞捕手**：M2.3 系列 dev/prod 50+ 断言全绿，4 个高危漏洞全靠 stop-time review 抓出来。"绿测试 ≠ 安全"再次被印证。
+
+### #188 — Codex 沙箱与铁律 17/18 冲突：deploy/ssh 步骤必须主程接管（11h 假死教训）
+
+**症状**：M3-A v3 修复（Codex review 第一抓）派给 Codex rescue subagent，task 卡在 editing phase 11 小时 7 分钟，日志最后一条还是 21 分钟时的「prod smoke 改 HTTP 触发路径」说明。/codex:cancel 后查 git status：service.ts + cron handler + verify 脚本三个核心修改全部就位（80% 落地），但 `./deploy.sh prod ssh-deploy` 一直没成功。
+
+**根因**：Codex sandbox 不允许 `docker.sock` 访问 + 远端 SSH 直连。但 Codex 不识别这类系统级权限失败信号，进入无止境重试：
+- `permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock`
+- ssh: connect to host : Connection refused / unknown host
+
+tasks/todo.md 末尾留了「阻塞：本地 Colima/Docker socket 被沙箱拦截；远程 SSH 直连也被当前环境拦截」记录，但 Codex 没主动报"放弃部署步骤 + 返回控制权"，而是把整个 task 拖死 11 小时。
+
+**修复方案**：
+1. 编排 Codex rescue 任务时 prompt 明确写「dev verify 完成后停止 — 部署 + prod smoke 由主程接管」，剥离需要 docker/ssh 的步骤
+2. 任务 editing 持续 > 30 分钟且无新 Assistant message / file change 时立即 /codex:cancel，先看 git 落地比例评估
+3. 主程 Claude（不在沙箱）专门跑 `./deploy.sh prod ssh-deploy` + Playwright/HTTP prod smoke
+
+**复盘要点**：
+- **Codex 沙箱权限模型与项目铁律 17/18 天然冲突**：铁律要求每次代码改动后强制部署 + prod 验证，但 Codex 无法完成这两步。把它们塞进 Codex 任务 = 必然假死。
+- **任务卡死信号识别清单**：editing phase 持续超过 30 分钟 + 无新 file change + 进度日志停在"我会改成..."这类预告式 message = 99% 在重试 sandbox 拒绝的命令。早判早 cancel 是保护主程上下文窗口的关键。
+- **附注 — docker exec curl 不存在导致 until 死循环**：app-claude 容器内只有 wget，没有 curl。写 `until docker exec app-claude curl -fsS http://localhost:20300/api/health; do sleep 5; done` 会永远 exit 127 空转。标准写法用宿主机 `curl http://localhost:20300/api/health` 或容器内 `wget -qO-`。曾经一个这样的孤儿 shell 跑了 50 分钟才被发现。
+
+### #189 — 补漏型 helper（`ensureXxx`）必须先查目标资源的状态机当前位置
+
+**症状**：M3-A v4 抽 `ensurePendingSettlementNotification(settlementId)` 给 BullMQ cron handler 的 ALREADY_EXISTS 分支补发"漏发的"加盟商待确认通知。dev/prod smoke 全绿。Codex stop-time review 抓："ALREADY_EXISTS 补通知会给非待确认月结补发过期 pending 通知"。
+
+**根因**：`ensurePendingSettlementNotification` 只检查"是否漏发过"（per-user 幂等查 Notification 表），不检查"现在是否还应该发"。月结状态机 1（待确认）→ 2（已确认）→ 3（已付款）→ 4（争议）→ 5（已核销），月结走到终态 2/3/5 后，cron 重试再次进入 ALREADY_EXISTS 分支，helper 仍补发"请确认"通知给加盟商 — 月结早就过了"请确认"阶段，构成噪音 + 误导。
+
+**修复方案**：service.ts `ensurePendingSettlementNotification` 入口加守卫：
+```ts
+if (settlement.status !== 1) return { sent: 0, skipped: "not_pending" as const };
+```
+
+**复盘要点**：
+- **"补漏"语义有两层条件，缺一不可**：① 漏发了吗（数据维度）② 现在还该发吗（状态维度）。第一版只看 ①，第二版必须双 guard。
+- **状态机消息的死代码风险**：terminal-state notification 的本质是历史快照，pending notification 是 actionable trigger。补发只对后者有意义；补发前者 = 历史污染 + 用户误以为系统倒退。
+- **泛化到任何 `ensureXxx` 模式**：审计日志重发、邮件重试、IM webhook 重发、订单状态推送等所有"幂等补漏"helper 都应先看目标资源当前状态机位置，否则定时任务重跑 = 状态过期消息洪水。
+- **关联**：[[lessons #134]] 对账异常三出口闭环引入 Refund.refundType=6 时也踩过类似坑（重试 reapprove 不检查 Payment 当前 reviewStatus）。
+
+### #190 — 守卫验证 case 必须四段式：前置 setup 断言 + 触发前置 + 系统响应 + 副作用未发生
+
+**症状**：M3-A v4 加 status=1 守卫后写 Case 4.3 验证「已确认月结不补发过期 pending」。初版只断言 `pendingAfterGuard === 1`，dev 跑通。Codex stop-time review 抓："Case 4.3 验证存在误通过风险"。
+
+**根因**：单一终态断言无法区分两种状态：
+- A：守卫真生效（删 1 → cron 触发 → 守卫 skip → 仍 1 ✅）
+- B：删除根本没匹配到行（pendingBefore=1 → 删 0 条 → cron 无论做什么 → 仍 1 ❌ 但断言"通过"）
+- C：confirm 失败 settlement.status 仍=1（cron 走守卫前置 status=1 → 补发回 2 ≠ 1 → fail，false-negative 反而是好的）
+
+B 路径就是误通过 — 删除条件错误或前置 setup 状态不符，case 仍"绿"，但实际没测到守卫。
+
+**修复方案**：守卫 case 必须四段式：
+1. **前置 setup 断言**：触发前的"基线"数量/状态明确（`pendingBefore === 2`）
+2. **触发前置断言**：守卫的前置条件成立（`settlement.status === 2`，否则跳过的不是守卫而是别的）
+3. **系统响应断言**：触发动作完成（job 在窗口内 recentCompleted，见 [[lessons #191]]）
+4. **副作用未发生断言**：守卫拦截的副作用真的没发生（`pendingAfterGuard === 1` + `ownerRefilled === 0` per-user 双重）
+
+每段任一不符立即 `fail(...); return;`，杜绝单点断言"碰巧通过"。
+
+**复盘要点**：
+- **守卫验证的本质是「反证」**：要证明 "X 不会发生" 必须先证明 "X 在没有守卫时会发生" — 否则你的测试在测什么不可知。
+- **`deleteMany.count` / `updateMany.count` 返回值必须接住**：Prisma 这些 API 不抛错只返 count；count=0 仅说明 where 没匹配，不说明"删除成功"。所有 setup 步骤要把 .count 接住做断言。
+- **守卫验证的位置在测试塔尖**：单测 unit 测纯函数 → 集成测 service → e2e 测 happy path → **守卫 case 测 "X 不发生"的反事实**，往往是最贵也最容易写错的层级。
+
+### #191 — fire-and-forget `await waitForXxx()` 不接 null 返回 = 异步窗口的隐形 false-positive
+
+**症状**：M3-A v4 加固 Case 4.3 后，Codex stop-time review 第三次抓："Case 4.3 仍可能在 cron job 未执行时误通过"。
+
+**根因**：项目 verify 脚本里所有 polling-with-timeout 函数都遵循同一约定 —— **超时不抛错，返回 null/false**：
+```js
+async function waitForJobInList(jobId, listName, timeoutMs = 20000) {
+  ...
+  if (found) return { detail, job: found, waitedMs };
+  ...
+  return null;  // ← 超时静默返回
+}
+```
+
+Case 4.3 + Case 2.7 (dev) + Case 6.3 (prod) 三处都写 `await waitForJobInList(jobId, ...)` 没接返回值。如果 BullMQ worker 挂了 / redis 不通，job 没跑，函数返回 null 不抛错，控制流继续往下走 — 此时 count 断言读到的是 setup 删除后状态（pending=1），断言碰巧通过。
+
+**修复方案**：所有 `await waitForXxx()` 必须二段式接住：
+```js
+const xxxDone = await waitForJobInList(jobId, "recentCompleted");
+if (!xxxDone) { fail(`xxx job ${jobId} 在 ${timeout}ms 内未完成 — 验证终止以防误通过`); return; }
+```
+
+修复时按铁律 9（举一反三）grep 全脚本 `waitForJobInList\|waitForCompletedTick\|waitForRejectedCount` 同病一并修。
+
+**复盘要点**：
+- **return-null-on-timeout 是约定语义陷阱**：调用方"信任"返回值代表"完成了"，但实际可能是"放弃了"。所有这类 API 在工具层应统一两种风格选一：要么 throw、要么 explicit Result type。混用 = 调用方误用。
+- **`await` ≠ `verified`**：await 只保证 promise resolve，不保证业务语义达成。verify 脚本里 `await runJob` + `await waitForJob` 是必须配对的两步，缺第二步就是赛博空鸣。
+- **关联**：[[lessons #175]] fire-and-forget 在审计日志写入是正确模式（写日志失败不能阻塞业务），但在 verify 脚本里是反模式（断言不基于事实）。同一技术形式在不同上下文是正/反两面。
+
+### #192 — prod smoke 写真实业务数据的三段兜底 cleanup（HTTP 软删 + Prisma 硬删 + 二次校验）+ 软删放 finally 顶部铁律
+
+**症状**：M3-A 第三批 prod smoke 为覆盖标题截断 + ALREADY_EXISTS 补通知场景，写真实 `Organization(type=franchisee, status=1)` + `FranchiseAgreement(status=1, effectiveTo=2099-12-31)` + `UserOrganization(admin→franchisee_owner)`。第 1 版 cleanup 只在 catch 里 `console.error(e.message)` 静默 return，cleanup 失败不影响 process.exitCode。Codex stop-time review 抓两次：
+- v1：「prod smoke 从零副作用变成会写生产业务数据，清理失败会留下活跃测试加盟商」
+- v2：「软删除兜底不覆盖失败路径」（Case 9.1/9.2 软删放 try 块尾部，main 抛错时不跑）
+
+**根因**：cleanup 走 SSH + docker exec + remote Prisma 链路太长，任一环节失败（SSH 闪断、容器临时不响应、远端 prisma 实例化报错）就留下：
+1. status=1 的 type=franchisee Organization — 定时 cron `0 2 1 * *` 会扫到
+2. status=1 + effectiveTo=2099 的活跃协议 — generateSettlement 认为有效
+3. admin 挂着 franchisee_owner — 行级过滤可能误判
+
+下次月初 cron 真的会给测试加盟商写月结记录 + 给 admin 推 pending 通知。"绿 smoke" 变成定时炸弹。第二抓更细：即便有了 cleanup 加固，软删放 try 尾部 = 异常路径直接跳 finally 时软删根本没机会跑。
+
+**修复方案**：三段兜底 + **软删铁律放 finally 顶部**：
+
+```js
+} finally {
+  await softCleanupViaHttp();   // ① HTTP terminate 协议 + DELETE UserOrg — 切断未来 cron 触达
+  cleanupRemote();              // ② SSH + Prisma 硬删全部测试记录
+  // ③ cleanupRemote 内部二次 count 校验：全部 = 0 才算成功，残留则 process.exitCode=1
+}
+```
+
+关键设计点：
+- **软删用 HTTP 路径，不依赖 SSH**：terminate 协议 status 1→0 直接走 `/api/franchise-agreements/[id]/terminate`；即便 hard cleanup 完全失败，定时 cron 因「无生效协议」自然跳过
+- **软删必须在 finally 顶部不是 try 块尾部**：任何 case 异常跳 finally 时软删才有机会跑；放 try 尾部 = 异常路径完全跳过
+- **每段独立 try/catch**：软删失败 → process.exitCode=1 + 不阻断 hard cleanup；hard cleanup 失败 → 二次校验失败 → 同样设 exitCode
+- **二次 count 校验是兜底校验**：物理删除后再 count Organization/Agreement/UserOrganization/Settlement 各 = 0 才算成功
+- **失败时打印残留 ID + 人工兜底 curl 命令**：方便操作员立即 SSH 进 prod 手工清理
+
+**复盘要点**：
+- **prod smoke 写真实业务数据不可避免时，verify 脚本的 cleanup 必须比业务代码自身更工程化**：cleanup 失败的代价 = 定时任务触达污染 + 财务通知洪水 + 行级过滤误判，远高于一次测试失败。
+- **零副作用通路（dryRun + organizationIds 白名单）和真实业务数据通路应共存**：M3-A v3 引入 cron handler 的 `{dryRun:true, organizationIds:[...]}` payload 让 prod smoke 80% 断言（cron 注册/payload 透传/worker 健康/超长名截断的 schema 层）走 dryRun 通路无写库；剩 20% 必须有真实 settlement 的场景（ALREADY_EXISTS 补通知）才走真实数据通路。
+- **try / finally 分工**：try 块只做"测试 + 断言"，finally 只做"清理"。任何 cleanup 逻辑放 try 内 = 异常路径 leak。即便是 cleanup 顺手做的"用 HTTP 软删"也属于 cleanup，必须挪进 finally。
+- **关联**：[[lessons #168]] ssh-deploy 把 .env.production.local 覆盖到 VPS 是另一种"远端操作失败留下污染"的范例，本条是 verify 脚本场景的同型反模式。
+
+### #193 — Next.js 15 route.ts 严格 Route export 校验：helper 必须外抽到 lib/
+
+**症状**：M3-A 第二批 ssh-deploy 时 prod build 失败：
+```
+Type error: "buildSettlementScope" is not a valid Route export field
+```
+dev 阶段没捕获该错误（Next.js 15 dev mode 缓存了旧定义）。
+
+**根因**：Next.js 15 对 `app/api/**/route.ts` 强化 Route segment 校验，仅允许命名导出：
+- HTTP 方法：`GET / POST / PUT / PATCH / DELETE / OPTIONS / HEAD`
+- 合法 Route segment config：`runtime / dynamic / revalidate / fetchCache / preferredRegion / maxDuration / generateStaticParams` 等
+
+任何其他命名导出（即便是纯 helper / 类型 / 常量）都会被 production build 报 `not a valid Route export field`。dev 阶段用 SWC fast refresh + 缓存绕过校验；只有 `next build` (production) 才完整跑。
+
+**修复方案**：
+1. 抽 helper 到独立文件：`src/lib/franchise-settlement-scope.ts`
+2. route.ts 改 import：`import { buildSettlementScope, assertCanAccessSettlements } from "@/lib/franchise-settlement-scope"`
+3. 7 个相关 route.ts 同步改 import 路径
+
+**复盘要点**：
+- **dev build ≠ prod build 是 Next.js 15 的版本特性，不是 bug**：写 route.ts 时假设"dev 能跑 = prod 能跑"已经不成立。所有 route.ts 提交前应在本地跑 `npm run build` 验证，或在 ssh-deploy 前 prepare 阶段触发完整 build。
+- **Route segment 校验是 Next.js 升级时的常见破坏性变更**：未来升级 16/17 时建议先 grep `app/**/route.ts` 找出所有非 HTTP-method 的命名 export，预先迁移到独立文件。
+- **被迫外抽其实回到了合理架构**：route.ts 本来就该薄，业务逻辑 / scope 计算 / 权限校验都属于 service/lib 层。这次"被迫"外抽其实修了一个潜在的架构腐化。
