@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { queryCampuses, createCampus, updateCampus, deleteCampus } from "@/services/settings.service";
 import { success, successDict, error } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { createCampusSchema, updateCampusSchema } from "@/schemas/campus";
 
 /** GET /api/campuses — 校区列表 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
@@ -37,8 +38,14 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 async function handlePost(request: NextRequest, _ctx: AuthContext) {
   try {
     const body = await request.json();
-    if (!body.name) return error("VALIDATION_ERROR", "请输入校区名称");
-    const campus = await createCampus(body);
+    const parsed = createCampusSchema.safeParse(body);
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      // 区分「未授权字段」与普通校验错误；前者多半是 organizationId / id 直接注入
+      const code = first?.code === "unrecognized_keys" ? "FORBIDDEN_FIELD" : "VALIDATION_ERROR";
+      return error(code, first?.message ?? "校区参数不合法");
+    }
+    const campus = await createCampus(parsed.data);
     return success(campus);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建失败";
@@ -50,8 +57,13 @@ async function handlePost(request: NextRequest, _ctx: AuthContext) {
 async function handlePut(request: NextRequest, _ctx: AuthContext) {
   try {
     const body = await request.json();
-    if (!body.id) return error("VALIDATION_ERROR", "缺少校区 ID");
-    const { id, ...data } = body;
+    const parsed = updateCampusSchema.safeParse(body);
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      const code = first?.code === "unrecognized_keys" ? "FORBIDDEN_FIELD" : "VALIDATION_ERROR";
+      return error(code, first?.message ?? "校区参数不合法");
+    }
+    const { id, ...data } = parsed.data;
     const campus = await updateCampus(id, data);
     return success(campus);
   } catch (e) {

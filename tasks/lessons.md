@@ -1988,3 +1988,26 @@ Property 'organizationId' is missing in type '{...}' but required in type 'LeadU
 - **lessons #180 的"按所有权链分三层 + 兜底所有孤儿"重新被印证**：refunds 的 schema 允许 campusId 和 paymentId 同时 NULL → 必须有第三步 HQ 兜底，否则就不算"全闭环"。检查任何按 JOIN 推 orgId 的表时：所有 FK 都 nullable？是 → 必加 HQ 兜底。
 - **Extension 派生清单必须覆盖底座表**：底座表（Campus/User/Course 等无 campusId 的"根级"实体）的 orgId 来源永远是"默认 HQ + 调用方显式覆盖"。任何新增底座表都要主动问：Extension 派生清单加了吗？
 - **dev 测试端点是 P 级验证最佳载体**：复用一个 dev-only 端点（带 `if (dbUrl.includes("ems_prod")) return forbidden(...)` 守卫）跑 N 个边角 case，每条 LIFO cleanup，PR review 时改一个文件加一个 case 就行，不要为每条 case 新建端点。
+
+---
+
+### #185 — Codex review 二次捕手：Extension hook 不覆盖 tx + API 直传 body 触发 explicit-null backdoor
+
+**症状**：M1 fix #184 已修两条 P1/P2 漏洞、提交 5b89202 + dev/prod 全绿，对该 commit 跑 adversarial review 又捞出 2 条 high：
+1. **H1 — refund tx 创建不被 Extension 拦截**：M1.1 Extension 只在 `prisma.refund.create` 上挂 hook；业务退款主路径（按课时/按期/整单/转期/审批拒退/对账金额不符）全部在 `prisma.$transaction(async (tx) => { tx.refund.create(...) })` 内。lessons.md 早有"tx 不走 Extension hook"记录但当时未关联到 refund 路径。结果：每次新退款 organizationId=NULL，直到 backfill 兜底 —— RLS 启用后这些退款在租户视角不可见或被错误归属。
+2. **H2 — Campus 创建 API body 直传 + Extension explicit-null backdoor**：`POST /api/campuses` 直接把 `await request.json()` 透传给 `createCampus`，service 内 `...data` 展开；Extension 行为是"data 自带 organizationId（**包括 null**）就跳过派生"。任何 `settings:write` 调用方提交 `{ name: "x", organizationId: null }` 即可创建挂 NULL 校区，提交 `{ name: "x", organizationId: "其他主体" }` 即可把校区挂到未授权主体。M1.1 smoke 只覆盖"省略字段"正常路径。
+
+**修复方案**：
+- **H1**：在 prisma-org-extension.ts 新增 export `resolveRefundOrgIdInTx(tx, {campusId, paymentId, orderId}) → Promise<string>`（永远返回非空，HQ 兜底）—— 用 minimal structural interface 接受 PrismaClient/TransactionClient 任一；6 处 `tx.refund.create` 调用前显式 `const organizationId = await resolveRefundOrgIdInTx(tx, refs); tx.refund.create({ data: { ..., organizationId } })`。事务内不能用进程 cache（隔离），每次都查实表，但 refund 创建本身就是 5-10ms 级，多 1-3 次 findUnique 影响可忽略。覆盖点：finance-refund.service:157/897/1323 + period-transfer.service:245 + order-approval.service:187 + finance-payment.service:640 = 6 处 refundType 1~6 全覆盖。
+- **H2**：新建 `src/schemas/campus.ts` 用 Zod `.strict()` 白名单解析；route POST/PUT 改用 `safeParse` + 区分 `unrecognized_keys` 返回 `FORBIDDEN_FIELD` 与普通 `VALIDATION_ERROR`。Service 层入参类型保留不动（运行时已被 Zod 守住）。加盟商分配走未来独立 super_admin 入口，不在通用 settings:write 路径内。
+
+**验证策略**：
+- **dev H1**：静态扫描（grep 6 个 service 调用点确认 `resolveRefundOrgIdInTx` import + organizationId 字段计数 ≥ tx.refund.create 计数）+ 新写 dev-only `POST /api/admin/dev-test-refund-tx-helper` 端点跑 helper 7 种 ref 组合（campus/payment/order 各单独命中 + 全空 HQ 兜底 + 三种 fallback 路径）+ verify-refund-tx-org-derivation-dev.mjs 综合 13 项断言。
+- **dev H2**：verify-campus-api-org-guard-dev.mjs 5 case（合法 200 + organizationId:null/任意 id/id 注入 + PUT 注入 = 全部 400 FORBIDDEN_FIELD）+ 硬删除 cleanup。
+- **prod**：H2 直接跑（外部 API 守卫安全可测），H1 dev-test 端点被 prod DATABASE_URL 守卫挡掉 —— H1 prod 实质保护由 grep 静态断言 + dev 全绿覆盖 + service 显式调用 helper 三重保障。
+
+**复盘要点**：
+- **Extension 是 ORM 层兜底，不是 service 层兜底**：Prisma Extension hook 不会进入 `tx.xxx`（事务客户端不继承 Extension）。任何 service 用 `prisma.$transaction(async (tx) => { tx.X.create(...) })` 路径都需要在事务内显式调 helper 注入派生字段。这条今后所有"在 Extension 加新模型"的场合都要复述一遍。
+- **API 直传 body 是经典缺陷面**：route 直接 `await request.json()` → service 直接 `{ ...data }` → Prisma 接受任何 schema 内合法字段，包括关键归属字段 organizationId。所有 settings:write 等高权限路径必须 Zod `.strict()` 白名单，禁止透传未知字段；区分 `unrecognized_keys` 与 `invalid_type` 返回不同 error code 让审计日志一眼看出"恶意注入"还是"普通参数错"。
+- **Codex review 二次捕手生效**：第一次 review 抓 P1/P2；fix commit 跑 adversarial 再抓 H1/H2 —— 印证"重大改动后必跑 review，且每次 fix 自己也要被 review"。本次后启用了 codex review-gate 让 stop 时自动跑，新一轮反馈进入闭环。
+- **多租户改造的"Extension 派生清单"必须配 grep 静态断言**：仅靠 review 不够；新增 model 时除了 catalog + Extension 注册，还要在 dev 验证脚本里加一条 grep 断言「该 model 所有 tx.X.create 周边必含 organizationId 字段」，编译期类型 + 运行时 helper + 静态 grep 三重防御。

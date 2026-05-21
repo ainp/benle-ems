@@ -5,6 +5,7 @@ import { generateClassHoursForOrder, recycleUnconsumedClassHours } from "./class
 import { assertReconcileAnomalyState } from "@/lib/payment-state";
 import { activatePendingTransfers, tryActivateTransfersForOrder } from "./period-transfer.service";
 import { triggerAgreementPdfGenerationAsync } from "@/lib/period-transfer-helpers";
+import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
 import { createNativeOrder, closeOrder as closeWechatOrder } from "@/lib/wechat-pay";
 import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
@@ -637,6 +638,11 @@ export async function createReconcileMismatchRefund(
     });
 
     // 2) 创建 Refund(refundType=6) 工单
+    const refundOrgId = await resolveRefundOrgIdInTx(tx, {
+      campusId: order.campusId,
+      paymentId: payment.id,
+      orderId: order.id,
+    });
     const refund = await tx.refund.create({
       data: {
         no: generateRefundNo(),
@@ -645,6 +651,7 @@ export async function createReconcileMismatchRefund(
         studentId: order.studentId,
         courseId: order.items[0]?.courseId ?? null,
         campusId: order.campusId,
+        organizationId: refundOrgId,
         refundPrice: actualAmount, // 退给客户的金额 = 实到金额（全额原路退）
         reason: `对账金额不符：实到 ${actualAmount} / 应付 ${payment.price}（${reviewComment}）`,
         approvalStatus: 0,

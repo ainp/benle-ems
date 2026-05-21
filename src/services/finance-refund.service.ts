@@ -11,6 +11,7 @@ import * as Balance from "./class-hour-balance.service";
 import { recycleUnconsumedClassHours } from "./class-hour-generator";
 import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-helpers";
 import { upsertRefundDoc, fireSearchSync, fireRefundSync as fireRefund } from "./search.service";
+import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
 type PeriodRefundInput = z.infer<typeof periodRefundRequestSchema>;
 
 // ========== 编号生成 ==========
@@ -154,6 +155,10 @@ export async function createClassHourRefundRequest(
       select: { campusId: true },
     });
 
+    const organizationId = await resolveRefundOrgIdInTx(tx, {
+      campusId: student?.campusId,
+      paymentId: input.paymentId,
+    });
     return tx.refund.create({
       data: {
         no: generateRefundNo(),
@@ -162,6 +167,7 @@ export async function createClassHourRefundRequest(
         studentId: input.studentId,
         courseId: input.courseId,
         campusId: student?.campusId,
+        organizationId,
         refundPeriods: input.refundPeriods,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         plan: quote.plan as any,
@@ -843,6 +849,7 @@ export async function createPeriodRefundRequest(
         courseId: true,
         order: {
           select: {
+            id: true,
             campusId: true, studentId: true,
             payment: { select: { id: true } },
           },
@@ -894,6 +901,11 @@ export async function createPeriodRefundRequest(
       comment: input.comment ?? input.reason,
     };
 
+    const organizationId = await resolveRefundOrgIdInTx(tx, {
+      campusId: orderItem.order.campusId,
+      paymentId: orderItem.order.payment?.id ?? null,
+      orderId: orderItem.order.id,
+    });
     return tx.refund.create({
       data: {
         no: generateRefundNo(),
@@ -902,6 +914,7 @@ export async function createPeriodRefundRequest(
         studentId: orderItem.order.studentId,
         courseId: orderItem.courseId,
         campusId: orderItem.order.campusId,
+        organizationId,
         refundPeriods: totalRemainsHours,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         plan: plan as any,
@@ -1320,6 +1333,11 @@ export async function createOrderRefundRequest(
       comment: input.comment,
     };
 
+    const organizationId = await resolveRefundOrgIdInTx(tx, {
+      campusId: order.campusId,
+      paymentId: order.payment?.id ?? null,
+      orderId: input.orderId,
+    });
     return tx.refund.create({
       data: {
         no: generateRefundNo(),
@@ -1328,6 +1346,7 @@ export async function createOrderRefundRequest(
         studentId: order.studentId,
         courseId: order.items[0]?.courseId ?? null,
         campusId: order.campusId,
+        organizationId,
         refundPeriods: totalRemainsHours,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         plan: plan as any,

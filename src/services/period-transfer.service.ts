@@ -23,6 +23,7 @@ import {
   type TransferDelta,
 } from "@/lib/period-transfer-helpers";
 import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-helpers";
+import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 
@@ -242,11 +243,17 @@ async function createDowngradeRefund(
     select: { studentId: true, campusId: true, payment: { select: { id: true } } },
   });
   if (!orderInfo) throw new Error("订单不存在");
+  const organizationId = await resolveRefundOrgIdInTx(tx, {
+    campusId: orderInfo.campusId,
+    paymentId: orderInfo.payment?.id ?? null,
+    orderId: preview.period.orderId,
+  });
   return tx.refund.create({
     data: {
       no: genNo("R"), refundType: 4,
       studentId: orderInfo.studentId, courseId: preview.period.courseId, campusId: orderInfo.campusId,
       paymentId: orderInfo.payment?.id ?? null,
+      organizationId,
       plan,
       refundPrice: -preview.priceDeltaCents,
       reason,

@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { sendApprovalResultNotification } from "./wechat-notification.service";
 import { generateClassHoursForOrder } from "./class-hour-generator";
 import { upsertOrderDoc, upsertRefundDoc, fireSearchSync } from "./search.service";
+import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
 
 function genRefundNo(): string {
   const d = new Date();
@@ -184,6 +185,11 @@ export async function rejectOrder(
           select: { id: true },
         });
         if (!existingRefund) {
+          const refundOrgId = await resolveRefundOrgIdInTx(tx, {
+            campusId: order.campusId,
+            paymentId: payment.id,
+            orderId,
+          });
           const createdRefund = await tx.refund.create({
             data: {
               no: genRefundNo(),
@@ -192,6 +198,7 @@ export async function rejectOrder(
               studentId: order.studentId,
               courseId: order.items[0]?.courseId ?? null,
               campusId: order.campusId,
+              organizationId: refundOrgId,
               refundPrice: payment.price,
               reason: `订单审批被拒，需退还客户已付款：${comment}`,
               approvalStatus: 0,

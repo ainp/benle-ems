@@ -99,6 +99,49 @@ async function getOrgIdByClass(client: PrismaClient, classId: string): Promise<s
   return c?.organizationId ?? null;
 }
 
+// ===== 事务内显式派生 helper（M1 fix Codex H1）=====
+//
+// 背景：Prisma Extension 的 query hook 不会拦截 tx.xxx 调用（事务客户端不继承 Extension）。
+// 业务上 refund 主路径全部在 prisma.$transaction 内（finance-refund/order-approval/finance-payment/period-transfer），
+// 因此事务内的 tx.refund.create 仍会落 organizationId=NULL，靠 backfill 兜底是滞后修复。
+//
+// 这个 helper 给 service 在 tx.refund.create 前显式调用，按三层兜底推导 orgId（与 Extension/backfill 同口径）。
+// 永远返回 string —— 不命中 campus/payment/order 时强制 HQ 兜底，避免事务内拿到 null 触发 RLS 写失败。
+//
+// 性能：tx 内不能复用进程 cache（事务隔离），每次都查实表；refund 创建本身已是 5-10ms 级，
+// 多 1-3 次 findUnique 影响可忽略；HQ 单例查询走主键索引同样毫秒级。
+interface OrgDerivationTxClient {
+  campus: { findUnique: (a: { where: { id: string }; select: { organizationId: true } }) => Promise<{ organizationId: string | null } | null> };
+  payment: { findUnique: (a: { where: { id: string }; select: { organizationId: true } }) => Promise<{ organizationId: string | null } | null> };
+  order: { findUnique: (a: { where: { id: string }; select: { organizationId: true } }) => Promise<{ organizationId: string | null } | null> };
+  organization: { findUnique: (a: { where: { code: string }; select: { id: true } }) => Promise<{ id: string } | null> };
+}
+
+export async function resolveRefundOrgIdInTx(
+  tx: OrgDerivationTxClient,
+  refs: { campusId?: string | null; paymentId?: string | null; orderId?: string | null },
+): Promise<string> {
+  if (refs.campusId) {
+    const c = await tx.campus.findUnique({ where: { id: refs.campusId }, select: { organizationId: true } });
+    if (c?.organizationId) return c.organizationId;
+  }
+  if (refs.paymentId) {
+    const p = await tx.payment.findUnique({ where: { id: refs.paymentId }, select: { organizationId: true } });
+    if (p?.organizationId) return p.organizationId;
+  }
+  if (refs.orderId) {
+    const o = await tx.order.findUnique({ where: { id: refs.orderId }, select: { organizationId: true } });
+    if (o?.organizationId) return o.organizationId;
+  }
+  const hq = await tx.organization.findUnique({ where: { code: "HQ" }, select: { id: true } });
+  if (!hq) {
+    throw new Error(
+      "[resolveRefundOrgIdInTx] HQ Organization 不存在；请先调用 POST /api/admin/backfill-organization-layer { dryRun:false } 初始化",
+    );
+  }
+  return hq.id;
+}
+
 type ModelName =
   | "Campus"
   | "Lead" | "Visit" | "Student" | "Order" | "Class" | "Schedule" | "ClassHour"
