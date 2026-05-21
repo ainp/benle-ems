@@ -17,7 +17,7 @@
 
 > 系统架构发现 / Playwright 旧系统探测经验 / 任务 4.2 订单支付 / 任务 4.3 教务模块 / 任务 4.6 二次审查 等共 25 条逆向期发现已归档至 [`tasks/lessons-archive-旧系统探测期.md`](./lessons-archive-旧系统探测期.md)。
 >
-> 归档原因：新系统已上线，旧系统不再探测，相关业务知识已固化到 `prisma/schema.prisma` + 业务代码 + `MEMORY.md`。归档时间：2026-05-22。
+> 归档原因：新系统已上线，旧系统不再探测，相关业务知识已固化到 `prisma/schema.prisma` + 业务代码 + `MEMORY.md`。归档时间：2026-05-21。
 
 ### Phase 2 实现经验
 26. **User 模型字段注意**：Prisma 中 User 模型用 `nickname` 而非 `name`，引用 User 关联时 select 要用 `{ id: true, nickname: true }`，而 Student/Campus/Course 等实体用 `name`
