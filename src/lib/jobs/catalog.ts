@@ -157,6 +157,16 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     manualTriggerable: true,
     handler: async () => (await import("./definitions/franchise-monthly-settlement")).runFranchiseMonthlySettlement,
   },
+  {
+    name: "franchise-revenue-anomaly",
+    schedule: { cron: "0 3 1 * *", tz: APP_TZ },
+    description: "每月 1 号 03:00（紧接月结 02:00 后）：扫上月所有加盟商月结，检测营收同比/环比异常（默认 ±20%）；触发即推 HQ 财务 + 该加盟商站内消息",
+    owner: "加盟模式 / 财务",
+    idempotencyKey: "Notification (type=franchise_revenue_anomaly, relatedId=anomaly:<settlementId>) + franchisee 端 per-user 检查 body.path['settlementId']",
+    runbook: "误报：调 SystemConfig franchise_anomaly.threshold（默认 0.2）；漏报：调 franchise_anomaly.base_amount_cents（默认 100000 分=¥1000）；补跑：/admin/jobs → franchise-revenue-anomaly → 传 payload {periodMonth:'YYYY-MM'}；白名单：payload {periodMonth, organizationIds:['orgId1']}；prod 通路验证：payload {dryRun:true} 仅检测不发通知；汇总告警：super_admin 站内消息 type=franchise_revenue_anomaly_summary",
+    manualTriggerable: true,
+    handler: async () => (await import("./definitions/franchise-revenue-anomaly")).runFranchiseRevenueAnomaly,
+  },
 ] as const;
 
 const JOB_INDEX: Map<string, JobConfig> = new Map(

@@ -50,6 +50,7 @@
 | `search-reindex` | `0 3 * * *` | 凌晨 3 点：全量重建 Meilisearch students/leads/orders 索引（兜底增量同步漂移） | 搜索/平台 | Meili addDocuments 幂等 by `primaryKey=id`；`initSearchIndexes` catch 创建冲突 | 失败：检查 `meilisearch-claude` 容器健康；手动触发 `POST /api/admin/search/init`（仅 super_admin）或 `/admin/jobs → search-reindex → Add Job` |
 | `monitor-organization-null` | `0 * * * *` | 每小时扫 13 张多租户表 organizationId NULL；任何残留即推 super_admin 站内消息（M1.2 B 路径兜底 Prisma Extension 漏点） | 加盟模式 / 平台 | `Notification.type='org_null_alert' + relatedId=YYYY-MM-DDTHH`（小时粒度去重） | 收告警后：`POST /api/admin/backfill-organization-layer { dryRun:false }` 立即回填；扫 service 层找绕过 Extension 的 raw SQL 入口 |
 | `franchise-monthly-settlement` | `0 2 1 * *` | 每月 1 号 02:00：扫所有活跃加盟商（type=franchisee + status=1）自动生成上月月度分润（status=1 待确认）+ 推送加盟商「请确认」站内消息；失败/无协议主体汇总告警 super_admin（type=franchise_settlement_cron_summary） | 加盟模式 / 财务 | `FranchiseSettlement (organizationId, periodMonth)` 唯一约束 + `force=false`；触发后通知幂等键 = `pending:<settlementId>` | 失败 org 列表见 super_admin 站内消息；补跑：`/admin/jobs → franchise-monthly-settlement → Add Job` 传 payload `{periodMonth:'YYYY-MM'}`；白名单单跑：`{periodMonth, organizationIds:['orgId1','orgId2']}`；**prod 通路验证**：`{dryRun:true}` 仅扫主体不写库不发通知（零副作用，prod smoke 专用）；UI 手动入口：`/admin/franchise/settlements`「生成本月月结」（仅 super_admin/hq_finance） |
+| `franchise-revenue-anomaly` | `0 3 1 * *` | 每月 1 号 03:00（紧接月结 02:00 后）：扫上月所有加盟商月结，检测营收同比/环比异常（默认 ±20%）；触发即推 HQ 财务 + 该加盟商「营收异常」站内消息；汇总告警 super_admin（type=franchise_revenue_anomaly_summary） | 加盟模式 / 财务 | Notification `(type=franchise_revenue_anomaly, relatedId=anomaly:<settlementId>)` + franchisee 端 per-user 检查 `body.path['settlementId']`；HQ 端用 `notifyHqFinance` 内置 `(type, relatedId)` 一次性建 | 误报调阈值 SystemConfig `franchise_anomaly.threshold`（默认 `0.2`）；漏报调基数 `franchise_anomaly.base_amount_cents`（默认 `100000` 分=¥1000）；补跑：`/admin/jobs → franchise-revenue-anomaly → Add Job` 传 `{periodMonth:'YYYY-MM'}`；白名单：`{periodMonth, organizationIds:['orgId1']}`；**prod 通路验证**：`{dryRun:true}` 仅检测不发通知 |
 
 > **未来扩展位**：若新增日报/季报/半年报，**只需** 在 `catalog.ts` 增加配置 + 复用 `runReportNotification(period)` helper + 本表追加一行，无需新建文件。
 
@@ -127,6 +128,7 @@
 | 2026-05-20 | 新增 `monitor-organization-null` 每小时扫 13 表 organizationId NULL（M1.2 B 路径决策后兜底 Prisma Client Extension 漏点；告警走站内消息小时粒度去重） | ainp |
 | 2026-05-21 | M3-A 第三批：新增 `franchise-monthly-settlement` 每月 1 号 02:00 自动生成全部活跃加盟商上月月度分润；service 层 5 个状态机入口（generate/confirm/markPaid/markDispute/reopenFromDispute）接通站内消息触达（franchisee 端 + HQ 财务双端）；新增 `notify-franchise-users` + `notify-hq-finance` 两个通知 helper（按 UserOrganization.scopeRole 推送，区别于 RBAC role 的 notifyAdmins） | ainp |
 | 2026-05-21 | M3-A v3（Codex stop-time review）：cron handler 加 `dryRun` + `organizationIds` payload 参数；prod smoke 改用 `{dryRun:true}` 通路验证，杜绝 prod 真实加盟商上线后 smoke 触发污染月结/通知的定时炸弹；catalog runbook + 本文档说明同步 | ainp |
+| 2026-05-21 | M3-A 第四批：新增 `franchise-revenue-anomaly` 每月 1 号 03:00 自动扫上月所有加盟商月结，检测营收同比/环比异常（默认 ±20%）；触发即双端通知（HQ 财务 + 加盟商）；阈值/基数走 SystemConfig 可热调（`franchise_anomaly.threshold` + `franchise_anomaly.base_amount_cents`）；支持 `dryRun` + `organizationIds` payload；对齐 plan_franchise.md 5.3 节 | ainp |
 
 ---
 

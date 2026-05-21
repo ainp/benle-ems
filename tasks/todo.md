@@ -1,5 +1,18 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## M3-A 第四批：加盟商营收异常告警（同比/环比 ±20%）— 2026-05-21
+
+> 对齐 `plan_franchise.md` 5.3 节遗留 — 异常营收告警
+
+- [x] service: `src/services/franchise-revenue-anomaly.service.ts` — detect + 双端通知 + 批量入口
+- [x] cron: `src/lib/jobs/definitions/franchise-revenue-anomaly.ts` `0 3 1 * *`（紧接月结 02:00 后）
+- [x] catalog 注册 + `docs/cron-catalog.md` 同步 + 变更日志
+- [x] SystemConfig 两个可热调 key：`franchise_anomaly.threshold` 默 0.2 / `franchise_anomaly.base_amount_cents` 默 100000
+- [x] tsc --noEmit + check:cron-catalog 双绿
+- [x] dev verify 7/7（含双触发命中/幂等/dryRun/阈值守卫/基数守卫/非法 payload/远期空扫描）
+- [x] prod deploy（./deploy.sh prod ssh-deploy）
+- [x] prod smoke 6/6（纯 dryRun + 远期 periodMonth，零副作用零通知零数据写入）
+
 ## P2 修复：月结 cron 与通知链路 — 2026-05-21
 
 - [x] 复用月份校验，拒绝非法手动 `periodMonth` payload
