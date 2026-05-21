@@ -3,7 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, serverError, forbidden, error } from "@/lib/api-response";
 import { markPaid, FranchiseSettlementError } from "@/services/franchise-settlement.service";
 import { markPaidSchema } from "@/schemas/franchise-settlement";
-import { buildSettlementScope, assertCanAccessSettlements } from "../../route";
+import { buildSettlementScope, assertCanAccessSettlements } from "@/lib/franchise-settlement-scope";
 
 /** POST /api/franchise-settlements/[id]/paid — 标记已付款 2→3 */
 async function handlePost(req: NextRequest, ctx: AuthContext, { params }: { params: Promise<{ id: string }> }) {

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, serverError, forbidden, error } from "@/lib/api-response";
 import { confirmSettlement, FranchiseSettlementError } from "@/services/franchise-settlement.service";
-import { buildSettlementScope, assertCanAccessSettlements } from "../../route";
+import { buildSettlementScope, assertCanAccessSettlements } from "@/lib/franchise-settlement-scope";
 
 /** POST /api/franchise-settlements/[id]/confirm — 加盟商确认 1→2 */
 async function handlePost(_req: NextRequest, ctx: AuthContext, { params }: { params: Promise<{ id: string }> }) {

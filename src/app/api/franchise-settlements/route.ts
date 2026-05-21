@@ -5,12 +5,12 @@ import {
   listSettlements,
   generateSettlement,
   FranchiseSettlementError,
-  type FranchiseSettlementScope,
 } from "@/services/franchise-settlement.service";
 import {
   listSettlementsSchema,
   generateSettlementSchema,
 } from "@/schemas/franchise-settlement";
+import { buildSettlementScope, assertCanAccessSettlements } from "@/lib/franchise-settlement-scope";
 
 /**
  * /api/franchise-settlements — 加盟商月度分润（M3.2）
@@ -19,30 +19,9 @@ import {
  *   - HQ（hq_admin/hq_finance/super_admin）→ orgScopeAll=true 看全部 + 可执行所有动作
  *   - franchisee_owner/admin → orgIds 限定可见 + 仅 confirm/markPaid/markDispute
  *   - 普通校区员工 sales/teacher → 既无 orgScopeAll 也无 orgIds 直接 403
- */
-
-export function buildSettlementScope(ctx: AuthContext): FranchiseSettlementScope {
-  return {
-    isHq: ctx.orgScopeAll,
-    isHqFinance: ctx.isHqFinance,
-    orgIds: ctx.orgIds,
-    userId: ctx.userId,
-  };
-}
-
-const FRANCHISEE_SCOPE_ROLES = new Set(["franchisee_owner", "franchisee_admin"]);
-
-/**
- * 准入：仅 HQ 视角（orgScopeAll = hq_*）或 franchisee 视角（scopeRoles 含 franchisee_*）可访问。
  *
- * Why 不能直接用 ctx.orgIds.length>0：普通校区员工（sales/teacher）的 orgIds 会包含 HQ.id
- *   （来自 userCampuses.campus.organizationId 推导），用 orgIds 判定会让 sales 看到 settlements 路由。
+ * 共享 helper 抽到 @/lib/franchise-settlement-scope（Next.js 15 route.ts 不允许非 HTTP 动词的 export）
  */
-export function assertCanAccessSettlements(ctx: AuthContext) {
-  if (ctx.orgScopeAll) return;
-  if ((ctx.scopeRoles ?? []).some((r) => FRANCHISEE_SCOPE_ROLES.has(r))) return;
-  throw new FranchiseSettlementError("无权访问加盟商月结", "FORBIDDEN");
-}
 
 function mapServiceError(e: unknown) {
   if (e instanceof FranchiseSettlementError) {

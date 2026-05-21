@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, serverError, forbidden, error } from "@/lib/api-response";
 import { getSettlement, FranchiseSettlementError } from "@/services/franchise-settlement.service";
-import { buildSettlementScope, assertCanAccessSettlements } from "../route";
+import { buildSettlementScope, assertCanAccessSettlements } from "@/lib/franchise-settlement-scope";
 
 /** GET /api/franchise-settlements/[id] — 详情 */
 async function handleGet(_req: NextRequest, ctx: AuthContext, { params }: { params: Promise<{ id: string }> }) {
