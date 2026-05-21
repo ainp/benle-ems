@@ -177,8 +177,14 @@ const cleanup = {
 
 function cleanupRemote() {
   if (!cleanup.orgId && !cleanup.settlementId) return;
+  // 三层 cleanup 保障 prod 零残留：
+  //   (1) 硬删 Notification/Settlement/UserOrganization/Agreement/Organization
+  //   (2) 二次校验：再次查询确认全部 count=0
+  //   (3) 任一失败 → process.exitCode=1（smoke 报红） + 把残留 ID 打到日志便于人工清理
+  // Why: 上一版只 console.error 就返回，cleanup 失败仍报"smoke 通过"，定时 cron `0 2 1 * *`
+  //      会扫到 type=franchisee+status=1+activeAgreement 的测试加盟商真生成月结。
   try {
-    remotePrismaExec(`
+    const out = remotePrismaExec(`
       const orgId = ${JSON.stringify(cleanup.orgId)};
       const settlementId = ${JSON.stringify(cleanup.settlementId)};
       const agreementId = ${JSON.stringify(cleanup.agreementId)};
@@ -194,10 +200,35 @@ function cleanupRemote() {
       if (userOrganizationId) await p.userOrganization.deleteMany({ where: { id: userOrganizationId } });
       if (agreementId) await p.franchiseAgreement.deleteMany({ where: { id: agreementId } });
       if (orgId) await p.organization.deleteMany({ where: { id: orgId } });
+      // 二次校验：所有 ID 都应查无
+      const leftover = {
+        org: orgId ? await p.organization.count({ where: { id: orgId } }) : 0,
+        agreement: agreementId ? await p.franchiseAgreement.count({ where: { id: agreementId } }) : 0,
+        userOrg: userOrganizationId ? await p.userOrganization.count({ where: { id: userOrganizationId } }) : 0,
+        settlement: settlementId ? await p.franchiseSettlement.count({ where: { id: settlementId } }) : 0,
+        orgSettlements: orgId ? await p.franchiseSettlement.count({ where: { organizationId: orgId } }) : 0,
+      };
+      console.log('CLEANUP_LEFTOVER=' + JSON.stringify(leftover));
     `);
-    note("prod smoke 临时数据清理完成");
+    const m = out.match(/CLEANUP_LEFTOVER=(\{.*\})/);
+    if (!m) {
+      process.exitCode = 1;
+      console.error(`❌ [cleanup] 未能解析 leftover 校验输出 — 残留风险，请人工核查 orgId=${cleanup.orgId} agreementId=${cleanup.agreementId} settlementId=${cleanup.settlementId} userOrganizationId=${cleanup.userOrganizationId}`);
+      return;
+    }
+    const leftover = JSON.parse(m[1]);
+    const totalLeft = Object.values(leftover).reduce((a, b) => a + Number(b), 0);
+    if (totalLeft > 0) {
+      process.exitCode = 1;
+      console.error(`❌ [cleanup] 残留未清干净 ${JSON.stringify(leftover)} — 请人工到 prod DB 删除 orgId=${cleanup.orgId} agreementId=${cleanup.agreementId} settlementId=${cleanup.settlementId} userOrganizationId=${cleanup.userOrganizationId}`);
+      return;
+    }
+    note("prod smoke 临时数据清理 + 二次校验完成（无残留）");
   } catch (e) {
-    console.error("[cleanup]", e.message);
+    process.exitCode = 1;
+    console.error(`❌ [cleanup] 执行失败：${e.message}`);
+    console.error(`❌ [cleanup] 残留待人工清理：orgId=${cleanup.orgId} agreementId=${cleanup.agreementId} settlementId=${cleanup.settlementId} userOrganizationId=${cleanup.userOrganizationId}`);
+    console.error(`❌ [cleanup] 同时定时 cron 触达兜底 — 加盟协议可能仍 status=1，请立即跑：curl -X POST ${BASE}/api/franchise-agreements/${cleanup.agreementId}/terminate -d '{"reason":"prod smoke cleanup 失败兜底终止"}'`);
   }
 }
 
@@ -302,9 +333,55 @@ async function main() {
     if (dryDone && after.counts.completed >= before.counts.completed) ok("Case 8 dryRun worker 健康，零副作用通路完成");
     else fail("Case 8 dryRun worker 未完成");
   } finally {
+    // 三段兜底 cleanup（无论 try 是否抛错都跑）：
+    //   ① HTTP 软删：terminate 协议 + 撤销 UserOrganization — 即便 hard cleanup 失败，
+    //      定时 cron `0 2 1 * *` 因无生效协议也扫不到，admin 也不挂 franchisee_owner
+    //   ② SSH+Prisma 硬删：物理删除全部测试记录
+    //   ③ 二次校验 + 残留时 process.exitCode=1
+    await softCleanupViaHttp();
     cleanupRemote();
     if (process.exitCode === 1) console.log("\n❌ P2 prod smoke 存在失败项");
     else console.log("\n🎉 P2 prod smoke 全部通过（payload 校验 + ALREADY_EXISTS 补通知 + 标题长度）");
+  }
+}
+
+async function softCleanupViaHttp() {
+  if (cleanup.agreementId) {
+    try {
+      const termResp = await api(`/api/franchise-agreements/${cleanup.agreementId}/terminate`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "prod smoke 测试结束自动终止以防定时 cron 触达污染" }),
+      });
+      if (termResp.status === 200 && termResp.json?.data?.status === 0) {
+        note(`协议 ${cleanup.agreementId} 已 HTTP terminate（status 1→0），定时 cron 兜底生效`);
+      } else {
+        // 协议本就被 terminate（status=0）算成功；其它失败设 exitCode 但继续走 hard cleanup
+        const msg = termResp.json?.error?.message ?? JSON.stringify(termResp.json);
+        if (/status.*0|已终止|不在|生效/.test(String(msg))) {
+          note(`协议 ${cleanup.agreementId} 已是终止态，跳过`);
+        } else {
+          process.exitCode = 1;
+          console.error(`❌ [soft-cleanup] 协议 terminate 失败（hard cleanup 是唯一兜底）：${msg}`);
+        }
+      }
+    } catch (e) {
+      process.exitCode = 1;
+      console.error(`❌ [soft-cleanup] 协议 terminate 抛错：${e.message}`);
+    }
+  }
+  if (cleanup.userOrganizationId) {
+    try {
+      const delResp = await api(`/api/user-organizations?id=${cleanup.userOrganizationId}`, { method: "DELETE" });
+      if (delResp.status === 200) {
+        note(`UserOrganization ${cleanup.userOrganizationId} 已 HTTP 撤销`);
+      } else {
+        process.exitCode = 1;
+        console.error(`❌ [soft-cleanup] UserOrganization 撤销失败：${JSON.stringify(delResp.json)}`);
+      }
+    } catch (e) {
+      process.exitCode = 1;
+      console.error(`❌ [soft-cleanup] UserOrganization 撤销抛错：${e.message}`);
+    }
   }
 }
 
