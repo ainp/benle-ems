@@ -14,7 +14,10 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const schoolDictId = request.nextUrl.searchParams.get("schoolDictId");
     if (!schoolDictId) return error("VALIDATION_ERROR", "缺少 schoolDictId 参数", 400);
 
-    const result = await listClassesBySchool({ schoolDictId });
+    const result = await listClassesBySchool({
+      schoolDictId,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
 
     void recordAudit({
       userId: ctx.userId,

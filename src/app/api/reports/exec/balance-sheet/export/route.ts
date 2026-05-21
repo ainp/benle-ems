@@ -14,7 +14,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext): Promise<NextRe
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const rows = await getCampusBalanceSheet(campusId);
+    const rows = await getCampusBalanceSheet(campusId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return streamWorkbookToResponse<BalanceSheetRow>(
       rows,
       [

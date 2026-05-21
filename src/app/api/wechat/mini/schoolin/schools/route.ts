@@ -26,6 +26,9 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
       keyword: sp.get("keyword") || undefined,
       page,
       pageSize,
+      // M2.2-ii: 单租户期 orgScopeAll=true 与 orgIds=[HQ] 完全等价
+      // TODO(M3): mini token payload 加 orgIds，对齐 PC 端 ctx.orgIds/orgScopeAll
+      orgScope: { orgIds: [], orgScopeAll: true },
     });
 
     void recordAudit({

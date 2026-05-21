@@ -15,7 +15,11 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
     const schoolDictId = request.nextUrl.searchParams.get("schoolDictId");
     if (!schoolDictId) return error("VALIDATION_ERROR", "缺少 schoolDictId 参数", 400);
 
-    const result = await listClassesBySchool({ schoolDictId });
+    const result = await listClassesBySchool({
+      schoolDictId,
+      // M2.2-ii: 单租户期 orgScopeAll=true 与 orgIds=[HQ] 完全等价；TODO(M3) mini token 加 orgIds
+      orgScope: { orgIds: [], orgScopeAll: true },
+    });
 
     void recordAudit({
       userId: ctx.userId,

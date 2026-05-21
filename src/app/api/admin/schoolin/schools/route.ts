@@ -26,6 +26,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       keyword: sp.get("keyword") || undefined,
       page,
       pageSize,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
     });
 
     void recordAudit({

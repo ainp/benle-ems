@@ -10,6 +10,7 @@
 
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { SEASONALITY, type DeliveryMode } from "@/lib/course-mode";
+import type { OrgScopeInput } from "@/lib/org-scope";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 type Client = TxClient | PrismaClient;
@@ -416,6 +417,8 @@ export type RevenueFilters = {
   /** 用于"已确认收入"按时间范围过滤（基于 Ledger.createdAt） */
   dateFrom?: Date;
   dateTo?: Date;
+  /** M2.2-ii 加盟模式：可选；未传则系统级（orgScopeAll=true）兼容 cron 与原 baseline。报表调用方应显式传 */
+  orgScope?: OrgScopeInput;
 };
 
 /**
@@ -454,7 +457,7 @@ export async function getEarnedRevenue(
   client: Client,
   filters: RevenueFilters = {},
 ): Promise<number> {
-  const { campusId, studentId, courseId, dateFrom, dateTo } = filters;
+  const { campusId, studentId, courseId, dateFrom, dateTo, orgScope } = filters;
 
   const conditions: Prisma.Sql[] = [
     Prisma.sql`l."entryType" = 'ATTENDANCE'::"LedgerEntryType"`,
@@ -466,6 +469,11 @@ export async function getEarnedRevenue(
   if (courseId) conditions.push(Prisma.sql`ch."courseId" = ${courseId}`);
   if (dateFrom) conditions.push(Prisma.sql`l."createdAt" >= ${dateFrom}`);
   if (dateTo) conditions.push(Prisma.sql`l."createdAt" <= ${dateTo}`);
+  // M2.2-ii：orgScope 未传 = 系统级（兼容 cron），传则按 ctx 限制
+  if (orgScope && !orgScope.orgScopeAll) {
+    const ids = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+    conditions.push(Prisma.sql`ch."organizationId" IN (${Prisma.join(ids)})`);
+  }
 
   const whereClause = Prisma.join(conditions, " AND ");
 

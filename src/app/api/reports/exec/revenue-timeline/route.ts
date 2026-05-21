@@ -17,7 +17,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const data = await getRevenueTimeline(range, campusId);
+    const data = await getRevenueTimeline(range, campusId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(data);
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "查询收入时间线失败", 500);

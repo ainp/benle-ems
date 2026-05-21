@@ -14,6 +14,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
+import { buildOrgScopeClause, withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 export interface BalanceSheetRow {
   campusId: string;
@@ -25,24 +26,26 @@ export interface BalanceSheetRow {
   arpu: number;
 }
 
-export async function getCampusBalanceSheet(campusId?: string): Promise<BalanceSheetRow[]> {
+export async function getCampusBalanceSheet(campusId: string | undefined, orgScope: OrgScopeInput): Promise<BalanceSheetRow[]> {
   const campuses = await prisma.campus.findMany({
-    where: { status: 1, ...(campusId ? { id: campusId } : {}) },
+    where: withOrgScope({ status: 1, ...(campusId ? { id: campusId } : {}) }, orgScope),
     select: { id: true, name: true },
   });
   if (campuses.length === 0) return [];
 
   const campusIdFilter = campusId ? Prisma.sql`AND ch."campusId" = ${campusId}` : Prisma.empty;
+  const orgClauseCh = buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND ch."organizationId" IN (${Prisma.join(ids)})`);
+  const orgClauseClass = buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND c."organizationId" IN (${Prisma.join(ids)})`);
 
   const [deferredAgg, refundAgg, studentRows, earnedRows] = await Promise.all([
     prisma.classHour.groupBy({
       by: ["campusId"],
-      where: { deprecated: false, ...(campusId ? { campusId } : {}) },
+      where: withOrgScope({ deprecated: false, ...(campusId ? { campusId } : {}) }, orgScope),
       _sum: { tuitionRemains: true },
     }),
     prisma.refund.groupBy({
       by: ["campusId"],
-      where: { status: 10, campusId: campusId ? campusId : { not: null } },
+      where: withOrgScope({ status: 10, campusId: campusId ? campusId : { not: null } }, orgScope),
       _sum: { refundPrice: true },
     }),
     prisma.$queryRaw<Array<{ campusId: string; activeStudentCount: bigint }>>(Prisma.sql`
@@ -53,6 +56,7 @@ export async function getCampusBalanceSheet(campusId?: string): Promise<BalanceS
       WHERE cs.status = 1
         AND c."deletedAt" IS NULL
         ${campusId ? Prisma.sql`AND c."campusId" = ${campusId}` : Prisma.empty}
+        ${orgClauseClass}
       GROUP BY c."campusId"
     `),
     prisma.$queryRaw<Array<{ campusId: string; earned: bigint }>>(Prisma.sql`
@@ -64,6 +68,7 @@ export async function getCampusBalanceSheet(campusId?: string): Promise<BalanceS
         AND l.delta < 0
         AND ch.deprecated = false
         ${campusIdFilter}
+        ${orgClauseCh}
       GROUP BY ch."campusId"
     `),
   ]);

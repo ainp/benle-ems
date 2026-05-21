@@ -15,6 +15,7 @@ import { countPendingAttendances } from "@/services/remedial.service";
 import { getSalesMonthTargetCents } from "@/services/system-config.service";
 import type { AuthContext } from "@/lib/with-auth";
 import type { HomeRole } from "@/lib/home-role";
+import { buildOrgScopeClause } from "@/lib/org-scope";
 
 // Schedule.status: 0=未开始 1=已完成 2=已取消 → UI 三态。campus/teacher/reception 共用。
 const SCHEDULE_STATUS_MAP: Record<number, "upcoming" | "ongoing" | "finished"> = {
@@ -197,10 +198,12 @@ export interface HomeSummaryDataMap {
  *   - 新签订单 = Order.status∈{5,10,20} + payTime 本月
  *   - 退费 = Refund.approvalStatus=1 + approvedAt 本月
  */
-export async function collectAdminSummary(_ctx: AuthContext, params: HomeSummaryParams): Promise<AdminHomeSummary> {
+export async function collectAdminSummary(ctx: AuthContext, params: HomeSummaryParams): Promise<AdminHomeSummary> {
   const campusIds = resolveCampusIds(params);
   const clauses = buildCampusClauses(campusIds);
   const { orderFilter, refundCampusFilter, orderWhere, classStudentWhere } = clauses;
+  // M2.2-ii 加盟模式 raw SQL scope（campusComparison/getRepeatAbsentStudents/getLowBalanceStudents）
+  const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
 
   const now = new Date();
   const monthStart = startOfMonth(now);
@@ -277,6 +280,7 @@ export async function collectAdminSummary(_ctx: AuthContext, params: HomeSummary
     ) rev ON c.id = rev.campus_id
     WHERE c."deletedAt" IS NULL
       ${campusIds && campusIds.length > 0 ? Prisma.sql`AND c.id IN (${Prisma.join(campusIds)})` : Prisma.empty}
+      ${buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND c."organizationId" IN (${Prisma.join(ids)})`)}
     ORDER BY c."name";
   `;
   const campusComparison = campusRows.map((r) => ({
@@ -355,11 +359,13 @@ export async function collectAdminSummary(_ctx: AuthContext, params: HomeSummary
 async function getRepeatAbsentStudents(
   campusIds: string[] | null,
   teacherUserId: string | undefined,
+  orgScope: { orgIds: string[]; orgScopeAll: boolean },
 ): Promise<DataListPayload[]> {
   const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
   const campusClause = campusIds && campusIds.length > 0
     ? Prisma.sql`AND s."campusId" IN (${Prisma.join(campusIds)})`
     : Prisma.empty;
+  const orgClause = buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND s."organizationId" IN (${Prisma.join(ids)})`);
   // 教师范围：学生通过 ClassStudent + Class.teachers 关联到当前教师
   const teacherClause = teacherUserId
     ? Prisma.sql`AND EXISTS (
@@ -387,6 +393,7 @@ async function getRepeatAbsentStudents(
       AND s."deletedAt" IS NULL
       ${campusClause}
       ${teacherClause}
+      ${orgClause}
     GROUP BY a."studentId", s.name
     HAVING COUNT(*) >= 2
     ORDER BY absent_count DESC, last_date DESC
@@ -406,10 +413,14 @@ async function getRepeatAbsentStudents(
  * 学员预警 helper：课时余额 ≤2 的学员（按 student × course sum periodRemains，最多 5 条）。
  * Why: ClassHour 一行一个来源，单个学生在一门课上可能有多行（多次订购）。raw SQL groupBy 一次聚合 + HAVING ≤2。
  */
-async function getLowBalanceStudents(campusIds: string[] | null): Promise<DataListPayload[]> {
+async function getLowBalanceStudents(
+  campusIds: string[] | null,
+  orgScope: { orgIds: string[]; orgScopeAll: boolean },
+): Promise<DataListPayload[]> {
   const campusClause = campusIds && campusIds.length > 0
     ? Prisma.sql`AND ch."campusId" IN (${Prisma.join(campusIds)})`
     : Prisma.empty;
+  const orgClause = buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND ch."organizationId" IN (${Prisma.join(ids)})`);
   const rows = await prisma.$queryRaw<
     Array<{ student_id: string; student_name: string; course_id: string | null; course_name: string | null; remaining: bigint }>
   >`
@@ -423,6 +434,7 @@ async function getLowBalanceStudents(campusIds: string[] | null): Promise<DataLi
     LEFT JOIN courses c ON ch."courseId" = c.id
     WHERE s."deletedAt" IS NULL
       ${campusClause}
+      ${orgClause}
     GROUP BY ch."studentId", s.name, ch."courseId", c.name
     HAVING SUM(ch."periodRemains") > 0 AND SUM(ch."periodRemains") <= 2
     ORDER BY remaining ASC
@@ -455,10 +467,11 @@ async function getFailedJobsCount(): Promise<number> {
  *
  * 与 admin 同口径，但锁定 campusId（campus_admin 非超管必传）。
  */
-export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummaryParams): Promise<CampusHomeSummary> {
+export async function collectCampusSummary(ctx: AuthContext, params: HomeSummaryParams): Promise<CampusHomeSummary> {
   const campusIds = resolveCampusIds(params);
   const clauses = buildCampusClauses(campusIds);
   const { orderFilter, refundCampusFilter, orderWhere, classStudentWhere, scheduleWhere } = clauses;
+  const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
 
   const now = new Date();
   const monthStart = startOfMonth(now);
@@ -522,9 +535,9 @@ export async function collectCampusSummary(_ctx: AuthContext, params: HomeSummar
     // 多校区时取首个 id；countPendingAttendances 内部按单值过滤，多校区聚合留待该 service 单独适配
     countPendingAttendances(campusIds?.[0]).catch(() => 0),
     // 学员预警：近 14 天累计缺勤 ≥2
-    getRepeatAbsentStudents(campusIds, undefined),
+    getRepeatAbsentStudents(campusIds, undefined, orgScope),
     // 学员预警：课时余额 ≤2
-    getLowBalanceStudents(campusIds),
+    getLowBalanceStudents(campusIds, orgScope),
     // 退费待审批（财务转为 TodoCard）
     prisma.refund.count({ where: { approvalStatus: 0, ...refundCampusFilter } }),
   ]);
@@ -980,7 +993,7 @@ export async function collectTeacherSummary(ctx: AuthContext, params: HomeSummar
       _count: true,
     }),
     // 学员预警：近 14 天累计缺勤 ≥2（教师视角，按 class.teachers 过滤学生范围）
-    getRepeatAbsentStudents(campusIds, teacherUserId),
+    getRepeatAbsentStudents(campusIds, teacherUserId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }),
   ]);
 
   // 计算本周到课率

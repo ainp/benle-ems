@@ -35,7 +35,8 @@ export async function buildYearlyPdf(opts: YearlyPdfOptions): Promise<Buffer> {
     getCampusMatrix(opts.range),
     getSalesLeaderboard(opts.range, opts.campusId),
     getReconcileAnomalies(opts),
-    getRevenueTimeline(opts.range, opts.campusId),
+    // 年报 PDF 由 cron 触发，系统级跨 org（M2.2-ii 加盟模式：orgScopeAll=true 看所有 Organization）
+    getRevenueTimeline(opts.range, opts.campusId, { orgScopeAll: true, orgIds: [] }),
   ]);
 
   const year = opts.range.from.getFullYear();

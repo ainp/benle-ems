@@ -4,9 +4,11 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 import { getRevenueDailyKPI, getInFlight } from "./report-finance.service";
 import { getRenewRate } from "./report-sales.service";
 import type { DateRange } from "@/lib/date-range";
+import { buildOrgScopeClause, type OrgScopeInput } from "@/lib/org-scope";
 
 export interface ExecFilters {
   range: DateRange;
@@ -170,23 +172,22 @@ export interface RevenueTimelinePoint {
   earned: number;
 }
 
-export async function getRevenueTimeline(range: DateRange, campusId?: string): Promise<RevenueTimelinePoint[]> {
-  const conditions: string[] = [
-    `l."entryType" = 'ATTENDANCE'::"LedgerEntryType"`,
-    `l.delta < 0`,
-    `ch.deprecated = false`,
-    `l."createdAt" >= '${range.from.toISOString()}'`,
-    `l."createdAt" <= '${range.to.toISOString()}'`,
-  ];
-  if (campusId) conditions.push(`ch."campusId" = '${campusId}'`);
-  const whereSql = conditions.join(" AND ");
-
-  const rows = await prisma.$queryRawUnsafe<Array<{ month: string; earned: bigint }>>(`
+export async function getRevenueTimeline(range: DateRange, campusId: string | undefined, orgScope: OrgScopeInput): Promise<RevenueTimelinePoint[]> {
+  // M2.2-ii：改写为 $queryRaw 模板字符串（消除原 $queryRawUnsafe 字符串拼接的 SQL 注入面），叠加 organizationId scope
+  const campusClause = campusId ? Prisma.sql`AND ch."campusId" = ${campusId}` : Prisma.empty;
+  const orgClause = buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND ch."organizationId" IN (${Prisma.join(ids)})`);
+  const rows = await prisma.$queryRaw<Array<{ month: string; earned: bigint }>>(Prisma.sql`
     SELECT to_char(date_trunc('month', l."createdAt"), 'YYYY-MM') AS month,
            COALESCE(SUM((-l.delta) * ch."unitPrice"), 0)::bigint AS earned
     FROM class_hour_ledger l
     INNER JOIN class_hours ch ON ch.id = l."classHourId"
-    WHERE ${whereSql}
+    WHERE l."entryType" = 'ATTENDANCE'::"LedgerEntryType"
+      AND l.delta < 0
+      AND ch.deprecated = false
+      AND l."createdAt" >= ${range.from}
+      AND l."createdAt" <= ${range.to}
+      ${campusClause}
+      ${orgClause}
     GROUP BY month
     ORDER BY month ASC
   `);

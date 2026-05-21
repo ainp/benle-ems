@@ -17,7 +17,11 @@
  *     即必返回 0 行（防止"空数组当 IN 子句"被某些 ORM 错误降级为 TRUE）
  */
 
+import { Prisma } from "@prisma/client";
 import type { AuthContext } from "./with-auth";
+
+/** 紧凑的 scope 输入（避免到处传整个 AuthContext） */
+export type OrgScopeInput = Pick<AuthContext, "orgIds" | "orgScopeAll">;
 
 export interface OrgScope {
   /** true=可见全部 Organization */
@@ -65,4 +69,33 @@ export function assertOrgAccess(
   if (ctx.orgScopeAll) return true;
   if (!organizationId) return false;
   return (ctx.orgIds ?? []).includes(organizationId);
+}
+
+/**
+ * Raw SQL 场景下构造 organizationId IN (...) 片段。
+ *
+ * 调用方明确传"列名表达式"的 SQL 片段（必须 hardcoded，不能拼用户输入），
+ * helper 决定要不要拼接 + fail-closed 兜底。
+ *
+ * @param scope 紧凑 scope 输入（orgIds + orgScopeAll）
+ * @param buildIn 接受 orgIds 返回完整 SQL 片段（含 AND/列名）的回调
+ * @returns Prisma.Sql 片段；orgScopeAll=true 时返回 Prisma.empty
+ *
+ * @example
+ *   const orgClause = buildOrgScopeClause(
+ *     { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+ *     ids => Prisma.sql`AND c."organizationId" IN (${Prisma.join(ids)})`
+ *   );
+ *   await prisma.$queryRaw`SELECT ... FROM campuses c WHERE c.id IS NOT NULL ${orgClause}`;
+ *
+ * Why fail-closed：orgScopeAll=false 但 orgIds=[] 时拼入 ["__NO_ORG__"]，让查询自然返回 0 行；
+ *   绝不输出 Prisma.empty（那等价于"看全部"，与意图相反）
+ */
+export function buildOrgScopeClause(
+  scope: OrgScopeInput,
+  buildIn: (orgIds: string[]) => Prisma.Sql,
+): Prisma.Sql {
+  if (scope.orgScopeAll) return Prisma.empty;
+  const orgIds = scope.orgIds && scope.orgIds.length > 0 ? scope.orgIds : ["__NO_ORG__"];
+  return buildIn(orgIds);
 }

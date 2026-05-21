@@ -13,7 +13,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const data = await getCampusBalanceSheet(campusId);
+    const data = await getCampusBalanceSheet(campusId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(data);
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "查询学员资产负债表失败", 500);

@@ -17,7 +17,8 @@
  *   - 显式不返回：mobile / parentName / parentMobile / 任何 PII
  */
 
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import { buildOrgScopeClause, type OrgScopeInput } from "@/lib/org-scope";
 import { prisma } from "@/lib/prisma";
 import { gradeLabel } from "@/lib/school-class-normalize";
 
@@ -65,8 +66,11 @@ export async function listSchools(input: {
   keyword?: string;
   page: number;
   pageSize: number;
+  /** M2.2-ii 加盟模式：学生计数仅看本人可见 Organization 的数据（跨校区跨销售但不跨 org） */
+  orgScope: OrgScopeInput;
 }): Promise<{ data: SchoolItem[]; total: number }> {
-  const { userCampusIds, city, district, level, keyword, page, pageSize } = input;
+  const { userCampusIds, city, district, level, keyword, page, pageSize, orgScope } = input;
+  const orgClause = buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND s."organizationId" IN (${Prisma.join(ids)})`);
 
   const where: Prisma.SchoolDictWhereInput = { status: 1 };
   if (city) where.city = city;
@@ -83,6 +87,7 @@ export async function listSchools(input: {
       JOIN student_details sd ON s.id = sd."studentId"
       JOIN campus_schools cs ON sd."campusSchoolId" = cs.id
       WHERE s."deletedAt" IS NULL
+        ${orgClause}
       GROUP BY cs."schoolDictId"
     `,
     userCampusIds.length
@@ -130,8 +135,10 @@ export async function listSchools(input: {
 // ============================================================================
 export async function listClassesBySchool(input: {
   schoolDictId: string;
+  orgScope: OrgScopeInput;
 }): Promise<{ data: ClassItem[] }> {
-  const { schoolDictId } = input;
+  const { schoolDictId, orgScope } = input;
+  const orgClause = buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND s."organizationId" IN (${Prisma.join(ids)})`);
 
   const rows = await prisma.$queryRaw<
     { normalizedGrade: number | null; normalizedClassNo: number | null; count: bigint }[]
@@ -141,6 +148,7 @@ export async function listClassesBySchool(input: {
     JOIN student_details sd ON s.id = sd."studentId"
     JOIN campus_schools cs ON sd."campusSchoolId" = cs.id
     WHERE s."deletedAt" IS NULL AND cs."schoolDictId" = ${schoolDictId}
+      ${orgClause}
     GROUP BY sd."normalizedGrade", sd."normalizedClassNo"
   `;
 
