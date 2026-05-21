@@ -22,9 +22,13 @@
 import { prisma } from "@/lib/prisma";
 import {
   generateSettlement,
+  ensurePendingSettlementNotification,
   FranchiseSettlementError,
 } from "@/services/franchise-settlement.service";
 import { notifyAdmins } from "@/lib/notifications/notify-admins";
+import { generateSettlementSchema } from "@/schemas/franchise-settlement";
+
+const cronPeriodMonthSchema = generateSettlementSchema.pick({ periodMonth: true });
 
 /** 上月 YYYY-MM（按 Asia/Shanghai 计算，刚跨月 cron 拿到上一日历月） */
 function previousMonth(now: Date = new Date()): string {
@@ -38,6 +42,17 @@ function previousMonth(now: Date = new Date()): string {
   return `${targetYear}-${String(targetMonth1).padStart(2, "0")}`;
 }
 
+function resolvePeriodMonth(payload?: Record<string, unknown>): string {
+  if (!payload || payload.periodMonth === undefined) return previousMonth();
+
+  const parsed = cronPeriodMonthSchema.safeParse({ periodMonth: payload.periodMonth });
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((i) => i.message).join("；") || "月份范围必须是 01-12";
+    throw new Error(`非法 periodMonth=${String(payload.periodMonth)}，必须为 YYYY-MM 且月份范围为 01-12。${detail}`);
+  }
+  return parsed.data.periodMonth;
+}
+
 interface SettlementResult {
   orgId: string;
   orgCode: string;
@@ -47,7 +62,7 @@ interface SettlementResult {
 }
 
 export async function runFranchiseMonthlySettlement(payload?: Record<string, unknown>): Promise<void> {
-  const periodMonth = (payload?.periodMonth as string | undefined) ?? previousMonth();
+  const periodMonth = resolvePeriodMonth(payload);
   const dryRun = payload?.dryRun === true;
   const filterOrgIds = Array.isArray(payload?.organizationIds)
     ? (payload?.organizationIds as unknown[]).filter((x): x is string => typeof x === "string")
@@ -96,6 +111,13 @@ export async function runFranchiseMonthlySettlement(payload?: Record<string, unk
     } catch (e) {
       if (e instanceof FranchiseSettlementError) {
         if (e.code === "ALREADY_EXISTS") {
+          const existing = await prisma.franchiseSettlement.findUnique({
+            where: { organizationId_periodMonth: { organizationId: org.id, periodMonth } },
+            select: { id: true },
+          });
+          if (existing) {
+            await ensurePendingSettlementNotification(existing.id);
+          }
           results.push({ orgId: org.id, orgCode: org.code, orgName: org.name, status: "already_exists", message: e.message });
           continue;
         }

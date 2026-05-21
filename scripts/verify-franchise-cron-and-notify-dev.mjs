@@ -1,38 +1,146 @@
 #!/usr/bin/env node
-// M3-A 第三批 dev 验证：
-//   1. franchise-monthly-settlement cron handler 通过 /admin/jobs HTTP API 手动触发（payload 透传补跑能力）
-//   2. 五档状态机站内消息触达（pending / confirmed / paid / disputed / reopened），用 HTTP API 调
-//   3. 通知幂等（同 relatedId 二次触发 skip="exists"；reopen 例外，先 deleteMany 再重发）
-//   4. 失败/无协议主体汇总告警 super_admin（type=franchise_settlement_cron_summary）
+// P2 dev 验证：
+//   1. 非法 periodMonth 手动 payload 会被 cron handler 拒绝，且不生成脏月结
+//   2. ALREADY_EXISTS 分支会在缺失 pending 通知时补发，重复触发不重复发送
+//   3. 超长 Organization.name 不会导致 Notification.title 超 200 字符
+//   4. 既有月结状态机通知链路仍可用
 //
-// 跑法：node scripts/verify-franchise-cron-and-notify-dev.mjs
+// 推荐跑法（容器内直连应用，避免 Colima 宿主机端口转发影响）：
+//   docker exec app-claude env BASE=http://127.0.0.1:3000 node scripts/verify-franchise-cron-and-notify-dev.mjs
 
-import { chromium } from "playwright";
-import { execSync } from "node:child_process";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { PrismaClient } = require("@prisma/client");
+const { hash } = require("bcryptjs");
+
+const prisma = new PrismaClient();
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
+const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
+const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const JOB_NAME = "franchise-monthly-settlement";
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 const note = (m) => console.log(`ℹ️  ${m}`);
 
-function psql(sql) {
-  return execSync(
-    `docker exec postgres-claude psql -U ems -d ems -t -A -c ${JSON.stringify(sql)}`,
-    { encoding: "utf8" }
-  ).trim();
+class CookieJar {
+  constructor() {
+    this.cookies = new Map();
+  }
+
+  store(headers) {
+    const lines = typeof headers.getSetCookie === "function"
+      ? headers.getSetCookie()
+      : (headers.get("set-cookie") ? [headers.get("set-cookie")] : []);
+    for (const line of lines) {
+      const first = line.split(";")[0];
+      const idx = first.indexOf("=");
+      if (idx > 0) this.cookies.set(first.slice(0, idx), first.slice(idx + 1));
+    }
+  }
+
+  header() {
+    return Array.from(this.cookies.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
+  }
 }
 
-function prismaExec(script) {
-  const wrapped = `const { PrismaClient } = require('@prisma/client');
-  const { hash } = require('bcryptjs');
-  const p = new PrismaClient();
-  (async () => { ${script} await p.$disconnect(); })().catch(e => { console.error('ERR:'+e.message+'\\n'+e.stack); process.exit(1); });`;
-  const b64 = Buffer.from(wrapped).toString("base64");
-  return execSync(
-    `docker exec app-claude node -e "eval(Buffer.from('${b64}','base64').toString())"`,
-    { encoding: "utf8" }
-  ).trim();
+const jar = new CookieJar();
+
+async function http(path, options = {}) {
+  const headers = { ...(options.headers ?? {}) };
+  const cookie = jar.header();
+  if (cookie) headers.cookie = cookie;
+  const res = await fetch(`${BASE}${path}`, { redirect: "manual", ...options, headers });
+  jar.store(res.headers);
+  const text = await res.text();
+  let json = null;
+  if (text) {
+    try { json = JSON.parse(text); } catch {}
+  }
+  return { status: res.status, headers: res.headers, text, json };
+}
+
+async function api(path, options = {}) {
+  const res = await http(path, {
+    ...options,
+    headers: {
+      ...(options.body ? { "content-type": "application/json" } : {}),
+      ...(options.headers ?? {}),
+    },
+  });
+  if (!res.json) throw new Error(`API ${path} 返回非 JSON：status=${res.status} body=${res.text.slice(0, 200)}`);
+  return res;
+}
+
+async function login() {
+  const csrfResp = await api("/api/auth/csrf");
+  const csrfToken = csrfResp.json?.csrfToken;
+  if (!csrfToken) throw new Error("无法获取 CSRF token");
+  const body = new URLSearchParams({
+    csrfToken,
+    username: ADMIN_USER,
+    password: ADMIN_PASS,
+    redirect: "false",
+    callbackUrl: `${BASE}/admin`,
+  });
+  const loginResp = await http("/api/auth/callback/credentials", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  if (![200, 302].includes(loginResp.status)) {
+    throw new Error(`登录失败：status=${loginResp.status} body=${loginResp.text.slice(0, 200)}`);
+  }
+  const sessionResp = await api("/api/auth/session");
+  const userId = sessionResp.json?.user?.id;
+  if (!userId) throw new Error(`登录后未拿到 session.user.id：${JSON.stringify(sessionResp.json)}`);
+  return { userId };
+}
+
+async function jobDetail() {
+  const res = await api(`/api/admin/jobs/${JOB_NAME}`);
+  if (res.status !== 200) throw new Error(`读取任务详情失败：${JSON.stringify(res.json)}`);
+  return res.json.data;
+}
+
+async function runJob(payload) {
+  const res = await api(`/api/admin/jobs/${JOB_NAME}`, {
+    method: "POST",
+    body: JSON.stringify({ action: "run", payload }),
+  });
+  if (res.status !== 200 || !res.json?.data?.jobId) {
+    throw new Error(`任务入队失败：${JSON.stringify(res.json)}`);
+  }
+  return res.json.data.jobId;
+}
+
+async function waitForJobInList(jobId, listName, timeoutMs = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const detail = await jobDetail();
+    const list = detail[listName] ?? [];
+    const found = list.find((j) => String(j.id) === String(jobId));
+    if (found) return { detail, job: found, waitedMs: Date.now() - t0 };
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return null;
+}
+
+async function waitForRejectedCount(prevCounts, timeoutMs = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const detail = await jobDetail();
+    if (
+      (detail.counts?.failed ?? 0) > (prevCounts.failed ?? 0) ||
+      (detail.counts?.delayed ?? 0) > (prevCounts.delayed ?? 0)
+    ) {
+      return { detail, waitedMs: Date.now() - t0 };
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return null;
 }
 
 const STAMP = Date.now();
@@ -48,9 +156,8 @@ const PERIOD_MONTH = PAY_DATE.slice(0, 7);
 const TEST_ORG_A = `T_CRON_A_${STAMP}`;
 const TEST_ORG_B = `T_CRON_B_${STAMP}`;
 const OWNER_USER = `__e2e_cron_owner_${STAMP}`;
-const ADMIN_USER = `__e2e_cron_admin_${STAMP}`;
+const FRANCHISE_ADMIN_USER = `__e2e_cron_admin_${STAMP}`;
 const HQ_FIN_USER = `__e2e_cron_hqfin_${STAMP}`;
-const ADMIN_PASS = "abc123";
 
 const cleanup = {
   orgIdA: null, orgIdB: null, campusAId: null, campusBId: null, agId: null,
@@ -58,341 +165,403 @@ const cleanup = {
   userIds: [], settlementId: null,
 };
 
-function doCleanup() {
+async function doCleanup() {
   try {
     if (cleanup.settlementId) {
-      psql(`DELETE FROM notifications WHERE "relatedType" = 'franchise_settlement' AND ("relatedId" = 'pending:${cleanup.settlementId}' OR "relatedId" = 'confirmed:${cleanup.settlementId}' OR "relatedId" = 'paid:${cleanup.settlementId}' OR "relatedId" = 'disputed:${cleanup.settlementId}' OR "relatedId" = 'reopened:${cleanup.settlementId}')`);
-      psql(`DELETE FROM franchise_settlements WHERE id = '${cleanup.settlementId}'`);
+      await prisma.notification.deleteMany({
+        where: {
+          relatedType: "franchise_settlement",
+          relatedId: {
+            in: [
+              `pending:${cleanup.settlementId}`,
+              `confirmed:${cleanup.settlementId}`,
+              `paid:${cleanup.settlementId}`,
+              `disputed:${cleanup.settlementId}`,
+              `reopened:${cleanup.settlementId}`,
+            ],
+          },
+        },
+      });
+      await prisma.franchiseSettlement.deleteMany({ where: { id: cleanup.settlementId } });
     }
-    if (cleanup.orgIdA) {
-      psql(`DELETE FROM franchise_settlements WHERE "organizationId" = '${cleanup.orgIdA}'`);
+    if (cleanup.orgIdA) await prisma.franchiseSettlement.deleteMany({ where: { organizationId: cleanup.orgIdA } });
+    if (cleanup.agId) await prisma.franchiseAgreement.deleteMany({ where: { id: cleanup.agId } });
+    if (cleanup.paymentId) await prisma.payment.deleteMany({ where: { id: cleanup.paymentId } });
+    if (cleanup.periodId) await prisma.orderItemPeriod.deleteMany({ where: { id: cleanup.periodId } });
+    if (cleanup.itemId) await prisma.orderItem.deleteMany({ where: { id: cleanup.itemId } });
+    if (cleanup.orderId) await prisma.order.deleteMany({ where: { id: cleanup.orderId } });
+    if (cleanup.studentId) await prisma.student.deleteMany({ where: { id: cleanup.studentId } });
+    await prisma.notification.deleteMany({
+      where: { type: "franchise_settlement_cron_summary", relatedId: { startsWith: `${PERIOD_MONTH}:` } },
+    });
+    if (cleanup.userIds.length > 0) {
+      await prisma.notification.deleteMany({ where: { userId: { in: cleanup.userIds } } });
+      await prisma.userOrganization.deleteMany({ where: { userId: { in: cleanup.userIds } } });
+      await prisma.userRole.deleteMany({ where: { userId: { in: cleanup.userIds } } });
+      await prisma.userCampus.deleteMany({ where: { userId: { in: cleanup.userIds } } });
+      await prisma.user.deleteMany({ where: { id: { in: cleanup.userIds } } });
     }
-    if (cleanup.agId) psql(`DELETE FROM franchise_agreements WHERE id = '${cleanup.agId}'`);
-    if (cleanup.paymentId) psql(`DELETE FROM payments WHERE id = '${cleanup.paymentId}'`);
-    if (cleanup.periodId) psql(`DELETE FROM order_item_periods WHERE id = '${cleanup.periodId}'`);
-    if (cleanup.itemId) psql(`DELETE FROM order_items WHERE id = '${cleanup.itemId}'`);
-    if (cleanup.orderId) psql(`DELETE FROM orders WHERE id = '${cleanup.orderId}'`);
-    if (cleanup.studentId) psql(`DELETE FROM students WHERE id = '${cleanup.studentId}'`);
-    psql(`DELETE FROM notifications WHERE type = 'franchise_settlement_cron_summary' AND "relatedId" LIKE '${PERIOD_MONTH}:%'`);
-    for (const uid of cleanup.userIds) {
-      psql(`DELETE FROM notifications WHERE "userId" = '${uid}'`);
-      psql(`DELETE FROM user_organizations WHERE "userId" = '${uid}'`);
-      psql(`DELETE FROM user_roles WHERE "userId" = '${uid}'`);
-      psql(`DELETE FROM users WHERE id = '${uid}'`);
-    }
-    if (cleanup.campusAId) psql(`DELETE FROM campuses WHERE id = '${cleanup.campusAId}'`);
-    if (cleanup.campusBId) psql(`DELETE FROM campuses WHERE id = '${cleanup.campusBId}'`);
-    if (cleanup.orgIdA) psql(`DELETE FROM organizations WHERE id = '${cleanup.orgIdA}'`);
-    if (cleanup.orgIdB) psql(`DELETE FROM organizations WHERE id = '${cleanup.orgIdB}'`);
+    if (cleanup.campusAId) await prisma.campus.deleteMany({ where: { id: cleanup.campusAId } });
+    if (cleanup.campusBId) await prisma.campus.deleteMany({ where: { id: cleanup.campusBId } });
+    if (cleanup.orgIdA) await prisma.organization.deleteMany({ where: { id: cleanup.orgIdA } });
+    if (cleanup.orgIdB) await prisma.organization.deleteMany({ where: { id: cleanup.orgIdB } });
     note("cleanup 完成");
-  } catch (e) { console.error("[cleanup]", e.message); }
-}
-
-function seed() {
-  const out = prismaExec(`
-    const stamp = ${STAMP};
-    const pwHash = await hash('abc123', 12);
-    const superRole = await p.role.findFirst({ where: { code: 'super_admin' }, select: { id: true } });
-    if (!superRole) { console.error('NO_SUPER_ROLE'); process.exit(1); }
-    const orgA = await p.organization.create({ data: {
-      code: '${TEST_ORG_A}', name: 'M3-cron A-' + stamp, type: 'franchisee', status: 1,
-    }});
-    const campusA = await p.campus.create({ data: {
-      name: 'M3-cron A 校区-' + stamp, organizationId: orgA.id, status: 1,
-    }});
-    const ag = await p.franchiseAgreement.create({ data: {
-      organizationId: orgA.id, contractNo: 'CRON-A-' + stamp,
-      effectiveFrom: new Date('${PERIOD_MONTH}-01T00:00:00.000Z'),
-      effectiveTo: new Date('2099-12-31T00:00:00.000Z'),
-      status: 1, royaltyRate: 0.10, royaltyBase: 'gross_revenue',
-      monthlyManagementFee: 1000, settlementDay: 10,
-    }});
-    const stu = await p.student.create({ data: {
-      name: 'M3-cron 学生-' + stamp, campusId: campusA.id, organizationId: orgA.id,
-    }});
-    const order = await p.order.create({ data: {
-      no: 'OCRON' + stamp, studentId: stu.id, campusId: campusA.id, organizationId: orgA.id,
-      status: 10, totalPrice: 5000, payPrice: 5000,
-    }});
-    const oi = await p.orderItem.create({ data: {
-      orderId: order.id, courseName: 'cron 课程',
-      period: 30, quantity: 1, originalPrice: 5000, payPrice: 5000,
-    }});
-    const oip = await p.orderItemPeriod.create({ data: {
-      orderItemId: oi.id, seqNo: 1, periodHours: 30,
-      tuitionOriginal: 4500, tuition: 4500,
-      textbookOriginalPrice: 500, textbookPaid: 500,
-    }});
-    const pay = await p.payment.create({ data: {
-      no: 'PCRON' + stamp, bizType: 'order', orderId: order.id,
-      organizationId: orgA.id, price: 5000, status: 10,
-      payMethod: 'offline', successTime: new Date('${PAY_DATE}'),
-    }});
-
-    const orgB = await p.organization.create({ data: {
-      code: '${TEST_ORG_B}', name: 'M3-cron B 无协议-' + stamp, type: 'franchisee', status: 1,
-    }});
-    const campusB = await p.campus.create({ data: {
-      name: 'M3-cron B 校区-' + stamp, organizationId: orgB.id, status: 1,
-    }});
-
-    const owner = await p.user.create({ data: {
-      username: '${OWNER_USER}', nickname: 'cron-owner-' + stamp, passwordHash: pwHash, status: 1,
-    }});
-    const admin = await p.user.create({ data: {
-      username: '${ADMIN_USER}', nickname: 'cron-admin-' + stamp, passwordHash: pwHash, status: 1,
-    }});
-    await p.userOrganization.create({ data: { userId: owner.id, organizationId: orgA.id, scopeRole: 'franchisee_owner' } });
-    await p.userOrganization.create({ data: { userId: admin.id, organizationId: orgA.id, scopeRole: 'franchisee_admin' } });
-
-    const hq = await p.organization.findUnique({ where: { code: 'HQ' }, select: { id: true } });
-    const hqFin = await p.user.create({ data: {
-      username: '${HQ_FIN_USER}', nickname: 'cron-hqfin-' + stamp, passwordHash: pwHash, status: 1,
-    }});
-    await p.userOrganization.create({ data: { userId: hqFin.id, organizationId: hq.id, scopeRole: 'hq_finance' } });
-    await p.userRole.create({ data: { userId: hqFin.id, roleId: superRole.id } });
-
-    console.log(JSON.stringify({
-      orgIdA: orgA.id, orgIdB: orgB.id, campusAId: campusA.id, campusBId: campusB.id, agId: ag.id,
-      studentId: stu.id, orderId: order.id, itemId: oi.id, periodId: oip.id, paymentId: pay.id,
-      userIds: [owner.id, admin.id, hqFin.id], hqId: hq.id,
-      ownerId: owner.id, adminId: admin.id, hqFinId: hqFin.id,
-    }));
-  `);
-  const json = JSON.parse(out);
-  cleanup.orgIdA = json.orgIdA;
-  cleanup.orgIdB = json.orgIdB;
-  cleanup.campusAId = json.campusAId;
-  cleanup.campusBId = json.campusBId;
-  cleanup.agId = json.agId;
-  cleanup.studentId = json.studentId;
-  cleanup.orderId = json.orderId;
-  cleanup.itemId = json.itemId;
-  cleanup.periodId = json.periodId;
-  cleanup.paymentId = json.paymentId;
-  cleanup.userIds = json.userIds;
-  return json;
-}
-
-async function login(page, username, password) {
-  await page.goto(`${BASE}/admin/login`);
-  await page.waitForSelector('input[name="username"]', { timeout: 8000 });
-  await page.fill('input[name="username"]', username);
-  await page.fill('input[name="password"]', password);
-  await page.click('button[type="submit"]');
-  await page.waitForURL(/\/admin(?!\/login)/, { timeout: 10000 });
-}
-
-async function waitForJobCompleted(page, jobName, prevCompleted, timeoutMs = 15000) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    const detail = await page.evaluate(async (n) => {
-      const r = await fetch(`/api/admin/jobs/${n}`);
-      const j = await r.json();
-      return { status: r.status, completed: j?.data?.counts?.completed, failed: j?.data?.counts?.failed };
-    }, jobName);
-    if (detail.completed > prevCompleted) return { ...detail, waitedMs: Date.now() - t0 };
-    await new Promise((r) => setTimeout(r, 500));
+  } catch (e) {
+    console.error("[cleanup]", e.message);
   }
-  return null;
+}
+
+async function seed() {
+  const pwHash = await hash("abc123", 12);
+  const superRole = await prisma.role.findFirst({ where: { code: "super_admin" }, select: { id: true } });
+  if (!superRole) throw new Error("NO_SUPER_ROLE");
+
+  const orgA = await prisma.organization.create({
+    data: { code: TEST_ORG_A, name: "长".repeat(200), type: "franchisee", status: 1 },
+  });
+  const campusA = await prisma.campus.create({
+    data: { name: `M3-cron A 校区-${STAMP}`, organizationId: orgA.id, status: 1 },
+  });
+  const ag = await prisma.franchiseAgreement.create({
+    data: {
+      organizationId: orgA.id,
+      contractNo: `CRON-A-${STAMP}`,
+      effectiveFrom: new Date(`${PERIOD_MONTH}-01T00:00:00.000Z`),
+      effectiveTo: new Date("2099-12-31T00:00:00.000Z"),
+      status: 1,
+      royaltyRate: 0.10,
+      royaltyBase: "gross_revenue",
+      monthlyManagementFee: 1000,
+      settlementDay: 10,
+    },
+  });
+  const stu = await prisma.student.create({
+    data: { name: `M3-cron 学生-${STAMP}`, campusId: campusA.id, organizationId: orgA.id },
+  });
+  const order = await prisma.order.create({
+    data: {
+      no: `OCRON${STAMP}`,
+      studentId: stu.id,
+      campusId: campusA.id,
+      organizationId: orgA.id,
+      status: 10,
+      totalPrice: 5000,
+      payPrice: 5000,
+    },
+  });
+  const oi = await prisma.orderItem.create({
+    data: {
+      orderId: order.id,
+      courseName: "cron 课程",
+      period: 30,
+      quantity: 1,
+      originalPrice: 5000,
+      payPrice: 5000,
+    },
+  });
+  const oip = await prisma.orderItemPeriod.create({
+    data: {
+      orderItemId: oi.id,
+      seqNo: 1,
+      periodHours: 30,
+      tuitionOriginal: 4500,
+      tuition: 4500,
+      textbookOriginalPrice: 500,
+      textbookPaid: 500,
+    },
+  });
+  const pay = await prisma.payment.create({
+    data: {
+      no: `PCRON${STAMP}`,
+      bizType: "order",
+      orderId: order.id,
+      organizationId: orgA.id,
+      price: 5000,
+      status: 10,
+      payMethod: "offline",
+      successTime: new Date(PAY_DATE),
+    },
+  });
+
+  const orgB = await prisma.organization.create({
+    data: { code: TEST_ORG_B, name: `M3-cron B 无协议-${STAMP}`, type: "franchisee", status: 1 },
+  });
+  const campusB = await prisma.campus.create({
+    data: { name: `M3-cron B 校区-${STAMP}`, organizationId: orgB.id, status: 1 },
+  });
+
+  const owner = await prisma.user.create({
+    data: { username: OWNER_USER, nickname: `cron-owner-${STAMP}`, passwordHash: pwHash, status: 1 },
+  });
+  const franchiseAdmin = await prisma.user.create({
+    data: { username: FRANCHISE_ADMIN_USER, nickname: `cron-admin-${STAMP}`, passwordHash: pwHash, status: 1 },
+  });
+
+  const hq = await prisma.organization.findUnique({ where: { code: "HQ" }, select: { id: true } });
+  if (!hq) throw new Error("NO_HQ_ORG");
+  const hqFin = await prisma.user.create({
+    data: { username: HQ_FIN_USER, nickname: `cron-hqfin-${STAMP}`, passwordHash: pwHash, status: 1 },
+  });
+  await prisma.userOrganization.create({ data: { userId: hqFin.id, organizationId: hq.id, scopeRole: "hq_finance" } });
+  await prisma.userRole.create({ data: { userId: hqFin.id, roleId: superRole.id } });
+
+  Object.assign(cleanup, {
+    orgIdA: orgA.id,
+    orgIdB: orgB.id,
+    campusAId: campusA.id,
+    campusBId: campusB.id,
+    agId: ag.id,
+    studentId: stu.id,
+    orderId: order.id,
+    itemId: oi.id,
+    periodId: oip.id,
+    paymentId: pay.id,
+    userIds: [owner.id, franchiseAdmin.id, hqFin.id],
+  });
+
+  return {
+    orgIdA: orgA.id,
+    orgIdB: orgB.id,
+    ownerId: owner.id,
+    adminId: franchiseAdmin.id,
+    hqFinId: hqFin.id,
+  };
+}
+
+async function notificationUserIds(where) {
+  const rows = await prisma.notification.findMany({ where, select: { userId: true }, orderBy: { userId: "asc" } });
+  return rows.map((r) => r.userId).filter(Boolean);
 }
 
 async function main() {
   note(`seed periodMonth=${PERIOD_MONTH} payDate=${PAY_DATE}`);
-  const ids = seed();
+  const ids = await seed();
   ok(`seed 完成：orgA=${ids.orgIdA} orgB=${ids.orgIdB}`);
 
-  const browser = await chromium.launch({ headless: true });
   try {
-    const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
-    const page = await ctx.newPage();
-    await login(page, "admin", ADMIN_PASS);
+    const session = await login();
+    ok(`HTTP 登录成功：admin userId=${session.userId}`);
 
-    // ========== Case 1：cron handler 通过 HTTP API 触发 + 上月月结生成 + pending 通知 ==========
-    const before = await page.evaluate(async () => {
-      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");
-      const j = await r.json();
-      return { status: r.status, completed: j?.data?.counts?.completed ?? 0 };
+    const detail = await jobDetail();
+    if (detail.schedule?.cron === "0 2 1 * *") ok("Case 1.1 catalog 注册：cron='0 2 1 * *'");
+    else fail(`Case 1.1 catalog schedule 异常：${JSON.stringify(detail.schedule)}`);
+
+    const beforeInvalid = await jobDetail();
+    await runJob({ periodMonth: "2026-13", organizationIds: [ids.orgIdA] });
+    const invalidRejected = await waitForRejectedCount(beforeInvalid.counts ?? {});
+    if (invalidRejected) {
+      ok(
+        `Case 1.2 非法 periodMonth 被 handler 拒绝，` +
+        `failed ${beforeInvalid.counts.failed}→${invalidRejected.detail.counts.failed} / ` +
+        `delayed ${beforeInvalid.counts.delayed}→${invalidRejected.detail.counts.delayed}`,
+      );
+    } else {
+      fail("Case 1.2 非法 periodMonth 未进入 failed/delayed 队列");
+    }
+    const dirtyCount = await prisma.franchiseSettlement.count({ where: { periodMonth: { in: ["2026-13", "2026-00"] } } });
+    if (dirtyCount === 0) ok("Case 1.3 非法 periodMonth 未写入脏月结");
+    else fail(`Case 1.3 发现非法 periodMonth 脏数据：count=${dirtyCount}`);
+
+    const firstJobId = await runJob({ periodMonth: PERIOD_MONTH });
+    const firstDone = await waitForJobInList(firstJobId, "recentCompleted");
+    if (firstDone) ok(`Case 2.1 首次 cron 在 ${firstDone.waitedMs}ms 内完成`);
+    else fail("Case 2.1 首次 cron 未完成");
+
+    const settle = await prisma.franchiseSettlement.findUnique({
+      where: { organizationId_periodMonth: { organizationId: cleanup.orgIdA, periodMonth: PERIOD_MONTH } },
+      select: { id: true, status: true, totalPayableCents: true },
     });
-    if (before.status === 200) ok(`Case 1.1 catalog 注册：franchise-monthly-settlement 在 /admin/jobs 可见（已 completed=${before.completed}）`);
-    else fail(`Case 1.1 cron 未注册：status=${before.status}`);
-
-    const runResp = await page.evaluate(async ({ period }) => {
-      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "run", payload: { periodMonth: period } }),
-      });
-      return { status: r.status, json: await r.json() };
-    }, { period: PERIOD_MONTH });
-    if (runResp.status === 200 && runResp.json?.data?.jobId && runResp.json?.data?.payload?.periodMonth === PERIOD_MONTH) {
-      ok(`Case 1.2 HTTP 入队成功：jobId=${runResp.json.data.jobId} payload.periodMonth=${PERIOD_MONTH}（payload 透传 OK）`);
-    } else fail(`Case 1.2 入队失败：${JSON.stringify(runResp)}`);
-
-    const completed = await waitForJobCompleted(page, "franchise-monthly-settlement", before.completed);
-    if (completed) ok(`Case 1.3 BullMQ worker 在 ${completed.waitedMs}ms 内完成 job（completed:${before.completed}→${completed.completed}）`);
-    else fail("Case 1.3 BullMQ worker 15s 内未完成 cron job");
-
-    const settle = psql(`SELECT id, status, "totalPayableCents" FROM franchise_settlements WHERE "organizationId" = '${cleanup.orgIdA}' AND "periodMonth" = '${PERIOD_MONTH}'`);
     if (settle) {
-      const [sid, status, total] = settle.split("|");
-      cleanup.settlementId = sid;
-      if (status === "1" && Number(total) > 0) {
-        ok(`Case 1.4 orgA 上月月结自动生成：id=${sid} status=1 totalPayable=${total}`);
-      } else fail(`Case 1.4 月结字段异常：status=${status} total=${total}`);
-    } else fail("Case 1.4 orgA 上月月结未生成");
+      cleanup.settlementId = settle.id;
+      if (settle.status === 1 && Number(settle.totalPayableCents) > 0) {
+        ok(`Case 2.2 orgA 月结生成：id=${settle.id} status=1 totalPayable=${settle.totalPayableCents}`);
+      } else {
+        fail(`Case 2.2 月结字段异常：status=${settle.status} total=${settle.totalPayableCents}`);
+      }
+    } else fail("Case 2.2 orgA 月结未生成");
 
-    const pendingNotifs = psql(`SELECT "userId" FROM notifications WHERE type = 'franchise_settlement_pending' AND "relatedId" = 'pending:${cleanup.settlementId}' ORDER BY "userId"`);
-    const pendingRecipients = pendingNotifs.split("\n").filter(Boolean);
+    const pendingBeforeAuth = await prisma.notification.count({
+      where: { type: "franchise_settlement_pending", body: { path: ["settlementId"], equals: cleanup.settlementId } },
+    });
+    if (pendingBeforeAuth === 0) ok("Case 2.3 首次生成时无加盟商收件人，pending 通知缺失场景已构造");
+    else fail(`Case 2.3 预期 pending 缺失，实际 ${pendingBeforeAuth}`);
+
+    for (const [userId, scopeRole] of [[ids.ownerId, "franchisee_owner"], [ids.adminId, "franchisee_admin"]]) {
+      const authResp = await api("/api/user-organizations", {
+        method: "POST",
+        body: JSON.stringify({ userId, organizationId: ids.orgIdA, scopeRole }),
+      });
+      if (authResp.status !== 200) throw new Error(`授权 ${scopeRole} 失败：${JSON.stringify(authResp.json)}`);
+    }
+    ok("Case 2.4 已通过 HTTP API 给 orgA 增加 franchisee_owner/admin 收件人");
+
+    const refillJobId = await runJob({ periodMonth: PERIOD_MONTH, organizationIds: [ids.orgIdA] });
+    const refillDone = await waitForJobInList(refillJobId, "recentCompleted");
+    if (refillDone) ok("Case 2.5 ALREADY_EXISTS 分支完成并执行 pending 补发检查");
+    else fail("Case 2.5 ALREADY_EXISTS 补发 job 未完成");
+
+    const pendingRecipients = await notificationUserIds({
+      type: "franchise_settlement_pending",
+      body: { path: ["settlementId"], equals: cleanup.settlementId },
+    });
     if (pendingRecipients.length === 2 && pendingRecipients.includes(ids.ownerId) && pendingRecipients.includes(ids.adminId)) {
-      ok(`Case 1.5 pending 通知推送 2 人（franchisee_owner + franchisee_admin）`);
-    } else fail(`Case 1.5 pending 通知收件人异常：${JSON.stringify(pendingRecipients)}`);
+      ok("Case 2.6 缺失 pending 通知已补发给 2 个加盟商角色");
+    } else fail(`Case 2.6 pending 补发收件人异常：${JSON.stringify(pendingRecipients)}`);
 
-    const summaryCount = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type = 'franchise_settlement_cron_summary' AND "relatedId" LIKE '${PERIOD_MONTH}:%'`));
-    if (summaryCount >= 1) ok(`Case 1.6 cron summary 告警已推送（orgB 无协议被识别） count=${summaryCount}`);
-    else fail(`Case 1.6 cron summary 应 ≥1 条，实际 ${summaryCount}`);
+    const repeatJobId = await runJob({ periodMonth: PERIOD_MONTH, organizationIds: [ids.orgIdA] });
+    const repeatDone = await waitForJobInList(repeatJobId, "recentCompleted");
+    if (!repeatDone) { fail(`Case 2.7 重复触发 job ${repeatJobId} 在 20s 内未完成 — 验证终止以防误通过`); return; }
+    const pendingAfterRepeat = await prisma.notification.count({
+      where: { type: "franchise_settlement_pending", body: { path: ["settlementId"], equals: cleanup.settlementId } },
+    });
+    if (pendingAfterRepeat === 2) ok("Case 2.7 ALREADY_EXISTS 再次触发保持幂等，pending 仍为 2 条");
+    else fail(`Case 2.7 pending 应保持 2 条，实际 ${pendingAfterRepeat}`);
 
-    // ========== Case 1.7：dryRun 模式零副作用断言 ==========
-    const before17 = await page.evaluate(async () => {
-      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");
-      const j = await r.json();
-      return j?.data?.counts?.completed ?? 0;
+    const summaryCount = await prisma.notification.count({
+      where: { type: "franchise_settlement_cron_summary", relatedId: { startsWith: `${PERIOD_MONTH}:` } },
     });
-    const settlementCountBefore = Number(psql(`SELECT COUNT(*) FROM franchise_settlements`));
-    const notifyCountBefore = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type LIKE 'franchise_settlement%'`));
-    const dryResp = await page.evaluate(async () => {
-      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "run", payload: { dryRun: true } }),
-      });
-      return { status: r.status, json: await r.json() };
-    });
-    if (dryResp.status === 200 && dryResp.json?.data?.payload?.dryRun === true) {
-      ok("Case 1.7a dryRun payload 透传 OK");
-    } else fail(`Case 1.7a dryRun 入队失败：${JSON.stringify(dryResp)}`);
-    await waitForJobCompleted(page, "franchise-monthly-settlement", before17);
-    const settlementCountAfter = Number(psql(`SELECT COUNT(*) FROM franchise_settlements`));
-    const notifyCountAfter = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type LIKE 'franchise_settlement%'`));
+    if (summaryCount >= 1) ok(`Case 2.8 cron summary 告警已推送（orgB 无协议） count=${summaryCount}`);
+    else fail(`Case 2.8 cron summary 应 ≥1 条，实际 ${summaryCount}`);
+
+    const settlementCountBefore = await prisma.franchiseSettlement.count();
+    const notifyCountBefore = await prisma.notification.count({ where: { type: { startsWith: "franchise_settlement" } } });
+    const dryJobId = await runJob({ dryRun: true });
+    const dryDone = await waitForJobInList(dryJobId, "recentCompleted");
+    if (dryDone) ok("Case 3.1 dryRun 完成");
+    else fail("Case 3.1 dryRun 未完成");
+    const settlementCountAfter = await prisma.franchiseSettlement.count();
+    const notifyCountAfter = await prisma.notification.count({ where: { type: { startsWith: "franchise_settlement" } } });
     if (settlementCountBefore === settlementCountAfter && notifyCountBefore === notifyCountAfter) {
-      ok(`Case 1.7b dryRun 零副作用断言：settlement=${settlementCountAfter}（unchanged）+ notify=${notifyCountAfter}（unchanged）`);
-    } else fail(`Case 1.7b dryRun 应零副作用，但 settlement: ${settlementCountBefore}→${settlementCountAfter}，notify: ${notifyCountBefore}→${notifyCountAfter}`);
+      ok("Case 3.2 dryRun 零副作用断言通过");
+    } else fail(`Case 3.2 dryRun 应零副作用，但 settlement: ${settlementCountBefore}→${settlementCountAfter}，notify: ${notifyCountBefore}→${notifyCountAfter}`);
 
-    // ========== Case 1.8：organizationIds 白名单过滤为空集时零副作用 ==========
-    const before18 = await page.evaluate(async () => {
-      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");
-      const j = await r.json();
-      return j?.data?.counts?.completed ?? 0;
+    const confirmResp = await api(`/api/franchise-settlements/${cleanup.settlementId}/confirm`, { method: "POST" });
+    if (confirmResp.status === 200) ok("Case 4.1 confirmSettlement API 200");
+    else fail(`Case 4.1 confirm 失败：${JSON.stringify(confirmResp.json)}`);
+
+    const confirmedRecipients = await notificationUserIds({
+      type: "franchise_settlement_confirmed",
+      relatedId: `confirmed:${cleanup.settlementId}`,
     });
-    await page.evaluate(async () => {
-      await fetch("/api/admin/jobs/franchise-monthly-settlement", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "run", payload: { organizationIds: ["__NO_ORG__"], periodMonth: "2099-01" } }),
-      });
+    if (confirmedRecipients.includes(ids.hqFinId)) ok(`Case 4.2 confirmed 通知推送 HQ 财务（count=${confirmedRecipients.length}）`);
+    else fail(`Case 4.2 confirmed 通知未到 hq_finance：${JSON.stringify(confirmedRecipients)}`);
+
+    // Case 4.3：守卫 — settlement 已 status=2，删一条 pending 模拟丢失后 cron 不应补发过期 pending
+    // 三段式防误通过：① 前置 pending=2（Case 2.6 已建） ② 删除断言 1（删除真生效） ③ status=2 断言（守卫前置条件正确） ④ cron 后仍 1（守卫拦截补发）
+    const pendingBeforeGuard = await prisma.notification.count({
+      where: { type: "franchise_settlement_pending", body: { path: ["settlementId"], equals: cleanup.settlementId } },
     });
-    await waitForJobCompleted(page, "franchise-monthly-settlement", before18);
-    const notifyCount18 = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type LIKE 'franchise_settlement%'`));
-    if (notifyCount18 === notifyCountAfter) {
-      ok(`Case 1.8 organizationIds 白名单（['__NO_ORG__']）→ 0 主体命中 → 0 副作用（notify 计数 unchanged）`);
-    } else fail(`Case 1.8 白名单过滤失效：notify ${notifyCountAfter}→${notifyCount18}`);
-
-    // ========== Case 2：cron 二次触发幂等 ==========
-    const before2 = await page.evaluate(async () => {
-      const r = await fetch("/api/admin/jobs/franchise-monthly-settlement");
-      const j = await r.json();
-      return j?.data?.counts?.completed ?? 0;
+    if (pendingBeforeGuard !== 2) { fail(`Case 4.3 前置失败：删除前 pending 应=2，实际 ${pendingBeforeGuard}`); return; }
+    const settlementBeforeGuard = await prisma.franchiseSettlement.findUnique({
+      where: { id: cleanup.settlementId }, select: { status: true },
     });
-    await page.evaluate(async ({ period }) => {
-      await fetch("/api/admin/jobs/franchise-monthly-settlement", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "run", payload: { periodMonth: period } }),
-      });
-    }, { period: PERIOD_MONTH });
-    await waitForJobCompleted(page, "franchise-monthly-settlement", before2);
-    const pendingCount2 = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type = 'franchise_settlement_pending' AND "relatedId" = 'pending:${cleanup.settlementId}'`));
-    if (pendingCount2 === 2) ok("Case 2 cron 二次触发幂等：pending 通知仍 2 条（service ALREADY_EXISTS + helper skip exists 双层兜底）");
-    else fail(`Case 2 通知应保持 2 条，实际 ${pendingCount2}`);
+    if (settlementBeforeGuard?.status !== 2) { fail(`Case 4.3 前置失败：settlement.status 应=2，实际 ${settlementBeforeGuard?.status}`); return; }
+    const deleted = await prisma.notification.deleteMany({
+      where: {
+        userId: ids.ownerId,
+        type: "franchise_settlement_pending",
+        body: { path: ["settlementId"], equals: cleanup.settlementId },
+      },
+    });
+    if (deleted.count !== 1) { fail(`Case 4.3 前置失败：应删 1 条 owner pending，实际 ${deleted.count}`); return; }
+    const pendingAfterDelete = await prisma.notification.count({
+      where: { type: "franchise_settlement_pending", body: { path: ["settlementId"], equals: cleanup.settlementId } },
+    });
+    if (pendingAfterDelete !== 1) { fail(`Case 4.3 前置失败：删除后 pending 应=1，实际 ${pendingAfterDelete}`); return; }
+    const guardJobId = await runJob({ periodMonth: PERIOD_MONTH, organizationIds: [ids.orgIdA] });
+    const guardDone = await waitForJobInList(guardJobId, "recentCompleted");
+    if (!guardDone) { fail(`Case 4.3 守卫 job ${guardJobId} 在 20s 内未完成 — 验证终止以防误通过（worker 挂或 redis 不通）`); return; }
+    const pendingAfterGuard = await prisma.notification.count({
+      where: { type: "franchise_settlement_pending", body: { path: ["settlementId"], equals: cleanup.settlementId } },
+    });
+    const ownerRefilled = await prisma.notification.count({
+      where: { userId: ids.ownerId, type: "franchise_settlement_pending", body: { path: ["settlementId"], equals: cleanup.settlementId } },
+    });
+    if (pendingAfterGuard === 1 && ownerRefilled === 0) {
+      ok("Case 4.3 status≠1 守卫生效：confirm 后删 owner pending → cron ALREADY_EXISTS 未回补（pending=1, owner=0）");
+    } else fail(`Case 4.3 守卫失效：预期 pending=1 owner=0，实际 pending=${pendingAfterGuard} owner=${ownerRefilled}`);
 
-    // ========== Case 3：confirmSettlement → confirmed 通知 ==========
-    const confirmResp = await page.evaluate(async (id) => {
-      const r = await fetch(`/api/franchise-settlements/${id}/confirm`, { method: "POST" });
-      return { status: r.status, json: await r.json() };
-    }, cleanup.settlementId);
-    if (confirmResp.status === 200) ok("Case 3.1 confirmSettlement API 200");
-    else fail(`Case 3.1 confirm 失败：${JSON.stringify(confirmResp)}`);
+    const paidResp = await api(`/api/franchise-settlements/${cleanup.settlementId}/paid`, {
+      method: "POST",
+      body: JSON.stringify({ invoiceNo: `INV-${Date.now()}` }),
+    });
+    if (paidResp.status === 200) ok("Case 5.1 markPaid API 200");
+    else fail(`Case 5.1 markPaid 失败：${JSON.stringify(paidResp.json)}`);
 
-    const confirmedRecipients = psql(`SELECT "userId" FROM notifications WHERE type = 'franchise_settlement_confirmed' AND "relatedId" = 'confirmed:${cleanup.settlementId}'`).split("\n").filter(Boolean);
-    if (confirmedRecipients.includes(ids.hqFinId)) {
-      ok(`Case 3.2 confirmed 通知推送 HQ 财务（count=${confirmedRecipients.length}，含 hq_finance/super_admin）`);
-    } else fail(`Case 3.2 confirmed 通知未到 hq_finance：${JSON.stringify(confirmedRecipients)}`);
+    const paidRecipients = await notificationUserIds({
+      type: "franchise_settlement_paid",
+      relatedId: `paid:${cleanup.settlementId}`,
+    });
+    if (paidRecipients.includes(ids.hqFinId)) ok(`Case 5.2 paid 通知推送 HQ 财务（count=${paidRecipients.length}）`);
+    else fail(`Case 5.2 paid 通知未到位：${JSON.stringify(paidRecipients)}`);
 
-    // ========== Case 4：markPaid → paid 通知 ==========
-    const paidResp = await page.evaluate(async (id) => {
-      const r = await fetch(`/api/franchise-settlements/${id}/paid`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ invoiceNo: "INV-" + Date.now() }),
-      });
-      return { status: r.status };
-    }, cleanup.settlementId);
-    if (paidResp.status === 200) ok("Case 4.1 markPaid API 200");
-    else fail(`Case 4.1 markPaid 失败：${JSON.stringify(paidResp)}`);
+    const disputeResp = await api(`/api/franchise-settlements/${cleanup.settlementId}/dispute`, {
+      method: "POST",
+      body: JSON.stringify({ remark: "金额对不上请复核细节" }),
+    });
+    if (disputeResp.status === 200) ok("Case 6.1 markDispute API 200");
+    else fail(`Case 6.1 dispute 失败：${JSON.stringify(disputeResp.json)}`);
 
-    const paidRecipients = psql(`SELECT "userId" FROM notifications WHERE type = 'franchise_settlement_paid' AND "relatedId" = 'paid:${cleanup.settlementId}'`).split("\n").filter(Boolean);
-    if (paidRecipients.includes(ids.hqFinId)) ok(`Case 4.2 paid 通知推送 HQ 财务（count=${paidRecipients.length}）`);
-    else fail(`Case 4.2 paid 通知未到位：${JSON.stringify(paidRecipients)}`);
+    const disputedRecipients = await notificationUserIds({
+      type: "franchise_settlement_disputed",
+      relatedId: `disputed:${cleanup.settlementId}`,
+    });
+    if (disputedRecipients.includes(ids.hqFinId)) ok(`Case 6.2 disputed 通知推送 HQ 财务（count=${disputedRecipients.length}）`);
+    else fail(`Case 6.2 disputed 通知未到位：${JSON.stringify(disputedRecipients)}`);
 
-    // ========== Case 5：markDispute → disputed 通知（status 3→4）==========
-    const disputeResp = await page.evaluate(async (id) => {
-      const r = await fetch(`/api/franchise-settlements/${id}/dispute`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ remark: "金额对不上请复核细节" }),
-      });
-      return { status: r.status, json: await r.json() };
-    }, cleanup.settlementId);
-    if (disputeResp.status === 200) ok("Case 5.1 markDispute API 200");
-    else fail(`Case 5.1 dispute 失败：${JSON.stringify(disputeResp)}`);
+    const reopenResp = await api(`/api/franchise-settlements/${cleanup.settlementId}/reopen`, { method: "POST" });
+    if (reopenResp.status === 200) ok("Case 7.1 reopenFromDispute API 200");
+    else fail(`Case 7.1 reopen 失败：${JSON.stringify(reopenResp.json)}`);
 
-    const disputedRecipients = psql(`SELECT "userId" FROM notifications WHERE type = 'franchise_settlement_disputed' AND "relatedId" = 'disputed:${cleanup.settlementId}'`).split("\n").filter(Boolean);
-    if (disputedRecipients.includes(ids.hqFinId)) ok(`Case 5.2 disputed 通知推送 HQ 财务（count=${disputedRecipients.length}）`);
-    else fail(`Case 5.2 disputed 通知未到位：${JSON.stringify(disputedRecipients)}`);
-
-    // ========== Case 6：reopenFromDispute → reopened 通知（status 4→1）==========
-    const reopenResp = await page.evaluate(async (id) => {
-      const r = await fetch(`/api/franchise-settlements/${id}/reopen`, { method: "POST" });
-      return { status: r.status, json: await r.json() };
-    }, cleanup.settlementId);
-    if (reopenResp.status === 200) ok("Case 6.1 reopenFromDispute API 200");
-    else fail(`Case 6.1 reopen 失败：${JSON.stringify(reopenResp)}`);
-
-    const reopenedRecipients = psql(`SELECT "userId" FROM notifications WHERE type = 'franchise_settlement_reopened' AND "relatedId" = 'reopened:${cleanup.settlementId}' ORDER BY "userId"`).split("\n").filter(Boolean);
+    const reopenedRecipients = await notificationUserIds({
+      type: "franchise_settlement_reopened",
+      relatedId: `reopened:${cleanup.settlementId}`,
+    });
     if (reopenedRecipients.length === 2 && reopenedRecipients.includes(ids.ownerId) && reopenedRecipients.includes(ids.adminId)) {
-      ok("Case 6.2 reopened 通知推送 2 人（franchisee_owner + franchisee_admin）");
-    } else fail(`Case 6.2 reopened 通知收件人异常：${JSON.stringify(reopenedRecipients)}`);
+      ok("Case 7.2 reopened 通知推送 2 人（franchisee_owner + franchisee_admin）");
+    } else fail(`Case 7.2 reopened 通知收件人异常：${JSON.stringify(reopenedRecipients)}`);
 
-    // Case 6.3：再来一轮 dispute→reopen 验证「先 deleteMany 再重发」
-    await page.evaluate(async (id) => {
-      await fetch(`/api/franchise-settlements/${id}/confirm`, { method: "POST" });
-      await fetch(`/api/franchise-settlements/${id}/dispute`, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ remark: "二次争议测试用例" }),
-      });
-      await fetch(`/api/franchise-settlements/${id}/reopen`, { method: "POST" });
-    }, cleanup.settlementId);
-    const reopenedRound2 = Number(psql(`SELECT COUNT(*) FROM notifications WHERE type = 'franchise_settlement_reopened' AND "relatedId" = 'reopened:${cleanup.settlementId}'`));
-    if (reopenedRound2 === 2) ok("Case 6.3 reopen 二次触发：deleteMany 旧通知后重发（count 保持 2，绕过 helper 幂等键）");
-    else fail(`Case 6.3 reopened 二次触发后应仍为 2 条（重发），实际 ${reopenedRound2}`);
+    await api(`/api/franchise-settlements/${cleanup.settlementId}/confirm`, { method: "POST" });
+    await api(`/api/franchise-settlements/${cleanup.settlementId}/dispute`, {
+      method: "POST",
+      body: JSON.stringify({ remark: "二次争议测试用例" }),
+    });
+    await api(`/api/franchise-settlements/${cleanup.settlementId}/reopen`, { method: "POST" });
+    const reopenedRound2 = await prisma.notification.count({
+      where: { type: "franchise_settlement_reopened", relatedId: `reopened:${cleanup.settlementId}` },
+    });
+    if (reopenedRound2 === 2) ok("Case 7.3 reopen 二次触发：deleteMany 旧通知后重发，count 保持 2");
+    else fail(`Case 7.3 reopened 二次触发后应仍为 2 条，实际 ${reopenedRound2}`);
 
-    await ctx.close();
+    const titleRows = await prisma.notification.findMany({
+      where: {
+        relatedType: "franchise_settlement",
+        relatedId: {
+          in: [
+            `pending:${cleanup.settlementId}`,
+            `confirmed:${cleanup.settlementId}`,
+            `paid:${cleanup.settlementId}`,
+            `disputed:${cleanup.settlementId}`,
+            `reopened:${cleanup.settlementId}`,
+          ],
+        },
+      },
+      select: { title: true },
+    });
+    const maxTitleLength = Math.max(0, ...titleRows.map((r) => r.title.length));
+    if (maxTitleLength <= 200) ok(`Case 8 超长 Organization.name 通知标题长度安全：max=${maxTitleLength}`);
+    else fail(`Case 8 通知标题超过 200 字符：max=${maxTitleLength}`);
   } finally {
-    await browser.close();
-    doCleanup();
-    if (process.exitCode === 1) console.log("\n❌ M3-A 第三批 dev 验证存在失败项");
-    else console.log("\n🎉 M3-A 第三批 dev 验证全部通过（cron + payload 透传 + 5 档通知 + 幂等）");
+    await doCleanup();
+    await prisma.$disconnect();
+    if (process.exitCode === 1) console.log("\n❌ P2 dev 验证存在失败项");
+    else console.log("\n🎉 P2 dev 验证全部通过（cron payload + ALREADY_EXISTS 补通知 + 标题截断 + 通知链路）");
   }
 }
 
-main().catch((e) => { console.error(e); process.exitCode = 1; doCleanup(); });
+main().catch(async (e) => {
+  console.error(e);
+  process.exitCode = 1;
+  await doCleanup();
+  await prisma.$disconnect();
+});

@@ -6,8 +6,8 @@ import {
   type MarkPaidInput,
   type MarkDisputeInput,
 } from "@/schemas/franchise-settlement";
-import { notifyFranchiseUsers } from "@/lib/notifications/notify-franchise-users";
 import { notifyHqFinance } from "@/lib/notifications/notify-hq-finance";
+import type { Prisma } from "@prisma/client";
 
 /**
  * FranchiseSettlement service（M3.1 加盟商月度分润）
@@ -48,6 +48,98 @@ export class FranchiseSettlementError extends Error {
   constructor(message: string, public code: string = "BUSINESS_ERROR") {
     super(message);
   }
+}
+
+type SettlementNotificationOrg = {
+  code: string;
+  name: string;
+  shortName: string | null;
+};
+
+type PendingSettlementNotificationRow = {
+  id: string;
+  periodMonth: string;
+  organizationId: string;
+  totalPayableCents: bigint | number;
+  organization: SettlementNotificationOrg;
+};
+
+const NOTIFICATION_TITLE_MAX_LENGTH = 200;
+
+function truncateForTitle(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  if (maxLength <= 0) return "";
+  if (maxLength <= 3) return text.slice(0, maxLength);
+  return `${text.slice(0, maxLength - 3)}...`;
+}
+
+function settlementNotificationTitle(
+  organization: SettlementNotificationOrg,
+  periodMonth: string,
+  suffix: string,
+): string {
+  const tail = ` ${periodMonth} ${suffix}`;
+  const preferredName = organization.shortName?.trim() || organization.code.trim() || organization.name;
+  const maxNameLength = NOTIFICATION_TITLE_MAX_LENGTH - tail.length;
+  return `${truncateForTitle(preferredName, maxNameLength)}${tail}`;
+}
+
+async function sendPendingSettlementNotification(settlement: PendingSettlementNotificationRow) {
+  const rels = await prisma.userOrganization.findMany({
+    where: {
+      organizationId: settlement.organizationId,
+      scopeRole: { in: ["franchisee_owner", "franchisee_admin"] },
+      user: { status: 1 },
+    },
+    select: { userId: true },
+  });
+  const userIds = Array.from(new Set(rels.map((r) => r.userId)));
+  if (userIds.length === 0) return { sent: 0, skipped: "no_recipients" as const };
+
+  const existing = await prisma.notification.findMany({
+    where: {
+      type: "franchise_settlement_pending",
+      userId: { in: userIds },
+      body: { path: ["settlementId"], equals: settlement.id },
+    },
+    select: { userId: true },
+  });
+  const existingUserIds = new Set(existing.map((n) => n.userId).filter((id): id is string => Boolean(id)));
+  const missingUserIds = userIds.filter((uid) => !existingUserIds.has(uid));
+  if (missingUserIds.length === 0) return { sent: 0, skipped: "exists" as const };
+
+  const body = {
+    settlementId: settlement.id,
+    periodMonth: settlement.periodMonth,
+    organizationName: settlement.organization.name,
+    totalPayableCents: Number(settlement.totalPayableCents),
+    link: `/admin/franchise/settlements?id=${settlement.id}`,
+    actionHint: "请前往加盟分润页确认无误后等待付款",
+  } satisfies Prisma.InputJsonObject;
+
+  await prisma.notification.createMany({
+    data: missingUserIds.map((uid) => ({
+      userId: uid,
+      type: "franchise_settlement_pending",
+      title: settlementNotificationTitle(settlement.organization, settlement.periodMonth, "月度分润已生成，请确认"),
+      body,
+      relatedType: "franchise_settlement",
+      relatedId: `pending:${settlement.id}`,
+    })),
+  });
+
+  return { sent: missingUserIds.length, skipped: null };
+}
+
+export async function ensurePendingSettlementNotification(settlementId: string) {
+  const settlement = await prisma.franchiseSettlement.findUnique({
+    where: { id: settlementId },
+    include: { organization: { select: { code: true, name: true, shortName: true } } },
+  });
+  if (!settlement) throw new FranchiseSettlementError("月结记录不存在", "NOT_FOUND");
+  // Why: 仅 status=1 待确认月结允许补发 pending 通知；已确认/已付款/争议/已核销态不应再推过期"请确认"提醒
+  if (settlement.status !== 1) return { sent: 0, skipped: "not_pending" as const };
+  return sendPendingSettlementNotification(settlement);
 }
 
 // ====== 出口 transform：BigInt → number（金额都在 Number.MAX_SAFE_INTEGER 安全范围内）======
@@ -270,26 +362,11 @@ export async function generateSettlement(input: GenerateSettlementInput, scope: 
       generatedAt: data.generatedAt,
       // status 维持原值（应该是 1，否则前面已拒绝）
     },
-    include: { organization: { select: { id: true, code: true, name: true } } },
+    include: { organization: { select: { id: true, code: true, name: true, shortName: true } } },
   });
 
   // 推送加盟商「请确认」站内消息（幂等键：settlement.id；覆盖重算后 id 不变 → 不重推）
-  await notifyFranchiseUsers({
-    type: "franchise_settlement_pending",
-    title: `${saved.organization.name} ${saved.periodMonth} 月度分润已生成，请确认`,
-    body: {
-      settlementId: saved.id,
-      periodMonth: saved.periodMonth,
-      organizationName: saved.organization.name,
-      totalPayableCents: Number(saved.totalPayableCents),
-      link: `/admin/franchise/settlements?id=${saved.id}`,
-      actionHint: "请前往加盟分润页确认无误后等待付款",
-    },
-    relatedType: "franchise_settlement",
-    relatedId: `pending:${saved.id}`,
-    organizationId: saved.organizationId,
-    scopeRoles: ["franchisee_owner", "franchisee_admin"],
-  });
+  await sendPendingSettlementNotification(saved);
 
   return toPlain(saved);
 }
@@ -354,11 +431,11 @@ export async function confirmSettlement(id: string, scope: FranchiseSettlementSc
   const updated = await prisma.franchiseSettlement.update({
     where: { id },
     data: { status: 2, confirmedAt: new Date() },
-    include: { organization: { select: { name: true } } },
+    include: { organization: { select: { code: true, name: true, shortName: true } } },
   });
   await notifyHqFinance({
     type: "franchise_settlement_confirmed",
-    title: `${updated.organization.name} ${updated.periodMonth} 月结已确认，等待付款`,
+    title: settlementNotificationTitle(updated.organization, updated.periodMonth, "月结已确认，等待付款"),
     body: {
       settlementId: updated.id,
       periodMonth: updated.periodMonth,
@@ -386,11 +463,11 @@ export async function markPaid(input: MarkPaidInput, scope: FranchiseSettlementS
       invoiceUrl: input.invoiceUrl ?? null,
       remark: input.remark ?? row.remark,
     },
-    include: { organization: { select: { name: true } } },
+    include: { organization: { select: { code: true, name: true, shortName: true } } },
   });
   await notifyHqFinance({
     type: "franchise_settlement_paid",
-    title: `${updated.organization.name} ${updated.periodMonth} 月结已付款，等待核销`,
+    title: settlementNotificationTitle(updated.organization, updated.periodMonth, "月结已付款，等待核销"),
     body: {
       settlementId: updated.id,
       periodMonth: updated.periodMonth,
@@ -428,11 +505,11 @@ export async function markDispute(input: MarkDisputeInput, scope: FranchiseSettl
   const updated = await prisma.franchiseSettlement.update({
     where: { id: input.id },
     data: { status: 4, remark: input.remark },
-    include: { organization: { select: { name: true } } },
+    include: { organization: { select: { code: true, name: true, shortName: true } } },
   });
   await notifyHqFinance({
     type: "franchise_settlement_disputed",
-    title: `${updated.organization.name} ${updated.periodMonth} 月结被标记争议`,
+    title: settlementNotificationTitle(updated.organization, updated.periodMonth, "月结被标记争议"),
     body: {
       settlementId: updated.id,
       periodMonth: updated.periodMonth,
@@ -455,28 +532,40 @@ export async function reopenFromDispute(id: string, scope: FranchiseSettlementSc
   const updated = await prisma.franchiseSettlement.update({
     where: { id },
     data: { status: 1, confirmedAt: null, paidAt: null },
-    include: { organization: { select: { name: true } } },
+    include: { organization: { select: { code: true, name: true, shortName: true } } },
   });
   // 多次重置都让加盟商收到通知：先清掉同 settlement 的历史 reopened 通知，再重发
-  // Why: notifyFranchiseUsers 用 (type, relatedId) 做幂等键，否则第二次重置会被 skipped
+  // Why: reopened 通知需要按同一 settlement 主动重发，否则第二次重置会被幂等逻辑跳过
   // 不加 reopenCount schema 字段，避免引入 migration 节奏
   await prisma.notification.deleteMany({
     where: { type: "franchise_settlement_reopened", relatedId: `reopened:${updated.id}` },
   });
-  await notifyFranchiseUsers({
-    type: "franchise_settlement_reopened",
-    title: `${updated.organization.name} ${updated.periodMonth} 月结已重置，请重新确认`,
-    body: {
-      settlementId: updated.id,
-      periodMonth: updated.periodMonth,
-      organizationName: updated.organization.name,
-      link: `/admin/franchise/settlements?id=${updated.id}`,
-      actionHint: "争议已处理，请重新核对并确认",
+  const rels = await prisma.userOrganization.findMany({
+    where: {
+      organizationId: updated.organizationId,
+      scopeRole: { in: ["franchisee_owner", "franchisee_admin"] },
+      user: { status: 1 },
     },
-    relatedType: "franchise_settlement",
-    relatedId: `reopened:${updated.id}`,
-    organizationId: updated.organizationId,
-    scopeRoles: ["franchisee_owner", "franchisee_admin"],
+    select: { userId: true },
   });
+  const userIds = Array.from(new Set(rels.map((r) => r.userId)));
+  if (userIds.length > 0) {
+    await prisma.notification.createMany({
+      data: userIds.map((uid) => ({
+        userId: uid,
+        type: "franchise_settlement_reopened",
+        title: settlementNotificationTitle(updated.organization, updated.periodMonth, "月结已重置，请重新确认"),
+        body: {
+          settlementId: updated.id,
+          periodMonth: updated.periodMonth,
+          organizationName: updated.organization.name,
+          link: `/admin/franchise/settlements?id=${updated.id}`,
+          actionHint: "争议已处理，请重新核对并确认",
+        },
+        relatedType: "franchise_settlement",
+        relatedId: `reopened:${updated.id}`,
+      })),
+    });
+  }
   return toPlain(updated);
 }

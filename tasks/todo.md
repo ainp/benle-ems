@@ -1,5 +1,19 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## P2 修复：月结 cron 与通知链路 — 2026-05-21
+
+- [x] 复用月份校验，拒绝非法手动 `periodMonth` payload
+- [x] `ALREADY_EXISTS` 分支补查并幂等补发缺失的 pending 通知
+- [x] 统一截断月结通知标题，确保 `Notification.title` 不超过 200 字符
+- [x] 补 status=1 守卫：非待确认月结不再补发过期 pending 通知（Codex stop-time review v1）
+- [x] 验证脚本三段式断言 + waitForJobInList 返回值守卫，杜绝误通过（Codex stop-time review v2/v3）
+- [x] 删除死代码 `src/lib/notifications/notify-franchise-users.ts`（业务调用全清）
+- [x] 扩展 dev/prod 验证脚本覆盖三处修复点
+- [x] 运行 `npx tsc --noEmit`
+- [x] 运行 dev 验证脚本（26/26 全绿）
+- [x] 执行 `./deploy.sh prod ssh-deploy` 并确认服务健康（由 Claude 主程接管完成）
+- [x] 运行 prod smoke 验证脚本（13/13 全绿）
+
 ## ⭐ 加盟模式改造（Franchise Mode v1） — 2026-05-20 启动规划
 
 > 详细方案: [tasks/plan_franchise.md](./plan_franchise.md)

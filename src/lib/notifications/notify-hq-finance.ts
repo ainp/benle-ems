@@ -1,9 +1,9 @@
 /**
  * 给「总部财务」推站内消息：super_admin（RBAC role） ∪ hq_finance（UserOrganization.scopeRole 挂在 HQ 主体）。
  *
- * 为什么不复用 notifyAdmins + notifyFranchiseUsers 两次调用：
- *   - 二者都用 (type, relatedId) 作幂等键，第一次推完后第二次会被 skipped="exists" 拦截，
- *     hq_finance 永远收不到。必须在单次 createMany 内合并两侧用户。
+ * 为什么不拆成两次 createMany（先 super_admin 再 hq_finance）：
+ *   - 通知表 (type, relatedId) 是幂等键，先写完一侧后第二次会被 skipped="exists" 拦截，
+ *     另一侧永远收不到。必须在单次 createMany 内合并两侧用户。
  *
  * 场景：M3-A 加盟商月度分润触达
  *   - 已确认 → 待付款 / 已付款 → 待核销 / 标记争议
