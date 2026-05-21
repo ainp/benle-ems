@@ -138,6 +138,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/reports": "数据报表",
   "/reports/legacy": "报表归档",
   "/settings": "系统设置",
+  "/admin/franchise/settlements": "加盟分润",
   "/admin/jobs": "任务管理",
   ...Object.fromEntries(ALL_REPORT_SUB_NAV_TABS.map((t) => [t.path, t.label])),
 };
