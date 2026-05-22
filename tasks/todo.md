@@ -14,6 +14,9 @@
 - [x] dev verify 11/11 全绿（字段契约 + status=1 不入图 + status≥2 入图金额精确 + Top10 排序 + pending KPI + anomaly timeline + 加盟商 403 + 远期窗口空数据 + 非法 from + from>to）
 - [x] prod deploy（./deploy.sh prod ssh-deploy）
 - [x] prod smoke 8/8（admin orgScopeAll=true + 字段契约 + 远期空 + 非法 from + from>to + UI Tab 双 trigger + 默认 dashboard 选中 + table 切换）
+- [x] **v6 Codex stop-time review 修复**：单 settlement 触发 = HQ N 行 + 加盟商 M 行 Notification（per-user createMany），timeline 显示 N+M 次重复 + KPI「近 30 天异常告警」算的是 raw 行数。修：按 `relatedId='anomaly:<settlementId>'` JS 端去重 + 多 take 200 行避免去重后不足 30 + KPI anomaly_count 用 dedup 后口径
+  - [x] dev verify 13/13（新增 Case9 多收件人 4 行 → timeline 1 条 + Case10 KPI anomaly_count 用 dedup 口径）
+  - [x] prod 重新部署 + smoke 8/8
 
 ## M3-A 第四批：加盟商营收异常告警（同比/环比 ±20%）— 2026-05-21
 

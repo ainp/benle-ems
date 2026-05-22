@@ -66,6 +66,10 @@ const cleanup = {
 
 async function doCleanup() {
   try {
+    // 删全部同 relatedId 的告警（含 createMany 的 3 行）
+    for (const id of cleanup.settlementIds) {
+      psql(`DELETE FROM notifications WHERE type = 'franchise_revenue_anomaly' AND "relatedId" = 'anomaly:${id}'`);
+    }
     for (const id of cleanup.notificationIds) psql(`DELETE FROM notifications WHERE id = '${id}'`);
     for (const id of cleanup.settlementIds) psql(`DELETE FROM franchise_settlements WHERE id = '${id}'`);
     if (cleanup.agIdA) psql(`DELETE FROM franchise_agreements WHERE id = '${cleanup.agIdA}'`);
@@ -139,19 +143,32 @@ function seedFixture() {
       status: 2, generatedAt: new Date(), confirmedAt: new Date(),
     }});
 
+    // 模拟"单 settlement 触发 → N 行通知"（HQ + 加盟商 + 多收件人 createMany），同 relatedId
+    // 预期 timeline 去重后 = 1 条（不是 4 条）
+    const anomalyBody = {
+      settlementId: s1.id, organizationId: orgA.id,
+      orgCode: '${ORG_CODE_A}', orgName: 'M3-A 看板-A-' + stamp,
+      periodMonth: '${M1}',
+      dimensions: [
+        { dimension: 'mom', deltaRate: -0.5, triggered: true },
+        { dimension: 'yoy', deltaRate: 0, triggered: false },
+      ],
+    };
+    const anomalyTitle = '加盟商营收异常告警-test-' + stamp;
+    const anomalyRelatedId = 'anomaly:' + s1.id;
     const n1 = await p.notification.create({ data: {
-      type: 'franchise_revenue_anomaly',
-      title: '加盟商营收异常告警-test-' + stamp,
-      body: {
-        settlementId: s1.id, organizationId: orgA.id,
-        orgCode: '${ORG_CODE_A}', orgName: 'M3-A 看板-A-' + stamp,
-        periodMonth: '${M1}',
-        dimensions: [
-          { dimension: 'mom', deltaRate: -0.5, triggered: true },
-          { dimension: 'yoy', deltaRate: 0, triggered: false },
-        ],
-      },
+      type: 'franchise_revenue_anomaly', title: anomalyTitle, body: anomalyBody,
+      relatedType: 'franchise_settlement', relatedId: anomalyRelatedId,
     }});
+    // 重复 3 条同 relatedId（模拟 HQ 多财务用户 + 加盟商多 owner）
+    await p.notification.createMany({ data: [
+      { type: 'franchise_revenue_anomaly', title: anomalyTitle, body: anomalyBody,
+        relatedType: 'franchise_settlement', relatedId: anomalyRelatedId },
+      { type: 'franchise_revenue_anomaly', title: anomalyTitle, body: anomalyBody,
+        relatedType: 'franchise_settlement', relatedId: anomalyRelatedId },
+      { type: 'franchise_revenue_anomaly', title: anomalyTitle, body: anomalyBody,
+        relatedType: 'franchise_settlement', relatedId: anomalyRelatedId },
+    ]});
 
     const hqUser = await p.user.create({ data: {
       username: '${HQ_USER}', passwordHash: pwHash, nickname: 'HQ 财务-' + stamp, status: 1,
@@ -220,7 +237,7 @@ try {
       const trendOk = Array.isArray(d.revenueTrend) && d.revenueTrend.length === 12;
       const royaltyOk = Array.isArray(d.royaltyBreakdown) && d.royaltyBreakdown.length === 3
         && d.royaltyBreakdown.every((r) => ["royalty", "management_fee", "org_net"].includes(r.key));
-      const anomalyOk = Array.isArray(d.anomalyTimeline) && d.anomalyTimeline.length >= 1;
+      const anomalyOk = Array.isArray(d.anomalyTimeline) && d.anomalyTimeline.length === 1;
       const rangeOk = d.range && typeof d.range.from === "string" && typeof d.range.to === "string"
         && Array.isArray(d.range.months) && d.range.months.length === 12;
       if (kpisOk && trendOk && royaltyOk && anomalyOk && rangeOk) {
@@ -265,12 +282,27 @@ try {
         fail(`Case2b 待确认 KPI 应 ≥1 实际 ${pendingKpi?.value}`);
       }
 
-      // anomaly timeline 内容契约
+      // anomaly timeline 内容契约 + Codex v6 防回归：多收件人 dedup
       const anomaly = d.anomalyTimeline.find((a) => a.organizationId === fx.orgIdA);
       if (anomaly && anomaly.dimensions.some((dim) => dim.triggered && dim.dimension === "mom")) {
         ok(`Case1b anomaly timeline 含 mom triggered 维度（deltaRate=${anomaly.dimensions[0].deltaRate}）`);
       } else {
         fail(`Case1b anomaly timeline 缺 triggered 维度 anomaly=${JSON.stringify(anomaly)}`);
+      }
+
+      // Case9 dedup：4 行同 relatedId 通知 → timeline 长度=1
+      if (d.anomalyTimeline.length === 1) {
+        ok(`Case9 多收件人通知按 relatedId 去重正确（原 4 行 → timeline 1 条）`);
+      } else {
+        fail(`Case9 dedup 失败：4 行同 relatedId 期望 1 条 timeline 实际 ${d.anomalyTimeline.length}`);
+      }
+
+      // Case10 KPI anomaly_count = dedup 后口径（不是 raw notification 行数）
+      const anomalyKpi = d.kpis.find((k) => k.key === "anomaly_count");
+      if (anomalyKpi && Number(anomalyKpi.value) === 1) {
+        ok(`Case10 KPI anomaly_count = dedup 后（${anomalyKpi.value} 条，hint="${anomalyKpi.hint}"）`);
+      } else {
+        fail(`Case10 KPI anomaly_count 期望 1 实际 ${anomalyKpi?.value}`);
       }
     }
 

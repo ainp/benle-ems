@@ -166,16 +166,19 @@ export async function getFranchiseDashboard(
         },
       },
     }),
+    // 异常告警单 settlement 触发会写 N 行（每 HQ 财务 + 每加盟商负责人各一条，relatedId='anomaly:<settlementId>' 相同）
+    // 多 take 一些供 JS 端按 relatedId 去重后再截 30 条；200 上限够覆盖几十个收件人 × 多次重发的极端情况
     prisma.notification.findMany({
       where: {
         type: "franchise_revenue_anomaly",
         createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
       },
       orderBy: { createdAt: "desc" },
-      take: 30,
+      take: 200,
       select: {
         id: true,
         createdAt: true,
+        relatedId: true,
         body: true,
       },
     }),
@@ -291,7 +294,17 @@ export async function getFranchiseDashboard(
     .filter((r) => r.count > 0);
 
   // ============== 5. 异常告警 timeline（近 30 天） ==============
-  const anomalyTimeline: AnomalyTimelineRow[] = anomalies.map((n) => {
+  // 单 settlement 触发 = N 行通知（per-user createMany），按 relatedId='anomaly:<settlementId>' 去重保留最新；relatedId 为空则按 id 回退（不去重，理论上不会发生）
+  const seenRelatedId = new Set<string>();
+  const dedupedAnomalies: typeof anomalies = [];
+  for (const n of anomalies) {
+    const key = n.relatedId ?? `__id:${n.id}`;
+    if (seenRelatedId.has(key)) continue;
+    seenRelatedId.add(key);
+    dedupedAnomalies.push(n);
+    if (dedupedAnomalies.length >= 30) break;
+  }
+  const anomalyTimeline: AnomalyTimelineRow[] = dedupedAnomalies.map((n) => {
     // body 是 JSON：franchise-revenue-anomaly service 写入 { settlementId, organizationId, orgCode, orgName, periodMonth, dimensions:[{dimension, deltaRate, triggered}] }
     const body = (n.body ?? {}) as Record<string, unknown>;
     const dims = Array.isArray(body.dimensions) ? body.dimensions : [];
@@ -320,10 +333,12 @@ export async function getFranchiseDashboard(
     .filter((s) => s.periodMonth === currentMonth)
     .reduce((acc, s) => acc + s.royaltyAmountCents, BigInt(0));
 
+  // KPI 用 dedup 后口径：1 个 settlement 触发 = 1 条告警（与 timeline 一致）；orgs.size 来自去重后的 organizationId
   const anomalyOrgs = new Set<string>();
   for (const a of anomalyTimeline) {
     if (a.organizationId) anomalyOrgs.add(a.organizationId);
   }
+  const anomalyCount = anomalyTimeline.length;
 
   const kpis: DashboardKpi[] = [
     {
@@ -359,10 +374,10 @@ export async function getFranchiseDashboard(
     {
       key: "anomaly_count",
       label: "近 30 天异常告警",
-      value: anomalies.length,
+      value: anomalyCount,
       unit: "条",
-      tone: anomalies.length > 0 ? "danger" : "success",
-      hint: anomalies.length > 0 ? `涉 ${anomalyOrgs.size} 家加盟商` : "无异常",
+      tone: anomalyCount > 0 ? "danger" : "success",
+      hint: anomalyCount > 0 ? `涉 ${anomalyOrgs.size} 家加盟商` : "无异常",
     },
   ];
 
