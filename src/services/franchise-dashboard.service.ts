@@ -183,23 +183,24 @@ export async function getFranchiseDashboard(
       WHERE type = 'franchise_revenue_anomaly'
         AND "createdAt" >= ${anomalyWindowStart}
     `,
-    // Timeline 用：DB 端 DISTINCT ON (relatedId) + LIMIT 30，每个 relatedId 取 createdAt 最大那条
-    // take 与 ANOMALY_TIMELINE_LIMIT 绑定，确保 DB 返回行数 ≤ 30，零无上限风险
-    prisma.notification.findMany({
-      where: {
-        type: "franchise_revenue_anomaly",
-        createdAt: { gte: anomalyWindowStart },
-      },
-      distinct: ["relatedId"],
-      orderBy: [{ relatedId: "desc" }, { createdAt: "desc" }],
-      take: ANOMALY_TIMELINE_LIMIT,
-      select: {
-        id: true,
-        createdAt: true,
-        relatedId: true,
-        body: true,
-      },
-    }),
+    // Timeline 用：raw SQL 两层
+    //   内层 DISTINCT ON (relatedId) ORDER BY relatedId, createdAt DESC → 每 relatedId 取最新一条
+    //   外层 ORDER BY createdAt DESC LIMIT 30 → 取真正最新的 30 条
+    // 直接 Prisma distinct+take 会被 PG LIMIT 作用在 relatedId 字母序结果上，丢失最新告警
+    prisma.$queryRaw<
+      Array<{ id: string; createdAt: Date; relatedId: string | null; body: unknown }>
+    >`
+      SELECT id, "createdAt", "relatedId", body
+      FROM (
+        SELECT DISTINCT ON ("relatedId") id, "createdAt", "relatedId", body
+        FROM notifications
+        WHERE type = 'franchise_revenue_anomaly'
+          AND "createdAt" >= ${anomalyWindowStart}
+        ORDER BY "relatedId", "createdAt" DESC
+      ) dedup
+      ORDER BY "createdAt" DESC
+      LIMIT ${ANOMALY_TIMELINE_LIMIT}
+    `,
     prisma.franchiseSettlement.count({
       where: {
         periodMonth: { gte: from, lte: to },
@@ -312,13 +313,9 @@ export async function getFranchiseDashboard(
     .filter((r) => r.count > 0);
 
   // ============== 5. 异常告警 timeline（近 30 天） ==============
-  // anomalies 已在 DB 端 DISTINCT ON (relatedId) + LIMIT ANOMALY_TIMELINE_LIMIT，每条对应一个 distinct relatedId
-  // distinct 配合 orderBy [relatedId desc, createdAt desc]，结果按 relatedId 排序，需重新按 createdAt 排
-  // KPI anomaly_count 用 anomalyTotals（raw SQL COUNT DISTINCT），timeline 仅做 UI 展示
-  const sortedAnomalies = [...anomalies].sort(
-    (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
-  );
-  const anomalyTimeline: AnomalyTimelineRow[] = sortedAnomalies.map((n) => {
+  // anomalies 已在 raw SQL 内层 DISTINCT ON (relatedId) 去重 + 外层 ORDER BY createdAt DESC LIMIT 30
+  // 结果天然按时间序，直接 map 即可；KPI anomaly_count 用 anomalyTotals（raw SQL COUNT DISTINCT）
+  const anomalyTimeline: AnomalyTimelineRow[] = anomalies.map((n) => {
     // body 是 JSON：franchise-revenue-anomaly service 写入 { settlementId, organizationId, orgCode, orgName, periodMonth, dimensions:[{dimension, deltaRate, triggered}] }
     const body = (n.body ?? {}) as Record<string, unknown>;
     const dims = Array.isArray(body.dimensions) ? body.dimensions : [];

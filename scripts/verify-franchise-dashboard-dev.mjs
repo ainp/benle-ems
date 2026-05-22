@@ -71,7 +71,9 @@ async function doCleanup() {
       psql(`DELETE FROM notifications WHERE type = 'franchise_revenue_anomaly' AND "relatedId" = 'anomaly:${id}'`);
     }
     // 清 Case11 bulk 35 条 anomaly（按 STAMP 前缀）
-    psql(`DELETE FROM notifications WHERE type = 'franchise_revenue_anomaly' AND "relatedId" LIKE 'anomaly:bulk-${STAMP}-%'`);
+    psql(`DELETE FROM notifications WHERE type = 'franchise_revenue_anomaly' AND "relatedId" LIKE 'anomaly:zzzz-bulk-${STAMP}-%'`);
+    // 清 Case13 freshest anomaly
+    psql(`DELETE FROM notifications WHERE type = 'franchise_revenue_anomaly' AND "relatedId" = 'anomaly:aaaa-freshest-${STAMP}'`);
     for (const id of cleanup.notificationIds) psql(`DELETE FROM notifications WHERE id = '${id}'`);
     for (const id of cleanup.settlementIds) psql(`DELETE FROM franchise_settlements WHERE id = '${id}'`);
     if (cleanup.agIdA) psql(`DELETE FROM franchise_agreements WHERE id = '${cleanup.agIdA}'`);
@@ -174,7 +176,8 @@ function seedFixture() {
 
     // Codex v7 防回归：35 个不同 relatedId（模拟一个月内 35 个 settlement 各告警 1 次）
     // 涉及 35 个不同伪 organizationId，验证 KPI 不被 timeline 30 截断 + anomalyOrgs 用全量
-    // createdAt 设为 N 分钟前（递增），保证 s1（默认 now）仍在 timeline 第 1 不被挤出
+    // 字母序最大（'zzzz-' 前缀），createdAt 设为 N 分钟前；用于 Codex v9 防回归：
+    // 若 timeline 按 relatedId 字母序截断，bulk 会占满前 30 把字母序较小的 freshest 挤出
     const now = Date.now();
     const bulkRows = [];
     for (let i = 0; i < 35; i++) {
@@ -190,11 +193,31 @@ function seedFixture() {
           dimensions: [{ dimension: 'mom', deltaRate: -0.3, triggered: true }],
         },
         relatedType: 'franchise_settlement',
-        relatedId: 'anomaly:bulk-' + stamp + '-' + i,
-        createdAt: new Date(now - (i + 5) * 60 * 1000),
+        relatedId: 'anomaly:zzzz-bulk-' + stamp + '-' + i,
+        createdAt: new Date(now - (i + 10) * 60 * 1000),
       });
     }
     await p.notification.createMany({ data: bulkRows });
+
+    // Codex v9 防回归：字母序最小但 createdAt 最新的告警
+    // 旧 distinct + take + orderBy relatedId desc 实现会先把 'zzzz' bulk 排前 30 → freshest 被丢
+    // 新 raw SQL 内层 distinct on + 外层 createdAt desc 实现 → freshest 必在 timeline 第 1
+    const freshestRelatedId = 'anomaly:aaaa-freshest-' + stamp;
+    await p.notification.create({ data: {
+      type: 'franchise_revenue_anomaly',
+      title: 'freshest-anomaly-' + stamp,
+      body: {
+        settlementId: 'freshest-' + stamp,
+        organizationId: 'freshest-org-' + stamp,
+        orgCode: 'FRESH',
+        orgName: 'Freshest Org',
+        periodMonth: '${M1}',
+        dimensions: [{ dimension: 'mom', deltaRate: -0.99, triggered: true }],
+      },
+      relatedType: 'franchise_settlement',
+      relatedId: freshestRelatedId,
+      createdAt: new Date(now + 60 * 1000),
+    }});
 
     const hqUser = await p.user.create({ data: {
       username: '${HQ_USER}', passwordHash: pwHash, nickname: 'HQ 财务-' + stamp, status: 1,
@@ -324,12 +347,12 @@ try {
         fail(`Case9 dedup 失败：s1 期望 timeline 占 1 条 实际 ${s1AnomalyCount}`);
       }
 
-      // Case10 KPI anomaly_count = 全量 distinct（s1 + 35 bulk = 36，不受 timeline 30 截断）
+      // Case10 KPI anomaly_count = 全量 distinct（s1 + 35 bulk + 1 freshest = 37，不受 timeline 30 截断）
       const anomalyKpi = d.kpis.find((k) => k.key === "anomaly_count");
-      if (anomalyKpi && Number(anomalyKpi.value) === 36) {
+      if (anomalyKpi && Number(anomalyKpi.value) === 37) {
         ok(`Case10 KPI anomaly_count = 全量 distinct（${anomalyKpi.value} 条，hint="${anomalyKpi.hint}"）`);
       } else {
-        fail(`Case10 KPI anomaly_count 期望 36 实际 ${anomalyKpi?.value}（service 可能仍用 timeline.length 低报）`);
+        fail(`Case10 KPI anomaly_count 期望 37 实际 ${anomalyKpi?.value}（service 可能仍用 timeline.length 低报）`);
       }
 
       // Case11 timeline 截断到 30（UI 展示上限），不影响 KPI
@@ -339,14 +362,24 @@ try {
         fail(`Case11 timeline 期望 30 条 实际 ${d.anomalyTimeline.length}`);
       }
 
-      // Case12 anomalyOrgs.size 用全量 distinct（hint "涉 X 家加盟商"）→ bulk 35 个伪 org + s1 实 org = 36
-      // hint 文案 "涉 36 家加盟商"，匹配数字
+      // Case12 anomalyOrgs.size 用全量 distinct（hint "涉 X 家加盟商"）→ bulk 35 + s1 实 org + freshest = 37
       const hintMatch = (anomalyKpi?.hint ?? "").match(/(\d+)/);
       const hintOrgs = hintMatch ? Number(hintMatch[1]) : -1;
-      if (hintOrgs === 36) {
+      if (hintOrgs === 37) {
         ok(`Case12 anomalyOrgs 用全量 distinct（hint 提取 ${hintOrgs} 家）`);
       } else {
-        fail(`Case12 anomalyOrgs 期望 36 家 hint="${anomalyKpi?.hint}" 提取=${hintOrgs}`);
+        fail(`Case12 anomalyOrgs 期望 37 家 hint="${anomalyKpi?.hint}" 提取=${hintOrgs}`);
+      }
+
+      // Case13 timeline[0] 是 createdAt 最新的告警（freshest 字母序最小但时间最新）
+      // 旧 distinct + take + orderBy [relatedId desc] 会按 relatedId 字母倒序取前 30 → 'zzzz' bulk 抢占 → freshest 被丢
+      // 新 raw SQL 内层 DISTINCT ON + 外层 ORDER BY createdAt DESC LIMIT 30 → freshest 必在首位
+      const firstAnomaly = d.anomalyTimeline[0];
+      const freshestSettlementId = 'freshest-' + STAMP;
+      if (firstAnomaly?.settlementId === freshestSettlementId) {
+        ok(`Case13 timeline[0] = freshest 告警（settlementId=${firstAnomaly.settlementId}，按时间序排不被字母序截断）`);
+      } else {
+        fail(`Case13 timeline[0] 期望 settlementId=${freshestSettlementId} 实际 ${firstAnomaly?.settlementId}（疑似按 relatedId 字母序截断丢最新）`);
       }
     }
 
