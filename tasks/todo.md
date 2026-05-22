@@ -1,5 +1,20 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## M3-A 第五批：加盟商运营看板（HQ 视角）— 2026-05-21
+
+> 对齐 `plan_franchise.md` 5.3 节遗留 — 总部视角整体经营仪表盘
+> 决策（用户已确认）：① 嵌入 settlements 页顶部 Tab（不增路由）② status≥2 才入图（保守口径，status=1 单独黄牌 KPI）③ 加 from/to month picker
+
+- [x] schema: `franchiseDashboardQuerySchema` + `recentMonthsWindow` + `enumerateMonths` helper
+- [x] service: `src/services/franchise-dashboard.service.ts` — 4 query 并行 + JS 二维聚合 + 30s 内存缓存
+- [x] API: `GET /api/admin/franchise/dashboard?from&to` — withAuth + orgScopeAll 守卫
+- [x] UI: `dashboard-tab.tsx` — 5 KPI + 12 月堆叠面积图 + 分润占比 donut + Top10 横向条形 + 月结状态 pie + 异常告警 timeline + month picker
+- [x] settlements `page.tsx` 顶部加 Tabs（HQ 双 trigger 默认 dashboard、加盟商单 table）
+- [x] tsc --noEmit 0 错
+- [x] dev verify 11/11 全绿（字段契约 + status=1 不入图 + status≥2 入图金额精确 + Top10 排序 + pending KPI + anomaly timeline + 加盟商 403 + 远期窗口空数据 + 非法 from + from>to）
+- [x] prod deploy（./deploy.sh prod ssh-deploy）
+- [x] prod smoke 8/8（admin orgScopeAll=true + 字段契约 + 远期空 + 非法 from + from>to + UI Tab 双 trigger + 默认 dashboard 选中 + table 切换）
+
 ## M3-A 第四批：加盟商营收异常告警（同比/环比 ±20%）— 2026-05-21
 
 > 对齐 `plan_franchise.md` 5.3 节遗留 — 异常营收告警

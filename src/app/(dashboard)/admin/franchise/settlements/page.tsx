@@ -24,8 +24,12 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import {
+  Tabs, TabsContent, TabsList, TabsTrigger,
+} from "@/components/ui/tabs";
 import { SettlementDetailDialog } from "./settlement-detail-dialog";
 import { SettlementGenerateDialog } from "./settlement-generate-dialog";
+import { DashboardTab } from "./dashboard-tab";
 
 export interface SettlementRow {
   id: string;
@@ -171,6 +175,22 @@ export default function FranchiseSettlementsPage() {
         )}
       </div>
 
+      <Tabs defaultValue={isHq ? "dashboard" : "table"} className="flex-1 min-h-0 flex flex-col">
+        {isHq && (
+          <TabsList className="self-start">
+            <TabsTrigger value="dashboard">运营看板</TabsTrigger>
+            <TabsTrigger value="table">月结明细</TabsTrigger>
+          </TabsList>
+        )}
+
+        {isHq && (
+          <TabsContent value="dashboard" className="flex-1 min-h-0 overflow-y-auto">
+            <DashboardTab />
+          </TabsContent>
+        )}
+
+        <TabsContent value="table" className="flex-1 min-h-0 flex flex-col gap-4">
+
       {/* 筛选条 */}
       <div className="shrink-0 flex flex-wrap items-center gap-2">
         {isHq && (
@@ -274,6 +294,8 @@ export default function FranchiseSettlementsPage() {
         <Button size="sm" variant="outline" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>上一页</Button>
         <Button size="sm" variant="outline" disabled={page >= totalPages || loading} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>下一页</Button>
       </div>
+        </TabsContent>
+      </Tabs>
 
       <SettlementDetailDialog
         settlementId={detailId}
