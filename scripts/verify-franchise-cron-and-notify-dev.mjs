@@ -362,7 +362,8 @@ async function main() {
     if (dirtyCount === 0) ok("Case 1.3 非法 periodMonth 未写入脏月结");
     else fail(`Case 1.3 发现非法 periodMonth 脏数据：count=${dirtyCount}`);
 
-    const firstJobId = await runJob({ periodMonth: PERIOD_MONTH });
+    // organizationIds 白名单含 orgA+orgB（满足 Codex v8 手动守卫；orgB 无协议触发 Case 2.8 summary，不污染其他真实主体）
+    const firstJobId = await runJob({ periodMonth: PERIOD_MONTH, organizationIds: [ids.orgIdA, ids.orgIdB] });
     const firstDone = await waitForJobInList(firstJobId, "recentCompleted");
     if (firstDone) ok(`Case 2.1 首次 cron 在 ${firstDone.waitedMs}ms 内完成`);
     else fail("Case 2.1 首次 cron 未完成");
