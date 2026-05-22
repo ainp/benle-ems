@@ -27,9 +27,7 @@
 
 import { runAnomalyDetectionForPeriod } from "@/services/franchise-revenue-anomaly.service";
 import { notifyAdmins } from "@/lib/notifications/notify-admins";
-import { generateSettlementSchema } from "@/schemas/franchise-settlement";
-
-const cronPeriodMonthSchema = generateSettlementSchema.pick({ periodMonth: true });
+import { franchiseCronPayloadSchema } from "@/schemas/franchise-settlement";
 
 /** 上月 YYYY-MM（按 Asia/Shanghai 计算，与 franchise-monthly-settlement 共享同一语义） */
 function previousMonth(now: Date = new Date()): string {
@@ -41,22 +39,18 @@ function previousMonth(now: Date = new Date()): string {
   return `${targetYear}-${String(targetMonth1).padStart(2, "0")}`;
 }
 
-function resolvePeriodMonth(payload?: Record<string, unknown>): string {
-  if (!payload || payload.periodMonth === undefined) return previousMonth();
-  const parsed = cronPeriodMonthSchema.safeParse({ periodMonth: payload.periodMonth });
-  if (!parsed.success) {
-    const detail = parsed.error.issues.map((i) => i.message).join("；") || "月份范围必须是 01-12";
-    throw new Error(`非法 periodMonth=${String(payload.periodMonth)}，必须为 YYYY-MM 且月份范围为 01-12。${detail}`);
-  }
-  return parsed.data.periodMonth;
-}
-
 export async function runFranchiseRevenueAnomaly(payload?: Record<string, unknown>): Promise<void> {
-  const periodMonth = resolvePeriodMonth(payload);
-  const dryRun = payload?.dryRun === true;
-  const filterOrgIds = Array.isArray(payload?.organizationIds)
-    ? (payload?.organizationIds as unknown[]).filter((x): x is string => typeof x === "string")
-    : null;
+  // 严格 Zod 校验：任何字段类型不对或拼写错误直接抛错（防 dryRun:"true" 退化为 false 发真通知；
+  // 防 organizationIds:"abc" 退化为全量扫描）
+  const parsed = franchiseCronPayloadSchema.safeParse(payload ?? {});
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("；");
+    throw new Error(`非法 payload — ${detail}（合法字段：periodMonth=YYYY-MM、dryRun=boolean、organizationIds=string[]）`);
+  }
+  const { periodMonth: payloadPeriod, dryRun: payloadDryRun, organizationIds: payloadOrgIds } = parsed.data;
+  const periodMonth = payloadPeriod ?? previousMonth();
+  const dryRun = payloadDryRun === true;
+  const filterOrgIds = payloadOrgIds ?? null;
 
   const prefix = dryRun ? "[job:franchise-revenue-anomaly][DRY-RUN]" : "[job:franchise-revenue-anomaly]";
   console.log(`${prefix} 开始扫 period=${periodMonth} ${filterOrgIds ? `orgIds=${JSON.stringify(filterOrgIds)}` : "（全量）"}`);

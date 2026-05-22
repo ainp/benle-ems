@@ -62,6 +62,26 @@ export type ListSettlementsInput = z.infer<typeof listSettlementsSchema>;
 export type MarkPaidInput = z.infer<typeof markPaidSchema>;
 export type MarkDisputeInput = z.infer<typeof markDisputeSchema>;
 
+/**
+ * cron handler payload 共享 schema（franchise-monthly-settlement / franchise-revenue-anomaly 共用）
+ *
+ * .strict() + 严格类型：杜绝拼写错误退化为危险默认值。
+ *   ❌ 反例（旧版静默退化）：
+ *     - dryRun: "true"（字符串）→ `=== true` 比较为 false → 真发通知/写库
+ *     - organizationIds: "abc"（非数组）→ Array.isArray=false → null → 全量扫描
+ *     - 未知字段拼写错误（dryrun/orgIds/period_month）→ 静默被吞 → 走默认行为
+ *   ✅ 现在：上述任一非法值都会让 cron job 直接抛错进 failed 队列。
+ */
+export const franchiseCronPayloadSchema = z
+  .object({
+    periodMonth: PERIOD_MONTH.optional(),
+    dryRun: z.boolean().optional(),
+    organizationIds: z.array(z.string().min(1, "organizationIds 元素不能为空字符串")).optional(),
+  })
+  .strict();
+
+export type FranchiseCronPayload = z.infer<typeof franchiseCronPayloadSchema>;
+
 /** UTC 月边界 helper（periodMonth 'YYYY-MM' → [start, end)） */
 export function periodMonthRange(periodMonth: string): { start: Date; end: Date; year: number; month: number } {
   const [y, m] = periodMonth.split("-").map(Number);

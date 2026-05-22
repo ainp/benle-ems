@@ -26,9 +26,7 @@ import {
   FranchiseSettlementError,
 } from "@/services/franchise-settlement.service";
 import { notifyAdmins } from "@/lib/notifications/notify-admins";
-import { generateSettlementSchema } from "@/schemas/franchise-settlement";
-
-const cronPeriodMonthSchema = generateSettlementSchema.pick({ periodMonth: true });
+import { franchiseCronPayloadSchema } from "@/schemas/franchise-settlement";
 
 /** 上月 YYYY-MM（按 Asia/Shanghai 计算，刚跨月 cron 拿到上一日历月） */
 function previousMonth(now: Date = new Date()): string {
@@ -42,17 +40,6 @@ function previousMonth(now: Date = new Date()): string {
   return `${targetYear}-${String(targetMonth1).padStart(2, "0")}`;
 }
 
-function resolvePeriodMonth(payload?: Record<string, unknown>): string {
-  if (!payload || payload.periodMonth === undefined) return previousMonth();
-
-  const parsed = cronPeriodMonthSchema.safeParse({ periodMonth: payload.periodMonth });
-  if (!parsed.success) {
-    const detail = parsed.error.issues.map((i) => i.message).join("；") || "月份范围必须是 01-12";
-    throw new Error(`非法 periodMonth=${String(payload.periodMonth)}，必须为 YYYY-MM 且月份范围为 01-12。${detail}`);
-  }
-  return parsed.data.periodMonth;
-}
-
 interface SettlementResult {
   orgId: string;
   orgCode: string;
@@ -62,11 +49,16 @@ interface SettlementResult {
 }
 
 export async function runFranchiseMonthlySettlement(payload?: Record<string, unknown>): Promise<void> {
-  const periodMonth = resolvePeriodMonth(payload);
-  const dryRun = payload?.dryRun === true;
-  const filterOrgIds = Array.isArray(payload?.organizationIds)
-    ? (payload?.organizationIds as unknown[]).filter((x): x is string => typeof x === "string")
-    : null;
+  // 严格 Zod 校验：拼写错误/类型错误直接抛错（防 dryRun:"true" 退化为 false → 真发通知/写月结）
+  const parsed = franchiseCronPayloadSchema.safeParse(payload ?? {});
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("；");
+    throw new Error(`非法 payload — ${detail}（合法字段：periodMonth=YYYY-MM、dryRun=boolean、organizationIds=string[]）`);
+  }
+  const { periodMonth: payloadPeriod, dryRun: payloadDryRun, organizationIds: payloadOrgIds } = parsed.data;
+  const periodMonth = payloadPeriod ?? previousMonth();
+  const dryRun = payloadDryRun === true;
+  const filterOrgIds = payloadOrgIds ?? null;
 
   const where: Record<string, unknown> = { type: "franchisee", status: 1, deletedAt: null };
   if (filterOrgIds) where.id = { in: filterOrgIds.length > 0 ? filterOrgIds : ["__NO_ORG__"] };

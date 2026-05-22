@@ -533,11 +533,43 @@ async function main() {
   }
   ok(`Case 7：远期 ${PERIOD_REMOTE_FUTURE} 扫到 0 settlement 顺利完成`);
 
+  // Case 8-10: payload schema 严格校验（Codex stop-time review v7）
+  // 防止「拼写错误退化为危险默认值」开放风险：
+  //   dryRun:"true"（字符串）→ 旧版退化为 false → 真发通知；新版必须拒绝
+  //   organizationIds:"abc"（非数组）→ 旧版退化为 null → 全量扫描；新版必须拒绝
+  //   未知字段拼写错误（dryrun/orgIds/period_month）→ 旧版静默吞；新版必须拒绝
+  for (const [caseName, badPayload] of [
+    ["Case 8 dryRun 字符串", { periodMonth: PERIOD_CURRENT, dryRun: "true" }],
+    ["Case 9 organizationIds 非数组", { periodMonth: PERIOD_CURRENT, organizationIds: "abc" }],
+    ["Case 10 未知字段拼写错误", { periodMonth: PERIOD_CURRENT, dryrun: true }],
+  ]) {
+    const detailBefore = await jobDetail();
+    const failedBefore = detailBefore.counts?.failed ?? 0;
+    const delayedBefore = detailBefore.counts?.delayed ?? 0;
+    await runJob(badPayload);
+    const t0 = Date.now();
+    let detailAfter = detailBefore;
+    while (Date.now() - t0 < 20000) {
+      detailAfter = await jobDetail();
+      const f = detailAfter.counts?.failed ?? 0;
+      const d = detailAfter.counts?.delayed ?? 0;
+      if (f > failedBefore || d > delayedBefore) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const failedAfter = detailAfter.counts?.failed ?? 0;
+    const delayedAfter = detailAfter.counts?.delayed ?? 0;
+    if (failedAfter <= failedBefore && delayedAfter <= delayedBefore) {
+      fail(`${caseName}：应被 Zod 严格校验拒绝，实际 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+      return;
+    }
+    ok(`${caseName}：被 Zod 严格拒绝 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+  }
+
   // 最终断言
   if (process.exitCode === 1) {
     fail("总结：有断言失败");
   } else {
-    ok("总结：M3-A 第四批 anomaly cron + 通知链路 dev 验证 7/7 全绿");
+    ok("总结：M3-A 第四批 anomaly cron + 通知链路 dev 验证 10/10 全绿");
   }
 }
 

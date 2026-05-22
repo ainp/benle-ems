@@ -214,10 +214,38 @@ async function main() {
   }
   ok(`Case 6 空白名单守卫生效 — handler 顺利退出 completed ${emptyCompleted}→${afterEmpty.counts?.completed}`);
 
+  // Case 7-8: payload schema 严格校验（Codex stop-time review v7）
+  // 真实坑：手动补跑时把 dryRun:true 写成 dryRun:"true"，旧版会退化为 dryRun=false → 真的写通知
+  for (const [caseName, badPayload] of [
+    ["Case 7 dryRun 字符串", { periodMonth: REMOTE_FUTURE, dryRun: "true" }],
+    ["Case 8 organizationIds 非数组", { periodMonth: REMOTE_FUTURE, organizationIds: "abc" }],
+  ]) {
+    const before = await jobDetail();
+    const failedBefore = before.counts?.failed ?? 0;
+    const delayedBefore = before.counts?.delayed ?? 0;
+    await runJob(badPayload);
+    const t0 = Date.now();
+    let after = before;
+    while (Date.now() - t0 < 25000) {
+      after = await jobDetail();
+      const f = after.counts?.failed ?? 0;
+      const d = after.counts?.delayed ?? 0;
+      if (f > failedBefore || d > delayedBefore) break;
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    const failedAfter = after.counts?.failed ?? 0;
+    const delayedAfter = after.counts?.delayed ?? 0;
+    if (failedAfter <= failedBefore && delayedAfter <= delayedBefore) {
+      fail(`${caseName}：应被 Zod 严格校验拒绝，实际 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+      return;
+    }
+    ok(`${caseName}：被 Zod 严格拒绝 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+  }
+
   if (process.exitCode === 1) {
     fail("总结：有断言失败");
   } else {
-    ok("总结：M3-A 第四批 anomaly cron prod smoke 6/6 全绿（零副作用，零通知，零数据写入）");
+    ok("总结：M3-A 第四批 anomaly cron prod smoke 8/8 全绿（零副作用，零通知，零数据写入）");
   }
 }
 
