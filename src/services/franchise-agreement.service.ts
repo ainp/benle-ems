@@ -18,8 +18,9 @@ import type {
  *  - terminateFranchiseAgreement: 仅 status=1 生效 可终止；status 1→0 + terminatedAt + reason
  */
 
-export async function listFranchiseAgreements() {
+export async function listFranchiseAgreements(filter?: { organizationId?: string }) {
   return prisma.franchiseAgreement.findMany({
+    where: filter?.organizationId ? { organizationId: filter.organizationId } : undefined,
     orderBy: [{ status: "asc" }, { createdAt: "desc" }],
     include: {
       organization: { select: { id: true, code: true, name: true, type: true, status: true } },

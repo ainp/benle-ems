@@ -43,6 +43,16 @@ export function __resetOrgDerivationCache() {
   campusOrgCache.clear();
 }
 
+/**
+ * 校区 organizationId 重派后必须立即作废该 campus 的缓存项，否则 60s 窗口内
+ * 新创建的 lead/student/order 等仍按旧 orgId 落库（lessons #181 + M2.3 阶段 5）。
+ *
+ * 单实例进程内即时生效；多副本部署最多滞后 60s（与 cache TTL 一致，可接受）。
+ */
+export function invalidateCampusOrgCache(campusId: string): void {
+  campusOrgCache.delete(campusId);
+}
+
 async function getHqOrgId(client: PrismaClient): Promise<string> {
   const now = Date.now();
   if (_hqOrgId && _hqOrgIdExpires > now) return _hqOrgId;

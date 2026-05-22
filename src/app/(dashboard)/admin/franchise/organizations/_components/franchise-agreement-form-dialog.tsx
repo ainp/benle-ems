@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/select";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
-import type { FranchiseAgreementRow } from "./franchise-agreements-sub-tab";
+import type { FranchiseAgreementRow } from "./types";
 
 interface OrgOption { id: string; code: string; name: string; type: "direct" | "franchisee"; status: number }
 
@@ -21,6 +21,10 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   agreement: FranchiseAgreementRow | null; // null = 新建
   onSuccess: () => void;
+  /**
+   * 详情页 agreements tab 锁定模式：组织 id + 名称已知，跳过 picker
+   */
+  lockedOrg?: { id: string; name: string; code: string };
 }
 
 const ROYALTY_BASE_LABELS: Record<string, string> = {
@@ -41,7 +45,7 @@ function dateToIso(s: string): string | null {
   return new Date(`${s}T00:00:00.000Z`).toISOString();
 }
 
-export function FranchiseAgreementFormDialog({ open, onOpenChange, agreement, onSuccess }: Props) {
+export function FranchiseAgreementFormDialog({ open, onOpenChange, agreement, onSuccess, lockedOrg }: Props) {
   const [orgs, setOrgs] = useState<OrgOption[]>([]);
   const [organizationId, setOrganizationId] = useState("");
   const [contractNo, setContractNo] = useState("");
@@ -64,14 +68,17 @@ export function FranchiseAgreementFormDialog({ open, onOpenChange, agreement, on
 
   useEffect(() => {
     if (!open) return;
-    fetch("/api/organizations")
-      .then((r) => r.json())
-      .then((j) => {
-        if (j.success && Array.isArray(j.data)) {
-          setOrgs(j.data.filter((o: OrgOption) => o.type === "franchisee" && o.status === 1));
-        }
-      })
-      .catch(() => {});
+    // lockedOrg 模式：跳过 org picker 数据拉取（详情页已知主体）
+    if (!lockedOrg) {
+      fetch("/api/organizations")
+        .then((r) => r.json())
+        .then((j) => {
+          if (j.success && Array.isArray(j.data)) {
+            setOrgs(j.data.filter((o: OrgOption) => o.type === "franchisee" && o.status === 1));
+          }
+        })
+        .catch(() => {});
+    }
 
     if (agreement) {
       setOrganizationId(agreement.organizationId);
@@ -87,13 +94,13 @@ export function FranchiseAgreementFormDialog({ open, onOpenChange, agreement, on
       setContractPdfUrl(agreement.contractPdfUrl);
       setSignedAt(toDateInput(agreement.signedAt));
     } else {
-      setOrganizationId(""); setContractNo("");
+      setOrganizationId(lockedOrg?.id ?? ""); setContractNo("");
       setEffectiveFrom(""); setEffectiveTo(""); setStatus(2);
       setRoyaltyRatePct("15"); setRoyaltyBase("gross_revenue");
       setMonthlyManagementFee("0"); setMinMonthlyRevenue("");
       setSettlementDay("10"); setContractPdfUrl(null); setSignedAt("");
     }
-  }, [open, agreement]);
+  }, [open, agreement, lockedOrg]);
 
   async function handleUploadPdf(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
@@ -174,17 +181,24 @@ export function FranchiseAgreementFormDialog({ open, onOpenChange, agreement, on
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>加盟商 <span className="text-red-500">*</span></Label>
-                <Select value={organizationId} onValueChange={setOrganizationId} disabled={isEdit}>
-                  <SelectTrigger><SelectValue placeholder="选择加盟商" /></SelectTrigger>
-                  <SelectContent>
-                    {orgs.map((o) => (
-                      <SelectItem key={o.id} value={o.id}>
-                        {o.name} <span className="text-xs text-muted-foreground font-mono">（{o.code}）</span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {isEdit && <p className="text-xs text-muted-foreground mt-1">加盟商绑定后不可改</p>}
+                {lockedOrg ? (
+                  <div className="h-9 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+                    {lockedOrg.name}{" "}
+                    <span className="text-xs text-muted-foreground font-mono">（{lockedOrg.code}）</span>
+                  </div>
+                ) : (
+                  <Select value={organizationId} onValueChange={setOrganizationId} disabled={isEdit}>
+                    <SelectTrigger><SelectValue placeholder="选择加盟商" /></SelectTrigger>
+                    <SelectContent>
+                      {orgs.map((o) => (
+                        <SelectItem key={o.id} value={o.id}>
+                          {o.name} <span className="text-xs text-muted-foreground font-mono">（{o.code}）</span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {isEdit && !lockedOrg && <p className="text-xs text-muted-foreground mt-1">加盟商绑定后不可改</p>}
               </div>
               <div>
                 <Label>合同编号 <span className="text-red-500">*</span></Label>

@@ -17,8 +17,9 @@ import type { CreateUserOrganizationInput } from "@/schemas/user-organization";
  *      自我守卫：HQ.hq_admin 至少保留 1 条（避免清空导致 super_admin 失去全局 scope）
  */
 
-export async function listUserOrganizations() {
+export async function listUserOrganizations(filter?: { organizationId?: string }) {
   return prisma.userOrganization.findMany({
+    where: filter?.organizationId ? { organizationId: filter.organizationId } : undefined,
     orderBy: [{ createdAt: "desc" }],
     include: {
       user: { select: { id: true, username: true, nickname: true, status: true, deletedAt: true } },

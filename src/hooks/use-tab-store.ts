@@ -138,6 +138,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/reports": "数据报表",
   "/reports/legacy": "报表归档",
   "/settings": "系统设置",
+  "/admin/franchise/organizations": "加盟商管理",
   "/admin/franchise/settlements": "加盟分润",
   "/admin/jobs": "任务管理",
   ...Object.fromEntries(ALL_REPORT_SUB_NAV_TABS.map((t) => [t.path, t.label])),
@@ -147,6 +148,7 @@ const ROUTE_TITLES: Record<string, string> = {
 const DYNAMIC_TITLES: Array<{ pattern: RegExp; title: string }> = [
   { pattern: /^\/marketing\/[^/]+$/, title: "线索详情" },
   { pattern: /^\/students\/[^/]+$/, title: "学生详情" },
+  { pattern: /^\/admin\/franchise\/organizations\/[^/]+$/, title: "加盟商详情" },
   { pattern: /^\/orders\/create$/, title: "新建订单" },
   { pattern: /^\/orders\/[^/]+$/, title: "订单详情" },
   { pattern: /^\/classes\/[^/]+$/, title: "班级详情" },

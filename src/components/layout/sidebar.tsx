@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Users, GraduationCap, ShoppingCart, Calendar, Clock,
-  BarChart3, Settings, Megaphone, CreditCard, Home, CalendarClock, Network, ListChecks, Wallet,
+  BarChart3, Settings, Megaphone, CreditCard, Home, CalendarClock, Network, ListChecks, Wallet, Building2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CampusSwitcher } from "./campus-switcher";
@@ -37,6 +37,7 @@ const navItems: NavItem[] = [
   { title: "课时管理", href: "/class-hours", icon: Clock, permission: "class-hours:read" },
   { title: "数据报表", href: "/reports", icon: BarChart3, permission: "reports:read" },
   { title: "系统设置", href: "/settings", icon: Settings },
+  { title: "加盟商管理", href: "/admin/franchise/organizations", icon: Building2, superAdminOnly: true },
   { title: "加盟分润", href: "/admin/franchise/settlements", icon: Wallet, franchiseAccess: true },
   { title: "任务管理", href: "/admin/jobs", icon: ListChecks, superAdminOnly: true },
 ];

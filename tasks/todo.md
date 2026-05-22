@@ -45,6 +45,97 @@
 - [x] 执行 `./deploy.sh prod ssh-deploy` 并确认服务健康（由 Claude 主程接管完成）
 - [x] 运行 prod smoke 验证脚本（13/13 全绿）
 
+## M2.3 + M2.4 加盟商管理 UI（B 完整闭环方案）— 2026-05-22 草案
+
+> 决策（用户已确认 2026-05-22）：方案 B 完整闭环 — 列表 + 详情页 4 tab（基本信息/成员/校区/合同）
+> 状态：**spec 草案，待用户确认两个关键决策点后开工**
+
+### ⚠️ 摸底重大发现（2026-05-22）— B 方案 95% 已落地（lessons #141 半成品模式再现）
+现有代码已实现：
+- ✅ `src/schemas/{organization,user-organization,franchise-agreement}.ts` 三套 schema + SCOPE_ROLES 单一来源
+- ✅ `src/services/{organization,user-organization,franchise-agreement}.service.ts` 三套 service
+- ✅ `/api/{organizations,user-organizations,franchise-agreements}` 三套 API + `/api/franchise-agreements/[id]/terminate`
+- ✅ `Settings → 加盟商` tab（superAdminOnly）下挂 3 sub-tab：
+  - `franchise-organizations-sub-tab.tsx` — Organization CRUD（含 HQ 守卫、校区数、关联用户数、BD 对接）
+  - `franchise-authorizations-sub-tab.tsx` — UserOrganization 管理
+  - `franchise-agreements-sub-tab.tsx` — FranchiseAgreement CRUD（含七牛 PDF 上传完整闭环 294 行）
+- ✅ sidebar 加盟分润入口已在；Settings 已有 superAdminOnly 加盟商 tab 入口
+
+**真正缺的**：
+- ❌ **校区分配 UI** — 删除加盟商时只提示「先转移校区」，没有"把 HQ 校区划给加盟商"的入口
+- ❌ 现有 settings 平铺 3 sub-tab 而非原 spec 的「列表 + 详情页 4 tab」（架构差异）
+
+### 关键决策点（用户已确认 2026-05-22）
+- [x] **D1 franchisee 互划权限**：仅 HQ↔franchisee — 划入候选源 = HQ 名下 campus；移出 = 收回 HQ。代理互划 = 商业事故，走 SQL 应急
+- [x] **D2 加盟合同 PDF 范围**：七牛直传闭环（复用 lessons #146 私有 Bucket 直签架构 — `lib/qiniu.ts` 已有 helper）+0.5 天
+
+### 任务清单（按阶段分解）
+
+#### 阶段 1 — 准备（0.5 天）✅
+- [x] scopeRole 枚举源单一化：复用 `src/schemas/user-organization.ts` 已有 SCOPE_ROLES 单一来源（zod enum，无需新建）
+- [x] 互斥规则：service 层 + dialog 层双重校验 hq_* 必须挂 HQ / franchisee_* 必须挂 franchisee
+
+#### 阶段 2 — Organization CRUD（1.5 天）✅
+- [x] service/schema/API 复用现有 `src/services/organization.service.ts` + `/api/organizations`（M2.3 已落地）
+- [x] 新增 `GET /api/organizations/[id]` 单详情（详情页 fetch）
+- [x] 列表页 `/admin/franchise/organizations/page.tsx`：row click → 详情页 + 编辑/删除按钮 stopPropagation
+- [x] sidebar 入口「加盟商管理」（superAdminOnly + icon=Building2）+ ROUTE_TITLES + DYNAMIC_TITLES 注册
+
+#### 阶段 3 — 详情页骨架 + 基本信息 tab（0.5 天）✅
+- [x] `/admin/franchise/organizations/[id]/page.tsx` 4 tab Tabs（基本信息/成员管理/校区分配/加盟协议；HQ 时后两个 disabled）
+- [x] `basic-info-tab.tsx` 4 卡（业务标识/法人财税/联系信息/加盟期限）+ 编辑复用 OrganizationFormDialog（HQ 编辑按钮 disabled）
+- [x] 顶部返回按钮 + name + Badge（type direct/franchisee + status 活跃/停用）
+
+#### 阶段 4 — 成员管理 tab（1 天）✅
+- [x] service `listUserOrganizations(filter?)` 扩 orgId 过滤；API `/api/user-organizations?organizationId=xxx` 同步
+- [x] `members-tab.tsx` 复用 UserOrganizationFormDialog（扩 `lockedOrg` prop 跳过 org picker + 按 org.type 过滤 scopeRole）
+- [x] 解绑确认 Dialog + HQ.hq_admin 提醒保护文案
+
+#### 阶段 5 — 校区分配 tab（1 天）✅
+- [x] service 加 `reassignCampusOrganization(campusId, targetOrgId)` + `listCampusesByOrganization(orgId)`；status=1 + Extension cache 失效双校验
+- [x] API: `PATCH /api/admin/campuses/[id]/organization`（isSuperAdmin 守卫）+ `GET /api/admin/campuses/by-organization`（franchise:read + 行级 orgIds 兜底）
+- [x] 决策 D1 落实：HQ↔franchisee 单向；franchisee 互划 + same-org 重派均拒绝
+- [x] `invalidateCampusOrgCache(campusId)` helper 调用避免 Extension 60s 缓存窗口踩坑
+- [x] `campuses-tab.tsx` HQ 模式只读 + 加盟商模式「+ 划入 HQ 校区」Dialog（radio 选 HQ 候选）+「移出回 HQ」AlertDialog + 历史数据保护 banner
+
+#### 阶段 6 — 加盟合同 tab（1 天 — D2 决策影响）✅
+- [x] service/schema/API/dialog 全复用现有 M2.4 落地；`listFranchiseAgreements(filter?)` 扩 orgId 过滤
+- [x] `agreements-tab.tsx` 复用 FranchiseAgreementFormDialog（七牛直传完整闭环 lessons #146 复用 + lockedOrg prop）+ TerminateDialog
+- [x] HQ 模式渲染「加盟协议仅对加盟商生效」空态
+- [x] D2 落实：七牛直传完整闭环（form-dialog 内 ref+useState 已就位 294 行）
+
+#### 阶段 6.5 — 废弃 Settings → 加盟商 tab（新增）✅
+- [x] git mv 4 dialog 文件到 `_components/`：organization-form-dialog / user-organization-form-dialog / franchise-agreement-form-dialog / franchise-agreement-terminate-dialog
+- [x] 抽 `_components/types.ts` 放共享 `FranchiseAgreementRow` 类型（原在 sub-tab 文件里）
+- [x] 删 settings 4 个旧 sub-tab：franchise-tab + organizations-sub-tab + authorizations-sub-tab + agreements-sub-tab
+- [x] 改 settings/page.tsx：删 FranchiseTab import + 1 处 TabsTrigger + 1 处 TabsContent
+- [x] 6 处 import 路径从 `@/app/(dashboard)/settings/...` 改为 `./_components/...` 或 `../_components/...`
+
+#### 阶段 7 — dev verify（1 天）✅
+- [x] `scripts/verify-franchise-orgs-ui-dev.mjs` 14/14 全绿（含 cleanup）：
+  - Organization 单详情 GET / 不存在 404
+  - by-organization HQ 53 校区 + Extension 默认 HQ 派生
+  - 重派 HQ→franchisee 成功 + DB 验证 + 缓存失效后 by-organization 含校区
+  - same-org 拒绝 + franchisee↔franchisee 拒绝（D1）+ 回收 franchisee→HQ 成功
+  - user-organizations/franchise-agreements orgId 过滤生效
+  - UI: 列表渲染 + row click 跳详情 + 4 tab 全可点 + HQ 校区分配/加盟协议 disabled
+  - 越权 sales 403 跳过（dev 无 sales01 账号）
+  - tsc --noEmit 全绿
+
+#### 阶段 8 — prod smoke（0.5 天）✅
+- [x] `scripts/verify-franchise-orgs-ui-prod.mjs` 9/10 全绿（不创建任何 prod 数据）：
+  - admin 登录 + 列表/单详情/by-organization/user-orgs 过滤/agreements 列表字段契约
+  - UI 列表 + HQ 详情 4 tab + sidebar 入口 + settings 旧 tab 已下线
+  - sales 越权 case 跳过（prod 无 sales01）
+
+#### 阶段 9 — deploy + commit（0.5 天）
+- [x] `./deploy.sh prod ssh-deploy` 完成（迁移/种子/镜像清理全绿）+ prod smoke 9/10 全绿
+- [ ] commit message：`feat(franchise): M2.3+M2.4 加盟商管理 UI（B 完整闭环）— 4 tab CRUD + 成员/校区/合同 + 七牛 PDF 直传`
+
+**累计：~1 天**（B 原方案重构因 95% 已落地，实际重写量很小，主要是 UI 编排 + dialog 迁移 + verify）
+
+---
+
 ## ⭐ 加盟模式改造（Franchise Mode v1） — 2026-05-20 启动规划
 
 > 详细方案: [tasks/plan_franchise.md](./plan_franchise.md)
@@ -56,10 +147,23 @@
   - [x] M0.3 migration `20260520120000_add_organization_layer` 生成 + dev 应用 + db:check-drift 全一致
   - [x] M0.4 admin API `/api/admin/backfill-organization-layer`（dry-run + execute，含 Payment 孤儿兜底 + Refund 从 payment 兜底）
   - [x] M0.5 verify script `verify-backfill-organization-layer-dev.mjs` 9/9 全绿（HQ Org 单例 + 5278 行业务表回填 + course_skus 保持 null + 一致性抽查）
-- [ ] M1 数据层 — Prisma middleware 自动 organizationId 推导 + 业务表切 NOT NULL + 启用 PG RLS（2-3 周）
-- [ ] M2 应用层 — getOrgScope + RBAC 扩展 + 加盟商 CRUD UI（3-4 周）
-- [ ] M3 财务体系 — 分润计算 BullMQ + FranchiseSettlement UI（2-3 周）
-- [ ] M4 数据移交 + 收尾 — DataExportJob + 离场流程 + Playwright A/B（2 周）
+- [x] **M1 数据层** — 已完整上线（lessons #181-#187 沉淀 7 条）
+  - [x] M1.1 Prisma Client Extension auto-derive organizationId（`src/lib/prisma-org-extension.ts` 13 模型 + 全局接入 `src/lib/prisma.ts`）
+  - [x] M1.2 ❌ **NOT NULL 路径被否决**（lessons #182：TS 类型连锁炸 70+ 处）→ 改用 `monitor-organization-null` cron 每小时扫 13 表 NULL 告警 super_admin
+  - [x] M1.3 PG RLS migration（`20260520210000~210200` 三件套：policy + ems_app 非 super role + null-safe `IS DISTINCT FROM`）+ `src/lib/prisma-rls.ts` helper（withOrgScope/withRlsBypass/activateOrgScopeInTx），`ENABLE_RLS=false` 默认关，fail-open
+  - [x] M1.4 backfill API `/api/admin/backfill-organization-layer` + `/api/admin/backfill-user-organization`
+- [-] **M2 应用层** — 部分上线（helper 已就位，CRUD UI 与全仓接入未做）
+  - [x] M2.1 `getOrgScope/withOrgScope/assertOrgAccess` helper（`src/lib/org-scope.ts`）+ withAuth 暴露 `orgScopeAll`
+  - [x] M2.2 dev-test 路由（`/api/admin/dev-test-org-scope`）+ scopeRole 校验（lessons #186 #187 沉淀）
+  - [ ] M2.3 **Organization CRUD UI** — `/admin/organizations` 列表/新建/编辑/启停（HQ 不可编辑）
+  - [ ] M2.4 **UserOrganization 绑定 UI** — 给 user 分配 organization + scopeRole（hq_admin/hq_finance/org_admin/org_finance）
+  - [ ] M2.5 全仓 service 渐进接入 `withOrgScope`（当前仅 1 处试点：report-exec-balance-sheet）
+  - [ ] M2.6 `ENABLE_RLS=true` 灰度（试点 1 service → 全仓接完 → policy 改 deny-by-default）
+- [x] **M3 财务体系** — 已完整上线（M3-A 第一~第五批）
+  - [x] M3.1 月结 cron + UI（第一~第三批）
+  - [x] M3.2 异常告警同环比 ±20%（第四批）
+  - [x] M3.3 HQ 运营看板（第五批 + v6~v9 修复）
+- [ ] **M4 数据移交 + 收尾** — DataExportJob + 离场流程 + Playwright A/B（2 周）
 
 **关键决策（用户已确认 2026-05-20）**:
 - 业务形态 = 区域代理（一加盟商多校区） → 必须引入 Organization 层

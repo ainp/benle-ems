@@ -17,9 +17,10 @@ import {
  * 权限：franchise:write（仅 super_admin / hq_admin 投影命中）
  */
 
-async function handleGet(_req: NextRequest, _ctx: AuthContext) {
+async function handleGet(request: NextRequest, _ctx: AuthContext) {
   try {
-    const rows = await listFranchiseAgreements();
+    const organizationId = request.nextUrl.searchParams.get("organizationId") ?? undefined;
+    const rows = await listFranchiseAgreements({ organizationId });
     return success(rows);
   } catch (e) {
     return serverError(e, "查询加盟协议失败");

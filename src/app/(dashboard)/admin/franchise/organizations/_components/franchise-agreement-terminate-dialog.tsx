@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
-import type { FranchiseAgreementRow } from "./franchise-agreements-sub-tab";
+import type { FranchiseAgreementRow } from "./types";
 
 interface Props {
   open: boolean;

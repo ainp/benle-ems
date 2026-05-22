@@ -17,9 +17,10 @@ import { createUserOrganizationSchema } from "@/schemas/user-organization";
  *   - 读列表也要 write 权限：因为列表包含敏感 scopeRole 分配明细，read 阶段也只对 HQ 总部老大开放
  */
 
-async function handleGet(_req: NextRequest, _ctx: AuthContext) {
+async function handleGet(request: NextRequest, _ctx: AuthContext) {
   try {
-    const rows = await listUserOrganizations();
+    const organizationId = request.nextUrl.searchParams.get("organizationId") ?? undefined;
+    const rows = await listUserOrganizations({ organizationId });
     return success(rows);
   } catch (e) {
     return serverError(e, "查询失败");

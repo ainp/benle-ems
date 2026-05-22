@@ -31,6 +31,11 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess: () => void;
+  /**
+   * 详情页 members tab 模式：锁定 organizationId，仅让选 user + scopeRole。
+   * 若传入，将隐藏主体 picker 并自动按 org.type 过滤合法 scopeRole 选项。
+   */
+  lockedOrg?: { id: string; code: string; type: "direct" | "franchisee" };
 }
 
 const SCOPE_ROLES = [
@@ -41,7 +46,7 @@ const SCOPE_ROLES = [
   { value: "franchisee_admin", label: "franchisee_admin（加盟商授权管理员）", orgType: "franchisee" as const },
 ];
 
-export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Props) {
+export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lockedOrg }: Props) {
   const [users, setUsers] = useState<UserOption[]>([]);
   const [orgs, setOrgs] = useState<OrgOption[]>([]);
   const [userId, setUserId] = useState("");
@@ -51,7 +56,9 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Pr
 
   useEffect(() => {
     if (!open) return;
-    setUserId(""); setOrganizationId(""); setScopeRole("");
+    setUserId(""); setScopeRole("");
+    // lockedOrg 模式：组织 id 锁死，无需拉 org 列表
+    setOrganizationId(lockedOrg?.id ?? "");
     // 拉用户列表（settings:read 已对所有 super_admin/hq_admin 开放）
     fetch("/api/users?simple=true")
       .then((r) => r.json())
@@ -63,15 +70,17 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Pr
         }
       })
       .catch(() => {});
-    fetch("/api/organizations")
-      .then((r) => r.json())
-      .then((j) => {
-        if (j.success && Array.isArray(j.data)) {
-          setOrgs(j.data.map((o: OrgOption) => ({ id: o.id, code: o.code, name: o.name, type: o.type })));
-        }
-      })
-      .catch(() => {});
-  }, [open]);
+    if (!lockedOrg) {
+      fetch("/api/organizations")
+        .then((r) => r.json())
+        .then((j) => {
+          if (j.success && Array.isArray(j.data)) {
+            setOrgs(j.data.map((o: OrgOption) => ({ id: o.id, code: o.code, name: o.name, type: o.type })));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [open, lockedOrg]);
 
   // scopeRole 决定可选 org 列表
   //   hq_*         → 仅 code='HQ' 的主体（type=direct 不充分，见 service 锁死注释）
@@ -82,6 +91,14 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Pr
     if (scopeRole.startsWith("franchisee_")) return orgs.filter((o) => o.type === "franchisee");
     return orgs;
   }, [scopeRole, orgs]);
+
+  // lockedOrg 模式：按 org.type 过滤合法 scopeRole（HQ → hq_*；franchisee → franchisee_*）
+  const filteredScopeRoles = useMemo(() => {
+    if (!lockedOrg) return SCOPE_ROLES;
+    if (lockedOrg.code === HQ_CODE) return SCOPE_ROLES.filter((s) => s.value.startsWith("hq_"));
+    if (lockedOrg.type === "franchisee") return SCOPE_ROLES.filter((s) => s.value.startsWith("franchisee_"));
+    return [];
+  }, [lockedOrg]);
 
   // scopeRole 变化时如果当前 organizationId 不在 filteredOrgs 内，清空
   useEffect(() => {
@@ -125,30 +142,32 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess }: Pr
             <Select value={scopeRole} onValueChange={setScopeRole}>
               <SelectTrigger><SelectValue placeholder="选择 scopeRole" /></SelectTrigger>
               <SelectContent>
-                {SCOPE_ROLES.map((s) => (
+                {filteredScopeRoles.map((s) => (
                   <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
-          <div>
-            <Label>主体 <span className="text-red-500">*</span></Label>
-            <Select value={organizationId} onValueChange={setOrganizationId} disabled={!scopeRole}>
-              <SelectTrigger><SelectValue placeholder={scopeRole ? "选择主体" : "请先选 scopeRole"} /></SelectTrigger>
-              <SelectContent>
-                {filteredOrgs.map((o) => (
-                  <SelectItem key={o.id} value={o.id}>
-                    {o.name} <span className="text-xs text-muted-foreground font-mono">（{o.code}）</span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {scopeRole && filteredOrgs.length === 0 && (
-              <p className="text-xs text-muted-foreground mt-1">
-                没有匹配的主体（{scopeRole.startsWith("hq_") ? "总部 HQ" : "加盟商"}）
-              </p>
-            )}
-          </div>
+          {!lockedOrg && (
+            <div>
+              <Label>主体 <span className="text-red-500">*</span></Label>
+              <Select value={organizationId} onValueChange={setOrganizationId} disabled={!scopeRole}>
+                <SelectTrigger><SelectValue placeholder={scopeRole ? "选择主体" : "请先选 scopeRole"} /></SelectTrigger>
+                <SelectContent>
+                  {filteredOrgs.map((o) => (
+                    <SelectItem key={o.id} value={o.id}>
+                      {o.name} <span className="text-xs text-muted-foreground font-mono">（{o.code}）</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {scopeRole && filteredOrgs.length === 0 && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  没有匹配的主体（{scopeRole.startsWith("hq_") ? "总部 HQ" : "加盟商"}）
+                </p>
+              )}
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
