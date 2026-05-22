@@ -145,9 +145,13 @@ export async function getFranchiseDashboard(
   }
 
   const months = enumerateMonths(from, to);
+  const anomalyWindowStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
-  // 4 个并行 query — 不存在依赖关系
-  const [settlements, anomalies, pendingCount, activeOrgCount] = await Promise.all([
+  // 5 个并行 query — 不存在依赖关系
+  // 告警拆两路：
+  //   1) raw SQL COUNT(DISTINCT relatedId) 拿真实告警事件数 + 涉及加盟商数（PG 引擎计算，零内存压力）
+  //   2) distinct + take=30 拿 timeline 详情（DB 端 DISTINCT ON 后 LIMIT 30，避免无上限内存去重）
+  const [settlements, anomalyTotals, anomalies, pendingCount, activeOrgCount] = await Promise.all([
     prisma.franchiseSettlement.findMany({
       where: {
         periodMonth: { gte: from, lte: to },
@@ -169,16 +173,26 @@ export async function getFranchiseDashboard(
         },
       },
     }),
-    // 异常告警单 settlement 触发会写 N 行（每 HQ 财务 + 每加盟商负责人各一条，relatedId='anomaly:<settlementId>' 相同）
-    // 走 PG DISTINCT ON (relatedId) 在 DB 端去重；不能再用 take，否则 distinct relatedId 超过 take 上限时 KPI 会低报
-    // 配合 orderBy [{ relatedId }, { createdAt }] 让每个 relatedId 取最新一条（PG DISTINCT ON 语义）
+    // KPI 用：DB 端聚合 COUNT(DISTINCT) — 单 row 返回，零内存压力，无论 30 天内告警有多少
+    // org_count 用 jsonb body->>'organizationId' 二级抽取（business notify 写入时已落 body.organizationId）
+    prisma.$queryRaw<[{ anomaly_count: bigint; org_count: bigint }]>`
+      SELECT
+        COUNT(DISTINCT "relatedId")::bigint AS anomaly_count,
+        COUNT(DISTINCT (body->>'organizationId'))::bigint AS org_count
+      FROM notifications
+      WHERE type = 'franchise_revenue_anomaly'
+        AND "createdAt" >= ${anomalyWindowStart}
+    `,
+    // Timeline 用：DB 端 DISTINCT ON (relatedId) + LIMIT 30，每个 relatedId 取 createdAt 最大那条
+    // take 与 ANOMALY_TIMELINE_LIMIT 绑定，确保 DB 返回行数 ≤ 30，零无上限风险
     prisma.notification.findMany({
       where: {
         type: "franchise_revenue_anomaly",
-        createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
+        createdAt: { gte: anomalyWindowStart },
       },
       distinct: ["relatedId"],
       orderBy: [{ relatedId: "desc" }, { createdAt: "desc" }],
+      take: ANOMALY_TIMELINE_LIMIT,
       select: {
         id: true,
         createdAt: true,
@@ -298,13 +312,13 @@ export async function getFranchiseDashboard(
     .filter((r) => r.count > 0);
 
   // ============== 5. 异常告警 timeline（近 30 天） ==============
-  // anomalies 已在 DB 端 DISTINCT ON (relatedId) 去重，每个 relatedId 取 createdAt 最大那条
-  // distinct 配合 orderBy [relatedId desc, createdAt desc]，结果按 relatedId 排序，需重新按时间排
-  // KPI anomaly_count = sortedAnomalies.length（全量 distinct）；timeline = slice(0, TIMELINE_LIMIT) 仅展示
+  // anomalies 已在 DB 端 DISTINCT ON (relatedId) + LIMIT ANOMALY_TIMELINE_LIMIT，每条对应一个 distinct relatedId
+  // distinct 配合 orderBy [relatedId desc, createdAt desc]，结果按 relatedId 排序，需重新按 createdAt 排
+  // KPI anomaly_count 用 anomalyTotals（raw SQL COUNT DISTINCT），timeline 仅做 UI 展示
   const sortedAnomalies = [...anomalies].sort(
     (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
   );
-  const anomalyTimeline: AnomalyTimelineRow[] = sortedAnomalies.slice(0, ANOMALY_TIMELINE_LIMIT).map((n) => {
+  const anomalyTimeline: AnomalyTimelineRow[] = sortedAnomalies.map((n) => {
     // body 是 JSON：franchise-revenue-anomaly service 写入 { settlementId, organizationId, orgCode, orgName, periodMonth, dimensions:[{dimension, deltaRate, triggered}] }
     const body = (n.body ?? {}) as Record<string, unknown>;
     const dims = Array.isArray(body.dimensions) ? body.dimensions : [];
@@ -333,14 +347,9 @@ export async function getFranchiseDashboard(
     .filter((s) => s.periodMonth === currentMonth)
     .reduce((acc, s) => acc + s.royaltyAmountCents, BigInt(0));
 
-  // KPI 必须基于 sortedAnomalies（全量 distinct），而非 anomalyTimeline（被 TIMELINE_LIMIT 截断）
-  // 否则告警事件数 > TIMELINE_LIMIT 时 KPI 会低报
-  const anomalyOrgs = new Set<string>();
-  for (const a of sortedAnomalies) {
-    const body = (a.body ?? {}) as Record<string, unknown>;
-    if (typeof body.organizationId === "string") anomalyOrgs.add(body.organizationId);
-  }
-  const anomalyCount = sortedAnomalies.length;
+  // KPI 用 anomalyTotals raw SQL COUNT(DISTINCT) — DB 端聚合，永不被 timeline LIMIT 截断
+  const anomalyCount = Number(anomalyTotals[0]?.anomaly_count ?? BigInt(0));
+  const anomalyOrgCount = Number(anomalyTotals[0]?.org_count ?? BigInt(0));
 
   const kpis: DashboardKpi[] = [
     {
@@ -379,7 +388,7 @@ export async function getFranchiseDashboard(
       value: anomalyCount,
       unit: "条",
       tone: anomalyCount > 0 ? "danger" : "success",
-      hint: anomalyCount > 0 ? `涉 ${anomalyOrgs.size} 家加盟商` : "无异常",
+      hint: anomalyCount > 0 ? `涉 ${anomalyOrgCount} 家加盟商` : "无异常",
     },
   ];
 
