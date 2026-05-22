@@ -101,10 +101,12 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
   }, [lockedOrg]);
 
   // scopeRole 变化时如果当前 organizationId 不在 filteredOrgs 内，清空
+  // lockedOrg 模式下不拉 orgs（filteredOrgs 恒为空数组），必须跳过避免误清空 lockedOrg.id
   useEffect(() => {
+    if (lockedOrg) return;
     if (!organizationId) return;
     if (!filteredOrgs.find((o) => o.id === organizationId)) setOrganizationId("");
-  }, [scopeRole, filteredOrgs, organizationId]);
+  }, [lockedOrg, scopeRole, filteredOrgs, organizationId]);
 
   async function handleSubmit() {
     if (!userId) { toast.error("请选择用户"); return; }

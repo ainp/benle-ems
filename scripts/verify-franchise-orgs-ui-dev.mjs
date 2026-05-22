@@ -259,6 +259,61 @@ try {
   if (hqCampusDisabled && hqAgreementDisabled) ok("Case14 HQ 详情页 校区分配/加盟协议 tab 已禁用");
   else fail(`Case14 HQ tab disabled 异常 campus=${hqCampusDisabled} agreement=${hqAgreementDisabled}`);
 
+  // ===== Case 14.5: lockedOrg 模式 UI 端到端新增成员（覆盖 Codex review 发现的 useEffect 清空 bug）=====
+  // 回到 orgA 详情页 → 成员管理 tab → 「+ 新增成员」 → 选 user + scopeRole → 创建
+  // 验证 POST /api/user-organizations 实际 body.organizationId 必须等于 orgA.id（不丢）
+  await page.goto(`${BASE}/admin/franchise/organizations/${orgAId}`);
+  await page.waitForSelector(`button[role="tab"]:has-text("成员管理")`, { timeout: 8000 }).catch(() => {});
+  await page.click(`button[role="tab"]:has-text("成员管理")`);
+  await page.waitForTimeout(500);
+
+  const adminUserId = psql(`SELECT id FROM users WHERE username = '${ADMIN_USER}' LIMIT 1`);
+  if (!adminUserId) { note("Case14.5 跳过 — 未找到 admin user_id"); }
+  else {
+    // 预先清理可能残留的 admin→orgA 绑定（避免 unique 冲突让本 case 误判）
+    psql(`DELETE FROM user_organizations WHERE "userId" = '${adminUserId}' AND "organizationId" = '${orgAId}'`);
+
+    let capturedPostBody = null;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().includes("/api/user-organizations")) {
+        try { capturedPostBody = JSON.parse(req.postData() ?? "{}"); } catch {}
+      }
+    });
+
+    // 点击「+ 新增成员」按钮
+    const openBtn = page.locator(`button:has-text("新增成员"), button:has-text("+ 新增成员")`).first();
+    if ((await openBtn.count()) >= 1) {
+      await openBtn.click();
+      await page.waitForSelector(`[role="dialog"]:has-text("新增授权")`, { timeout: 5000 }).catch(() => {});
+
+      // 选 user：第一个非 admin 的备选用户都行；这里用 admin 自己作 franchisee_admin
+      // 触发 user select
+      await page.locator(`[role="dialog"] button[role="combobox"]`).first().click();
+      await page.waitForSelector(`[role="option"]`, { timeout: 3000 }).catch(() => {});
+      await page.locator(`[role="option"]:has-text("admin")`).first().click().catch(async () => {
+        // fallback：选第一个 option
+        await page.locator(`[role="option"]`).first().click();
+      });
+
+      // 触发 scopeRole select
+      await page.locator(`[role="dialog"] button[role="combobox"]`).nth(1).click();
+      await page.waitForSelector(`[role="option"]:has-text("franchisee_admin")`, { timeout: 3000 }).catch(() => {});
+      await page.locator(`[role="option"]:has-text("franchisee_admin")`).first().click();
+
+      // 点击「创建」
+      await page.locator(`[role="dialog"] button:has-text("创建")`).click();
+      await page.waitForTimeout(1500);
+
+      if (capturedPostBody && capturedPostBody.organizationId === orgAId) {
+        ok(`Case14.5 lockedOrg UI 模式 POST body.organizationId 透传正确（无 useEffect 清空 bug 复发）`);
+      } else if (capturedPostBody) {
+        fail(`Case14.5 POST body 字段异常 captured=${JSON.stringify(capturedPostBody)}`);
+      } else {
+        fail(`Case14.5 未捕获到 POST 请求（可能 toast.error 拦下提交，复发 organizationId 丢失 bug）`);
+      }
+    } else { note("Case14.5 跳过 — 未找到「新增成员」按钮"); }
+  }
+
   // ===== Case 15: 越权 — sales 用户访问 GET /api/admin/campuses/by-organization =====
   const ctxSales = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
   const sPage = await ctxSales.newPage();
