@@ -70,6 +70,8 @@ async function doCleanup() {
     for (const id of cleanup.settlementIds) {
       psql(`DELETE FROM notifications WHERE type = 'franchise_revenue_anomaly' AND "relatedId" = 'anomaly:${id}'`);
     }
+    // 清 Case11 bulk 35 条 anomaly（按 STAMP 前缀）
+    psql(`DELETE FROM notifications WHERE type = 'franchise_revenue_anomaly' AND "relatedId" LIKE 'anomaly:bulk-${STAMP}-%'`);
     for (const id of cleanup.notificationIds) psql(`DELETE FROM notifications WHERE id = '${id}'`);
     for (const id of cleanup.settlementIds) psql(`DELETE FROM franchise_settlements WHERE id = '${id}'`);
     if (cleanup.agIdA) psql(`DELETE FROM franchise_agreements WHERE id = '${cleanup.agIdA}'`);
@@ -170,6 +172,30 @@ function seedFixture() {
         relatedType: 'franchise_settlement', relatedId: anomalyRelatedId },
     ]});
 
+    // Codex v7 防回归：35 个不同 relatedId（模拟一个月内 35 个 settlement 各告警 1 次）
+    // 涉及 35 个不同伪 organizationId，验证 KPI 不被 timeline 30 截断 + anomalyOrgs 用全量
+    // createdAt 设为 N 分钟前（递增），保证 s1（默认 now）仍在 timeline 第 1 不被挤出
+    const now = Date.now();
+    const bulkRows = [];
+    for (let i = 0; i < 35; i++) {
+      bulkRows.push({
+        type: 'franchise_revenue_anomaly',
+        title: 'bulk-anomaly-' + stamp + '-' + i,
+        body: {
+          settlementId: 'bulk-' + stamp + '-' + i,
+          organizationId: 'bulk-org-' + stamp + '-' + i,
+          orgCode: 'BULK_' + i,
+          orgName: 'Bulk Org ' + i,
+          periodMonth: '${M1}',
+          dimensions: [{ dimension: 'mom', deltaRate: -0.3, triggered: true }],
+        },
+        relatedType: 'franchise_settlement',
+        relatedId: 'anomaly:bulk-' + stamp + '-' + i,
+        createdAt: new Date(now - (i + 5) * 60 * 1000),
+      });
+    }
+    await p.notification.createMany({ data: bulkRows });
+
     const hqUser = await p.user.create({ data: {
       username: '${HQ_USER}', passwordHash: pwHash, nickname: 'HQ 财务-' + stamp, status: 1,
       mobile: '13950' + (stamp % 100000),
@@ -237,7 +263,7 @@ try {
       const trendOk = Array.isArray(d.revenueTrend) && d.revenueTrend.length === 12;
       const royaltyOk = Array.isArray(d.royaltyBreakdown) && d.royaltyBreakdown.length === 3
         && d.royaltyBreakdown.every((r) => ["royalty", "management_fee", "org_net"].includes(r.key));
-      const anomalyOk = Array.isArray(d.anomalyTimeline) && d.anomalyTimeline.length === 1;
+      const anomalyOk = Array.isArray(d.anomalyTimeline) && d.anomalyTimeline.length === 30;
       const rangeOk = d.range && typeof d.range.from === "string" && typeof d.range.to === "string"
         && Array.isArray(d.range.months) && d.range.months.length === 12;
       if (kpisOk && trendOk && royaltyOk && anomalyOk && rangeOk) {
@@ -290,19 +316,37 @@ try {
         fail(`Case1b anomaly timeline 缺 triggered 维度 anomaly=${JSON.stringify(anomaly)}`);
       }
 
-      // Case9 dedup：4 行同 relatedId 通知 → timeline 长度=1
-      if (d.anomalyTimeline.length === 1) {
-        ok(`Case9 多收件人通知按 relatedId 去重正确（原 4 行 → timeline 1 条）`);
+      // Case9 dedup：4 行同 relatedId 的 s1 告警在 timeline 中只占 1 条
+      const s1AnomalyCount = d.anomalyTimeline.filter((a) => a.settlementId === fx.s1).length;
+      if (s1AnomalyCount === 1) {
+        ok(`Case9 多收件人通知按 relatedId 去重正确（s1 4 行 → timeline 占 1 条）`);
       } else {
-        fail(`Case9 dedup 失败：4 行同 relatedId 期望 1 条 timeline 实际 ${d.anomalyTimeline.length}`);
+        fail(`Case9 dedup 失败：s1 期望 timeline 占 1 条 实际 ${s1AnomalyCount}`);
       }
 
-      // Case10 KPI anomaly_count = dedup 后口径（不是 raw notification 行数）
+      // Case10 KPI anomaly_count = 全量 distinct（s1 + 35 bulk = 36，不受 timeline 30 截断）
       const anomalyKpi = d.kpis.find((k) => k.key === "anomaly_count");
-      if (anomalyKpi && Number(anomalyKpi.value) === 1) {
-        ok(`Case10 KPI anomaly_count = dedup 后（${anomalyKpi.value} 条，hint="${anomalyKpi.hint}"）`);
+      if (anomalyKpi && Number(anomalyKpi.value) === 36) {
+        ok(`Case10 KPI anomaly_count = 全量 distinct（${anomalyKpi.value} 条，hint="${anomalyKpi.hint}"）`);
       } else {
-        fail(`Case10 KPI anomaly_count 期望 1 实际 ${anomalyKpi?.value}`);
+        fail(`Case10 KPI anomaly_count 期望 36 实际 ${anomalyKpi?.value}（service 可能仍用 timeline.length 低报）`);
+      }
+
+      // Case11 timeline 截断到 30（UI 展示上限），不影响 KPI
+      if (d.anomalyTimeline.length === 30) {
+        ok(`Case11 timeline 截断到 30 条展示上限（KPI=${anomalyKpi?.value} 不被截断）`);
+      } else {
+        fail(`Case11 timeline 期望 30 条 实际 ${d.anomalyTimeline.length}`);
+      }
+
+      // Case12 anomalyOrgs.size 用全量 distinct（hint "涉 X 家加盟商"）→ bulk 35 个伪 org + s1 实 org = 36
+      // hint 文案 "涉 36 家加盟商"，匹配数字
+      const hintMatch = (anomalyKpi?.hint ?? "").match(/(\d+)/);
+      const hintOrgs = hintMatch ? Number(hintMatch[1]) : -1;
+      if (hintOrgs === 36) {
+        ok(`Case12 anomalyOrgs 用全量 distinct（hint 提取 ${hintOrgs} 家）`);
+      } else {
+        fail(`Case12 anomalyOrgs 期望 36 家 hint="${anomalyKpi?.hint}" 提取=${hintOrgs}`);
       }
     }
 
