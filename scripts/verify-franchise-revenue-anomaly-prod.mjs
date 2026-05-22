@@ -180,6 +180,7 @@ async function main() {
   }
 
   // Case 5: dryRun + 远期 periodMonth → cron handler 走完 service 0 scan，零副作用
+  // dryRun=true 同时满足 Codex v8 手动守卫（dryRun/orgIds/confirmFullRun 三选一）
   const beforeDryRun = await jobDetail();
   const dryRunCompleted = beforeDryRun.counts?.completed ?? 0;
   const dryRunJobId = await runJob({ periodMonth: REMOTE_FUTURE, dryRun: true });
@@ -242,10 +243,39 @@ async function main() {
     ok(`${caseName}：被 Zod 严格拒绝 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
   }
 
+  // Case 9-10: 手动触发守卫（Codex stop-time review v8）
+  // 关键防御：手动从 UI/API 点「立即运行」时若空 payload → 旧版静默全量真跑（默认 periodMonth=上月，全量扫所有加盟商，真发告警）
+  // 新版强制三选一：dryRun=true / organizationIds 非空 / confirmFullRun=true，否则 throw 进 failed 队列
+  for (const [caseName, badPayload] of [
+    ["Case 9 手动 + 空 payload", {}],
+    ["Case 10 手动 + 仅 periodMonth（无 dryRun/orgIds/confirmFullRun）", { periodMonth: REMOTE_FUTURE }],
+  ]) {
+    const before = await jobDetail();
+    const failedBefore = before.counts?.failed ?? 0;
+    const delayedBefore = before.counts?.delayed ?? 0;
+    await runJob(badPayload);
+    const t0 = Date.now();
+    let after = before;
+    while (Date.now() - t0 < 25000) {
+      after = await jobDetail();
+      const f = after.counts?.failed ?? 0;
+      const d = after.counts?.delayed ?? 0;
+      if (f > failedBefore || d > delayedBefore) break;
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    const failedAfter = after.counts?.failed ?? 0;
+    const delayedAfter = after.counts?.delayed ?? 0;
+    if (failedAfter <= failedBefore && delayedAfter <= delayedBefore) {
+      fail(`${caseName}：应被守卫拒绝（failed/delayed 计数+1），实际 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+      return;
+    }
+    ok(`${caseName}：守卫拒绝 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+  }
+
   if (process.exitCode === 1) {
     fail("总结：有断言失败");
   } else {
-    ok("总结：M3-A 第四批 anomaly cron prod smoke 8/8 全绿（零副作用，零通知，零数据写入）");
+    ok("总结：M3-A 第四批 anomaly cron prod smoke 10/10 全绿（含 Codex v8 手动守卫，零副作用，零通知，零数据写入）");
   }
 }
 

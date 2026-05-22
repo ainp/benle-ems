@@ -20,7 +20,16 @@ export function isJobAction(v: unknown): v is JobAction {
   return typeof v === "string" && (JOB_ACTIONS as readonly string[]).includes(v);
 }
 
-export type JobHandler = (payload?: Record<string, unknown>) => Promise<void>;
+/** Worker 调用 handler 时透传的元数据 — 用于区分手动 (`:manual` 后缀) vs 自动触发 */
+export interface JobInvocationContext {
+  /** BullMQ job.name — 手动触发为 `${name}:manual`，自动触发为 `${name}` */
+  jobName: string;
+}
+
+export type JobHandler = (
+  payload?: Record<string, unknown>,
+  ctx?: JobInvocationContext,
+) => Promise<void>;
 
 export interface JobConfig {
   /** 任务名（队列名同此） */

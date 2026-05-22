@@ -71,12 +71,19 @@ export type MarkDisputeInput = z.infer<typeof markDisputeSchema>;
  *     - organizationIds: "abc"（非数组）→ Array.isArray=false → null → 全量扫描
  *     - 未知字段拼写错误（dryrun/orgIds/period_month）→ 静默被吞 → 走默认行为
  *   ✅ 现在：上述任一非法值都会让 cron job 直接抛错进 failed 队列。
+ *
+ * Codex stop-time review v8 新增：confirmFullRun 显式逃生通道（仅手动触发场景生效）。
+ *   手动触发（job.name 以 :manual 结尾）+ 空 payload → handler 静默走全量真跑（默认 periodMonth=上月、全量扫描、真发通知）。
+ *   现在 handler 在手动触发场景强制三选一：dryRun=true / organizationIds 非空 / confirmFullRun=true。
+ *   自动 cron 触发（无 :manual 后缀）走默认值不受影响。
  */
 export const franchiseCronPayloadSchema = z
   .object({
     periodMonth: PERIOD_MONTH.optional(),
     dryRun: z.boolean().optional(),
     organizationIds: z.array(z.string().min(1, "organizationIds 元素不能为空字符串")).optional(),
+    /** 手动触发场景显式承担「全量真跑」责任（cron 自动触发可忽略此字段） */
+    confirmFullRun: z.boolean().optional(),
   })
   .strict();
 

@@ -368,7 +368,8 @@ async function main() {
   }
 
   // Case 1: 默认阈值（无 SystemConfig 配置）+ 触发条件已具备 → MoM+YoY 双触发
-  const jid1 = await runJob({ periodMonth: PERIOD_CURRENT });
+  // organizationIds 白名单限定到 seed org（满足 Codex v8 手动守卫，且不扫无关 prod 加盟商）
+  const jid1 = await runJob({ periodMonth: PERIOD_CURRENT, organizationIds: [ctx.orgId] });
   const done1 = await waitForJobInList(jid1, "recentCompleted");
   if (!done1) {
     fail(`Case 1：job ${jid1} 在 20s 内未完成 — 验证终止`);
@@ -422,7 +423,7 @@ async function main() {
   ok(`Case 1：通知 body+title 结构正确（MoM/YoY 都 triggered，标题 "${sampleAnomaly.title.slice(0, 60)}..."）`);
 
   // Case 2: 重跑 → 幂等（0 新增）
-  const jid2 = await runJob({ periodMonth: PERIOD_CURRENT });
+  const jid2 = await runJob({ periodMonth: PERIOD_CURRENT, organizationIds: [ctx.orgId] });
   const done2 = await waitForJobInList(jid2, "recentCompleted");
   if (!done2) {
     fail(`Case 2：job ${jid2} 在 20s 内未完成`);
@@ -464,7 +465,7 @@ async function main() {
     create: { key: "franchise_anomaly.threshold", value: "5" },
     update: { value: "5" },
   });
-  const jid4 = await runJob({ periodMonth: PERIOD_CURRENT });
+  const jid4 = await runJob({ periodMonth: PERIOD_CURRENT, organizationIds: [ctx.orgId] });
   const done4 = await waitForJobInList(jid4, "recentCompleted");
   if (!done4) {
     fail(`Case 4：job ${jid4} 在 20s 内未完成`);
@@ -485,7 +486,7 @@ async function main() {
     create: { key: "franchise_anomaly.base_amount_cents", value: "999999999" },
     update: { value: "999999999" },
   });
-  const jid5 = await runJob({ periodMonth: PERIOD_CURRENT });
+  const jid5 = await runJob({ periodMonth: PERIOD_CURRENT, organizationIds: [ctx.orgId] });
   const done5 = await waitForJobInList(jid5, "recentCompleted");
   if (!done5) {
     fail(`Case 5：job ${jid5} 在 20s 内未完成`);
@@ -525,7 +526,8 @@ async function main() {
   ok(`Case 6：非法 periodMonth=2026-13 被 Zod 拒绝 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
 
   // Case 7: scan 不到 settlement 的月份 → scanned=0 triggered=0
-  const jid7 = await runJob({ periodMonth: PERIOD_REMOTE_FUTURE });
+  // confirmFullRun=true 显式承担「全量真跑」语义（远期为空所以零副作用）
+  const jid7 = await runJob({ periodMonth: PERIOD_REMOTE_FUTURE, confirmFullRun: true });
   const done7 = await waitForJobInList(jid7, "recentCompleted");
   if (!done7) {
     fail(`Case 7：远期 ${PERIOD_REMOTE_FUTURE} job ${jid7} 在 20s 内未完成`);
@@ -565,11 +567,53 @@ async function main() {
     ok(`${caseName}：被 Zod 严格拒绝 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
   }
 
+  // Case 11-13: 手动触发守卫（Codex stop-time review v8）
+  // 防止「手动触发空 payload 静默全量真跑」：
+  //   {} 或仅 periodMonth → 守卫 throw 进 failed 队列
+  //   confirmFullRun=true 是显式逃生通道，必须允许
+  for (const [caseName, badPayload, expectGuardReject] of [
+    ["Case 11 手动 + 空 payload", {}, true],
+    ["Case 12 手动 + 仅 periodMonth（无 dryRun/orgIds/confirmFullRun）", { periodMonth: PERIOD_REMOTE_FUTURE }, true],
+    ["Case 13 手动 + confirmFullRun=true 显式逃生", { periodMonth: PERIOD_REMOTE_FUTURE, confirmFullRun: true }, false],
+  ]) {
+    const before = await jobDetail();
+    const failedBefore = before.counts?.failed ?? 0;
+    const delayedBefore = before.counts?.delayed ?? 0;
+    const completedBefore = before.counts?.completed ?? 0;
+    const jid = await runJob(badPayload);
+    const t0 = Date.now();
+    let after = before;
+    while (Date.now() - t0 < 20000) {
+      after = await jobDetail();
+      const f = after.counts?.failed ?? 0;
+      const d = after.counts?.delayed ?? 0;
+      const c = after.counts?.completed ?? 0;
+      if (f > failedBefore || d > delayedBefore || c > completedBefore) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const failedAfter = after.counts?.failed ?? 0;
+    const delayedAfter = after.counts?.delayed ?? 0;
+    const completedAfter = after.counts?.completed ?? 0;
+    if (expectGuardReject) {
+      if (failedAfter <= failedBefore && delayedAfter <= delayedBefore) {
+        fail(`${caseName}：应被守卫拒绝（failed/delayed 计数+1），实际 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+        return;
+      }
+      ok(`${caseName}：守卫拒绝 failed ${failedBefore}→${failedAfter} delayed ${delayedBefore}→${delayedAfter}`);
+    } else {
+      if (completedAfter <= completedBefore) {
+        fail(`${caseName}：confirmFullRun 应允许通过，期望 completed+1 实际 ${completedBefore}→${completedAfter}`);
+        return;
+      }
+      ok(`${caseName}：confirmFullRun 允许通过 completed ${completedBefore}→${completedAfter} jid=${jid}`);
+    }
+  }
+
   // 最终断言
   if (process.exitCode === 1) {
     fail("总结：有断言失败");
   } else {
-    ok("总结：M3-A 第四批 anomaly cron + 通知链路 dev 验证 10/10 全绿");
+    ok("总结：M3-A 第四批 anomaly cron + 通知链路 dev 验证 13/13 全绿（含 Codex v8 手动守卫）");
   }
 }
 

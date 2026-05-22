@@ -22,7 +22,7 @@ async function buildWorker(cfg: JobConfig): Promise<Worker> {
     async (job) => {
       const t0 = Date.now();
       try {
-        await handler(job.data ?? {});
+        await handler(job.data ?? {}, { jobName: job.name });
         const ms = Date.now() - t0;
         if (ms > 1000) console.log(`[job:${cfg.name}] 完成（${ms}ms）`);
       } catch (e) {

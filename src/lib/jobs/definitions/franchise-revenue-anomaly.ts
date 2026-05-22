@@ -28,6 +28,7 @@
 import { runAnomalyDetectionForPeriod } from "@/services/franchise-revenue-anomaly.service";
 import { notifyAdmins } from "@/lib/notifications/notify-admins";
 import { franchiseCronPayloadSchema } from "@/schemas/franchise-settlement";
+import type { JobInvocationContext } from "@/lib/jobs/catalog";
 
 /** 上月 YYYY-MM（按 Asia/Shanghai 计算，与 franchise-monthly-settlement 共享同一语义） */
 function previousMonth(now: Date = new Date()): string {
@@ -39,18 +40,33 @@ function previousMonth(now: Date = new Date()): string {
   return `${targetYear}-${String(targetMonth1).padStart(2, "0")}`;
 }
 
-export async function runFranchiseRevenueAnomaly(payload?: Record<string, unknown>): Promise<void> {
+export async function runFranchiseRevenueAnomaly(
+  payload?: Record<string, unknown>,
+  ctx?: JobInvocationContext,
+): Promise<void> {
   // 严格 Zod 校验：任何字段类型不对或拼写错误直接抛错（防 dryRun:"true" 退化为 false 发真通知；
   // 防 organizationIds:"abc" 退化为全量扫描）
   const parsed = franchiseCronPayloadSchema.safeParse(payload ?? {});
   if (!parsed.success) {
     const detail = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("；");
-    throw new Error(`非法 payload — ${detail}（合法字段：periodMonth=YYYY-MM、dryRun=boolean、organizationIds=string[]）`);
+    throw new Error(`非法 payload — ${detail}（合法字段：periodMonth=YYYY-MM、dryRun=boolean、organizationIds=string[]、confirmFullRun=boolean）`);
   }
-  const { periodMonth: payloadPeriod, dryRun: payloadDryRun, organizationIds: payloadOrgIds } = parsed.data;
+  const { periodMonth: payloadPeriod, dryRun: payloadDryRun, organizationIds: payloadOrgIds, confirmFullRun: payloadConfirm } = parsed.data;
   const periodMonth = payloadPeriod ?? previousMonth();
   const dryRun = payloadDryRun === true;
   const filterOrgIds = payloadOrgIds ?? null;
+  const confirmFullRun = payloadConfirm === true;
+
+  // Codex v8 守卫：手动触发（job.name 以 :manual 结尾）+ 空 payload 会静默走全量真跑（默认 periodMonth=上月、全量扫所有加盟商、真发告警通知）。
+  // 要求手动触发时显式三选一：dryRun=true（沙箱）/ organizationIds 非空（白名单）/ confirmFullRun=true（显式承担全量真跑责任）。
+  const isManual = ctx?.jobName?.endsWith(":manual") === true;
+  const hasOrgFilter = Array.isArray(filterOrgIds) && filterOrgIds.length > 0;
+  if (isManual && !dryRun && !hasOrgFilter && !confirmFullRun) {
+    throw new Error(
+      "手动触发拒绝静默全量真跑 — 请显式声明 payload 三选一：" +
+        "{dryRun:true}（沙箱预演）/ {organizationIds:[...]}（白名单补跑）/ {confirmFullRun:true}（确认对全部加盟商真发告警通知，慎用）",
+    );
+  }
 
   const prefix = dryRun ? "[job:franchise-revenue-anomaly][DRY-RUN]" : "[job:franchise-revenue-anomaly]";
   console.log(`${prefix} 开始扫 period=${periodMonth} ${filterOrgIds ? `orgIds=${JSON.stringify(filterOrgIds)}` : "（全量）"}`);
