@@ -4,6 +4,11 @@ import type {
   UpdateFranchiseAgreementInput,
   TerminateFranchiseAgreementInput,
 } from "@/schemas/franchise-agreement";
+import {
+  createDataExportJob,
+  enqueueDataExportJob,
+} from "@/services/data-export.service";
+import { notifyHqFinance } from "@/lib/notifications/notify-hq-finance";
 
 /**
  * FranchiseAgreement service（M2.4 加盟协议 CRUD）
@@ -15,7 +20,10 @@ import type {
  *      * effectiveFrom < effectiveTo（schema 层已 refine）
  *      * contractNo 唯一由 DB 兜底（P2002 → DATABASE_ERROR）
  *  - updateFranchiseAgreement: 仅 status=2 待签 才能改字段（生效后改字段会让对账逻辑歧义）
- *  - terminateFranchiseAgreement: 仅 status=1 生效 可终止；status 1→0 + terminatedAt + reason
+ *  - terminateFranchiseAgreement（M4 升级）: 仅 status=1 生效 可终止；status 1→0 + terminatedAt + reason
+ *      + 联动 Organization.status 1→0（保留软删占位）
+ *      + 同事务建 DataExportJob(status=0)
+ *      + 事务提交后 fire-and-forget enqueueDataExportJob + 写 hq_finance 站内通知
  */
 
 export async function listFranchiseAgreements(filter?: { organizationId?: string }) {
@@ -88,24 +96,83 @@ export async function updateFranchiseAgreement(input: UpdateFranchiseAgreementIn
   });
 }
 
-export async function terminateFranchiseAgreement(input: TerminateFranchiseAgreementInput) {
+export interface TerminateContext {
+  /** 操作人 userId — 写入 DataExportJob.requestedBy；不传时退化为系统标记 */
+  requestedBy: string;
+}
+
+export async function terminateFranchiseAgreement(
+  input: TerminateFranchiseAgreementInput,
+  ctx: TerminateContext,
+) {
   const current = await prisma.franchiseAgreement.findUnique({
     where: { id: input.id },
-    select: { id: true, status: true },
+    select: { id: true, status: true, organizationId: true },
   });
   if (!current) throw new Error("协议不存在");
   if (current.status !== 1) {
     throw new Error("仅生效中（status=1）的协议可终止");
   }
-  return prisma.franchiseAgreement.update({
-    where: { id: input.id },
-    data: {
-      status: 0,
-      terminatedAt: new Date(),
-      terminationReason: input.reason,
-    },
-    include: {
-      organization: { select: { id: true, code: true, name: true, type: true } },
-    },
+
+  // 同事务：① terminate 协议 ② 联动 Organization.status=0 ③ 建 DataExportJob(status=0)
+  // 注意：DataExportJob 入队 + 站内通知都放在事务**外**做，避免长事务 + 入队后 worker 抢先读不到 Job 行的竞态
+  const { agreement, jobId, orgInfo } = await prisma.$transaction(async (tx) => {
+    const agreement = await tx.franchiseAgreement.update({
+      where: { id: input.id },
+      data: {
+        status: 0,
+        terminatedAt: new Date(),
+        terminationReason: input.reason,
+      },
+      include: {
+        organization: { select: { id: true, code: true, name: true, type: true, status: true } },
+      },
+    });
+
+    // 联动 Organization.status：仅 status=1 时切到 0；已停用则不动（其他协议可能已先停用）
+    if (agreement.organization.status === 1) {
+      await tx.organization.update({
+        where: { id: current.organizationId },
+        data: { status: 0 },
+      });
+    }
+
+    const job = await createDataExportJob(
+      {
+        organizationId: current.organizationId,
+        scope: "full",
+        format: "xlsx",
+      },
+      { requestedBy: ctx.requestedBy, tx },
+    );
+
+    return {
+      agreement,
+      jobId: job.id,
+      orgInfo: agreement.organization,
+    };
   });
+
+  // 事务外副作用 — 失败不回滚协议终止，仅 console.error（fire-and-forget）
+  void enqueueDataExportJob(jobId).catch((e) => {
+    console.error(`[terminateFranchiseAgreement] enqueue data-export job=${jobId} 失败:`, e);
+  });
+  void notifyHqFinance({
+    type: "franchise_data_export_ready",
+    title: `加盟商 ${orgInfo.name} 合同已终止，数据导出已入队`,
+    body: {
+      organizationId: current.organizationId,
+      organizationCode: orgInfo.code,
+      organizationName: orgInfo.name,
+      agreementId: input.id,
+      dataExportJobId: jobId,
+      terminatedAt: new Date().toISOString(),
+    },
+    relatedType: "data_export",
+    relatedId: jobId,
+  }).catch((e) => {
+    console.error(`[terminateFranchiseAgreement] notifyHqFinance job=${jobId} 失败:`, e);
+  });
+
+  return agreement;
 }

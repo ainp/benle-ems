@@ -6,11 +6,12 @@
  * 路径：/admin/franchise/organizations/[id]
  * 权限：franchise:read（API 层守卫）
  *
- * 4 tab：
- *   - basic       基本信息（M2.3 阶段 3）
- *   - members     成员管理（M2.3 阶段 4 — UserOrganization）
- *   - campuses    校区分配（M2.3 阶段 5 — Campus.organizationId 重派）
- *   - agreements  加盟协议（M2.4 阶段 6 — FranchiseAgreement + 七牛 PDF）
+ * 5 tab：
+ *   - basic        基本信息（M2.3 阶段 3）
+ *   - members      成员管理（M2.3 阶段 4 — UserOrganization）
+ *   - campuses     校区分配（M2.3 阶段 5 — Campus.organizationId 重派）
+ *   - agreements   加盟协议（M2.4 阶段 6 — FranchiseAgreement + 七牛 PDF）
+ *   - data-export  数据移交（M4 阶段 5 — DataExportJob 列表 + 手动入队 + 下载）
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -24,6 +25,7 @@ import { BasicInfoTab } from "./basic-info-tab";
 import { MembersTab } from "./members-tab";
 import { CampusesTab } from "./campuses-tab";
 import { AgreementsTab } from "./agreements-tab";
+import { DataExportTab } from "./data-export-tab";
 import type { OrganizationRow } from "../_components/organization-form-dialog";
 
 export default function OrganizationDetailPage() {
@@ -89,6 +91,9 @@ export default function OrganizationDetailPage() {
           <TabsTrigger value="agreements" disabled={isHQ}>
             加盟协议{isHQ ? "（仅加盟商）" : ""}
           </TabsTrigger>
+          <TabsTrigger value="data-export" disabled={isHQ}>
+            数据移交{isHQ ? "（仅加盟商）" : ""}
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="basic" className="flex-1 min-h-0">
           <BasicInfoTab org={org} onUpdated={loadOrg} />
@@ -101,6 +106,9 @@ export default function OrganizationDetailPage() {
         </TabsContent>
         <TabsContent value="agreements" className="flex-1 min-h-0">
           <AgreementsTab orgId={org.id} isHQ={isHQ} />
+        </TabsContent>
+        <TabsContent value="data-export" className="flex-1 min-h-0">
+          <DataExportTab orgId={org.id} orgStatus={org.status} isHQ={isHQ} />
         </TabsContent>
       </Tabs>
     </div>

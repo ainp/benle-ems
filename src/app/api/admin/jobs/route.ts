@@ -28,7 +28,7 @@ async function handleGet(_req: NextRequest, ctx: AuthContext) {
           ? `${cfg.schedule.cron} (${cfg.schedule.tz})`
           : isIntervalSchedule(cfg.schedule)
             ? `every ${cfg.schedule.every}ms`
-            : "unknown";
+            : "on-demand";
         return {
           name: cfg.name,
           description: cfg.description,

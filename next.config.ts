@@ -22,13 +22,16 @@ const nextConfig: NextConfig = {
     "express",
     "@bull-board/api",
     "@bull-board/express",
+    // 七牛 SDK 通过 catalog→data-export 链被 instrumentation server build 拉入，
+    // 其 form-up 子链路 require 'fs'/'stream'/'zlib'，必须 external 否则报 Module not found
+    "qiniu",
   ],
 
   // serverExternalPackages 对 Server Components 生效，但 instrumentation.ts
   // 走的是 webpack server build；用函数式 externals 兼容 Next.js 默认 externals 类型
   webpack: (config, { isServer }) => {
     if (isServer) {
-      const EXTERNAL_PATTERN = /^(bullmq|ioredis|express|@bull-board\/.+)(\/.*)?$/;
+      const EXTERNAL_PATTERN = /^(bullmq|ioredis|express|@bull-board\/.+|qiniu)(\/.*)?$/;
       const ourExternal = (
         { request }: { request?: string },
         callback: (err?: Error | null, result?: string) => void,

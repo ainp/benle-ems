@@ -12,7 +12,7 @@ import { terminateFranchiseAgreementSchema } from "@/schemas/franchise-agreement
 
 interface RouteContext { params: Promise<{ id: string }> }
 
-async function handlePost(request: NextRequest, _ctx: AuthContext, routeCtx: RouteContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext, routeCtx: RouteContext) {
   try {
     const { id } = await routeCtx.params;
     const body = await request.json();
@@ -22,7 +22,7 @@ async function handlePost(request: NextRequest, _ctx: AuthContext, routeCtx: Rou
       const code = first?.code === "unrecognized_keys" ? "FORBIDDEN_FIELD" : "VALIDATION_ERROR";
       return error(code, first?.message ?? "终止参数不合法");
     }
-    const row = await terminateFranchiseAgreement(parsed.data);
+    const row = await terminateFranchiseAgreement(parsed.data, { requestedBy: ctx.userId });
     return success(row);
   } catch (e) {
     return serverError(e, "终止加盟协议失败");

@@ -6,9 +6,12 @@
  *
  * 字段强约束：缺任一字段都会 TypeScript 编译失败。
  *
- * schedule 两种形态：
+ * schedule 三种形态：
  *   - { cron: "0 9 * * 1", tz: APP_TZ } — cron 表达式（≥ 分钟粒度）
  *   - { every: 5000 }                    — 毫秒间隔（亚分钟粒度，如 outbox-worker 5 秒）
+ *   - null                              — 事件驱动 / 纯手动入队（不注册 RepeatJob，仅启动 worker
+ *                                        消费业务代码 `q.add(...)` 推入的 job；如 franchise-data-export
+ *                                        在合同终止时由 service 即时入队）
  */
 
 export const APP_TZ = "Asia/Shanghai" as const;
@@ -34,10 +37,11 @@ export type JobHandler = (
 export interface JobConfig {
   /** 任务名（队列名同此） */
   name: string;
-  /** 调度策略 */
+  /** 调度策略（null = 事件驱动，不自动调度，仅由业务代码主动 q.add 触发） */
   schedule:
     | { cron: string; tz: AppTz }
-    | { every: number };
+    | { every: number }
+    | null;
   /** 一句话描述（与 docs/cron-catalog.md 表格一致） */
   description: string;
   /** 责任人/团队 */
@@ -167,6 +171,26 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     handler: async () => (await import("./definitions/franchise-monthly-settlement")).runFranchiseMonthlySettlement,
   },
   {
+    name: "franchise-data-export",
+    schedule: null, // 事件驱动：由 enqueueDataExportJob(jobId) 入队，无周期触发
+    description: "加盟商离场移交：消费 data_export_jobs 行，导出 6 sheet xlsx 上传七牛，写回 status=2 + filePath",
+    owner: "加盟模式 / 财务",
+    idempotencyKey: "DataExportJob.id；service 入口检查 status 跳过已 2/3 的 job",
+    runbook: "失败 job 看 /admin/franchise/organizations/[id] → 数据移交 tab 红色 Badge + errorMessage；重试：DataExportJob.update status=0 后再 enqueueDataExportJob(jobId)；常见原因：七牛 AK/SK 缺失、Organization 不存在",
+    manualTriggerable: false, // 不允许 /admin/jobs UI 手动入队（空 payload 会被 handler 直接 return）；要重跑走 POST /api/admin/data-exports
+    handler: async () => (await import("./definitions/franchise-data-export")).runFranchiseDataExport,
+  },
+  {
+    name: "franchise-account-deactivator",
+    schedule: { cron: "0 3 * * *", tz: APP_TZ },
+    description: "每天 03:00：扫已停用加盟商，离场 ≥ 30 天则停用其全部关联用户（除 super_admin）+ 推送 HQ 财务站内通知",
+    owner: "加盟模式 / 平台",
+    idempotencyKey: "User.status update 幂等（仅 status=1 → 0）；通知 relatedId=deactivate:<orgId>:YYYY-MM 月粒度去重",
+    runbook: "提前/补跑：/admin/jobs → franchise-account-deactivator → Add Job；prod 通路验证：payload {dryRun:true} 仅打印不写库；误停用：手动 User.status=1 + credentialVersion 不动",
+    manualTriggerable: true,
+    handler: async () => (await import("./definitions/franchise-account-deactivator")).runFranchiseAccountDeactivator,
+  },
+  {
     name: "franchise-revenue-anomaly",
     schedule: { cron: "0 3 1 * *", tz: APP_TZ },
     description: "每月 1 号 03:00（紧接月结 02:00 后）：扫上月所有加盟商月结，检测营收同比/环比异常（默认 ±20%）；触发即推 HQ 财务 + 该加盟商站内消息",
@@ -187,9 +211,14 @@ export function findJob(name: string): JobConfig | undefined {
 }
 
 export function isCronSchedule(s: JobConfig["schedule"]): s is { cron: string; tz: AppTz } {
-  return "cron" in s;
+  return s !== null && "cron" in s;
 }
 
 export function isIntervalSchedule(s: JobConfig["schedule"]): s is { every: number } {
-  return "every" in s;
+  return s !== null && "every" in s;
+}
+
+/** 事件驱动 / 纯手动型 job：catalog 注册了 worker 但不注册 RepeatJob */
+export function isOnDemandSchedule(s: JobConfig["schedule"]): s is null {
+  return s === null;
 }

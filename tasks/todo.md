@@ -136,6 +136,101 @@
 
 ---
 
+## M4 加盟商离场移交（Franchise Termination & Handoff） — 2026-05-22 草案
+
+> 对齐 `plan_franchise.md` §6.2 — 加盟模式改造收尾闭环
+> 决策（用户已确认 2026-05-22）：
+> - **D1 触发**：terminate 同事务 fire-and-forget — terminate handler 创建 DataExportJob(status=0) 推 BullMQ Worker 异步跑
+> - **D2 格式**：xlsx 6 sheet（students/orders/payments/refunds/class_hours/contracts），exceljs 流式写
+> - **D3 通知**：仅 HQ 财务平台内通知（Notification 表 + 顶部铃铛 red dot）；不发微信/邮件
+> - **D4 30 天下线**：cron `franchise-account-deactivator` 每天 03:00 扫 Organization.status=0 且 terminatedAt > 30 天，批量 User.status=0
+> - **D5 A/B**：v1 不做老 vs 新对比，走标准 dev/prod verify
+
+### 摸底确认（已就位依赖）
+- ✅ `DataExportJob` 表 M0 已建（status / format / filePath / fileSize / rowCount / expiresAt 全字段）
+- ✅ `src/lib/qiniu.ts` 服务端 `uploadFile(Buffer, contentType, folder)` + `signPrivateUrl(key, expires)` 已就位
+- ✅ BullMQ + Redis 框架 + catalog + docs 同步校验机制成熟（8 个 job 已上线）
+- ✅ `notify-hq-finance.ts` / `notify-admins.ts` 抽象层已抽出
+- ✅ exceljs ^4.4 + xlsx ^0.18.5 已装
+- ✅ `POST /api/franchise-agreements/[id]/terminate` 是自然 hook 点（M2.4 已落地）
+
+### 任务清单（按阶段分解）
+
+#### 阶段 1 — service 与 schema（0.5 天）
+- [ ] schema 新增 `dataExportJobCreateSchema`（organizationId + scope + format + requestedBy）+ `listDataExportJobsSchema`（organizationId 过滤）
+- [ ] `src/services/data-export.service.ts`：
+  - `createDataExportJob(input)` — 写 DataExportJob status=0 + 入队 BullMQ
+  - `listDataExportJobs(filter)` — orgScope + 倒序
+  - `getDataExportJobDownloadUrl(id)` — 验所有权 + signPrivateUrl(filePath, 604800) 7 天有效
+- [ ] **关键 service** `exportFranchiseData(orgId, jobId)` — Worker 入口：
+  - 6 query 顺序拉数据（含 Student / Order + OrderItem + OrderItemPeriod / Payment / Refund / ClassHour / Agreement）
+  - exceljs `WorkbookWriter` 流式写 zip 内 .xlsx（避免 OOM）
+  - BigInt 字段统一 `.toString()` 防 JS Number 精度溢出（lessons 沉淀点）
+  - 上传到七牛 `franchise-exports/{orgId}/{timestamp}.xlsx`
+  - 写回 DataExportJob.status=2 + filePath + fileSize + rowCount + completedAt + expiresAt（+7 天）
+  - 失败：status=3 + errorMessage
+
+#### 阶段 2 — BullMQ job 注册（0.25 天）
+- [ ] `src/lib/jobs/definitions/franchise-data-export.ts` — handler 调 exportFranchiseData
+- [ ] `catalog.ts` 注册 `{name:"franchise-data-export", schedule:null/manual, owner, idempotencyKey:'job:{jobId}', handler}` —— manualTriggerable=true，无 cron schedule
+- [ ] `src/lib/jobs/definitions/franchise-account-deactivator.ts` —— D4 cron `0 3 * * *`，扫 Organization.status=0 + terminatedAt < now-30d，批量 User.status=0 + 写 hq_finance 平台内通知
+- [ ] `docs/cron-catalog.md` 追加 2 任务表格行 + 变更日志（铁律 20）
+- [ ] `npm run check:cron-catalog` 本地预验证
+
+#### 阶段 3 — terminate API hook（0.25 天）
+- [ ] 改 `terminateFranchiseAgreement` service：tx 内 update agreement → 同事务调 `createDataExportJob(orgId, scope='full', format='xlsx', requestedBy=ctx.userId)`
+- [ ] 改 Organization.status=0（合同终止时联动）
+- [ ] 写 hq_finance 平台内通知「{orgName} 合同已终止，数据导出已入队」+ relatedType='data_export' + relatedId=jobId
+- [ ] tx 内只入队、不真跑（Worker 异步消费），避免长事务
+
+#### 阶段 4 — API + 权限（0.5 天）
+- [ ] `GET /api/admin/data-exports?organizationId=xxx` — withAuth franchise:read + orgScope 守卫（加盟商只看自家）
+- [ ] `GET /api/admin/data-exports/[id]/download` — 验所有权 + 302 重定向到七牛签名 URL
+- [ ] `POST /api/admin/data-exports`（手动入口）— withAuth franchise:write + 守卫 organizationId 必须是已 terminate 的加盟商 + 幂等（30 分钟内同 orgId 拒绝二次）
+
+#### 阶段 5 — HQ 财务后台 UI（0.5 天）
+- [ ] `/admin/franchise/organizations/[id]` 新增第 5 tab「数据移交」（仅 type=franchisee 显示），HQ 模式 disabled
+- [ ] tab 内 DataExportJob 列表（时间/scope/format/状态徽标/大小/下载按钮）
+- [ ] 顶部「立即导出」按钮（已 terminate 才显示；触发 POST /api/admin/data-exports）
+- [ ] 列表「下载」点击调 download API（302 跳七牛签名 URL，浏览器直下）
+
+#### 阶段 6 — dev verify（0.5 天）
+- [ ] `scripts/verify-franchise-data-export-dev.mjs` 11+ case：
+  - 创建测试加盟商 + 1 学生 + 1 订单（已支付）
+  - 终止合同 → 验证 DataExportJob 入队 status=0 + Organization.status=0
+  - 等 Worker 完成 → 验证 status=2 + filePath 非空 + fileSize > 0 + rowCount > 0
+  - 七牛 GET 签名 URL → 200 + Content-Type=application/vnd.openxmlformats... + Content-Length 匹配 fileSize
+  - 下载文件 → exceljs 读 6 sheet 全到位 + students sheet 含测试学生
+  - BigInt 字段（如 grossAmountCents）写出后是字符串非 Number
+  - 越权：加盟商 A 用 token 访问加盟商 B 的 jobId 应 403
+  - cron deactivator 跑（手动构造 terminatedAt=31 天前）→ 加盟商 User.status=0
+  - cleanup（删 DataExportJob / Organization / 测试数据 / 七牛文件）
+
+#### 阶段 7 — prod smoke（0.25 天）
+- [ ] `scripts/verify-franchise-data-export-prod.mjs` 6+ case 只读：
+  - admin 登录 + /api/admin/data-exports 字段契约
+  - cron catalog 含 `franchise-data-export` + `franchise-account-deactivator`
+  - /admin/jobs 列表两个 job 可见 + 状态正常
+  - UI: HQ 加盟商详情页第 5 tab「数据移交」存在 + 加盟商 type 显示 / HQ disabled
+  - 不创建任何 prod 数据 + 不触发任何真实导出
+
+#### 阶段 8 — deploy + commit（0.25 天）
+- [ ] tsc --noEmit 0 错 + check:cron-catalog 通过
+- [ ] `./deploy.sh prod ssh-deploy`
+- [ ] prod smoke 全绿
+- [ ] commit `feat(franchise): M4 加盟商离场移交 — 数据导出 BullMQ + 7 天签名 URL + 30 天下线 cron + HQ 通知`
+
+**累计预估：~3 天**（远小于 plan 估的 2 周，因为依赖全就位）
+
+### 已明确不在本期范围
+- ❌ 邮件通知（D3 未选；后续若需走 nodemailer + SMTP 单独立项）
+- ❌ 微信订阅消息（D3 未选；模板 ID 需加盟商在公众号后台申请，本期跳过）
+- ❌ sqldump 双格式（D2 选 xlsx；如加盟商技术团队提需求再加 +0.5 天）
+- ❌ Playwright A/B 双轨（D5 v1 不做）
+- ❌ DataExportJob 失败重试（首版不做，失败仅状态置 3 + errorMessage 写库，财务手动触发重跑）
+
+---
+
 ## ⭐ 加盟模式改造（Franchise Mode v1） — 2026-05-20 启动规划
 
 > 详细方案: [tasks/plan_franchise.md](./plan_franchise.md)

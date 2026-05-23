@@ -51,8 +51,16 @@
 | `monitor-organization-null` | `0 * * * *` | 每小时扫 13 张多租户表 organizationId NULL；任何残留即推 super_admin 站内消息（M1.2 B 路径兜底 Prisma Extension 漏点） | 加盟模式 / 平台 | `Notification.type='org_null_alert' + relatedId=YYYY-MM-DDTHH`（小时粒度去重） | 收告警后：`POST /api/admin/backfill-organization-layer { dryRun:false }` 立即回填；扫 service 层找绕过 Extension 的 raw SQL 入口 |
 | `franchise-monthly-settlement` | `0 2 1 * *` | 每月 1 号 02:00：扫所有活跃加盟商（type=franchisee + status=1）自动生成上月月度分润（status=1 待确认）+ 推送加盟商「请确认」站内消息；失败/无协议主体汇总告警 super_admin（type=franchise_settlement_cron_summary） | 加盟模式 / 财务 | `FranchiseSettlement (organizationId, periodMonth)` 唯一约束 + `force=false`；触发后通知幂等键 = `pending:<settlementId>` | 失败 org 列表见 super_admin 站内消息；补跑：`/admin/jobs → franchise-monthly-settlement → Add Job` 传 payload `{periodMonth:'YYYY-MM'}` + **v8 守卫三选一**：`{dryRun:true}`（沙箱）/ `{organizationIds:['orgId1']}`（白名单）/ `{confirmFullRun:true}`（显式承担全部活跃加盟商生成月结+发通知责任，慎用）。手动触发**空 payload 或仅 periodMonth 会被守卫 throw 进 failed 队列**；cron 自动触发（无 `:manual` 后缀）走默认值不受影响；**prod 通路验证**：`{periodMonth:'2028-12', dryRun:true}` 远期+沙箱（零副作用）；UI 手动入口：`/admin/franchise/settlements`「生成本月月结」（仅 super_admin/hq_finance） |
 | `franchise-revenue-anomaly` | `0 3 1 * *` | 每月 1 号 03:00（紧接月结 02:00 后）：扫上月所有加盟商月结，检测营收同比/环比异常（默认 ±20%）；触发即推 HQ 财务 + 该加盟商「营收异常」站内消息；汇总告警 super_admin（type=franchise_revenue_anomaly_summary） | 加盟模式 / 财务 | Notification `(type=franchise_revenue_anomaly, relatedId=anomaly:<settlementId>)` + franchisee 端 per-user 检查 `body.path['settlementId']`；HQ 端用 `notifyHqFinance` 内置 `(type, relatedId)` 一次性建 | 误报调阈值 SystemConfig `franchise_anomaly.threshold`（默认 `0.2`）；漏报调基数 `franchise_anomaly.base_amount_cents`（默认 `100000` 分=¥1000）；补跑：`/admin/jobs → franchise-revenue-anomaly → Add Job` 传 `{periodMonth:'YYYY-MM'}` + **v8 守卫三选一**：`{dryRun:true}`（沙箱）/ `{organizationIds:['orgId1']}`（白名单）/ `{confirmFullRun:true}`（显式承担对全部加盟商真发告警责任，慎用）。手动触发**空 payload 或仅 periodMonth 会被守卫 throw 进 failed 队列**；cron 自动触发（无 `:manual` 后缀）走默认值不受影响；**prod 通路验证**：`{periodMonth:'2028-12', dryRun:true}` 远期+沙箱（零副作用） |
+| `franchise-account-deactivator` | `0 3 * * *` | 每天 03:00：扫已停用加盟商（type=franchisee + status=0），离场 ≥ 30 天则停用其 UserOrganization 关联的全部用户（除 super_admin）；同步推送 HQ 财务站内通知 | 加盟模式 / 平台 | User.status update 幂等（仅 1→0）；Notification relatedId=`deactivate:<orgId>:YYYY-MM` 月粒度去重 | 误停：手动 `User.status=1` 即可；prod 通路验证：`{dryRun:true}` 仅打印不写库；离场口径用 `FranchiseAgreement.terminatedAt` 最大值 fallback 到 `Organization.updatedAt` |
+
+### 1.4 事件驱动型（Worker 启动但无周期触发，由业务代码即时入队）
+
+| name | 入队方 | 描述 | owner | 幂等键 | Runbook |
+|---|---|---|---|---|---|
+| `franchise-data-export` | `enqueueDataExportJob(jobId)` — `terminateFranchiseAgreement` service 同事务 fire-and-forget；UI 手动入口 `POST /api/admin/data-exports`（30 分钟幂等） | 消费 `data_export_jobs` 行（status=0→1→2/3），导出 6 sheet xlsx（students/orders/payments/refunds/class_hours/contracts）上传七牛 `franchise-exports/{orgCode}/{ts}_{jobId}.xlsx`，写回 status=2 + filePath + fileSize + rowCount + expiresAt(+7 天) | 加盟模式 / 财务 | `DataExportJob.id` + service 入口 status 守卫（2/3 直接 return） | 失败：UI `/admin/franchise/organizations/[id]` → 数据移交 tab 红色 Badge + errorMessage；重试：DB `UPDATE data_export_jobs SET status=0 WHERE id=...` 然后业务侧调 `enqueueDataExportJob(jobId)`；BullMQ 默认 3 次指数退避 |
 
 > **未来扩展位**：若新增日报/季报/半年报，**只需** 在 `catalog.ts` 增加配置 + 复用 `runReportNotification(period)` helper + 本表追加一行，无需新建文件。
+> 若新增其他事件驱动型 job（如「合同到期前 30 天自动续签提醒」），按 1.4 节模板追加，schedule=null + manualTriggerable 视场景决定。
 
 ---
 
@@ -130,6 +138,7 @@
 | 2026-05-21 | M3-A v3（Codex stop-time review）：cron handler 加 `dryRun` + `organizationIds` payload 参数；prod smoke 改用 `{dryRun:true}` 通路验证，杜绝 prod 真实加盟商上线后 smoke 触发污染月结/通知的定时炸弹；catalog runbook + 本文档说明同步 | ainp |
 | 2026-05-21 | M3-A 第四批：新增 `franchise-revenue-anomaly` 每月 1 号 03:00 自动扫上月所有加盟商月结，检测营收同比/环比异常（默认 ±20%）；触发即双端通知（HQ 财务 + 加盟商）；阈值/基数走 SystemConfig 可热调（`franchise_anomaly.threshold` + `franchise_anomaly.base_amount_cents`）；支持 `dryRun` + `organizationIds` payload；对齐 plan_franchise.md 5.3 节 | ainp |
 | 2026-05-22 | M3-A v8（Codex stop-time review v8）：worker.ts 透传 `job.name` 给 handler；franchise 两个 cron handler 新增「手动触发守卫」—`:manual` 后缀 + 空 payload（或仅 periodMonth）会 throw 进 failed 队列；`franchiseCronPayloadSchema` 加 `confirmFullRun` 显式逃生通道；要求手动三选一：`dryRun=true` / `organizationIds` 非空 / `confirmFullRun=true`；cron 自动触发不受影响；dev 13/13 + prod 10/10 全绿 | ainp |
+| 2026-05-22 | M4 加盟商离场移交：新增两个 job — `franchise-data-export`（事件驱动，schedule=null，首个 on-demand 模板；catalog/scheduler/admin-jobs 接入 null schedule 兼容）+ `franchise-account-deactivator`（cron 0 3 * * *，离场 30 天自动停用 UserOrganization 关联用户，除 super_admin）；新增第 1.4 节「事件驱动型」分类 | ainp |
 
 ---
 
