@@ -27,7 +27,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       salesUserIdFilter,
       page: Math.max(1, Number(sp.get("page")) || 1),
       pageSize: Math.min(100, Math.max(1, Number(sp.get("pageSize")) || 20)),
-    });
+    }, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
 
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {

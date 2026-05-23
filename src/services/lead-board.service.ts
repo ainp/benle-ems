@@ -20,6 +20,7 @@ import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { SLA_FIRST_TOUCH_HOURS, SLA_FOLLOW_UP_DAYS } from "@/lib/lead-sla";
 import { startOfTodayShanghai } from "@/lib/date-utils";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 export type UnfollowedType = "all" | "overdueFirstTouch" | "overdueFollowUp" | "explicitUntouched";
 
@@ -28,6 +29,8 @@ export interface LeadBoardScope {
   campusId: string | string[];
   /** 销售视角传 userId 限制只看自己；其它角色传 null */
   salesUserId?: string | null;
+  /** M2.5：组织范围（orgScopeAll=true → 不过滤；false → organizationId IN orgIds） */
+  orgScope: OrgScopeInput;
 }
 
 export interface LeadBoardCounts {
@@ -44,11 +47,11 @@ const EXCLUDED_PROGRESSES = [5, 6, 7]; // 已成交 / 无效 / 流失
 
 /** scope 过滤 + 软删除（不含 progress 排除，A/B/C 自带各自的 progress 约束） */
 function buildScopeWhere(scope: LeadBoardScope): Prisma.LeadWhereInput {
-  return {
+  return withOrgScope({
     campusId: Array.isArray(scope.campusId) ? { in: scope.campusId } : scope.campusId,
     deletedAt: null,
     ...(scope.salesUserId ? { salesUserId: scope.salesUserId } : {}),
-  };
+  }, scope.orgScope);
 }
 
 /** A 类增量条件（不含 scope） */

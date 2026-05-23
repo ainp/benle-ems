@@ -13,7 +13,7 @@ async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: Ro
     const { id } = await params;
     const denied = await assertSalesOwnsLead(ctx, id);
     if (denied) return denied;
-    const lead = await getLeadById(id);
+    const lead = await getLeadById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!lead) return notFound("线索不存在");
     return success(lead);
   } catch (e) {
@@ -39,7 +39,7 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
     }
 
-    const lead = await updateLead(id, parsed.data);
+    const lead = await updateLead(id, parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(lead);
   } catch (e) {
     const message = e instanceof Error ? e.message : "更新线索失败";
@@ -54,7 +54,7 @@ async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }:
     const { id } = await params;
     const denied = await assertSalesOwnsLead(ctx, id);
     if (denied) return denied;
-    await deleteLead(id);
+    await deleteLead(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success({ deleted: true });
   } catch (e) {
     const message = e instanceof Error ? e.message : "删除线索失败";

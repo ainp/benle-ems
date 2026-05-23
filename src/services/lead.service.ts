@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateLeadInput, UpdateLeadInput, LeadQueryInput } from "@/schemas/lead";
 import { findDuplicateStudentInCampus } from "@/services/student.service";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import {
   upsertLeadDoc,
   deleteLeadDoc,
@@ -64,11 +65,11 @@ export async function createLead(input: CreateLeadInput, createdById?: string) {
 }
 
 /** 查询线索列表（分页 + 搜索） */
-export async function queryLeads(input: LeadQueryInput) {
+export async function queryLeads(input: LeadQueryInput, orgScope: OrgScopeInput) {
   const { campusId, page, pageSize, keyword, followUpProgress, salesUserId, channel } = input;
   const skip = (page - 1) * pageSize;
 
-  const where = {
+  const where = withOrgScope({
     campusId,
     deletedAt: null,
     ...(followUpProgress !== undefined && { followUpProgress }),
@@ -82,7 +83,7 @@ export async function queryLeads(input: LeadQueryInput) {
         ],
       },
     }),
-  };
+  }, orgScope);
 
   const [data, total] = await Promise.all([
     prisma.lead.findMany({
@@ -105,9 +106,9 @@ export async function queryLeads(input: LeadQueryInput) {
 }
 
 /** 获取线索详情 */
-export async function getLeadById(id: string) {
+export async function getLeadById(id: string, orgScope: OrgScopeInput) {
   return prisma.lead.findFirst({
-    where: { id, deletedAt: null },
+    where: withOrgScope({ id, deletedAt: null }, orgScope),
     include: {
       student: true,
       campus: { select: { id: true, name: true } },
@@ -122,13 +123,13 @@ export async function getLeadById(id: string) {
 }
 
 /** 更新线索 */
-export async function updateLead(id: string, input: UpdateLeadInput) {
+export async function updateLead(id: string, input: UpdateLeadInput, orgScope: OrgScopeInput) {
   // 学生改名时同校区重名校验
   if (input.studentName) {
     const trimmedName = input.studentName.trim();
     if (!trimmedName) throw new Error("学生姓名不能为空");
     const lead = await prisma.lead.findFirst({
-      where: { id, deletedAt: null },
+      where: withOrgScope({ id, deletedAt: null }, orgScope),
       select: { campusId: true, studentId: true, student: { select: { name: true } } },
     });
     if (lead?.campusId && trimmedName.toLowerCase() !== (lead.student?.name ?? "").toLowerCase()) {
@@ -143,7 +144,7 @@ export async function updateLead(id: string, input: UpdateLeadInput) {
   }
 
   const updated = await prisma.$transaction(async (tx) => {
-    const lead = await tx.lead.findFirst({ where: { id, deletedAt: null } });
+    const lead = await tx.lead.findFirst({ where: withOrgScope({ id, deletedAt: null }, orgScope) });
     if (!lead) throw new Error("线索不存在");
 
     // P1-9 终态守卫：已成交(5)/无效(6)/流失(7) 不可改回 0-4
@@ -198,7 +199,13 @@ export async function updateLead(id: string, input: UpdateLeadInput) {
 }
 
 /** 删除线索（软删除） */
-export async function deleteLead(id: string) {
+export async function deleteLead(id: string, orgScope: OrgScopeInput) {
+  // 跨 org 删除拦截：先 findFirst 验所有权，再 update by id（避免 updateMany 多语句失去 unique 优化）
+  const existing = await prisma.lead.findFirst({
+    where: withOrgScope({ id, deletedAt: null }, orgScope),
+    select: { id: true },
+  });
+  if (!existing) throw new Error("线索不存在");
   const lead = await prisma.lead.update({
     where: { id },
     data: { deletedAt: new Date() },

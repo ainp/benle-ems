@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateVisitInput } from "@/schemas/visit";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 /** 创建到访记录 */
 export async function createVisit(input: CreateVisitInput, createdById?: string) {
@@ -30,17 +31,17 @@ export async function queryVisits(params: {
   createdById?: string;
   page: number;
   pageSize: number;
-}) {
+}, orgScope: OrgScopeInput) {
   const { studentId, leadId, campusId, createdById, page, pageSize } = params;
   const skip = (page - 1) * pageSize;
 
-  const where = {
+  const where = withOrgScope({
     campusId,
     deletedAt: null,
     ...(studentId && { studentId }),
     ...(leadId && { leadId }),
     ...(createdById && { createdById }),
-  };
+  }, orgScope);
 
   const [data, total] = await Promise.all([
     prisma.visit.findMany({

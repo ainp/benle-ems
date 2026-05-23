@@ -14,12 +14,15 @@ import { prisma } from "@/lib/prisma";
 import { getLeadBoardCounts } from "./lead-board.service";
 import { startOfTodayShanghai } from "@/lib/date-utils";
 import type { DateRange } from "@/lib/date-range";
+import type { OrgScopeInput } from "@/lib/org-scope";
 
 export interface SalesFilters {
   /** sales 角色强制传 ctx.userId；其他角色 undefined 表示看全部 */
   salesUserId?: string;
   /** 校区过滤；undefined = 看全部可见校区 */
   campusId?: string;
+  /** M2.5：组织范围（调用方从 ctx 派生）；批 5 报表线接入后此字段必填 */
+  orgScope?: OrgScopeInput;
 }
 
 // ============== 销售工作台 ==============
@@ -38,7 +41,9 @@ export interface SalesDashboardResult {
 }
 
 export async function getSalesDashboard(filters: SalesFilters): Promise<SalesDashboardResult> {
-  const { salesUserId, campusId } = filters;
+  const { salesUserId, campusId, orgScope } = filters;
+  // 兜底：调用方未传 orgScope 时，默认看全部（与 v1 行为一致）；批 5 报表线接入后所有调用方都会显式传
+  const effectiveOrgScope: OrgScopeInput = orgScope ?? { orgIds: [], orgScopeAll: true };
   const todayStart = startOfTodayShanghai();
   const monthStart = new Date(todayStart);
   monthStart.setDate(1);
@@ -57,7 +62,7 @@ export async function getSalesDashboard(filters: SalesFilters): Promise<SalesDas
   }
 
   const [leadCounts, visitsTodayCount, visitsMonthCount, newOrderStats, renewOrderStats] = await Promise.all([
-    getLeadBoardCounts({ campusId: leadCampusFilter, salesUserId: salesUserId ?? null }).catch(() => ({
+    getLeadBoardCounts({ campusId: leadCampusFilter, salesUserId: salesUserId ?? null, orgScope: effectiveOrgScope }).catch(() => ({
       unfollowedTotal: 0,
       newLeadsToday: 0,
       unfollowedByType: { overdueFirstTouch: 0, overdueFollowUp: 0, explicitUntouched: 0 },

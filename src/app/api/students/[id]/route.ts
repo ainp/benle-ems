@@ -8,10 +8,10 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 type RouteParams = { params: Promise<{ id: string }> };
 
 /** GET /api/students/[id] — 学生详情 */
-async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const student = await getStudentById(id);
+    const student = await getStudentById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!student) return notFound("学生不存在");
     return success(student);
   } catch (e) {
@@ -21,7 +21,7 @@ async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: R
 }
 
 /** PUT /api/students/[id] — 更新学生 */
-async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handlePut(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
     const body = await request.json();
@@ -32,7 +32,7 @@ async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: Ro
       if (!parsed.success) {
         return error("VALIDATION_ERROR", parsed.error.issues[0].message);
       }
-      const result = await updateStudentDetail(id, parsed.data);
+      const result = await updateStudentDetail(id, parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
       return success(result);
     }
 
@@ -60,7 +60,7 @@ async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: Ro
     if (!parsed.success) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
     }
-    const student = await updateStudent(id, parsed.data);
+    const student = await updateStudent(id, parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(student);
   } catch (e) {
     const message = e instanceof Error ? e.message : "更新学生失败";
@@ -69,10 +69,10 @@ async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: Ro
 }
 
 /** DELETE /api/students/[id] — 删除学生（软删除） */
-async function handleDelete(_request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    await deleteStudent(id);
+    await deleteStudent(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success({ deleted: true });
   } catch (e) {
     const message = e instanceof Error ? e.message : "删除学生失败";

@@ -7,6 +7,7 @@ import type {
   StudentFormInput,
 } from "@/schemas/student";
 import { normalizeSchoolClass } from "@/lib/school-class-normalize";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import {
   upsertStudentDoc,
   deleteStudentDoc,
@@ -102,15 +103,15 @@ export async function createStudent(
 }
 
 /** 查询学生列表 */
-export async function queryStudents(input: StudentQueryInput) {
+export async function queryStudents(input: StudentQueryInput, orgScope: OrgScopeInput) {
   const { campusId, page, pageSize, keyword, salesUserId, teacherUserId } = input;
   const skip = (page - 1) * pageSize;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const where: Record<string, any> = {
+  const where: Record<string, any> = withOrgScope({
     campusId,
     deletedAt: null,
-  };
+  }, orgScope);
   // sales 角色：只看自己名下学生（通过 lead.salesUserId）
   if (salesUserId) {
     where.lead = { salesUserId };
@@ -168,9 +169,9 @@ export async function queryStudents(input: StudentQueryInput) {
 }
 
 /** 获取学生详情（含所有关联数据） */
-export async function getStudentById(id: string) {
+export async function getStudentById(id: string, orgScope: OrgScopeInput) {
   return prisma.student.findFirst({
-    where: { id, deletedAt: null },
+    where: withOrgScope({ id, deletedAt: null }, orgScope),
     include: {
       detail: {
         include: {
@@ -237,15 +238,17 @@ export async function getStudentById(id: string) {
 }
 
 /** 更新学生基础信息 */
-export async function updateStudent(id: string, input: UpdateStudentInput) {
+export async function updateStudent(id: string, input: UpdateStudentInput, orgScope: OrgScopeInput) {
+  // 跨 org 写入拦截：先 findFirst 验所有权（含 org 过滤），再 update by id
+  const current = await prisma.student.findFirst({
+    where: withOrgScope({ id, deletedAt: null }, orgScope),
+    select: { campusId: true, name: true },
+  });
+  if (!current) throw new Error("学生不存在");
   if (input.name) {
     const trimmedName = input.name.trim();
     if (!trimmedName) throw new Error("学生姓名不能为空");
-    const current = await prisma.student.findUnique({
-      where: { id },
-      select: { campusId: true, name: true },
-    });
-    if (current?.campusId && trimmedName.toLowerCase() !== current.name.toLowerCase()) {
+    if (current.campusId && trimmedName.toLowerCase() !== current.name.toLowerCase()) {
       const dup = await findDuplicateStudentInCampus(current.campusId, trimmedName, id);
       if (dup) {
         throw new Error(
@@ -278,7 +281,14 @@ export async function updateStudent(id: string, input: UpdateStudentInput) {
 }
 
 /** 更新学生详细信息 */
-export async function updateStudentDetail(studentId: string, input: UpdateStudentDetailInput) {
+export async function updateStudentDetail(studentId: string, input: UpdateStudentDetailInput, orgScope: OrgScopeInput) {
+  // 跨 org 写入拦截：先校验 student 在可见 org 范围
+  const student = await prisma.student.findFirst({
+    where: withOrgScope({ id: studentId, deletedAt: null }, orgScope),
+    select: { id: true },
+  });
+  if (!student) throw new Error("学生不存在");
+
   const hasGrade = Object.prototype.hasOwnProperty.call(input, "grade");
   const hasClass = Object.prototype.hasOwnProperty.call(input, "schoolClass");
   const data: Record<string, unknown> = { ...input };
@@ -303,7 +313,13 @@ export async function updateStudentDetail(studentId: string, input: UpdateStuden
 }
 
 /** 删除学生（软删除） */
-export async function deleteStudent(id: string) {
+export async function deleteStudent(id: string, orgScope: OrgScopeInput) {
+  // 跨 org 写入拦截：先 findFirst 验所有权
+  const existing = await prisma.student.findFirst({
+    where: withOrgScope({ id, deletedAt: null }, orgScope),
+    select: { id: true },
+  });
+  if (!existing) throw new Error("学生不存在");
   const student = await prisma.$transaction(async (tx) => {
     const s = await tx.student.update({
       where: { id },
@@ -333,12 +349,12 @@ export async function queryStudentsSimple(opts: {
   season?: string;
   seasonYear?: number;
   deduct?: number;
-}) {
+}, orgScope: OrgScopeInput) {
   const { campusId, keyword, courseId, season, seasonYear, deduct } = opts;
   const isSeasonalQuery = !!season && seasonYear != null;
   const minRemainPerPeriod = (deduct ?? 0) > 0 ? (deduct as number) : 0;
 
-  const where: Record<string, unknown> = { deletedAt: null };
+  const where: Record<string, unknown> = withOrgScope({ deletedAt: null }, orgScope);
   if (campusId) where.campusId = campusId;
   if (keyword) {
     where.OR = [

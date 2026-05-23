@@ -16,7 +16,10 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const scope = getDataScope(ctx);
     const salesUserId = scope === "sales" ? ctx.userId : null;
 
-    const result = await getNewLeadsToday({ campusId, salesUserId }, { page, pageSize });
+    const result = await getNewLeadsToday(
+      { campusId, salesUserId, orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll } },
+      { page, pageSize },
+    );
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";

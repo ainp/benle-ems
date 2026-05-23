@@ -33,7 +33,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
     }
 
-    const result = await queryLeads(parsed.data);
+    const result = await queryLeads(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     if (e instanceof CampusForbiddenError) return forbidden(e.message);

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { CreateFollowUpInput } from "@/schemas/follow-up";
+import { getOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 export async function createFollowUp(input: CreateFollowUpInput, createdById?: string) {
   // P1-8 三角校验：如果传了 leadId，必须与 studentId / campusId 一致，
@@ -70,9 +71,14 @@ export async function queryFollowUps(params: {
   salesUserIdFilter?: string;
   page: number;
   pageSize: number;
-}) {
+}, orgScope: OrgScopeInput) {
   const { studentId, leadId, campusId, salesUserIdFilter, page, pageSize } = params;
   const skip = (page - 1) * pageSize;
+
+  // FollowUp 表无 organizationId 冗余列（M0.2 未加），走 student.organizationId 嵌套过滤；
+  // Student 必有 organizationId 列且有索引（@@index([organizationId])）
+  const scope = getOrgScope(orgScope);
+  const orgIds = scope.all ? null : (scope.orgIds.length > 0 ? scope.orgIds : ["__NO_ORG__"]);
 
   const where = {
     campusId,
@@ -80,6 +86,7 @@ export async function queryFollowUps(params: {
     ...(studentId && { studentId }),
     ...(leadId && { leadId }),
     ...(salesUserIdFilter && { lead: { salesUserId: salesUserIdFilter } }),
+    ...(orgIds ? { student: { organizationId: { in: orgIds } } } : {}),
   };
 
   const [data, total] = await Promise.all([

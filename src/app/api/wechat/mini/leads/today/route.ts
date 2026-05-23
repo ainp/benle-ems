@@ -31,7 +31,8 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
     const pageSize = Math.min(50, Math.max(1, parseInt(sp.get("pageSize") || "20", 10) || 20));
 
     const result = await getNewLeadsToday(
-      { campusId, salesUserId: getMiniSalesScope(ctx) },
+      // M2.5 批 1：mini 端 v1 暂不做 org 边界；批 5 统一接入
+      { campusId, salesUserId: getMiniSalesScope(ctx), orgScope: { orgIds: [], orgScopeAll: true } },
       { page, pageSize },
     );
     return paginated(result.data, result.total, result.page, result.pageSize);

@@ -146,7 +146,8 @@ export async function resolveWorkbenchContext(input: ResolveInput): Promise<Work
     if (campusIds.length > 0) {
       const perCampus = await Promise.all(
         campusIds.map((cid) =>
-          getLeadBoardCounts({ campusId: cid, salesUserId: userId }).then((c) => c.unfollowedTotal),
+          // M2.5 批 1：mini 端 v1 暂不做 org 边界（销售已被 salesUserId 行级过滤兜底）；批 5 统一接入
+          getLeadBoardCounts({ campusId: cid, salesUserId: userId, orgScope: { orgIds: [], orgScopeAll: true } }).then((c) => c.unfollowedTotal),
         ),
       );
       badge = perCampus.reduce((a, b) => a + b, 0);

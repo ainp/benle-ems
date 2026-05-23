@@ -27,7 +27,8 @@ async function handleGet(
     if (denied) return denied;
 
     const { id } = await params;
-    const lead = await getLeadById(id);
+    // M2.5 批 1：mini 端 v1 暂不做 org 边界（销售已被 salesUserId 行级过滤兜底）；批 5 统一接入
+    const lead = await getLeadById(id, { orgIds: [], orgScopeAll: true });
     if (!lead) return notFound("线索不存在");
 
     const salesScope = getMiniSalesScope(ctx);

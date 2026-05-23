@@ -27,7 +27,12 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
       return error("VALIDATION_ERROR", "campusId 必填且用户必须绑定校区");
     }
 
-    const counts = await getLeadBoardCounts({ campusId, salesUserId: getMiniSalesScope(ctx) });
+    // M2.5 批 1：mini 端 v1 暂不做 org 边界；批 5 统一接入
+    const counts = await getLeadBoardCounts({
+      campusId,
+      salesUserId: getMiniSalesScope(ctx),
+      orgScope: { orgIds: [], orgScopeAll: true },
+    });
     return success(counts);
   } catch (e) {
     return serverError(e, "查询看板失败");

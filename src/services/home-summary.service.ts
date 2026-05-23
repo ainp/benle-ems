@@ -782,7 +782,11 @@ export async function collectSalesSummary(ctx: AuthContext, params: HomeSummaryP
 
   const [leadCounts, newOrderStats, renewOrderStats, recentOrders, renewalCandidates, monthStudentRows] = await Promise.all([
     // 线索看板（复用 lead-board.service 行级口径）
-    getLeadBoardCounts({ campusId: leadCampusFilter, salesUserId: salesUserId ?? null }).catch(() => ({
+    getLeadBoardCounts({
+      campusId: leadCampusFilter,
+      salesUserId: salesUserId ?? null,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    }).catch(() => ({
       unfollowedTotal: 0,
       newLeadsToday: 0,
       unfollowedByType: { overdueFirstTouch: 0, overdueFollowUp: 0, explicitUntouched: 0 },

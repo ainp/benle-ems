@@ -12,7 +12,11 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const scope = getDataScope(ctx);
     const salesUserId = scope === "sales" ? ctx.userId : null;
 
-    const counts = await getLeadBoardCounts({ campusId, salesUserId });
+    const counts = await getLeadBoardCounts({
+      campusId,
+      salesUserId,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
     return success(counts);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";
