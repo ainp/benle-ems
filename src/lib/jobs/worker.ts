@@ -22,7 +22,12 @@ async function buildWorker(cfg: JobConfig): Promise<Worker> {
     async (job) => {
       const t0 = Date.now();
       try {
-        await handler(job.data ?? {}, { jobName: job.name });
+        // BullMQ `job.attemptsMade` 在 handler 执行**前**还未自增（仅失败落库时才 +1），
+        // 所以执行第 N 次时 attemptsMade=N-1。我们对外暴露「当前是第几次（1-based）」语义，
+        // handler 用 `attemptsMade >= maxAttempts` 判断「最后一次」时才不会少算一次。
+        const attemptsMade = (job.attemptsMade ?? 0) + 1;
+        const maxAttempts = job.opts?.attempts ?? 1;
+        await handler(job.data ?? {}, { jobName: job.name, attemptsMade, maxAttempts });
         const ms = Date.now() - t0;
         if (ms > 1000) console.log(`[job:${cfg.name}] 完成（${ms}ms）`);
       } catch (e) {

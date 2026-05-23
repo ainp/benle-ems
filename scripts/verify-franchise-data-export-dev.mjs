@@ -17,6 +17,11 @@
 //   10. GET /api/admin/data-exports 未传 organizationId 时 super_admin 全通
 //   11. franchise-account-deactivator dryRun=true 零副作用（不动 user.status）
 //   12. franchise-account-deactivator 真跑：构造 terminatedAt > 30 天，验证 User.status 1→0
+//   --- Codex stop-time review v2 修复验证 ---
+//   13. terminate org 守卫：同 org 有 2 条 status=1 协议，终止一条 org.status 应保持 1（不误下线）
+//   14. terminate 后终止第二条 → org.status=0（无其他生效协议时才下线）
+//   15. franchise-data-export-sweeper dryRun：构造 stale status=0 Job → dryRun 输出 queued≥1 不写库
+//   16. franchise-data-export-sweeper 真跑：stale Job 被重新入队 → status=2 完成
 
 import { createRequire } from "node:module";
 
@@ -338,11 +343,120 @@ async function main() {
       else fail(`Case12 deactivator 真跑 15 秒内 user 仍未停用：status=${ownerFinal?.status}`);
     } else fail(`Case12 deactivator 真跑 API 失败: ${JSON.stringify(realRunResp.json)}`);
 
+    // ===== Case 13-14: terminate org 多协议守卫 =====
+    // 新建一个独立 franchisee 测试 org + 2 条 status=1 协议
+    const guardStamp = STAMP + 1;
+    const guardOrg = await prisma.organization.create({
+      data: { code: `T_DE_GUARD_${guardStamp}`, name: `M4 守卫测试-${guardStamp}`, type: "franchisee", status: 1 },
+    });
+    cleanup.userIds.push("__placeholder"); // 不重要，避免删 guardOrg 前 prisma 报错
+    try {
+      const ag1 = await prisma.franchiseAgreement.create({
+        data: {
+          organizationId: guardOrg.id, contractNo: `DE-GUARD-${guardStamp}-A`,
+          effectiveFrom: new Date("2026-01-01T00:00:00.000Z"),
+          effectiveTo: new Date("2099-12-31T00:00:00.000Z"),
+          status: 1, royaltyRate: 0.10, royaltyBase: "gross_revenue",
+          monthlyManagementFee: 1000, settlementDay: 10,
+        },
+      });
+      const ag2 = await prisma.franchiseAgreement.create({
+        data: {
+          organizationId: guardOrg.id, contractNo: `DE-GUARD-${guardStamp}-B`,
+          effectiveFrom: new Date("2026-01-01T00:00:00.000Z"),
+          effectiveTo: new Date("2099-12-31T00:00:00.000Z"),
+          status: 1, royaltyRate: 0.12, royaltyBase: "gross_revenue",
+          monthlyManagementFee: 1500, settlementDay: 10,
+        },
+      });
+
+      // 终止 ag1 — 因为 ag2 仍 status=1，org.status 应保持 1
+      const t1 = await api(`/api/franchise-agreements/${ag1.id}/terminate`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "守卫测试：第一条终止，org 不应下线（多续约场景）" }),
+      });
+      const orgAfter1 = await prisma.organization.findUnique({ where: { id: guardOrg.id }, select: { status: true } });
+      if (t1.status === 200 && t1.json?.success && orgAfter1?.status === 1) {
+        ok(`Case13 多协议守卫：终止 ag1 后 org.status 保持 1（ag2 仍生效）`);
+      } else fail(`Case13 守卫失效：t1.success=${t1.json?.success} org.status=${orgAfter1?.status}（预期 1）`);
+
+      // 终止 ag2 — 现在无其他 status=1 协议，org.status 应切到 0
+      const t2 = await api(`/api/franchise-agreements/${ag2.id}/terminate`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "守卫测试：最后一条终止，org 应下线（兜底场景）" }),
+      });
+      const orgAfter2 = await prisma.organization.findUnique({ where: { id: guardOrg.id }, select: { status: true } });
+      if (t2.status === 200 && t2.json?.success && orgAfter2?.status === 0) {
+        ok(`Case14 多协议守卫：终止 ag2（最后一条）后 org.status 切到 0`);
+      } else fail(`Case14 终止最后协议未下线 org：t2.success=${t2.json?.success} org.status=${orgAfter2?.status}（预期 0）`);
+
+      // 清理 guard 测试数据（含可能生成的 DataExportJob/通知）
+      await prisma.dataExportJob.deleteMany({ where: { organizationId: guardOrg.id } });
+      await prisma.notification.deleteMany({
+        where: { type: "franchise_data_export_ready", body: { path: ["organizationId"], equals: guardOrg.id } },
+      });
+      await prisma.franchiseAgreement.deleteMany({ where: { organizationId: guardOrg.id } });
+      await prisma.organization.delete({ where: { id: guardOrg.id } });
+    } catch (e) {
+      fail(`Case13-14 守卫场景异常：${e.message}`);
+      await prisma.organization.deleteMany({ where: { id: guardOrg.id } });
+    }
+
+    // ===== Case 15-16: sweeper 兜底 =====
+    // 构造一个 stale Job：直接 INSERT status=0 + createdAt 10 分钟前（绕过 enqueue 模拟 enqueue 失败场景）
+    const staleOrg = await prisma.organization.create({
+      data: { code: `T_DE_STALE_${guardStamp + 1}`, name: `M4 sweeper 测试-${guardStamp + 1}`, type: "franchisee", status: 0 },
+    });
+    let staleJobId = null;
+    try {
+      const staleJob = await prisma.dataExportJob.create({
+        data: {
+          organizationId: staleOrg.id, scope: "full", format: "xlsx",
+          status: 0, requestedBy: userId,
+          createdAt: new Date(Date.now() - 10 * 60 * 1000), // 10 分钟前，超 5min 阈值
+        },
+      });
+      staleJobId = staleJob.id;
+
+      // Case 15: dryRun 不写库（job.status 应保持 0）
+      const sweepDry = await api(`/api/admin/jobs/franchise-data-export-sweeper`, {
+        method: "POST",
+        body: JSON.stringify({ action: "run", payload: { dryRun: true } }),
+      });
+      if (sweepDry.status === 200) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const after = await prisma.dataExportJob.findUnique({ where: { id: staleJobId } });
+        if (after?.status === 0) ok(`Case15 sweeper dryRun：stale Job 仍 status=0（零副作用）`);
+        else fail(`Case15 dryRun 误改 status：${after?.status}`);
+      } else fail(`Case15 sweeper dryRun API 失败：${JSON.stringify(sweepDry.json)}`);
+
+      // Case 16: 真跑 → sweeper 重新入队 → worker 消费到 status=2
+      const sweepReal = await api(`/api/admin/jobs/franchise-data-export-sweeper`, {
+        method: "POST",
+        body: JSON.stringify({ action: "run" }),
+      });
+      if (sweepReal.status === 200) {
+        const sweepDone = await waitForJobStatus(staleJobId, 2, 30000);
+        if (sweepDone) ok(`Case16 sweeper 真跑：stale Job ${sweepDone.waitedMs}ms 内被重入队 + 完成 status=2`);
+        else {
+          const cur = await prisma.dataExportJob.findUnique({ where: { id: staleJobId } });
+          fail(`Case16 sweeper 重入队未完成 status=${cur?.status} error=${cur?.errorMessage}`);
+        }
+      } else fail(`Case16 sweeper 真跑 API 失败：${JSON.stringify(sweepReal.json)}`);
+    } finally {
+      if (staleJobId) await prisma.dataExportJob.deleteMany({ where: { id: staleJobId } });
+      await prisma.dataExportJob.deleteMany({ where: { organizationId: staleOrg.id } });
+      await prisma.notification.deleteMany({
+        where: { type: "franchise_data_export_ready", body: { path: ["organizationId"], equals: staleOrg.id } },
+      });
+      await prisma.organization.delete({ where: { id: staleOrg.id } });
+    }
+
   } finally {
     await doCleanup();
     await prisma.$disconnect();
     if (process.exitCode === 1) console.log("\n❌ M4 dev 验证存在失败项");
-    else console.log("\n🎉 M4 dev 验证全部断言通过（12 case）");
+    else console.log("\n🎉 M4 dev 验证全部断言通过（16 case，含 Codex review v2 修复）");
   }
 }
 

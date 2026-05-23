@@ -4,13 +4,15 @@
 // 跑法：node scripts/verify-franchise-data-export-prod.mjs
 //
 // 覆盖（只读）：
-//   1. GET /api/admin/jobs → franchise-data-export 与 franchise-account-deactivator 均在 catalog
+//   1. GET /api/admin/jobs → franchise-data-export / franchise-data-export-sweeper / franchise-account-deactivator 均在 catalog
 //   2. GET /api/admin/jobs/franchise-data-export → schedule=null（事件驱动）
 //   3. GET /api/admin/jobs/franchise-account-deactivator → schedule.cron='0 3 * * *'
 //   4. GET /api/admin/data-exports?organizationId=<HQ.id> → 200（HQ 无导出记录也应返回空数组 + meta 不报错）
 //   5. /admin/franchise/organizations 列表页 200（UI 入口存在）
 //   6. ssh+docker exec：data_export_jobs 表存在 + 0 条 status=失败 异常残留
 //   7. ssh+docker exec：bullmq 没有遗留 franchise-data-export 的 RepeatableJob（事件驱动应无 repeat）
+//   8. GET /api/admin/jobs/franchise-data-export-sweeper → schedule.cron='*/5 * * * *'（兜底 sweeper 5min 一跑）
+//   9. POST sweeper {dryRun:true} → 200（通路验证，零写入）
 
 import { execSync } from "node:child_process";
 
@@ -109,8 +111,9 @@ async function main() {
   const names = jobs.json.data.items.map((j) => j.name);
   const hasExport = names.includes("franchise-data-export");
   const hasDeact = names.includes("franchise-account-deactivator");
-  if (hasExport && hasDeact) ok(`Case1 catalog 含两个新 job（共 ${names.length} 个）`);
-  else fail(`Case1 catalog 缺：franchise-data-export=${hasExport} franchise-account-deactivator=${hasDeact}`);
+  const hasSweeper = names.includes("franchise-data-export-sweeper");
+  if (hasExport && hasDeact && hasSweeper) ok(`Case1 catalog 含 M4 三个 job（共 ${names.length} 个）`);
+  else fail(`Case1 catalog 缺：data-export=${hasExport} deactivator=${hasDeact} sweeper=${hasSweeper}`);
 
   // ===== Case 2: franchise-data-export schedule=null（事件驱动） =====
   const exp = await api("/api/admin/jobs/franchise-data-export");
@@ -167,8 +170,25 @@ async function main() {
     fail(`Case7 redis 查询失败：${e.message.split("\n").slice(0, 2).join(" ")}`);
   }
 
+  // ===== Case 8: sweeper cron='*/5 * * * *' =====
+  const sweeper = await api("/api/admin/jobs/franchise-data-export-sweeper");
+  if (sweeper.status === 200 && sweeper.json?.success && sweeper.json.data?.schedule?.cron === "*/5 * * * *") {
+    ok(`Case8 franchise-data-export-sweeper cron='*/5 * * * *' tz=${sweeper.json.data.schedule.tz}`);
+  } else {
+    fail(`Case8 sweeper schedule 异常：${JSON.stringify({ status: sweeper.status, schedule: sweeper.json?.data?.schedule })}`);
+  }
+
+  // ===== Case 9: sweeper dryRun 通路 =====
+  const sweepDry = await api("/api/admin/jobs/franchise-data-export-sweeper", {
+    method: "POST",
+    body: JSON.stringify({ action: "run", payload: { dryRun: true } }),
+  });
+  if (sweepDry.status === 200 && sweepDry.json?.success && sweepDry.json.data?.jobId) {
+    ok(`Case9 sweeper dryRun 入队成功 jobId=${sweepDry.json.data.jobId}（零写入零兜底重入队）`);
+  } else fail(`Case9 sweeper dryRun 入队失败：${JSON.stringify(sweepDry.json)}`);
+
   if (process.exitCode === 1) console.log("\n❌ M4 prod smoke 存在失败项");
-  else console.log("\n🎉 M4 prod smoke 全部断言通过（7 case 只读 + 零写入）");
+  else console.log("\n🎉 M4 prod smoke 全部断言通过（9 case 只读 + 零业务写入）");
 }
 
 main().catch((e) => {

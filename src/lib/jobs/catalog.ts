@@ -23,10 +23,14 @@ export function isJobAction(v: unknown): v is JobAction {
   return typeof v === "string" && (JOB_ACTIONS as readonly string[]).includes(v);
 }
 
-/** Worker 调用 handler 时透传的元数据 — 用于区分手动 (`:manual` 后缀) vs 自动触发 */
+/** Worker 调用 handler 时透传的元数据 — 用于区分手动 (`:manual` 后缀) vs 自动触发 + 重试上下文 */
 export interface JobInvocationContext {
   /** BullMQ job.name — 手动触发为 `${name}:manual`，自动触发为 `${name}` */
   jobName: string;
+  /** 当前是第几次尝试（从 1 开始）— 业务可据此决定终态写入时机 */
+  attemptsMade: number;
+  /** 总允许尝试次数（来自 q.add 时的 attempts 选项，默认 1） */
+  maxAttempts: number;
 }
 
 export type JobHandler = (
@@ -179,6 +183,16 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     runbook: "失败 job 看 /admin/franchise/organizations/[id] → 数据移交 tab 红色 Badge + errorMessage；重试：DataExportJob.update status=0 后再 enqueueDataExportJob(jobId)；常见原因：七牛 AK/SK 缺失、Organization 不存在",
     manualTriggerable: false, // 不允许 /admin/jobs UI 手动入队（空 payload 会被 handler 直接 return）；要重跑走 POST /api/admin/data-exports
     handler: async () => (await import("./definitions/franchise-data-export")).runFranchiseDataExport,
+  },
+  {
+    name: "franchise-data-export-sweeper",
+    schedule: { cron: "*/5 * * * *", tz: APP_TZ },
+    description: "每 5 分钟兜底：扫 data_export_jobs 中 status=0 且超 5min 未消费 + status=1 且 startedAt 超 30min 卡死的 Job，重新入队（BullMQ jobId 幂等去重）",
+    owner: "加盟模式 / 财务",
+    idempotencyKey: "BullMQ jobId='data-export_<id>' 唯一；已在队列中的重复 add 不会触发新执行",
+    runbook: "正常无输出；prod 通路验证：payload {dryRun:true} 仅打印 queued/processing 卡住数；prod 排查：grep '[job:franchise-data-export-sweeper]'",
+    manualTriggerable: true,
+    handler: async () => (await import("./definitions/franchise-data-export-sweeper")).runFranchiseDataExportSweeper,
   },
   {
     name: "franchise-account-deactivator",

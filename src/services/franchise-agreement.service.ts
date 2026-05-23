@@ -20,10 +20,12 @@ import { notifyHqFinance } from "@/lib/notifications/notify-hq-finance";
  *      * effectiveFrom < effectiveTo（schema 层已 refine）
  *      * contractNo 唯一由 DB 兜底（P2002 → DATABASE_ERROR）
  *  - updateFranchiseAgreement: 仅 status=2 待签 才能改字段（生效后改字段会让对账逻辑歧义）
- *  - terminateFranchiseAgreement（M4 升级）: 仅 status=1 生效 可终止；status 1→0 + terminatedAt + reason
- *      + 联动 Organization.status 1→0（保留软删占位）
+ *  - terminateFranchiseAgreement（M4 升级 v2）: 仅 status=1 生效 可终止；status 1→0 + terminatedAt + reason
+ *      + 联动 Organization.status：仅当**同 org 无其他 status=1 协议**时才 1→0（一加盟商可有多个续约合同，
+ *        不能因单个合同终止就误下线整个加盟商；否则 30 天后 deactivator 会停其全部用户）
  *      + 同事务建 DataExportJob(status=0)
  *      + 事务提交后 fire-and-forget enqueueDataExportJob + 写 hq_finance 站内通知
+ *      + enqueue 失败写 DataExportJob.errorMessage（保持 status=0），由 franchise-data-export-sweeper 兜底重试
  */
 
 export async function listFranchiseAgreements(filter?: { organizationId?: string }) {
@@ -129,12 +131,23 @@ export async function terminateFranchiseAgreement(
       },
     });
 
-    // 联动 Organization.status：仅 status=1 时切到 0；已停用则不动（其他协议可能已先停用）
+    // 联动 Organization.status — 仅当**该 org 不再有其他 status=1 协议**时才下线
+    // 防御 Codex stop-time review：一加盟商可有多个续约协议，终止其中一个不应误下线整个加盟商
+    // （否则 30 天后 franchise-account-deactivator 会停用其全部用户账号）
     if (agreement.organization.status === 1) {
-      await tx.organization.update({
-        where: { id: current.organizationId },
-        data: { status: 0 },
+      const otherActive = await tx.franchiseAgreement.count({
+        where: {
+          organizationId: current.organizationId,
+          status: 1,
+          id: { not: input.id },
+        },
       });
+      if (otherActive === 0) {
+        await tx.organization.update({
+          where: { id: current.organizationId },
+          data: { status: 0 },
+        });
+      }
     }
 
     const job = await createDataExportJob(
@@ -153,9 +166,19 @@ export async function terminateFranchiseAgreement(
     };
   });
 
-  // 事务外副作用 — 失败不回滚协议终止，仅 console.error（fire-and-forget）
-  void enqueueDataExportJob(jobId).catch((e) => {
-    console.error(`[terminateFranchiseAgreement] enqueue data-export job=${jobId} 失败:`, e);
+  // 事务外副作用 — 失败不回滚协议终止
+  // enqueue 失败时把错误写到 Job 行（保持 status=0），由 franchise-data-export-sweeper（5min cron）兜底重试
+  void enqueueDataExportJob(jobId).catch(async (e) => {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error(`[terminateFranchiseAgreement] enqueue data-export job=${jobId} 失败（待 sweeper 兜底）:`, msg);
+    try {
+      await prisma.dataExportJob.update({
+        where: { id: jobId },
+        data: { errorMessage: `enqueue 失败：${msg.slice(0, 500)}` },
+      });
+    } catch (writeErr) {
+      console.error(`[terminateFranchiseAgreement] 写 errorMessage 失败 job=${jobId}:`, writeErr);
+    }
   });
   void notifyHqFinance({
     type: "franchise_data_export_ready",

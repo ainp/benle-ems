@@ -11,13 +11,21 @@
  */
 
 import { exportFranchiseData } from "@/services/data-export.service";
+import type { JobInvocationContext } from "@/lib/jobs/catalog";
 
-export async function runFranchiseDataExport(payload?: Record<string, unknown>): Promise<void> {
+export async function runFranchiseDataExport(
+  payload?: Record<string, unknown>,
+  ctx?: JobInvocationContext,
+): Promise<void> {
   const jobId = typeof payload?.jobId === "string" ? payload.jobId : "";
   if (!jobId) {
     // 空 payload（如 scheduler 误调）— 静默跳过，避免抛错刷 failed 队列
     console.warn("[job:franchise-data-export] 空 payload，跳过（仅事件驱动入队）");
     return;
   }
-  await exportFranchiseData(jobId);
+  // 透传 BullMQ attempt 上下文 — service 据此判断是否最后一次失败才写 FAILED 终态
+  await exportFranchiseData(jobId, {
+    attemptsMade: ctx?.attemptsMade,
+    maxAttempts: ctx?.maxAttempts,
+  });
 }

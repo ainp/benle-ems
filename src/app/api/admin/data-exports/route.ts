@@ -111,8 +111,18 @@ async function handlePost(req: NextRequest, ctx: AuthContext) {
 
     const job = await createDataExportJob(parsed.data, { requestedBy: ctx.userId });
     // 不在 tx 内，可直接入队
-    void enqueueDataExportJob(job.id).catch((e) => {
-      console.error(`[admin/data-exports POST] enqueue job=${job.id} 失败:`, e);
+    // enqueue 失败兜底：写 errorMessage 到 Job 行（保持 status=0），sweeper cron 5min 内会重试
+    void enqueueDataExportJob(job.id).catch(async (e) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error(`[admin/data-exports POST] enqueue job=${job.id} 失败（待 sweeper 兜底）:`, msg);
+      try {
+        await prisma.dataExportJob.update({
+          where: { id: job.id },
+          data: { errorMessage: `enqueue 失败：${msg.slice(0, 500)}` },
+        });
+      } catch (writeErr) {
+        console.error(`[admin/data-exports POST] 写 errorMessage 失败 job=${job.id}:`, writeErr);
+      }
     });
     return success({ id: job.id, organizationId: job.organizationId, status: job.status });
   } catch (e) {

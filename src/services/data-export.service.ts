@@ -65,12 +65,28 @@ export async function createDataExportJob(
   return job;
 }
 
+/**
+ * Worker 总重试次数（含首次）— transient 七牛/DB 错误最多重试 3 次（含首次共 3 次）。
+ * 与 catch 分支配合：仅最后一次 attempt 才写 status=FAILED，中间 attempt 仅 update errorMessage。
+ */
+export const EXPORT_MAX_ATTEMPTS = 3;
+
 /** 把 Job 推入 BullMQ data-export 队列（tx 提交后调用） */
 export async function enqueueDataExportJob(jobId: string): Promise<void> {
   const { getQueue } = await import("@/lib/jobs/queue");
   const q = getQueue("franchise-data-export");
   // BullMQ jobId 不允许包含冒号；用下划线分隔以保留可读性
-  await q.add("franchise-data-export", { jobId }, { jobId: `data-export_${jobId}` });
+  await q.add(
+    "franchise-data-export",
+    { jobId },
+    {
+      jobId: `data-export_${jobId}`,
+      attempts: EXPORT_MAX_ATTEMPTS,
+      backoff: { type: "exponential", delay: 5000 }, // 5s/10s/20s
+      removeOnComplete: { age: 24 * 3600, count: 100 },
+      removeOnFail: { age: 7 * 24 * 3600, count: 200 },
+    },
+  );
 }
 
 export interface ListDataExportJobsFilter {
@@ -180,7 +196,14 @@ async function uploadXlsxBuffer(key: string, buffer: Buffer): Promise<void> {
  * 性能口径：v1 in-memory（单加盟商通常 < 5 万行，xlsx 体积 < 10 MB）。
  * 若未来 50k+ 行需切换 ExcelJS.stream.xlsx.WorkbookWriter。
  */
-export async function exportFranchiseData(jobId: string): Promise<void> {
+export interface ExportAttemptContext {
+  /** 当前是第几次尝试（从 1 开始）—  来自 BullMQ job.attemptsMade + 1 */
+  attemptsMade?: number;
+  /** 总允许尝试次数 — 来自 BullMQ job.opts.attempts */
+  maxAttempts?: number;
+}
+
+export async function exportFranchiseData(jobId: string, attemptCtx?: ExportAttemptContext): Promise<void> {
   const job = await prisma.dataExportJob.findUnique({
     where: { id: jobId },
     select: { id: true, organizationId: true, status: true, scope: true, format: true },
@@ -189,16 +212,21 @@ export async function exportFranchiseData(jobId: string): Promise<void> {
     console.warn(`[exportFranchiseData] job=${jobId} 不存在，跳过`);
     return;
   }
-  // 幂等：已成功/失败的不再处理；只接管 0/1 状态（处理中可能是上次 worker 重启遗留）
-  if (job.status === EXPORT_STATUS_SUCCESS || job.status === EXPORT_STATUS_FAILED) {
+  // 幂等：已成功的不再处理。FAILED 允许重跑（手动 sweeper / 用户重试场景），
+  // 0/1（QUEUED/PROCESSING）也允许（BullMQ 重试或 sweeper 兜底重新入队）
+  if (job.status === EXPORT_STATUS_SUCCESS) {
     return;
   }
 
-  // 标记处理中
+  // 标记处理中（覆盖 startedAt 反映本次 attempt 开始时间）
   await prisma.dataExportJob.update({
     where: { id: jobId },
     data: { status: EXPORT_STATUS_PROCESSING, startedAt: new Date() },
   });
+
+  const attemptsMade = attemptCtx?.attemptsMade ?? 1;
+  const maxAttempts = attemptCtx?.maxAttempts ?? EXPORT_MAX_ATTEMPTS;
+  const isLastAttempt = attemptsMade >= maxAttempts;
 
   try {
     const org = await prisma.organization.findUnique({
@@ -238,16 +266,26 @@ export async function exportFranchiseData(jobId: string): Promise<void> {
     });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    console.error(`[exportFranchiseData] job=${jobId} 失败:`, message);
+    console.error(
+      `[exportFranchiseData] job=${jobId} 失败 attempt ${attemptsMade}/${maxAttempts}:`,
+      message,
+    );
+    // 关键修复（Codex review）：
+    // - 仅最后一次 attempt 才写 FAILED + completedAt（中间 attempt 写了 FAILED 会被入口守卫跳过，BullMQ 重试就成空跑）
+    // - 中间 attempt 仅 update errorMessage（保持 status=1 PROCESSING），由 BullMQ 退避后重试
     await prisma.dataExportJob.update({
       where: { id: jobId },
-      data: {
-        status: EXPORT_STATUS_FAILED,
-        completedAt: new Date(),
-        errorMessage: message.slice(0, 2000),
-      },
+      data: isLastAttempt
+        ? {
+            status: EXPORT_STATUS_FAILED,
+            completedAt: new Date(),
+            errorMessage: `attempt ${attemptsMade}/${maxAttempts} (最终): ${message.slice(0, 1800)}`,
+          }
+        : {
+            errorMessage: `attempt ${attemptsMade}/${maxAttempts} (待重试): ${message.slice(0, 1800)}`,
+          },
     });
-    throw e; // 抛出让 BullMQ 重试
+    throw e; // 抛出让 BullMQ 按 backoff 重试或转 dead-letter
   }
 }
 
