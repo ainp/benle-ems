@@ -5,7 +5,7 @@
 
 import { NextRequest } from "next/server";
 import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
-import { success, error } from "@/lib/api-response";
+import { success, error, forbidden } from "@/lib/api-response";
 import { approveOrder, rejectOrder } from "@/services/order-approval.service";
 import { getMiniOrgScope } from "@/lib/mini-org-scope";
 
@@ -14,6 +14,10 @@ export const POST = withMiniAuth(async (
   ctx: MiniAuthContext,
   routeCtx: { params: Promise<{ orderId: string }> }
 ) => {
+  // 审批操作仅员工可执行 —— 家长视角 getMiniOrgScope 返回 orgScopeAll=true 会让 service 层
+  // org 守卫形同虚设；必须在路由层挡住，对齐 admin /api/orders/[id]/approve 的角色限制语义。
+  if (ctx.userType !== "staff") return forbidden("仅员工可执行审批操作");
+
   const { orderId } = await routeCtx.params;
   const body = await request.json();
   const { action, comment } = body;

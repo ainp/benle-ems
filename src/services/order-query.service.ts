@@ -304,7 +304,9 @@ export async function updateOrder(id: string, input: UpdateOrderInput, orgScope:
   });
   if (result.count === 0) throw new Error("订单不存在");
   fireSearchSync("order:update", upsertOrderDoc(id));
-  const order = await prisma.order.findUniqueOrThrow({ where: { id } });
+  // 返回更新后的 record；带 orgScope 守卫保持语义一致（updateMany count>0 已确保可见性，这里二次确认）
+  const order = await prisma.order.findFirst({ where: withOrgScope({ id }, orgScope) });
+  if (!order) throw new Error("订单不存在");
   return order;
 }
 

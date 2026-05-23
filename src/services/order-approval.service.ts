@@ -277,13 +277,17 @@ export async function rejectOrder(
 /** 查询待我审批的订单 */
 export async function queryPendingApprovals(approverUserId: string, orgScope: OrgScopeInput) {
   // OrderApproval 表无 organizationId 直接列，按 order.organizationId 嵌套过滤
-  const orderWhere = withOrgScope({ deletedAt: null }, orgScope);
+  // 仅 super_admin 时 orderWhere 为空对象 → 不挂 order 嵌套（保留原 batch 2 前业务语义：含已取消/已软删 order 的孤儿 approval）
+  const orderWhere = withOrgScope({}, orgScope);
+  const where: Record<string, unknown> = {
+    status: 1,
+    approverUserId,
+  };
+  if (Object.keys(orderWhere).length > 0) {
+    where.order = orderWhere;
+  }
   return prisma.orderApproval.findMany({
-    where: {
-      status: 1,
-      approverUserId,
-      order: orderWhere,
-    },
+    where,
     include: {
       order: {
         include: {

@@ -97,7 +97,19 @@
 - [x] prod smoke `scripts/verify-m2-5-batch2-orders-prod.mjs` 6/6 全绿（dev-test 守卫 + GET orders/agreements/pending-approvals 字段契约 + POST calc-price 守卫不误拒）
 
 ### 待提交事项
-- [ ] git commit `feat(franchise): M2.5 批 2 订单线接入 withOrgScope — 13 函数 + 12 API 路由 ctx 注入`
+- [x] git commit `feat(franchise): M2.5 批 2 订单线接入 withOrgScope — 13 函数 + 12 API 路由 ctx 注入`（3deedc3）
+
+### v5 修复（Codex stop-time review 第 4 轮）— 2026-05-23
+- [x] **业务回归 A：queryPendingApprovals 隐式加 deletedAt:null 过滤** — batch 2 前的语义是「软删订单的孤儿审批仍可见」；我新加 `order.deletedAt: null` 把孤儿过滤掉了，属隐式行为改动。修：orderWhere 改为 `withOrgScope({}, orgScope)`（super_admin 时不挂 order 嵌套，保持原行为）+ 仅受限用户加 organizationId 过滤
+- [x] **语义一致 B：updateOrder 返回值用 findUniqueOrThrow 不带 orgScope** — 守卫已过但接口契约不一致。修：改 `findFirst(withOrgScope({id}, orgScope))` 双层守卫
+- [x] **安全降级 C：mini approvals GET + POST 没有 staff-only 校验** — `getMiniOrgScope(parent)` 返回 orgScopeAll=true 让 service 层 org 守卫直通家长，等于把入口防御变形式有效但实际全放行。修：两个端点入口加 `if (ctx.userType !== "staff") return forbidden(...)`，对齐 admin 端审批角色限制
+- [x] **风格 D：dev-test endpoint `_ctx` 命名被频繁使用** — 改 `ctx` 消除 unused 警告与一致性瑕疵
+- [x] 新增测试 Case25：queryPendingApprovals(super) 仍含 deletedAt 非 null 的 orderA approval（**deletedAt 隐式过滤回归守卫**）
+- [x] tsc --noEmit 0 错
+- [x] dev verify 28/28 全绿（含 v5 新增 Case25）
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 6/6 全绿
+- [ ] git commit `fix(franchise): M2.5 批 2 v5 — Codex stop-time review 第 4 轮：queryPendingApprovals deletedAt 回归 + updateOrder findFirst + mini approvals staff guard`
 
 ---
 

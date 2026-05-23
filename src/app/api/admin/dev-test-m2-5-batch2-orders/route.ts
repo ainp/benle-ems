@@ -52,12 +52,12 @@ interface CaseResult {
 
 const TAG = "__M25B2_TEST_";
 
-async function handlePost(_req: NextRequest, _ctx: AuthContext) {
+async function handlePost(_req: NextRequest, ctx: AuthContext) {
   const dbUrl = process.env.DATABASE_URL ?? "";
   if (dbUrl.includes("ems_prod")) {
     return forbidden("dev-only 测试端点（检测到 prod DATABASE_URL）");
   }
-  if (!isSuperAdmin(_ctx.roles)) {
+  if (!isSuperAdmin(ctx.roles)) {
     return forbidden("仅 super_admin 可调用");
   }
 
@@ -164,11 +164,11 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
 
     // OrderApproval（用于 queryPendingApprovals 测试）
     approvalA = await prisma.orderApproval.create({
-      data: { orderId: orderA.id, status: 1, approverUserId: _ctx.userId },
+      data: { orderId: orderA.id, status: 1, approverUserId: ctx.userId },
       select: { id: true },
     });
     approvalB = await prisma.orderApproval.create({
-      data: { orderId: orderB.id, status: 1, approverUserId: _ctx.userId },
+      data: { orderId: orderB.id, status: 1, approverUserId: ctx.userId },
       select: { id: true },
     });
 
@@ -240,7 +240,7 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
       await cancelOrder(
         orderBId,
         { reasonCode: "customer_request", reason: "test reason", confirmText: "CANCEL" } as never,
-        { operatorId: _ctx.userId, orgScope: aCtx },
+        { operatorId: ctx.userId, orgScope: aCtx },
       );
     } catch (e) {
       cancelErr = e as Error;
@@ -250,7 +250,7 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
     // ====== Case 9: undoCancelOrder 跨 org 拒绝（orderBCancel 已取消） ======
     let undoErr: Error | null = null;
     try {
-      await undoCancelOrder(orderBCancelId, { operatorId: _ctx.userId, orgScope: aCtx });
+      await undoCancelOrder(orderBCancelId, { operatorId: ctx.userId, orgScope: aCtx });
     } catch (e) {
       undoErr = e as Error;
     }
@@ -289,7 +289,7 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
           depositIds: [],
           transferIds: [],
         } as never,
-        { userId: _ctx.userId, orgScope: aCtx },
+        { userId: ctx.userId, orgScope: aCtx },
       );
     } catch (e) {
       createErr = e as Error;
@@ -320,7 +320,7 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
     // ====== Case 14-15: approveOrder / rejectOrder 跨 org 拒绝 ======
     let approveErr: Error | null = null;
     try {
-      await approveOrder(orderBId, _ctx.userId, "test comment", aCtx);
+      await approveOrder(orderBId, ctx.userId, "test comment", aCtx);
     } catch (e) {
       approveErr = e as Error;
     }
@@ -328,15 +328,15 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
 
     let rejectErr: Error | null = null;
     try {
-      await rejectOrder(orderBId, _ctx.userId, "test reject", aCtx);
+      await rejectOrder(orderBId, ctx.userId, "test reject", aCtx);
     } catch (e) {
       rejectErr = e as Error;
     }
     push("Case15 rejectOrder(orderB, aCtx) 拒绝", "throw 订单不存在", rejectErr?.message ?? "no-throw", rejectErr?.message === "订单不存在");
 
     // ====== Case 16: queryPendingApprovals 跨 org 过滤 ======
-    // aCtx 查 _ctx.userId 待审批：应只看 OrgA 的 approval（含 approvalA，不含 approvalB）
-    const papsA = await queryPendingApprovals(_ctx.userId, aCtx);
+    // aCtx 查 ctx.userId 待审批：应只看 OrgA 的 approval（含 approvalA，不含 approvalB）
+    const papsA = await queryPendingApprovals(ctx.userId, aCtx);
     const papsAHasA = papsA.some((p) => p.orderId === orderAId);
     const papsAHasB = papsA.some((p) => p.orderId === orderBId);
     push(
@@ -436,7 +436,7 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
       await cancelOrder(
         orderBId,
         { reasonCode: "customer_request", reason: "test", confirmText: "CANCEL" } as never,
-        { operatorId: _ctx.userId, orgScope: aCtx },
+        { operatorId: ctx.userId, orgScope: aCtx },
       );
     } catch { /* expected */ }
     const orderBAfterCancel = await prisma.order.findUnique({
@@ -452,6 +452,18 @@ async function handlePost(_req: NextRequest, _ctx: AuthContext) {
       select: { deletedAt: true },
     });
     push("Case24 deleteOrder(orderA, superCtx) 真删（deletedAt 非 null）", "non-null", String(!!orderAAfter?.deletedAt), !!orderAAfter?.deletedAt);
+
+    // ====== v5: queryPendingApprovals 不隐式过滤 deletedAt（业务回归守卫）======
+    // orderA 上一步刚被 super_admin 软删除（deletedAt 非 null），其 approvalA 仍是 status=1 + approverUserId=ctx.userId 的孤儿
+    // 期望：super_admin (orgScopeAll=true) 视角 queryPendingApprovals 仍能看到 approvalA（与 batch 2 前业务行为一致）
+    const papsSuperAfterDel = await queryPendingApprovals(ctx.userId, superCtx);
+    const papsSuperHasA = papsSuperAfterDel.some((p) => p.orderId === orderAId);
+    push(
+      "Case25 queryPendingApprovals(super) 仍含 orderA approval（即使 orderA 已软删除 — deletedAt 隐式过滤回归守卫）",
+      "hasA=true",
+      `hasA=${papsSuperHasA}`,
+      papsSuperHasA,
+    );
 
     const total = cases.length;
     const passed = cases.filter((c) => c.ok).length;
