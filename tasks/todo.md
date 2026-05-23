@@ -68,6 +68,39 @@
 
 ---
 
+## M2.5 批 2：订单线接入 withOrgScope — 2026-05-23
+
+> 对齐 `plan_franchise.md` M2.5 第 2 批（订单线，沿用批 1 节奏）
+
+### 改造范围（5 service / 13 export 函数 / 12 API 路由）
+- [x] `order-query.service.ts`：queryOrders / getOrderById / updateOrder / cancelOrder / undoCancelOrder / deleteOrder（CancelOrderContext 扩 orgScope，cron 系统级取消传 orgScopeAll=true）
+- [x] `order-crud.service.ts`：createOrder（入口加 assertCampusOrgAccess + ctx.orgScope 透传 calculatePrice）/ resubmitOrder（findFirst+withOrgScope 守卫）
+- [x] `order-price.service.ts`：calculatePrice（试算入口加 assertCampusOrgAccess —— 防探测校区档位/教材价格）
+- [x] `order-approval.service.ts`：approveOrder / rejectOrder（findFirst+withOrgScope 入口守卫）/ queryPendingApprovals（order 嵌套 withOrgScope）
+- [x] `agreement.service.ts`：AgreementScope 扩 orgScope 字段；assertOrderAccessible 第一层 orgScope + 第二层 campusIds/sellerId 三层并行；queryAgreements order 嵌套 withOrgScope
+
+### 跨 org 防御
+- [x] 单行写操作（cancelOrder/undoCancelOrder/deleteOrder/updateOrder/resubmitOrder/approve/reject）入口 findFirst(withOrgScope) 验所有权
+- [x] cron `expire-payments.ts` cancelOrder 调用补 `orgScope: { orgIds: [], orgScopeAll: true }`（系统级遍历放行）
+- [x] mini approvals 路由（GET 列表 + POST [orderId] 审批）走 `getMiniOrgScope(ctx)`
+
+### API 路由 ctx 注入（12 个）
+- [x] Admin 9 个：orders/route + orders/[id] + orders/[id]/undo-cancel + orders/[id]/approve + orders/[id]/calc-resubmit + orders/calc-price + orders/pending-approvals + agreements/route + agreements/[id]
+- [x] Mini 2 个：wechat/mini/approvals + wechat/mini/approvals/[orderId]（getMiniOrgScope）
+- [x] Cron 1 个：lib/cron/expire-payments.ts
+
+### 验证
+- [x] tsc --noEmit 0 错
+- [x] `/api/admin/dev-test-m2-5-batch2-orders` dev-only 端点（含 prod DATABASE_URL 守卫）
+- [x] dev verify `scripts/verify-m2-5-batch2-orders-dev.mjs` 27/27 全绿（建 2 测试 org + 4 订单/2 审批/2 合同 + 3 种 ctx 跑 13 service + 自动 cleanup）
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke `scripts/verify-m2-5-batch2-orders-prod.mjs` 6/6 全绿（dev-test 守卫 + GET orders/agreements/pending-approvals 字段契约 + POST calc-price 守卫不误拒）
+
+### 待提交事项
+- [ ] git commit `feat(franchise): M2.5 批 2 订单线接入 withOrgScope — 13 函数 + 12 API 路由 ctx 注入`
+
+---
+
 ## M3-A 第五批：加盟商运营看板（HQ 视角）— 2026-05-21
 
 > 对齐 `plan_franchise.md` 5.3 节遗留 — 总部视角整体经营仪表盘

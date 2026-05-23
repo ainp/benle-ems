@@ -4,6 +4,7 @@
 import { prisma } from "@/lib/prisma";
 import { collectAutoRenewalPolicyIds } from "@/lib/discount";
 import type { PriceCalcInput } from "@/schemas/order";
+import { assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import {
   buildCourseItems,
   buildGoodsItems,
@@ -110,7 +111,8 @@ export interface PriceCalcResult {
  * 最终价格 ≥ 0
  */
 export async function calculatePrice(
-  input: PriceCalcInput
+  input: PriceCalcInput,
+  orgScope: OrgScopeInput,
 ): Promise<PriceCalcResult> {
   const {
     items: inputItems,
@@ -118,6 +120,10 @@ export async function calculatePrice(
     studentId,
     campusId,
   } = input;
+
+  // 入口防御：试算也走 input.campusId（含校区档位/教材定价），必须挡跨 org 探测
+  await assertCampusOrgAccess(orgScope, campusId);
+
   const discountLogs: DiscountLogEntry[] = [];
 
   // 查询校区定价档位

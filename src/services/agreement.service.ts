@@ -7,6 +7,7 @@ import type {
 import { upsertAgreementDoc, fireSearchSync } from "./search.service";
 import type { AuthContext } from "@/lib/with-auth";
 import { getDataScope } from "@/lib/data-scope";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 // ========== 合同 ==========
 
@@ -19,6 +20,12 @@ export interface AgreementScope {
   campusIds: string[]; // 空数组 = 不按校区过滤（仅 super_admin 适用）
   sellerId: string | null; // 非 null = 仅本销售自己名下订单的合同（Order.sellerId）
   isSuperAdmin: boolean;
+  /**
+   * M2.5 批 2 加入：organization 维度过滤（与 campus + sales 并行，三层 AND）。
+   * 走 Order.organizationId（Agreement 表也有 organizationId，但合同必须依附订单生成，
+   * 按订单过滤已足够；且子表 Agreement 通过 order 嵌套天然继承 order 的 org 边界）。
+   */
+  orgScope: OrgScopeInput;
 }
 
 /** 从 AuthContext 派生 AgreementScope（route 层入口辅助）。 */
@@ -28,6 +35,7 @@ export function buildAgreementScope(ctx: AuthContext): AgreementScope {
     isSuperAdmin: ctx.isSuperAdmin,
     campusIds: ctx.isSuperAdmin ? [] : ctx.campusIds,
     sellerId: dataScope === "sales" ? ctx.userId : null,
+    orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
   };
 }
 
@@ -52,8 +60,9 @@ function generateAgreementNo(): string {
  * 返回订单用于后续生成合同；越权时 throw AgreementAccessDeniedError。
  */
 async function assertOrderAccessible(orderId: string, scope: AgreementScope) {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
+  // 第一道：organizationId 过滤（M2.5 批 2 加入；与 campus/sales 三层并行）
+  const order = await prisma.order.findFirst({
+    where: withOrgScope({ id: orderId }, scope.orgScope),
     select: { id: true, campusId: true, sellerId: true },
   });
   if (!order) throw new AgreementAccessDeniedError("订单不存在");
@@ -87,17 +96,21 @@ export async function queryAgreements(input: AgreementQueryInput, scope: Agreeme
   const { orderId, status, page, pageSize } = input;
   const skip = (page - 1) * pageSize;
 
-  const orderWhere: Record<string, unknown> = {};
+  const orderWhereRaw: Record<string, unknown> = {};
   if (!scope.isSuperAdmin && scope.campusIds.length > 0) {
-    orderWhere.campusId = { in: scope.campusIds };
+    orderWhereRaw.campusId = { in: scope.campusIds };
   }
   if (scope.sellerId !== null) {
-    orderWhere.sellerId = scope.sellerId;
+    orderWhereRaw.sellerId = scope.sellerId;
   }
+  // M2.5 批 2：order 嵌套 where 加 organizationId 过滤（与 campus/sales 并行）
+  const orderWhere = withOrgScope(orderWhereRaw, scope.orgScope);
 
   const where: Record<string, unknown> = {};
   if (orderId) where.orderId = orderId;
   if (status !== undefined) where.status = status;
+  // 始终加 order 嵌套（哪怕只有 org 过滤）—— 保证 super_admin orgScopeAll=true 时 orderWhere={} 但
+  // 受限用户 orderWhere 必带 organizationId
   if (Object.keys(orderWhere).length > 0) {
     where.order = orderWhere;
   }

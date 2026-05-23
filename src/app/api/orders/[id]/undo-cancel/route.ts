@@ -10,7 +10,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 async function handlePost(_req: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const order = await getOrderById(id);
+    const order = await getOrderById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!order) return notFound("订单不存在");
 
     // 行级权限：sales 仅能撤销自己的订单；campus_admin 仅本校区；super_admin 全部
@@ -23,7 +23,10 @@ async function handlePost(_req: NextRequest, ctx: AuthContext, { params }: Route
       return error("FORBIDDEN", "无权撤销其他顾问的订单", 403);
     }
 
-    const result = await undoCancelOrder(id, { operatorId: ctx.userId });
+    const result = await undoCancelOrder(id, {
+      operatorId: ctx.userId,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "撤销取消失败";

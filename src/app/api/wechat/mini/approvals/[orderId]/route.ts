@@ -7,6 +7,7 @@ import { NextRequest } from "next/server";
 import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
 import { success, error } from "@/lib/api-response";
 import { approveOrder, rejectOrder } from "@/services/order-approval.service";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 
 export const POST = withMiniAuth(async (
   request: NextRequest,
@@ -26,10 +27,11 @@ export const POST = withMiniAuth(async (
   }
 
   try {
+    const orgScope = await getMiniOrgScope(ctx);
     if (action === "approve") {
-      await approveOrder(orderId, ctx.userId, comment);
+      await approveOrder(orderId, ctx.userId, comment, orgScope);
     } else {
-      await rejectOrder(orderId, ctx.userId, comment);
+      await rejectOrder(orderId, ctx.userId, comment, orgScope);
     }
     // 审批结果通知已在 service 层异步触发
 

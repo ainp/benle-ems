@@ -45,7 +45,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await queryOrders(parsed.data);
+    const result = await queryOrders(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询订单失败";
@@ -65,7 +65,10 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
     const parsed = createOrderSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const order = await createOrder(parsed.data);
+    const order = await createOrder(parsed.data, {
+      userId: ctx.userId,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
     return success(order);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建订单失败";

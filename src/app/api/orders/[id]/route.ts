@@ -33,7 +33,7 @@ function checkOrderAccess(order: { campusId: string; sellerId: string | null }, 
 async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const order = await getOrderById(id);
+    const order = await getOrderById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!order) return notFound("订单不存在");
 
     const denied = checkOrderAccess(order, ctx);
@@ -50,7 +50,7 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
     const { id } = await params;
 
     // 先查询订单，检查行级权限
-    const existing = await getOrderById(id);
+    const existing = await getOrderById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!existing) return notFound("订单不存在");
 
     const denied = checkOrderAccess(existing, ctx);
@@ -69,7 +69,10 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
       const result = await cancelOrder(id, {
         reasonCode: parsed.data.reasonCode,
         reason: parsed.data.reason,
-      }, { operatorId: ctx.userId });
+      }, {
+        operatorId: ctx.userId,
+        orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+      });
       // 事务后 best-effort 关闭三方支付通道（API route 层调用，避免 cron 链路把 wechat-pay/alipay 拉进 Edge candidate）
       if (result.thirdPartyPaymentsToClose?.length) {
         await closePaymentChannels(result.thirdPartyPaymentsToClose);
@@ -81,14 +84,17 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
     if (body._action === "resubmit") {
       const parsed = resubmitOrderSchema.safeParse(body);
       if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-      const result = await resubmitOrder(id, parsed.data);
+      const result = await resubmitOrder(id, parsed.data, {
+        orgIds: ctx.orgIds,
+        orgScopeAll: ctx.orgScopeAll,
+      });
       return success(result);
     }
 
     const parsed = updateOrderSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const order = await updateOrder(id, parsed.data);
+    const order = await updateOrder(id, parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(order);
   } catch (e) {
     const message = e instanceof Error ? e.message : "更新订单失败";
@@ -101,13 +107,13 @@ async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }:
     const { id } = await params;
 
     // 先查询订单，检查行级权限
-    const existing = await getOrderById(id);
+    const existing = await getOrderById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!existing) return notFound("订单不存在");
 
     const denied = checkOrderAccess(existing, ctx);
     if (denied) return error("FORBIDDEN", denied, 403);
 
-    await deleteOrder(id);
+    await deleteOrder(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success({ deleted: true });
   } catch (e) {
     const message = e instanceof Error ? e.message : "删除订单失败";

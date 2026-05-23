@@ -71,7 +71,8 @@ export async function expireOverduePayments(): Promise<void> {
           reasonCode: "payment_timeout",
           reason: `[系统] 订单创建超过 ${TIMEOUT_HOURS} 小时未完成支付，自动关闭`,
         },
-        { operatorId: null },
+        // 系统级 cron 跨 org 遍历，无具体用户 ctx，按"看全部"放行（与 M2.5 批 2 CancelOrderContext 注释一致）
+        { operatorId: null, orgScope: { orgIds: [], orgScopeAll: true } },
       );
       cancelledCount++;
     } catch (e) {

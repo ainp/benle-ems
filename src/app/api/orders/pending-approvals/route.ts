@@ -6,7 +6,7 @@ import { success, error } from "@/lib/api-response";
 /** GET: 查询待我审批的订单 */
 async function handleGet(_request: NextRequest, ctx: AuthContext) {
   try {
-    const data = await queryPendingApprovals(ctx.userId);
+    const data = await queryPendingApprovals(ctx.userId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(data);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";

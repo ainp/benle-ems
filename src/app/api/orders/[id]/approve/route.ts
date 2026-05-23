@@ -23,10 +23,11 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
       return error("VALIDATION_ERROR", "拒绝时必须填写原因");
     }
 
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     if (action === "approve") {
-      await approveOrder(orderId, ctx.userId, comment);
+      await approveOrder(orderId, ctx.userId, comment, orgScope);
     } else {
-      await rejectOrder(orderId, ctx.userId, comment!);
+      await rejectOrder(orderId, ctx.userId, comment!, orgScope);
     }
 
     return success(null);

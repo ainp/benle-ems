@@ -4,6 +4,7 @@ import { sendApprovalResultNotification } from "./wechat-notification.service";
 import { generateClassHoursForOrder } from "./class-hour-generator";
 import { upsertOrderDoc, upsertRefundDoc, fireSearchSync } from "./search.service";
 import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 function genRefundNo(): string {
   const d = new Date();
@@ -80,8 +81,16 @@ async function findCampusAdmin(campusId: string): Promise<string | null> {
 export async function approveOrder(
   orderId: string,
   approverUserId: string,
-  comment?: string
+  comment: string | undefined,
+  orgScope: OrgScopeInput,
 ) {
+  // 入口防御：审批人必须可见目标订单所属 organization
+  const orderGuard = await prisma.order.findFirst({
+    where: withOrgScope({ id: orderId }, orgScope),
+    select: { id: true },
+  });
+  if (!orderGuard) throw new Error("订单不存在");
+
   await prisma.$transaction(async (tx) => {
     await tx.orderApproval.update({
       where: { orderId },
@@ -132,8 +141,16 @@ export async function approveOrder(
 export async function rejectOrder(
   orderId: string,
   approverUserId: string,
-  comment: string
+  comment: string,
+  orgScope: OrgScopeInput,
 ) {
+  // 入口防御：审批人必须可见目标订单所属 organization
+  const orderGuard = await prisma.order.findFirst({
+    where: withOrgScope({ id: orderId }, orgScope),
+    select: { id: true },
+  });
+  if (!orderGuard) throw new Error("订单不存在");
+
   let createdRefundId: string | null = null;
   await prisma.$transaction(async (tx) => {
     await tx.orderApproval.update({
@@ -258,11 +275,14 @@ export async function rejectOrder(
 }
 
 /** 查询待我审批的订单 */
-export async function queryPendingApprovals(approverUserId: string) {
+export async function queryPendingApprovals(approverUserId: string, orgScope: OrgScopeInput) {
+  // OrderApproval 表无 organizationId 直接列，按 order.organizationId 嵌套过滤
+  const orderWhere = withOrgScope({ deletedAt: null }, orgScope);
   return prisma.orderApproval.findMany({
     where: {
       status: 1,
       approverUserId,
+      order: orderWhere,
     },
     include: {
       order: {

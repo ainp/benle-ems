@@ -6,6 +6,7 @@ import { sendApprovalNotification } from "./wechat-notification.service";
 import { activatePendingTransfers } from "./period-transfer.service";
 import { autoJudgeOrderBusinessType } from "./discount-eligibility";
 import { upsertOrderDoc, fireSearchSync } from "./search.service";
+import { assertCampusOrgAccess, withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 // ========== 订单号生成 ==========
 
@@ -33,7 +34,13 @@ function generateOrderNo(): string {
 // ========== 创建订单 ==========
 
 /** 创建订单（事务：订单 + 订单项 + 优惠日志 + 课时记录 + Ledger） */
-export async function createOrder(input: CreateOrderInput, ctx?: { userId?: string }) {
+export async function createOrder(
+  input: CreateOrderInput,
+  ctx: { userId?: string; orgScope: OrgScopeInput },
+) {
+  // 入口防御：input.campusId 必须在 ctx 可见 organization 范围内
+  await assertCampusOrgAccess(ctx.orgScope, input.campusId);
+
   // 自动判定业务类型（招新 / 续费） + 计算覆盖审计
   const { businessType: autoBusinessType } = await autoJudgeOrderBusinessType(
     input.studentId,
@@ -59,7 +66,7 @@ export async function createOrder(input: CreateOrderInput, ctx?: { userId?: stri
     promotionCode: input.promotionCode,
     adjustPrice: input.adjustPrice,
     depositIds: input.depositIds,
-  });
+  }, ctx.orgScope);
 
   const orderNo = generateOrderNo();
   const effectivePolicyIds = priceResult.discountPolicies.map((p) => p.policyId);
@@ -245,10 +252,10 @@ export async function createOrder(input: CreateOrderInput, ctx?: { userId?: stri
 // ========== 审批拒绝后重新提交 ==========
 
 /** 审批拒绝后修改优惠政策并重新提交审批 */
-export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) {
+export async function resubmitOrder(orderId: string, input: ResubmitOrderInput, orgScope: OrgScopeInput) {
   // 1. 查询现有订单（含 items + periods 用于重算价格）
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
+  const order = await prisma.order.findFirst({
+    where: withOrgScope({ id: orderId }, orgScope),
     include: { items: { include: { periods: { orderBy: { seqNo: "asc" } } } } },
   });
   if (!order) throw new Error("订单不存在");
@@ -275,6 +282,8 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) 
     .map((i) => ({ goodsId: i.goodsId!, quantity: i.quantity }));
 
   // 3. 用新的优惠政策重新计算价格（带原订单 businessType，让续费政策自动追加生效）
+  // resubmit 时 order 已通过 orgScope 校验，calculatePrice 内部 campus 查询无需再加守卫；
+  // 仍传 orgScope 保证统一契约，越权调用根本到不了这里。
   const priceResult = await calculatePrice({
     items: courseItems,
     goodsItems,
@@ -285,7 +294,7 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput) 
     discountPolicyAmounts: input.discountPolicyAmounts,
     adjustPrice: 0,
     depositIds: [],
-  });
+  }, orgScope);
 
   // 4. 判断新政策是否需要审批（含自动追加的续费政策）
   const effectivePolicyIds = priceResult.discountPolicies.map((p) => p.policyId);

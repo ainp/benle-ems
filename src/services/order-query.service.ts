@@ -3,6 +3,7 @@ import type { UpdateOrderInput, OrderQueryInput, CancelOrderInput } from "@/sche
 import type { CancelReasonCode } from "@/lib/order-cancel-reasons";
 import { isPhase2EnabledForCampus } from "@/lib/feature-flags";
 import { UNDO_CANCEL_WINDOW_MINUTES } from "@/lib/cancel-window";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import { upsertOrderDoc, deleteOrderDoc, fireSearchSync } from "./search.service";
 
 // 注意：本文件不直接 import wechat-pay/alipay，避免被 cron / instrumentation 链路把
@@ -15,7 +16,7 @@ export { UNDO_CANCEL_WINDOW_MINUTES };
 // ========== 订单查询 ==========
 
 /** 查询订单列表 */
-export async function queryOrders(input: OrderQueryInput) {
+export async function queryOrders(input: OrderQueryInput, orgScope: OrgScopeInput) {
   const {
     campusId,
     studentId,
@@ -30,24 +31,25 @@ export async function queryOrders(input: OrderQueryInput) {
   } = input;
   const skip = (page - 1) * pageSize;
 
-  const where: Record<string, unknown> = { deletedAt: null };
-  if (campusId) where.campusId = campusId;
-  if (studentId) where.studentId = studentId;
-  if (status !== undefined) where.status = status;
-  if (approvalStatus !== undefined) where.approvalStatus = approvalStatus;
-  if (sellerId) where.sellerId = sellerId;
+  const baseWhere: Record<string, unknown> = { deletedAt: null };
+  if (campusId) baseWhere.campusId = campusId;
+  if (studentId) baseWhere.studentId = studentId;
+  if (status !== undefined) baseWhere.status = status;
+  if (approvalStatus !== undefined) baseWhere.approvalStatus = approvalStatus;
+  if (sellerId) baseWhere.sellerId = sellerId;
   if (startDate || endDate) {
-    where.createdAt = {
+    baseWhere.createdAt = {
       ...(startDate && { gte: new Date(startDate) }),
       ...(endDate && { lte: new Date(endDate + "T23:59:59") }),
     };
   }
   if (keyword) {
-    where.OR = [
+    baseWhere.OR = [
       { no: { contains: keyword, mode: "insensitive" } },
       { student: { name: { contains: keyword, mode: "insensitive" } } },
     ];
   }
+  const where = withOrgScope(baseWhere, orgScope);
 
   const [data, total] = await Promise.all([
     prisma.order.findMany({
@@ -88,9 +90,9 @@ export async function queryOrders(input: OrderQueryInput) {
 // ========== 订单详情 ==========
 
 /** 获取订单详情 */
-export async function getOrderById(id: string) {
-  const order = await prisma.order.findUnique({
-    where: { id, deletedAt: null },
+export async function getOrderById(id: string, orgScope: OrgScopeInput) {
+  const order = await prisma.order.findFirst({
+    where: withOrgScope({ id, deletedAt: null }, orgScope),
     include: {
       student: { select: { id: true, name: true, mobile: true } },
       campus: { select: { id: true, name: true } },
@@ -295,12 +297,14 @@ export async function getOrderById(id: string) {
 // ========== 订单更新 ==========
 
 /** 更新订单 */
-export async function updateOrder(id: string, input: UpdateOrderInput) {
-  const order = await prisma.order.update({
-    where: { id },
+export async function updateOrder(id: string, input: UpdateOrderInput, orgScope: OrgScopeInput) {
+  const result = await prisma.order.updateMany({
+    where: withOrgScope({ id }, orgScope),
     data: input,
   });
+  if (result.count === 0) throw new Error("订单不存在");
   fireSearchSync("order:update", upsertOrderDoc(id));
+  const order = await prisma.order.findUniqueOrThrow({ where: { id } });
   return order;
 }
 
@@ -309,6 +313,14 @@ export async function updateOrder(id: string, input: UpdateOrderInput) {
 export interface CancelOrderContext {
   /** 操作人 userId；系统自动取消（payment_timeout/approval_rejected）传 null */
   operatorId: string | null;
+  /**
+   * 组织作用域。
+   *
+   * 业务入口（API route）必传，确保 cancelOrder 不会跨组织。
+   * 系统自动取消路径（cron payment-expire / approval-rejected fallback）传 orgScopeAll:true 跳过过滤
+   * —— 因为 cron 本身是系统级遍历，已根据 DB 状态精确选中目标 order，无需再二次校验。
+   */
+  orgScope: OrgScopeInput;
 }
 
 export type CancelOrderServiceInput = CancelOrderInput | {
@@ -342,8 +354,8 @@ export async function cancelOrder(
   input: CancelOrderServiceInput,
   ctx: CancelOrderContext,
 ) {
-  const order = await prisma.order.findUnique({
-    where: { id },
+  const order = await prisma.order.findFirst({
+    where: withOrgScope({ id }, ctx.orgScope),
     include: {
       student: { select: { name: true } },
       items: { select: { courseName: true }, take: 1 },
@@ -573,9 +585,9 @@ export async function getOrderCancelLog(orderId: string) {
  */
 export async function undoCancelOrder(
   id: string,
-  ctx: { operatorId: string },
+  ctx: { operatorId: string; orgScope: OrgScopeInput },
 ) {
-  const order = await prisma.order.findUnique({ where: { id } });
+  const order = await prisma.order.findFirst({ where: withOrgScope({ id }, ctx.orgScope) });
   if (!order) throw new Error("订单不存在");
   if (order.status !== 30) throw new Error("订单未处于已取消状态");
   if (!order.cancelledAt) throw new Error("订单缺少取消时间戳，无法撤销");
@@ -660,17 +672,18 @@ export async function undoCancelOrder(
 // ========== 订单删除 ==========
 
 /** 删除订单（软删除，仅允许取消状态） */
-export async function deleteOrder(id: string) {
-  const order = await prisma.order.findUnique({ where: { id } });
+export async function deleteOrder(id: string, orgScope: OrgScopeInput) {
+  const order = await prisma.order.findFirst({ where: withOrgScope({ id }, orgScope) });
   if (!order) throw new Error("订单不存在");
   if (order.status === 5 || order.status === 10 || order.status === 40) {
     throw new Error("已付款订单不允许删除（status=5 待对账 / 10 已对账 / 40 已退费）");
   }
 
-  const updated = await prisma.order.update({
-    where: { id },
+  const result = await prisma.order.updateMany({
+    where: withOrgScope({ id }, orgScope),
     data: { deletedAt: new Date() },
   });
+  if (result.count === 0) throw new Error("订单不存在");
   fireSearchSync("order:delete", deleteOrderDoc(id));
-  return updated;
+  return { id, deletedAt: new Date() };
 }
