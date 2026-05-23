@@ -2,8 +2,9 @@ import { NextRequest } from "next/server";
 import { updateStudentSchema, updateStudentDetailSchema } from "@/schemas/student";
 import { getStudentById, updateStudent, updateStudentDetail, deleteStudent } from "@/services/student.service";
 import { prisma } from "@/lib/prisma";
-import { success, error, notFound } from "@/lib/api-response";
+import { success, error, notFound, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { withOrgScope, assertCampusOrgAccess } from "@/lib/org-scope";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -37,21 +38,37 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
     }
 
     // 更新课程顾问（salesUserId）
+    // P0 越权防御：4 处 prisma 直 op 全部加 withOrgScope/assertCampusOrgAccess
     if (body._type === "salesUser") {
-      const lead = await prisma.lead.findUnique({ where: { studentId: id } });
+      const scope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
+      const lead = await prisma.lead.findFirst({
+        where: withOrgScope({ studentId: id, deletedAt: null }, scope),
+        select: { id: true },
+      });
       if (lead) {
-        await prisma.lead.update({
-          where: { id: lead.id },
+        // updateMany + withOrgScope defense-in-depth（即便 lead.id 是上一步查到的同 org，再过一次防漂移）
+        const upd = await prisma.lead.updateMany({
+          where: withOrgScope({ id: lead.id, deletedAt: null }, scope),
           data: { salesUserId: body.salesUserId || null },
         });
+        if (upd.count === 0) return notFound("线索不存在");
       } else if (body.salesUserId) {
-        // 补建 Lead（历史遗留学生可能没有 Lead）
-        const student = await prisma.student.findUnique({ where: { id }, select: { campusId: true } });
-        if (student?.campusId) {
-          await prisma.lead.create({
-            data: { studentId: id, campusId: student.campusId, salesUserId: body.salesUserId },
-          });
+        // 补建 Lead（历史遗留学生可能没有 Lead）— student 也走 org 校验
+        const student = await prisma.student.findFirst({
+          where: withOrgScope({ id, deletedAt: null }, scope),
+          select: { campusId: true },
+        });
+        if (!student) return notFound("学生不存在");
+        if (!student.campusId) return error("VALIDATION_ERROR", "学生未关联校区，无法补建线索");
+        // 显式再校验 campusId 在 ctx 可见 org（defense-in-depth）
+        try {
+          await assertCampusOrgAccess(scope, student.campusId);
+        } catch (e) {
+          return forbidden(e instanceof Error ? e.message : "无权操作该校区");
         }
+        await prisma.lead.create({
+          data: { studentId: id, campusId: student.campusId, salesUserId: body.salesUserId },
+        });
       }
       return success({ updated: true });
     }

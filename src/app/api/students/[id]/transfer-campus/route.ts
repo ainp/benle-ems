@@ -53,7 +53,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext, { params }: Rou
     const perm = await checkPermission(ctx, id, toCampusId);
     if (!perm.ok) return error("FORBIDDEN", perm.message, 403);
 
-    const preview = await previewTransferCampus(id, toCampusId);
+    const preview = await previewTransferCampus(id, toCampusId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(preview);
   } catch (e) {
     const message = e instanceof Error ? e.message : "预检失败";
@@ -77,6 +77,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
     const result = await transferStudentCampus(
       { studentId: id, ...parsed.data },
       ctx.userId,
+      { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
     );
     return success(result);
   } catch (e) {

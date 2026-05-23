@@ -463,10 +463,12 @@ export async function queryStudentsSimple(opts: {
 
 /**
  * 转校区预检：返回原校区/目标校区信息、目标校区是否同名、未完订单数、剩余课时
+ *
+ * P0：student 必须在 ctx 可见 org，toCampusId 也必须在 ctx 可见 org（防跨 org 转移）
  */
-export async function previewTransferCampus(studentId: string, toCampusId: string) {
+export async function previewTransferCampus(studentId: string, toCampusId: string, orgScope: OrgScopeInput) {
   const student = await prisma.student.findFirst({
-    where: { id: studentId, deletedAt: null },
+    where: withOrgScope({ id: studentId, deletedAt: null }, orgScope),
     select: {
       id: true,
       name: true,
@@ -480,10 +482,10 @@ export async function previewTransferCampus(studentId: string, toCampusId: strin
   if (student.campusId === toCampusId) throw new Error("目标校区与原校区相同");
 
   const toCampus = await prisma.campus.findFirst({
-    where: { id: toCampusId, deletedAt: null },
+    where: withOrgScope({ id: toCampusId, deletedAt: null }, orgScope),
     select: { id: true, name: true },
   });
-  if (!toCampus) throw new Error("目标校区不存在");
+  if (!toCampus) throw new Error("目标校区不存在或不在可见范围");
 
   // 同名学生检测（在目标校区）
   const duplicate = await findDuplicateStudentInCampus(toCampusId, student.name, studentId);
@@ -532,6 +534,7 @@ interface TransferCampusInput {
 export async function transferStudentCampus(
   input: TransferCampusInput,
   operatorId: string,
+  orgScope: OrgScopeInput,
 ) {
   const { studentId, toCampusId, newSalesUserId, newName, reason, acknowledgePending } = input;
 
@@ -539,7 +542,8 @@ export async function transferStudentCampus(
     throw new Error("请选择新校区的课程顾问");
   }
 
-  const preview = await previewTransferCampus(studentId, toCampusId);
+  // P0：preview 内部已校验 student/toCampus 都在 ctx 可见 org 范围
+  const preview = await previewTransferCampus(studentId, toCampusId, orgScope);
 
   // 校验新课程顾问必须属于目标校区，且为 sales 角色（防止跨校区分配）
   const salesUser = await prisma.user.findFirst({

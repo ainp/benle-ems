@@ -25,6 +25,7 @@ import {
   getUnfollowedLeads,
   getNewLeadsToday,
 } from "@/services/lead-board.service";
+import { previewTransferCampus, transferStudentCampus } from "@/services/student.service";
 import { assertCampusOrgAccess } from "@/lib/org-scope";
 
 /**
@@ -348,6 +349,31 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       select: { deletedAt: true },
     });
     push("Case38 deleteLead(leadA, superCtx) 真删（deletedAt 非 null）", "non-null", String(!!leadAAfterDel?.deletedAt), !!leadAAfterDel?.deletedAt);
+
+    // ====== v3: transferStudentCampus 跨 org 防御 ======
+    let prevErr: Error | null = null;
+    try {
+      // aCtx 视角看 studentB（属 OrgB）应拒绝
+      await previewTransferCampus(studentB.id, campusA.id, aCtx);
+    } catch (e) { prevErr = e as Error; }
+    push("Case39 previewTransferCampus(studentB, campusA, aCtx) 拒绝（student 不在可见 org）", "throw 学生不存在", prevErr?.message ?? "no-throw", prevErr?.message === "学生不存在");
+
+    let prevErr2: Error | null = null;
+    try {
+      // aCtx 视角下，studentA 属 OrgA 可见，但目标 campusB 属 OrgB 不可见 → 拒绝
+      await previewTransferCampus(studentA.id, campusB.id, aCtx);
+    } catch (e) { prevErr2 = e as Error; }
+    push("Case40 previewTransferCampus(studentA, campusB, aCtx) 拒绝（目标校区跨 org）", "throw 目标校区不存在或不在可见范围", prevErr2?.message ?? "no-throw", prevErr2?.message === "目标校区不存在或不在可见范围");
+
+    let transErr: Error | null = null;
+    try {
+      await transferStudentCampus(
+        { studentId: studentB.id, toCampusId: campusA.id, newSalesUserId: "fake-user-id" },
+        ctx.userId,
+        aCtx,
+      );
+    } catch (e) { transErr = e as Error; }
+    push("Case41 transferStudentCampus(studentB→campusA, aCtx) 拒绝", "throw 学生不存在", transErr?.message ?? "no-throw", transErr?.message === "学生不存在");
 
     const total = cases.length;
     const passed = cases.filter((c) => c.ok).length;

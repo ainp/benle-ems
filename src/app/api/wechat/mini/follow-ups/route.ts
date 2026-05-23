@@ -16,6 +16,8 @@ import { success, error, forbidden, serverError } from "@/lib/api-response";
 import { createFollowUpSchema } from "@/schemas/follow-up";
 import { createFollowUp } from "@/services/follow-up.service";
 import { prisma } from "@/lib/prisma";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
+import { assertCampusOrgAccess } from "@/lib/org-scope";
 
 async function handlePost(request: NextRequest, ctx: MiniAuthContext) {
   try {
@@ -28,6 +30,14 @@ async function handlePost(request: NextRequest, ctx: MiniAuthContext) {
     const parsed = createFollowUpSchema.safeParse(body);
     if (!parsed.success) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+    }
+
+    // P0 写入防御：mini staff 端校验 input.campusId 在 ctx 可见 org 范围
+    const miniOrgScope = await getMiniOrgScope(ctx);
+    try {
+      await assertCampusOrgAccess(miniOrgScope, parsed.data.campusId);
+    } catch (e) {
+      return forbidden(e instanceof Error ? e.message : "无权操作该校区");
     }
 
     const salesScope = getMiniSalesScope(ctx);

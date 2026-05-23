@@ -41,7 +41,18 @@
 - [x] dev verify 40/40 全绿（含 v2 新增 8 case）
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿
-- [x] git commit `fix(franchise): M2.5 批 1 v2 — Codex stop-time review 修复写入侧 campusId 越权 + update/delete 原子化`
+- [x] git commit `fix(franchise): M2.5 批 1 v2 — Codex stop-time review 修复写入侧 campusId 越权 + update/delete 原子化`（42bb4d3）
+
+### v3 修复（Codex stop-time review 第 2 轮）— 2026-05-23
+- [x] **新漏洞 A：mini POST /api/wechat/mini/follow-ups 无 org 防御** — mini staff sales OrgA 构造 body.campusId=OrgB.campus 仍可成功创建 followUp。修：新建 `src/lib/mini-org-scope.ts` 提供 `getMiniOrgScope(ctx): Promise<OrgScopeInput>`（按 mini ctx 派生 — parent/super_admin/hq_* → orgScopeAll=true；其他查 UserOrganization 表），mini follow-ups POST 入口加 `assertCampusOrgAccess(miniOrgScope, body.campusId)`
+- [x] **新漏洞 B：admin PUT /api/students/[id] `_type === "salesUser"` 分支 4 处 prisma 直 op 无 org**：① `prisma.lead.findUnique({ where: { studentId } })` 跨 org 命中 ② `prisma.lead.update` 跨 org 改 salesUser ③ `prisma.student.findUnique` 跨 org 拿 campusId ④ `prisma.lead.create` 用跨 org campusId 补建。修：① findUnique→findFirst+withOrgScope ② update→updateMany+withOrgScope ③ student.findFirst+withOrgScope ④ 补建前显式 assertCampusOrgAccess 防 student.campusId 跨 org 漂移
+- [x] **新漏洞 C：previewTransferCampus / transferStudentCampus 无 org 防御** — campus_admin 跨 org 用户（UserCampus 允许跨 org 分配）能转其他 org 的 student 到自己 org。修：两个 service 签名加 `orgScope: OrgScopeInput` 必填参数，student/toCampus 都走 withOrgScope 校验，API 路由（GET/POST transfer-campus）传 ctx
+- [x] verify 扩 3 个 case（39-41）：previewTransferCampus 跨 org student 拒绝 + 跨 org 目标校区拒绝 + transferStudentCampus 跨 org 拒绝
+- [x] tsc --noEmit 0 错
+- [x] dev verify 43/43 全绿
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿
+- [x] git commit `fix(franchise): M2.5 批 1 v3 — Codex stop-time review 第 2 轮：mini POST + admin PUT _type=salesUser + transferStudentCampus 三处越权补漏`
 
 ---
 
