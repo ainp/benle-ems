@@ -30,7 +30,18 @@
 - [x] prod smoke `scripts/verify-m2-5-batch1-sales-prod.mjs` 7/7 全绿（含 dev-test 端点被 prod 守卫拒绝 + 销售线 7 个 API 字段契约 + super_admin orgScopeAll 看到全部）
 
 ### 待提交事项
-- [ ] git commit `feat(franchise): M2.5 批 1 销售线接入 withOrgScope — 15 query 函数 + 13 API 路由 ctx 注入`
+- [x] git commit `feat(franchise): M2.5 批 1 销售线接入 withOrgScope — 15 query 函数 + 13 API 路由 ctx 注入`（12fc2f9）
+
+### v2 修复（Codex stop-time review）— 2026-05-23
+- [x] **P0 越权路径**：4 个 POST 端点（leads/students/follow-ups/visits）只接受请求体 campusId 不校验 org 归属 → 攻击者只需知道目标 org 的 campusId 就能跨 org 注入数据。修：`src/lib/org-scope.ts` 新增 `assertCampusOrgAccess(scope, campusId)` helper（按 Campus.organizationId 校验是否在 ctx.orgIds 范围），4 个 POST handler 入口加 assert，跨 org 返回 403「无权操作该校区」
+- [x] **P1 update/delete 二步法非原子**：deleteLead / updateStudent / deleteStudent / updateStudentDetail 之前 findFirst 在事务外、update 也不带 organizationId 条件 → TOCTOU 风险 + 不符合 defense-in-depth。修：① `deleteLead` 改 updateMany(withOrgScope) 一条 SQL 完成 ② updateStudent/updateStudentDetail/deleteStudent 全部包事务 + 内部用 updateMany(withOrgScope) 兜底
+- [x] **P2 updateLead 学生 update 跨 org 漂移**：之前 `tx.student.update({ where: { id: lead.studentId } })` 假设 lead.studentId 同 org，但若数据漂移就跨 org 写。修：改 `tx.student.updateMany({ where: withOrgScope({ id: lead.studentId, ... }) })` defense-in-depth
+- [x] verify 扩 8 个 case（31-38）：assertCampusOrgAccess 5 路径（super/aOnA/aOnB/fake/不存在）+ update/delete 原子性 3 路径（跨 org 拒绝后 DB 实际未变 / deletedAt 仍 null / 同 org 真删生效）
+- [x] tsc --noEmit 0 错
+- [x] dev verify 40/40 全绿（含 v2 新增 8 case）
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿
+- [x] git commit `fix(franchise): M2.5 批 1 v2 — Codex stop-time review 修复写入侧 campusId 越权 + update/delete 原子化`
 
 ---
 

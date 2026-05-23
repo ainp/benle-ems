@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { createVisitSchema } from "@/schemas/visit";
 import { createVisit, queryVisits } from "@/services/visit.service";
-import { success, paginated, error } from "@/lib/api-response";
+import { success, paginated, error, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { getDataScope } from "@/lib/data-scope";
+import { assertCampusOrgAccess } from "@/lib/org-scope";
 
 /** GET /api/visits — 查询到访记录 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
@@ -33,13 +34,20 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 }
 
 /** POST /api/visits — 创建到访记录 */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const parsed = createVisitSchema.safeParse(body);
 
     if (!parsed.success) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+    }
+
+    // P0 写入防御：校验 input.campusId 在 ctx 可见 org 范围
+    try {
+      await assertCampusOrgAccess({ orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }, parsed.data.campusId);
+    } catch (e) {
+      return forbidden(e instanceof Error ? e.message : "无权操作该校区");
     }
 
     const record = await createVisit(parsed.data);

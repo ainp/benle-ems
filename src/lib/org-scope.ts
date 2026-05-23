@@ -19,6 +19,7 @@
 
 import { Prisma } from "@prisma/client";
 import type { AuthContext } from "./with-auth";
+import { prisma } from "./prisma";
 
 /** 紧凑的 scope 输入（避免到处传整个 AuthContext） */
 export type OrgScopeInput = Pick<AuthContext, "orgIds" | "orgScopeAll">;
@@ -98,4 +99,33 @@ export function buildOrgScopeClause(
   if (scope.orgScopeAll) return Prisma.empty;
   const orgIds = scope.orgIds && scope.orgIds.length > 0 ? scope.orgIds : ["__NO_ORG__"];
   return buildIn(orgIds);
+}
+
+/**
+ * 写入入口防御：校验 input.campusId 是否属于 ctx 可见 organization 范围。
+ *
+ * 用于 createLead / createStudent / createVisit / createFollowUp 等接受外部 campusId
+ * 的 POST 端点。即便 Extension 会按 campus.organizationId 自动派生写入侧 organizationId，
+ * 攻击者只要知道一个其他 org 的 campusId 仍可成功注入跨 org 数据，必须在入口拦截。
+ *
+ * 行为：
+ *   - orgScopeAll=true → 直通
+ *   - campus 不存在 → throw "校区不存在"
+ *   - campus.organizationId 不在 orgIds → throw "无权操作该校区"
+ *
+ * @throws Error 校验失败时抛 Error（API 层捕获后返回 403/400）
+ */
+export async function assertCampusOrgAccess(
+  scope: OrgScopeInput,
+  campusId: string,
+): Promise<void> {
+  if (scope.orgScopeAll) return;
+  const campus = await prisma.campus.findUnique({
+    where: { id: campusId },
+    select: { organizationId: true },
+  });
+  if (!campus) throw new Error("校区不存在");
+  if (!campus.organizationId || !(scope.orgIds ?? []).includes(campus.organizationId)) {
+    throw new Error("无权操作该校区");
+  }
 }

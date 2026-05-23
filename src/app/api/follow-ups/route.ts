@@ -1,10 +1,11 @@
 import { NextRequest } from "next/server";
 import { createFollowUpSchema } from "@/schemas/follow-up";
 import { createFollowUp, queryFollowUps } from "@/services/follow-up.service";
-import { success, paginated, error } from "@/lib/api-response";
+import { success, paginated, error, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { getDataScope } from "@/lib/data-scope";
 import { assertSalesOwnsLead } from "@/lib/lead-access";
+import { assertCampusOrgAccess } from "@/lib/org-scope";
 
 /** GET /api/follow-ups — 查询沟通记录
  *
@@ -48,6 +49,13 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
 
     if (!parsed.success) {
       return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+    }
+
+    // P0 写入防御：校验 input.campusId 在 ctx 可见 org 范围
+    try {
+      await assertCampusOrgAccess({ orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }, parsed.data.campusId);
+    } catch (e) {
+      return forbidden(e instanceof Error ? e.message : "无权操作该校区");
     }
 
     if (parsed.data.leadId) {

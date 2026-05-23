@@ -25,6 +25,7 @@ import {
   getUnfollowedLeads,
   getNewLeadsToday,
 } from "@/services/lead-board.service";
+import { assertCampusOrgAccess } from "@/lib/org-scope";
 
 /**
  * POST /api/admin/dev-test-m2-5-batch1-sales
@@ -296,6 +297,57 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       { type: "all", page: 1, pageSize: 50 }
     );
     push("Case30 getUnfollowedLeads(aCtx, campusB) 拦截 → 0", "0", String(unfACtxB.total), unfACtxB.total === 0);
+
+    // ====== v2: P0 写入防御 — assertCampusOrgAccess ======
+    let assertSuperA: Error | null = null;
+    try { await assertCampusOrgAccess(superCtx, campusA.id); } catch (e) { assertSuperA = e as Error; }
+    push("Case31 assertCampusOrgAccess(super, campusA) 直通", "no-throw", assertSuperA?.message ?? "no-throw", assertSuperA === null);
+
+    let assertAOnA: Error | null = null;
+    try { await assertCampusOrgAccess(aCtx, campusA.id); } catch (e) { assertAOnA = e as Error; }
+    push("Case32 assertCampusOrgAccess(aCtx, campusA) 同 org 直通", "no-throw", assertAOnA?.message ?? "no-throw", assertAOnA === null);
+
+    let assertAOnB: Error | null = null;
+    try { await assertCampusOrgAccess(aCtx, campusB.id); } catch (e) { assertAOnB = e as Error; }
+    push("Case33 assertCampusOrgAccess(aCtx, campusB) 跨 org 拒绝", "throw 无权操作该校区", assertAOnB?.message ?? "no-throw", assertAOnB?.message === "无权操作该校区");
+
+    let assertFakeA: Error | null = null;
+    try { await assertCampusOrgAccess(fakeCtx, campusA.id); } catch (e) { assertFakeA = e as Error; }
+    push("Case34 assertCampusOrgAccess(fakeCtx, campusA) 拒绝", "throw 无权操作该校区", assertFakeA?.message ?? "no-throw", assertFakeA?.message === "无权操作该校区");
+
+    let assertNotFound: Error | null = null;
+    try { await assertCampusOrgAccess(aCtx, "non-existent-campus-id"); } catch (e) { assertNotFound = e as Error; }
+    push("Case35 assertCampusOrgAccess(aCtx, 不存在) 拒绝", "throw 校区不存在", assertNotFound?.message ?? "no-throw", assertNotFound?.message === "校区不存在");
+
+    // ====== v2: update/delete 原子性 — 跨 org 拒绝后 DB 实际未变 ======
+    // 在 leadB 上跑跨 org updateLead（aCtx），应拒绝 + DB 不变（已在 Case7 覆盖语义层；这里加 DB 一致性兜底）
+    const leadBBefore = await prisma.lead.findUnique({
+      where: { id: leadBId },
+      select: { intention: true, deletedAt: true },
+    });
+    try { await updateLead(leadBId, { studentMobile: "13800000000", intention: 1 }, aCtx); } catch { /* expected */ }
+    const leadBAfter = await prisma.lead.findUnique({
+      where: { id: leadBId },
+      select: { intention: true, deletedAt: true },
+    });
+    const noChange = leadBBefore?.intention === leadBAfter?.intention && leadBBefore?.deletedAt === leadBAfter?.deletedAt;
+    push("Case36 updateLead(leadB, aCtx) 拒绝后 DB 实际未变（原子性）", "true", String(noChange), noChange);
+
+    // 跨 org deleteLead → 拒绝后 deletedAt 仍为 null
+    try { await deleteLead(leadBId, aCtx); } catch { /* expected */ }
+    const leadBAfterDel = await prisma.lead.findUnique({
+      where: { id: leadBId },
+      select: { deletedAt: true },
+    });
+    push("Case37 deleteLead(leadB, aCtx) 拒绝后 deletedAt 仍为 null", "null", String(leadBAfterDel?.deletedAt), leadBAfterDel?.deletedAt === null);
+
+    // 同 org deleteLead → 软删除真正生效
+    try { await deleteLead(leadAId, superCtx); } catch { /* should not throw */ }
+    const leadAAfterDel = await prisma.lead.findUnique({
+      where: { id: leadAId },
+      select: { deletedAt: true },
+    });
+    push("Case38 deleteLead(leadA, superCtx) 真删（deletedAt 非 null）", "non-null", String(!!leadAAfterDel?.deletedAt), !!leadAAfterDel?.deletedAt);
 
     const total = cases.length;
     const passed = cases.filter((c) => c.ok).length;

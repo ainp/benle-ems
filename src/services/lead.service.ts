@@ -144,6 +144,7 @@ export async function updateLead(id: string, input: UpdateLeadInput, orgScope: O
   }
 
   const updated = await prisma.$transaction(async (tx) => {
+    // P0/P1 defense-in-depth：事务内 findFirst(withOrgScope) 同步验所有权
     const lead = await tx.lead.findFirst({ where: withOrgScope({ id, deletedAt: null }, orgScope) });
     if (!lead) throw new Error("线索不存在");
 
@@ -157,10 +158,11 @@ export async function updateLead(id: string, input: UpdateLeadInput, orgScope: O
       throw new Error(`线索已处于终态（${lead.followUpProgress}），不可改回进行中`);
     }
 
-    // 更新学生基础信息
+    // 更新学生基础信息（lead.studentId 同 org，事务内 by id 安全；DB 一致性由 createLead 保证）
     if (input.studentName || input.studentMobile !== undefined || input.studentGender || input.studentBirthday) {
-      await tx.student.update({
-        where: { id: lead.studentId },
+      // P2 defense-in-depth：student.update 改 updateMany + withOrgScope 兜底，防 lead/student org 漂移
+      const stuUpd = await tx.student.updateMany({
+        where: withOrgScope({ id: lead.studentId, deletedAt: null }, orgScope),
         data: {
           ...(input.studentName && { name: input.studentName }),
           ...(input.studentMobile !== undefined && { mobile: input.studentMobile || null }),
@@ -168,9 +170,10 @@ export async function updateLead(id: string, input: UpdateLeadInput, orgScope: O
           ...(input.studentBirthday && { birthday: new Date(input.studentBirthday) }),
         },
       });
+      if (stuUpd.count === 0) throw new Error("学生不存在或不在可见范围");
     }
 
-    // 更新线索
+    // 更新线索（事务内已校验，by id 安全；同时保留 updateMany defense-in-depth 风险更低）
     return tx.lead.update({
       where: { id },
       data: {
@@ -200,16 +203,12 @@ export async function updateLead(id: string, input: UpdateLeadInput, orgScope: O
 
 /** 删除线索（软删除） */
 export async function deleteLead(id: string, orgScope: OrgScopeInput) {
-  // 跨 org 删除拦截：先 findFirst 验所有权，再 update by id（避免 updateMany 多语句失去 unique 优化）
-  const existing = await prisma.lead.findFirst({
+  // P0/P1 原子化：updateMany + withOrgScope 一条 SQL 完成删除条件 + 写入，无 TOCTOU 窗口
+  const result = await prisma.lead.updateMany({
     where: withOrgScope({ id, deletedAt: null }, orgScope),
-    select: { id: true },
-  });
-  if (!existing) throw new Error("线索不存在");
-  const lead = await prisma.lead.update({
-    where: { id },
     data: { deletedAt: new Date() },
   });
+  if (result.count === 0) throw new Error("线索不存在");
   fireSearchSync("lead:delete", deleteLeadDoc(id));
-  return lead;
+  return { id, deletedAt: new Date() };
 }

@@ -239,34 +239,47 @@ export async function getStudentById(id: string, orgScope: OrgScopeInput) {
 
 /** 更新学生基础信息 */
 export async function updateStudent(id: string, input: UpdateStudentInput, orgScope: OrgScopeInput) {
-  // 跨 org 写入拦截：先 findFirst 验所有权（含 org 过滤），再 update by id
-  const current = await prisma.student.findFirst({
-    where: withOrgScope({ id, deletedAt: null }, orgScope),
-    select: { campusId: true, name: true },
-  });
-  if (!current) throw new Error("学生不存在");
-  if (input.name) {
-    const trimmedName = input.name.trim();
-    if (!trimmedName) throw new Error("学生姓名不能为空");
-    if (current.campusId && trimmedName.toLowerCase() !== current.name.toLowerCase()) {
-      const dup = await findDuplicateStudentInCampus(current.campusId, trimmedName, id);
-      if (dup) {
-        throw new Error(
-          `该校区已存在同名学生「${dup.name}」${dup.mobile ? `（手机号 ${dup.mobile}）` : ""}，请核对后再操作`,
-        );
+  // P0/P1 原子化：事务内 findFirst(withOrgScope) → 重名校验 → updateMany(withOrgScope) 兜底
+  const updated = await prisma.$transaction(async (tx) => {
+    const current = await tx.student.findFirst({
+      where: withOrgScope({ id, deletedAt: null }, orgScope),
+      select: { campusId: true, name: true },
+    });
+    if (!current) throw new Error("学生不存在");
+    if (input.name) {
+      const trimmedName = input.name.trim();
+      if (!trimmedName) throw new Error("学生姓名不能为空");
+      if (current.campusId && trimmedName.toLowerCase() !== current.name.toLowerCase()) {
+        // 重名查找用 tx 保持一致性
+        const dup = await tx.student.findFirst({
+          where: {
+            campusId: current.campusId,
+            deletedAt: null,
+            name: { equals: trimmedName, mode: "insensitive" },
+            id: { not: id },
+          },
+          select: { id: true, name: true, mobile: true },
+        });
+        if (dup) {
+          throw new Error(
+            `该校区已存在同名学生「${dup.name}」${dup.mobile ? `（手机号 ${dup.mobile}）` : ""}，请核对后再操作`,
+          );
+        }
       }
+      input = { ...input, name: trimmedName };
     }
-    input = { ...input, name: trimmedName };
-  }
-  const updated = await prisma.student.update({
-    where: { id },
-    data: {
-      ...(input.name && { name: input.name }),
-      ...(input.nickname !== undefined && { nickname: input.nickname }),
-      ...(input.mobile !== undefined && { mobile: input.mobile || null }),
-      ...(input.gender && { gender: input.gender }),
-      ...(input.birthday && { birthday: new Date(input.birthday) }),
-    },
+    const upd = await tx.student.updateMany({
+      where: withOrgScope({ id, deletedAt: null }, orgScope),
+      data: {
+        ...(input.name && { name: input.name }),
+        ...(input.nickname !== undefined && { nickname: input.nickname }),
+        ...(input.mobile !== undefined && { mobile: input.mobile || null }),
+        ...(input.gender && { gender: input.gender }),
+        ...(input.birthday && { birthday: new Date(input.birthday) }),
+      },
+    });
+    if (upd.count === 0) throw new Error("学生不存在");
+    return tx.student.findUnique({ where: { id } });
   });
   fireSearchSync("student:update", upsertStudentDoc(id));
   // lead 索引内嵌 student.name/mobile，事务外 fire-and-forget 异步刷新，不阻塞主路径返回
@@ -282,55 +295,53 @@ export async function updateStudent(id: string, input: UpdateStudentInput, orgSc
 
 /** 更新学生详细信息 */
 export async function updateStudentDetail(studentId: string, input: UpdateStudentDetailInput, orgScope: OrgScopeInput) {
-  // 跨 org 写入拦截：先校验 student 在可见 org 范围
-  const student = await prisma.student.findFirst({
-    where: withOrgScope({ id: studentId, deletedAt: null }, orgScope),
-    select: { id: true },
-  });
-  if (!student) throw new Error("学生不存在");
+  // P0/P1 原子化：事务内 findFirst(withOrgScope) → 重算 → upsert
+  return prisma.$transaction(async (tx) => {
+    const student = await tx.student.findFirst({
+      where: withOrgScope({ id: studentId, deletedAt: null }, orgScope),
+      select: { id: true },
+    });
+    if (!student) throw new Error("学生不存在");
 
-  const hasGrade = Object.prototype.hasOwnProperty.call(input, "grade");
-  const hasClass = Object.prototype.hasOwnProperty.call(input, "schoolClass");
-  const data: Record<string, unknown> = { ...input };
-  if (hasGrade || hasClass) {
-    // 仅部分字段被传入时才需查 DB 拼出完整 (grade, schoolClass) 重算
-    const existing = hasGrade && hasClass
-      ? null
-      : await prisma.studentDetail.findUnique({
-          where: { studentId },
-          select: { grade: true, schoolClass: true },
-        });
-    Object.assign(data, normalizeSchoolClass({
-      grade: hasGrade ? input.grade : existing?.grade ?? null,
-      schoolClass: hasClass ? input.schoolClass : existing?.schoolClass ?? null,
-    }));
-  }
-  return prisma.studentDetail.upsert({
-    where: { studentId },
-    update: data,
-    create: { studentId, ...data },
+    const hasGrade = Object.prototype.hasOwnProperty.call(input, "grade");
+    const hasClass = Object.prototype.hasOwnProperty.call(input, "schoolClass");
+    const data: Record<string, unknown> = { ...input };
+    if (hasGrade || hasClass) {
+      // 仅部分字段被传入时才需查 DB 拼出完整 (grade, schoolClass) 重算
+      const existing = hasGrade && hasClass
+        ? null
+        : await tx.studentDetail.findUnique({
+            where: { studentId },
+            select: { grade: true, schoolClass: true },
+          });
+      Object.assign(data, normalizeSchoolClass({
+        grade: hasGrade ? input.grade : existing?.grade ?? null,
+        schoolClass: hasClass ? input.schoolClass : existing?.schoolClass ?? null,
+      }));
+    }
+    return tx.studentDetail.upsert({
+      where: { studentId },
+      update: data,
+      create: { studentId, ...data },
+    });
   });
 }
 
 /** 删除学生（软删除） */
 export async function deleteStudent(id: string, orgScope: OrgScopeInput) {
-  // 跨 org 写入拦截：先 findFirst 验所有权
-  const existing = await prisma.student.findFirst({
-    where: withOrgScope({ id, deletedAt: null }, orgScope),
-    select: { id: true },
-  });
-  if (!existing) throw new Error("学生不存在");
+  // P0/P1 原子化：事务内 updateMany(withOrgScope) → 同步作废课时
   const student = await prisma.$transaction(async (tx) => {
-    const s = await tx.student.update({
-      where: { id },
+    const upd = await tx.student.updateMany({
+      where: withOrgScope({ id, deletedAt: null }, orgScope),
       data: { deletedAt: new Date() },
     });
-    // 同步作废该学生所有未作废的课时记录，避免孤立数据
+    if (upd.count === 0) throw new Error("学生不存在");
+    // 同步作废该学生所有未作废的课时记录，避免孤立数据（也走 withOrgScope 兜底，防数据漂移）
     await tx.classHour.updateMany({
-      where: { studentId: id, deprecated: false },
+      where: withOrgScope({ studentId: id, deprecated: false }, orgScope),
       data: { deprecated: true, periodRemains: 0, tuitionRemains: 0 },
     });
-    return s;
+    return tx.student.findUnique({ where: { id } });
   });
   fireSearchSync("student:delete", deleteStudentDoc(id));
   return student;
