@@ -52,7 +52,19 @@
 - [x] dev verify 43/43 全绿
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿
-- [x] git commit `fix(franchise): M2.5 批 1 v3 — Codex stop-time review 第 2 轮：mini POST + admin PUT _type=salesUser + transferStudentCampus 三处越权补漏`
+- [x] git commit `fix(franchise): M2.5 批 1 v3 — Codex stop-time review 第 2 轮：mini POST + admin PUT _type=salesUser + transferStudentCampus 三处越权补漏`（f94f41b）
+
+### v4 修复（Codex stop-time review 第 3 轮）— 2026-05-23
+- [x] **v3 副作用回归**：`getMiniOrgScope` 只查 UserOrganization 漏掉 UserCampus 双源 → 普通员工 sales/teacher（M0 backfill 未挂 UserOrganization 但有 UserCampus）调用 mini follow-ups POST 时被 assertCampusOrgAccess 误拒「无权操作该校区」
+- [x] **根因**：admin auth.ts 计算 orgIds 是 `UserOrganization.organizationId ∪ UserCampus.campus.organizationId` 双源 union（lessons #181-#187 提到过），普通员工通过 UserCampus 隐式继承 campus 的 orgId；我的 mini 版本只查了第一源
+- [x] **次要 bug**：`hq_` 判定用 startsWith 不严谨（未来新增 hq_xxx 角色会被无意纳入），admin 端用严格枚举 `{hq_admin, hq_finance, hq_bd}`
+- [x] 修：① mini-org-scope.ts 改双源 union（两表并行 findMany） ② HQ_SCOPE_ROLES 改严格 Set 枚举 ③ 注释说明对齐 auth.ts 的 lessons 沉淀
+- [x] verify 扩 6 case（42-47）：① staff sales 仅挂 UserCampus → 必须派生出 orgIds 不被误拒（**v3 误拒回归守卫**） ② 普通员工 + assertCampusOrgAccess(同 org campus) 直通 ③ 普通员工 + assertCampusOrgAccess(跨 org campus) 拒绝 ④ staff + hq_admin scopeRole → orgScopeAll=true ⑤ parent → orgScopeAll=true ⑥ super_admin fast-path 不查 db
+- [x] tsc --noEmit 0 错
+- [x] dev verify 49/49 全绿
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿
+- [x] git commit `fix(franchise): M2.5 批 1 v4 — Codex stop-time review 第 3 轮：getMiniOrgScope 双源 union 修复普通员工误拒`
 
 ---
 

@@ -27,6 +27,7 @@ import {
 } from "@/services/lead-board.service";
 import { previewTransferCampus, transferStudentCampus } from "@/services/student.service";
 import { assertCampusOrgAccess } from "@/lib/org-scope";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 
 /**
  * POST /api/admin/dev-test-m2-5-batch1-sales
@@ -75,6 +76,8 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
   let visitB: { id: string } | null = null;
   let followUpA: { id: string } | null = null;
   let followUpB: { id: string } | null = null;
+  let testUserSalesOnly: { id: string } | null = null;
+  let testUserHqAdmin: { id: string } | null = null;
 
   const ts = Date.now();
 
@@ -375,6 +378,112 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     } catch (e) { transErr = e as Error; }
     push("Case41 transferStudentCampus(studentB→campusA, aCtx) 拒绝", "throw 学生不存在", transErr?.message ?? "no-throw", transErr?.message === "学生不存在");
 
+    // ====== v4: getMiniOrgScope 双源 union 派生（普通员工 sales/teacher 不能被误拒）======
+    // 场景 1：mini staff sales 只挂 UserCampus 到 OrgA campus（UserOrganization 为空）
+    //   → 必须通过 campus 推导出 orgIds=[OrgA]，否则下游 assertCampusOrgAccess 误拒
+    const salesRole = await prisma.role.findFirst({ where: { code: "sales" }, select: { id: true } });
+    if (!salesRole) throw new Error("seed: sales role not found");
+
+    testUserSalesOnly = await prisma.user.create({
+      data: {
+        username: `${TAG}sales_${ts}`,
+        nickname: `${TAG}MiniSales_${ts}`,
+        passwordHash: "x", // 不会用于登录
+        status: 1,
+        userRoles: { create: { roleId: salesRole.id } },
+        userCampuses: { create: { campusId: campusA.id } },
+      },
+      select: { id: true },
+    });
+    const scope1 = await getMiniOrgScope({
+      userId: testUserSalesOnly.id,
+      userType: "staff",
+      roles: ["sales"],
+      campusIds: [campusA.id],
+    });
+    push(
+      "Case42 getMiniOrgScope(staff sales 仅 UserCampus 挂 OrgA) → orgIds=[OrgA] scopeAll=false",
+      `orgIds=[${orgA.id}] scopeAll=false`,
+      `orgIds=[${scope1.orgIds.join(",")}] scopeAll=${scope1.orgScopeAll}`,
+      scope1.orgScopeAll === false && scope1.orgIds.length === 1 && scope1.orgIds[0] === orgA.id,
+    );
+
+    // 顺势确认：用 scope1 调 assertCampusOrgAccess(campusA) 应直通（不误拒）
+    let assertOK: Error | null = null;
+    try { await assertCampusOrgAccess(scope1, campusA.id); } catch (e) { assertOK = e as Error; }
+    push(
+      "Case43 普通员工 mini scope1 + assertCampusOrgAccess(campusA) 直通（v3 误拒回归守卫）",
+      "no-throw",
+      assertOK?.message ?? "no-throw",
+      assertOK === null,
+    );
+
+    // 顺势确认：用 scope1 调 assertCampusOrgAccess(campusB) 仍拒绝（跨 org 边界保留）
+    let assertCross: Error | null = null;
+    try { await assertCampusOrgAccess(scope1, campusB.id); } catch (e) { assertCross = e as Error; }
+    push(
+      "Case44 普通员工 mini scope1 + assertCampusOrgAccess(campusB) 拒绝（跨 org 边界保留）",
+      "throw 无权操作该校区",
+      assertCross?.message ?? "no-throw",
+      assertCross?.message === "无权操作该校区",
+    );
+
+    // 场景 2：mini staff HQ admin（挂 UserOrganization hq_admin）→ orgScopeAll=true
+    const hq = await prisma.organization.findUnique({ where: { code: "HQ" }, select: { id: true } });
+    if (hq) {
+      testUserHqAdmin = await prisma.user.create({
+        data: {
+          username: `${TAG}hq_${ts}`,
+          nickname: `${TAG}MiniHq_${ts}`,
+          passwordHash: "x",
+          status: 1,
+          userRoles: { create: { roleId: salesRole.id } },
+          userOrganizations: { create: { organizationId: hq.id, scopeRole: "hq_admin" } },
+        },
+        select: { id: true },
+      });
+      const scope2 = await getMiniOrgScope({
+        userId: testUserHqAdmin.id,
+        userType: "staff",
+        roles: ["sales"], // 业务 role 不是 super_admin，触发 hq_admin scopeRole 分支
+        campusIds: [],
+      });
+      push(
+        "Case45 getMiniOrgScope(staff + hq_admin scopeRole) → orgScopeAll=true",
+        "scopeAll=true",
+        `scopeAll=${scope2.orgScopeAll}`,
+        scope2.orgScopeAll === true,
+      );
+    }
+
+    // 场景 3：parent 视角 → orgScopeAll=true（家长不受 org 边界）
+    const scope3 = await getMiniOrgScope({
+      userId: "fake-parent-id-x",
+      userType: "parent",
+      roles: [],
+      campusIds: [],
+    });
+    push(
+      "Case46 getMiniOrgScope(parent) → orgScopeAll=true（家长不受限）",
+      "scopeAll=true",
+      `scopeAll=${scope3.orgScopeAll}`,
+      scope3.orgScopeAll === true,
+    );
+
+    // 场景 4：super_admin 直接走 fast-path（不需要查 db）
+    const scope4 = await getMiniOrgScope({
+      userId: "fake-super-id-x",
+      userType: "staff",
+      roles: ["super_admin"],
+      campusIds: [],
+    });
+    push(
+      "Case47 getMiniOrgScope(staff + super_admin) → orgScopeAll=true（fast-path）",
+      "scopeAll=true",
+      `scopeAll=${scope4.orgScopeAll}`,
+      scope4.orgScopeAll === true,
+    );
+
     const total = cases.length;
     const passed = cases.filter((c) => c.ok).length;
     return success({
@@ -406,6 +515,17 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
         await prisma.lead.delete({ where: { id: leadB.id } });
         await prisma.studentDetail.deleteMany({ where: { studentId: leadB.studentId } });
         await prisma.student.delete({ where: { id: leadB.studentId } });
+      }
+      // 删除测试 user（先级联清理 userOrganizations / userRoles / userCampuses 通过 onDelete 自动）
+      if (testUserSalesOnly) {
+        await prisma.userCampus.deleteMany({ where: { userId: testUserSalesOnly.id } });
+        await prisma.userRole.deleteMany({ where: { userId: testUserSalesOnly.id } });
+        await prisma.user.delete({ where: { id: testUserSalesOnly.id } });
+      }
+      if (testUserHqAdmin) {
+        await prisma.userOrganization.deleteMany({ where: { userId: testUserHqAdmin.id } });
+        await prisma.userRole.deleteMany({ where: { userId: testUserHqAdmin.id } });
+        await prisma.user.delete({ where: { id: testUserHqAdmin.id } });
       }
       if (campusA) await prisma.campus.delete({ where: { id: campusA.id } });
       if (campusB) await prisma.campus.delete({ where: { id: campusB.id } });
