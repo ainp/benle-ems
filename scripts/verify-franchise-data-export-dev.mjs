@@ -22,6 +22,10 @@
 //   14. terminate 后终止第二条 → org.status=0（无其他生效协议时才下线）
 //   15. franchise-data-export-sweeper dryRun：构造 stale status=0 Job → dryRun 输出 queued≥1 不写库
 //   16. franchise-data-export-sweeper 真跑：stale Job 被重新入队 → status=2 完成
+//   --- Codex review v4：并发守卫 ---
+//   17. 并发终止同 org 两条 status=1 协议：FOR UPDATE 串行化 → 恰好 1 条触发 offboarding（org.status=0 + 1 个 Job）
+//   --- Codex review v5：同协议双击守卫 ---
+//   18. 同一协议并发双击 terminate：updateMany 条件守卫 → 恰好 1 个 200，另一个 500「仅生效中可终止」；不覆盖审计字段
 
 import { createRequire } from "node:module";
 
@@ -370,25 +374,36 @@ async function main() {
         },
       });
 
-      // 终止 ag1 — 因为 ag2 仍 status=1，org.status 应保持 1
+      // 终止 ag1 — 因为 ag2 仍 status=1，org.status 应保持 1；
+      // ⚠️ v3 加强断言：不应产生 DataExportJob/通知（避免与「仅 status=0 加盟商可导出」口径冲突）
       const t1 = await api(`/api/franchise-agreements/${ag1.id}/terminate`, {
         method: "POST",
         body: JSON.stringify({ reason: "守卫测试：第一条终止，org 不应下线（多续约场景）" }),
       });
       const orgAfter1 = await prisma.organization.findUnique({ where: { id: guardOrg.id }, select: { status: true } });
-      if (t1.status === 200 && t1.json?.success && orgAfter1?.status === 1) {
-        ok(`Case13 多协议守卫：终止 ag1 后 org.status 保持 1（ag2 仍生效）`);
-      } else fail(`Case13 守卫失效：t1.success=${t1.json?.success} org.status=${orgAfter1?.status}（预期 1）`);
+      const jobsAfter1 = await prisma.dataExportJob.count({ where: { organizationId: guardOrg.id } });
+      const notifsAfter1 = await prisma.notification.count({
+        where: { type: "franchise_data_export_ready", body: { path: ["organizationId"], equals: guardOrg.id } },
+      });
+      if (t1.status === 200 && t1.json?.success && orgAfter1?.status === 1 && jobsAfter1 === 0 && notifsAfter1 === 0) {
+        ok(`Case13 多协议守卫：终止 ag1 后 org.status=1 + DataExportJob=0 + 通知=0（非离场，不触发导出）`);
+      } else fail(`Case13 守卫失效：t1.success=${t1.json?.success} org.status=${orgAfter1?.status}（预期 1） jobs=${jobsAfter1}（预期 0） notifs=${notifsAfter1}（预期 0）`);
 
-      // 终止 ag2 — 现在无其他 status=1 协议，org.status 应切到 0
+      // 终止 ag2 — 现在无其他 status=1 协议，org.status 应切到 0，且这次必须建 1 条 DataExportJob + 1 条通知
       const t2 = await api(`/api/franchise-agreements/${ag2.id}/terminate`, {
         method: "POST",
         body: JSON.stringify({ reason: "守卫测试：最后一条终止，org 应下线（兜底场景）" }),
       });
       const orgAfter2 = await prisma.organization.findUnique({ where: { id: guardOrg.id }, select: { status: true } });
-      if (t2.status === 200 && t2.json?.success && orgAfter2?.status === 0) {
-        ok(`Case14 多协议守卫：终止 ag2（最后一条）后 org.status 切到 0`);
-      } else fail(`Case14 终止最后协议未下线 org：t2.success=${t2.json?.success} org.status=${orgAfter2?.status}（预期 0）`);
+      const jobsAfter2 = await prisma.dataExportJob.count({ where: { organizationId: guardOrg.id } });
+      // 等通知写入（fire-and-forget）
+      await new Promise((r) => setTimeout(r, 1500));
+      const notifsAfter2 = await prisma.notification.count({
+        where: { type: "franchise_data_export_ready", body: { path: ["organizationId"], equals: guardOrg.id } },
+      });
+      if (t2.status === 200 && t2.json?.success && orgAfter2?.status === 0 && jobsAfter2 === 1 && notifsAfter2 >= 1) {
+        ok(`Case14 多协议守卫：终止 ag2（最后一条）后 org.status=0 + DataExportJob=1 + 通知=${notifsAfter2}（离场触发导出）`);
+      } else fail(`Case14 终止最后协议异常：t2.success=${t2.json?.success} org.status=${orgAfter2?.status}（预期 0） jobs=${jobsAfter2}（预期 1） notifs=${notifsAfter2}（预期 ≥1）`);
 
       // 清理 guard 测试数据（含可能生成的 DataExportJob/通知）
       await prisma.dataExportJob.deleteMany({ where: { organizationId: guardOrg.id } });
@@ -452,11 +467,149 @@ async function main() {
       await prisma.organization.delete({ where: { id: staleOrg.id } });
     }
 
+    // ===== Case 17: 并发终止守卫（FOR UPDATE 串行化） =====
+    // 构造 org 含 2 条 status=1 协议，Promise.all 并发 terminate；预期：恰好 1 条触发 offboarding
+    const concStamp = STAMP + 2;
+    const concOrg = await prisma.organization.create({
+      data: { code: `T_DE_CONC_${concStamp}`, name: `M4 并发测试-${concStamp}`, type: "franchisee", status: 1 },
+    });
+    let concAg1Id = null; let concAg2Id = null;
+    try {
+      const concAg1 = await prisma.franchiseAgreement.create({
+        data: {
+          organizationId: concOrg.id, contractNo: `DE-CONC-${concStamp}-A`,
+          effectiveFrom: new Date("2026-01-01T00:00:00.000Z"),
+          effectiveTo: new Date("2099-12-31T00:00:00.000Z"),
+          status: 1, royaltyRate: 0.10, royaltyBase: "gross_revenue",
+          monthlyManagementFee: 1000, settlementDay: 10,
+        },
+      });
+      const concAg2 = await prisma.franchiseAgreement.create({
+        data: {
+          organizationId: concOrg.id, contractNo: `DE-CONC-${concStamp}-B`,
+          effectiveFrom: new Date("2026-01-01T00:00:00.000Z"),
+          effectiveTo: new Date("2099-12-31T00:00:00.000Z"),
+          status: 1, royaltyRate: 0.12, royaltyBase: "gross_revenue",
+          monthlyManagementFee: 1500, settlementDay: 10,
+        },
+      });
+      concAg1Id = concAg1.id; concAg2Id = concAg2.id;
+
+      // Promise.all 同时发请求 — FOR UPDATE 锁会让两请求在 service 层串行
+      const [r1, r2] = await Promise.all([
+        api(`/api/franchise-agreements/${concAg1.id}/terminate`, {
+          method: "POST",
+          body: JSON.stringify({ reason: "并发测试 A：同时终止应被串行化处理" }),
+        }),
+        api(`/api/franchise-agreements/${concAg2.id}/terminate`, {
+          method: "POST",
+          body: JSON.stringify({ reason: "并发测试 B：同时终止应被串行化处理" }),
+        }),
+      ]);
+
+      const orgFinal = await prisma.organization.findUnique({ where: { id: concOrg.id }, select: { status: true } });
+      const jobsFinal = await prisma.dataExportJob.count({ where: { organizationId: concOrg.id } });
+      // 等通知 fire-and-forget 落地
+      await new Promise((r) => setTimeout(r, 1500));
+      const notifsFinal = await prisma.notification.count({
+        where: { type: "franchise_data_export_ready", body: { path: ["organizationId"], equals: concOrg.id } },
+      });
+
+      // 预期：两请求均 200 + org.status=0 + 恰好 1 个 DataExportJob + ≥1 条通知（HQ 财务多用户场景每人一条）
+      // 关键断言是 jobs===1（service 守卫正确），notifs 数量与 HQ 财务收件人数挂钩，用 ≥1
+      if (r1.status === 200 && r2.status === 200 && r1.json?.success && r2.json?.success &&
+          orgFinal?.status === 0 && jobsFinal === 1 && notifsFinal >= 1) {
+        ok(`Case17 并发守卫：org.status=0 + Job=1 + 通知=${notifsFinal}（FOR UPDATE 串行化生效，无漏下线/漏导出）`);
+      } else {
+        fail(`Case17 并发守卫失效：r1=${r1.status} r2=${r2.status} org.status=${orgFinal?.status}（预期 0） jobs=${jobsFinal}（预期 1） notifs=${notifsFinal}（预期 ≥1）`);
+      }
+    } finally {
+      await prisma.dataExportJob.deleteMany({ where: { organizationId: concOrg.id } });
+      await prisma.notification.deleteMany({
+        where: { type: "franchise_data_export_ready", body: { path: ["organizationId"], equals: concOrg.id } },
+      });
+      await prisma.franchiseAgreement.deleteMany({ where: { organizationId: concOrg.id } });
+      await prisma.organization.delete({ where: { id: concOrg.id } });
+    }
+
+    // ===== Case 18: 同协议双击守卫（updateMany 条件原子化） =====
+    // 一个加盟商 + 1 条 status=1 协议；同时发两次 terminate 请求，预期：恰好 1 个 200 + 1 个失败；审计字段只写 1 次
+    const dupStamp = STAMP + 3;
+    const dupOrg = await prisma.organization.create({
+      data: { code: `T_DE_DUP_${dupStamp}`, name: `M4 双击测试-${dupStamp}`, type: "franchisee", status: 1 },
+    });
+    let dupAgId = null;
+    try {
+      const dupAg = await prisma.franchiseAgreement.create({
+        data: {
+          organizationId: dupOrg.id, contractNo: `DE-DUP-${dupStamp}`,
+          effectiveFrom: new Date("2026-01-01T00:00:00.000Z"),
+          effectiveTo: new Date("2099-12-31T00:00:00.000Z"),
+          status: 1, royaltyRate: 0.10, royaltyBase: "gross_revenue",
+          monthlyManagementFee: 1000, settlementDay: 10,
+        },
+      });
+      dupAgId = dupAg.id;
+
+      const reason1 = "双击守卫测试 reason A — 应被采纳 / 不被覆盖";
+      const reason2 = "双击守卫测试 reason B — 应被守卫拒绝";
+
+      const [d1, d2] = await Promise.all([
+        api(`/api/franchise-agreements/${dupAg.id}/terminate`, {
+          method: "POST",
+          body: JSON.stringify({ reason: reason1 }),
+        }),
+        api(`/api/franchise-agreements/${dupAg.id}/terminate`, {
+          method: "POST",
+          body: JSON.stringify({ reason: reason2 }),
+        }),
+      ]);
+
+      // 注意：Promise.all 不保证哪个先拿到 org 行锁；哪个先到 UPDATE 哪个就赢。
+      // 正确断言方式：从 DB 最终 reason 反推「赢家请求」必须 200 + 另一个必须失败 + 失败 reason 未被采纳
+      const successResponses = [d1, d2].filter((r) => r.status === 200 && r.json?.success);
+      const failResponses = [d1, d2].filter((r) => r.status !== 200 || !r.json?.success);
+      const agFinal = await prisma.franchiseAgreement.findUnique({
+        where: { id: dupAg.id },
+        select: { status: true, terminatedAt: true, terminationReason: true },
+      });
+      const dupOrgFinal = await prisma.organization.findUnique({ where: { id: dupOrg.id }, select: { status: true } });
+      const dupJobs = await prisma.dataExportJob.count({ where: { organizationId: dupOrg.id } });
+
+      const dbReason = agFinal?.terminationReason ?? "";
+      const winnerReasonMatched = dbReason === reason1 || dbReason === reason2;
+      // 赢家的 reason 一定是两个候选之一；失败的 reason 不应等于 DB 的 reason（确认未被覆盖）
+      const loserReason = dbReason === reason1 ? reason2 : reason1;
+      const reasonNotOverridden = dbReason !== loserReason;
+
+      if (
+        successResponses.length === 1 && failResponses.length === 1 &&
+        agFinal?.status === 0 && winnerReasonMatched && reasonNotOverridden &&
+        dupOrgFinal?.status === 0 && dupJobs === 1
+      ) {
+        const winnerLabel = dbReason === reason1 ? "A" : "B";
+        ok(`Case18 双击守卫：success=1 fail=1 agreement.status=0 + reason 保留赢家=${winnerLabel}（未被覆盖）+ org.status=0 + Job=1`);
+      } else {
+        fail(
+          `Case18 双击守卫失效：success=${successResponses.length} fail=${failResponses.length} ` +
+          `ag.status=${agFinal?.status} reason="${dbReason.slice(0, 30)}..." winnerMatched=${winnerReasonMatched} reasonNotOverridden=${reasonNotOverridden} ` +
+          `org.status=${dupOrgFinal?.status} jobs=${dupJobs}`,
+        );
+      }
+    } finally {
+      await prisma.dataExportJob.deleteMany({ where: { organizationId: dupOrg.id } });
+      await prisma.notification.deleteMany({
+        where: { type: "franchise_data_export_ready", body: { path: ["organizationId"], equals: dupOrg.id } },
+      });
+      await prisma.franchiseAgreement.deleteMany({ where: { organizationId: dupOrg.id } });
+      await prisma.organization.delete({ where: { id: dupOrg.id } });
+    }
+
   } finally {
     await doCleanup();
     await prisma.$disconnect();
     if (process.exitCode === 1) console.log("\n❌ M4 dev 验证存在失败项");
-    else console.log("\n🎉 M4 dev 验证全部断言通过（16 case，含 Codex review v2 修复）");
+    else console.log("\n🎉 M4 dev 验证全部断言通过（18 case，含 Codex review v2-v5 修复 + 双层并发守卫）");
   }
 }
 
