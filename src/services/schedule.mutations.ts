@@ -13,9 +13,28 @@ const UNKNOWN_HOLIDAY_HINT =
 export { batchAttendance } from "./schedule-attendance";
 export { createHomework, submitHomework } from "./schedule-homework";
 
-/** 创建单次排课（含假期检查 + 冲突检测）— 入口加 campus org 守卫 */
+/** 创建单次排课（含假期检查 + 冲突检测）— 入口加 campus + class + classroom org 守卫 */
 export async function createSchedule(input: CreateScheduleInput, orgScope: OrgScopeInput) {
   await assertCampusOrgAccess(orgScope, input.campusId);
+
+  // org 守卫：classId 必须在可见 org（与 batchCreateSchedules 对齐）
+  // 防止攻击者用自己 org 的合法 campusId 通过校验，却塞入他人 org 的 classId —
+  // Extension 按 class 链派生 organizationId，会把排课注入受害者 org 的班级
+  const guardCls = await prisma.class.findFirst({
+    where: withOrgScope({ id: input.classId }, orgScope),
+    select: { id: true, campusId: true },
+  });
+  if (!guardCls) throw new Error("班级不存在");
+  if (guardCls.campusId !== input.campusId) throw new Error("排课校区与班级不一致");
+
+  // classroom（可选）必须属于同一校区（隐含同 org，campus 已校验在 scope）
+  if (input.classroomId) {
+    const room = await prisma.classroom.findFirst({
+      where: { id: input.classroomId, campusId: input.campusId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!room) throw new Error("教室不存在或不属于该校区");
+  }
 
   // 假期检查
   const holidays = await checkDateHolidays(input.scheduleDate, input.campusId);

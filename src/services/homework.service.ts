@@ -103,9 +103,11 @@ export async function createHomework(input: CreateHomeworkInput, orgScope: OrgSc
     });
 
     // 指定学生：如果传了 studentIds 则只给指定学生；否则给全班在读学生
+    // 安全收口：指定学生必须是本班在读成员，外部/他班（含跨 org）学生静默剔除
+    const classActiveIds = await getClassActiveStudentIds(tx, input.classId);
     const targetStudentIds = studentIds?.length
-      ? studentIds
-      : await getClassActiveStudentIds(tx, input.classId);
+      ? studentIds.filter((sid) => classActiveIds.includes(sid))
+      : classActiveIds;
 
     if (targetStudentIds.length > 0) {
       await tx.homeworkStudent.createMany({
@@ -161,12 +163,16 @@ export async function updateHomework(
 
     // 更新学生列表：删除被移除的、新增被添加的（保留已提交的记录）
     if (studentIds !== undefined) {
+      // 安全收口：新增对象必须是本班在读成员，外部/他班（含跨 org）学生静默剔除
+      const classActiveIds = await getClassActiveStudentIds(tx, homework.classId);
+      const allowedIds = studentIds.filter((sid) => classActiveIds.includes(sid));
+
       const existing = await tx.homeworkStudent.findMany({
         where: { homeworkId: id },
         select: { studentId: true, status: true },
       });
       const existingIds = new Set(existing.map((e) => e.studentId));
-      const targetIds = new Set(studentIds);
+      const targetIds = new Set(allowedIds);
 
       // 删除不再需要的（仅删除未提交的，已提交/已批改的保留）
       const toRemove = existing
@@ -179,7 +185,7 @@ export async function updateHomework(
       }
 
       // 新增
-      const toAdd = studentIds.filter((sid) => !existingIds.has(sid));
+      const toAdd = allowedIds.filter((sid) => !existingIds.has(sid));
       if (toAdd.length > 0) {
         await tx.homeworkStudent.createMany({
           data: toAdd.map((studentId) => ({ homeworkId: id, studentId })),

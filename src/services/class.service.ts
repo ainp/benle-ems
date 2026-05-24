@@ -138,6 +138,15 @@ export async function createClass(
 ) {
   await assertCampusOrgAccess(options.orgScope, input.campusId);
 
+  // classroom（可选）必须属于同一校区（隐含同 org，防跨 org 教室引用）
+  if (input.classroomId) {
+    const room = await prisma.classroom.findFirst({
+      where: { id: input.classroomId, campusId: input.campusId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!room) throw new Error("教室不存在或不属于该校区");
+  }
+
   const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const no = generateClassNo();
 
@@ -184,9 +193,18 @@ export async function updateClass(id: string, input: UpdateClassInput, orgScope:
     // 入口守卫：班级必须在可见 org
     const guard = await tx.class.findFirst({
       where: withOrgScope({ id, deletedAt: null }, orgScope),
-      select: { id: true },
+      select: { id: true, campusId: true },
     });
     if (!guard) throw new Error("班级不存在");
+
+    // classroom（可选改派）必须属于班级所在校区（隐含同 org，防跨 org 教室引用）
+    if (rest.classroomId) {
+      const room = await tx.classroom.findFirst({
+        where: { id: rest.classroomId, campusId: guard.campusId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!room) throw new Error("教室不存在或不属于该校区");
+    }
 
     let resolvedSeason: string | null | undefined;
     let resolvedSeasonYear: number | null | undefined;
@@ -435,11 +453,16 @@ export async function enrollStudents(
           seasonYear: isSeasonal ? cls.seasonYear : null,
           orderItem: {
             courseId: cls.courseId,
-            order: {
-              studentId: { in: candidateIds },
-              deletedAt: null,
-              status: { in: [5, 10] },
-            },
+            // org 守卫：仅链接攻击者可见 org 内订单的期，防止把他人 org 学生的 OrderItemPeriod
+            // 链接到本班（跨组织写入 + 把外部学生纳入己方班级名册）
+            order: withOrgScope(
+              {
+                studentId: { in: candidateIds },
+                deletedAt: null,
+                status: { in: [5, 10] },
+              },
+              orgScope,
+            ),
           },
         },
         select: {

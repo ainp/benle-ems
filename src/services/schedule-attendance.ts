@@ -44,6 +44,26 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
   });
   if (!schedule) throw new Error("排课不存在");
 
+  // 安全收口：考勤对象必须是本班在读成员，或对本排课有待补课记录（插班补课）。
+  // 否则拒绝——schedule 虽已 org 守卫，但伪造他班/跨 org 学生 studentId 会触发其 ClassHour 被扣减（跨组织写入）
+  const recordStudentIds = input.records.map((r) => r.studentId);
+  const [members, remedials] = await Promise.all([
+    prisma.classStudent.findMany({
+      where: { classId: schedule.classId, studentId: { in: recordStudentIds }, status: 1 },
+      select: { studentId: true },
+    }),
+    prisma.remedial.findMany({
+      where: { scheduleId: input.scheduleId, studentId: { in: recordStudentIds }, status: 0, remedialType: 1 },
+      select: { studentId: true },
+    }),
+  ]);
+  const allowedStudentIds = new Set([
+    ...members.map((m) => m.studentId),
+    ...remedials.map((r) => r.studentId),
+  ]);
+  const invalid = recordStudentIds.filter((sid) => !allowedStudentIds.has(sid));
+  if (invalid.length > 0) throw new Error("存在不属于该班级的考勤对象");
+
   return prisma.$transaction(async (tx) => {
     const results: { studentId: string; attendanceId: string; deducted: number; status: number; isRemedial: boolean }[] = [];
 

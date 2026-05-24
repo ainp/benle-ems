@@ -404,6 +404,73 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     const qhsB = await queryHomeworksFromSched(classB!.id, aCtx);
     push("Case34 schedule.queries.queryHomeworks(classB, aCtx) → 空", "0", String(qhsB.total), qhsB.total === 0);
 
+    // ====== 跨组织写入守卫（v2 — Codex stop-time review）======
+    // Case35 createSchedule 用合法 campusA 通过 assertCampusOrgAccess，但 classId 是跨 org 的 classB
+    let schCrossClassErr: Error | null = null;
+    try {
+      await createSchedule({
+        classId: classB!.id, campusId: campusA!.id,
+        scheduleDate: "2026-08-01", startTime: "09:00", endTime: "10:00", deduct: 1,
+      } as never, aCtx);
+    } catch (e) { schCrossClassErr = e as Error; }
+    push("Case35 createSchedule(aCtx, classB跨org班级) 拒绝", "throw 班级不存在", schCrossClassErr?.message ?? "no-throw", schCrossClassErr?.message === "班级不存在");
+
+    // Case36 createSchedule 自有 classA 但 campusId 是跨 org 的 campusB
+    let schMismatchErr: Error | null = null;
+    try {
+      await createSchedule({
+        classId: classA!.id, campusId: campusB!.id,
+        scheduleDate: "2026-08-01", startTime: "09:00", endTime: "10:00", deduct: 1,
+      } as never, aCtx);
+    } catch (e) { schMismatchErr = e as Error; }
+    push("Case36 createSchedule(aCtx, classA+campusB跨org校区) 拒绝", "throw 无权操作该校区", schMismatchErr?.message ?? "no-throw", schMismatchErr?.message === "无权操作该校区");
+
+    // Case37 createSchedule 自有 classA+campusA 但 classroomId 是跨 org 的 classroomB
+    let schRoomErr: Error | null = null;
+    try {
+      await createSchedule({
+        classId: classA!.id, campusId: campusA!.id, classroomId: classroomB!.id,
+        scheduleDate: "2026-08-01", startTime: "09:00", endTime: "10:00", deduct: 1,
+      } as never, aCtx);
+    } catch (e) { schRoomErr = e as Error; }
+    push("Case37 createSchedule(aCtx, classroomB跨org教室) 拒绝", "throw 教室不存在或不属于该校区", schRoomErr?.message ?? "no-throw", schRoomErr?.message === "教室不存在或不属于该校区");
+
+    // Case38 createClass 自有 campusA 但 classroomId 跨 org
+    let clsRoomErr: Error | null = null;
+    try {
+      await createClass(
+        { name: `${TAG}RoomHack`, campusId: campusA!.id, classroomId: classroomB!.id, maxStudent: 10, deduct: 1, totalPeriod: 30, teacherIds: [], season: null, seasonYear: null } as never,
+        { createdBy: ctx.userId, orgScope: aCtx },
+      );
+    } catch (e) { clsRoomErr = e as Error; }
+    push("Case38 createClass(aCtx, campusA+classroomB跨org教室) 拒绝", "throw 教室不存在或不属于该校区", clsRoomErr?.message ?? "no-throw", clsRoomErr?.message === "教室不存在或不属于该校区");
+
+    // Case39 updateClass 自有 classA 但改派 classroomId 跨 org
+    let updRoomErr: Error | null = null;
+    try { await updateClass(classA!.id, { classroomId: classroomB!.id } as never, aCtx); } catch (e) { updRoomErr = e as Error; }
+    push("Case39 updateClass(classA, classroomB跨org教室) 拒绝", "throw 教室不存在或不属于该校区", updRoomErr?.message ?? "no-throw", updRoomErr?.message === "教室不存在或不属于该校区");
+
+    // Case40 batchAttendance 自有 scheduleA 但点名对象是跨 org 学生 studentB（非本班成员/无补课）
+    let attCrossErr: Error | null = null;
+    try {
+      await batchAttendance({
+        scheduleId: scheduleA!.id,
+        records: [{ studentId: studentB!.id, status: 1, deduct: 0 } as never],
+      } as never, aCtx);
+    } catch (e) { attCrossErr = e as Error; }
+    push("Case40 batchAttendance(scheduleA, 跨org学生studentB) 拒绝", "throw 存在不属于该班级的考勤对象", attCrossErr?.message ?? "no-throw", attCrossErr?.message === "存在不属于该班级的考勤对象");
+
+    // Case41 createHomework 自有 classA 指定 studentIds=[跨org studentB] → 外部学生被静默剔除（0 关联）
+    const hwTest = await createHomework(
+      { classId: classA!.id, title: `${TAG}HwTest`, content: "t", contentFormat: 1, status: 0, creatorId: ctx.userId, studentIds: [studentB!.id] } as never,
+      aCtx,
+    );
+    const linkedB = await prisma.homeworkStudent.count({ where: { homeworkId: hwTest.id, studentId: studentB!.id } });
+    push("Case41 createHomework(classA, studentIds=[跨org studentB]) 剔除外部学生", "0", String(linkedB), linkedB === 0);
+    await prisma.homeworkAttachment.deleteMany({ where: { homeworkId: hwTest.id } });
+    await prisma.homeworkStudent.deleteMany({ where: { homeworkId: hwTest.id } });
+    await prisma.homework.delete({ where: { id: hwTest.id } }).catch(() => null);
+
     const total = cases.length;
     const passed = cases.filter((c) => c.ok).length;
     return success({

@@ -160,7 +160,21 @@
 - [x] dev-test 端点 `/api/admin/dev-test-m2-5-batch4a-teaching` 34/34 全绿（含 query × 8 + class 写入守卫 × 6 + classroom × 4 + schedule × 6 + attendance × 3 + homework × 8 + fakeCtx × 2 + schedule.queries 复用 × 1）
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿（dev-test 403 拒绝 + classes/classes?simple/classrooms/schedules/homeworks GET 200 字段契约）
-- [ ] git commit `feat(franchise): M2.5 批 4A 教学核心接入 withOrgScope`
+- [x] git commit `feat(franchise): M2.5 批 4A 教学核心接入 withOrgScope`（b85a389）
+
+### 4A v2 修复（Codex stop-time review 第 6 轮：跨组织写入守卫不完整）— 2026-05-24
+> 根因：写入入口只校验直接 campusId，但用户输入的其他 FK（classId/classroomId/studentId）未做 org 校验，
+> 攻击者用自己 org 的合法 campusId 通过校验，却塞入他人 org 的 FK → Extension 按链派生 organizationId 把记录注入受害者 org（或扣减受害者 ClassHour）
+- [x] **createSchedule**：只 assertCampusOrgAccess(campusId)，缺 classId org 守卫（与 batchCreateSchedules 不一致）→ 加 class findFirst withOrgScope 守卫 + campus 一致性校验 + classroom 归属校区校验
+- [x] **createClass / updateClass**：classroomId（用户输入 FK）未校验归属 → 加 classroom.campusId === 班级校区 校验（隐含同 org）
+- [x] **batchAttendance**（高危真·跨组织写入）：schedule 虽 org 守卫，但 records[].studentId 未校验 → 伪造他班/跨 org 学生会触发其 ClassHour 被扣减。加守卫：考勤对象必须是本班在读成员或对本排课有待补课记录（插班补课例外）
+- [x] **enrollStudents**：候选 OrderItemPeriod 查询未做 org 过滤 → 给内层 order 加 withOrgScope，防把他人 org 学生的期链接到本班 + 纳入班级名册
+- [x] **createHomework / updateHomework**：studentIds（用户输入 FK）未校验 → 限定必须为本班在读成员，外部/他班（含跨 org）学生静默剔除，防给他人 org 学生派发作业造成跨组织泄露
+- [x] dev verify 41/41 全绿（新增 Case35-41：createSchedule 跨 org 班级/校区/教室 + createClass/updateClass 跨 org 教室 + batchAttendance 跨 org 学生 + createHomework 剔除外部学生）
+- [x] tsc --noEmit 0 错
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿（回归确认教学线 GET API 不受守卫影响）
+- [ ] git commit `fix(franchise): M2.5 批 4A v2 — Codex stop-time review 第 6 轮：补全跨组织写入守卫（classId/classroomId/studentId FK）`
 
 ---
 
