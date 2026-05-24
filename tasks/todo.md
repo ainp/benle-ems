@@ -174,7 +174,19 @@
 - [x] tsc --noEmit 0 错
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿（回归确认教学线 GET API 不受守卫影响）
-- [ ] git commit `fix(franchise): M2.5 批 4A v2 — Codex stop-time review 第 6 轮：补全跨组织写入守卫（classId/classroomId/studentId FK）`
+- [x] git commit `fix(franchise): M2.5 批 4A v2 — Codex stop-time review 第 6 轮：补全跨组织写入守卫（classId/classroomId/studentId FK）`（5b2464f）
+
+### 4A v3 修复（Codex stop-time review 第 7 轮：补课例外仍可放行跨组织扣课时）— 2026-05-24
+> 根因：v2 的 batchAttendance 守卫用「本班成员 OR 对本排课有待补课记录」放行，但二者都不保证学生在 org 内——
+> 历史脏数据可能存在跨 org 的 ClassStudent 行；攻击者也可能让跨 org 学生持有指向本排课的 remedial。
+> 一旦放行，Balance.deduct 会扣减该跨 org 学生的 ClassHour（其 org 随学生派生）→ 补课例外成了跨组织扣课时后门。
+- [x] **batchAttendance 加 org 边界守卫（step①，安全底线）**：考勤对象本人的 student.campus.organizationId 必须在 scope 内，独立于 member/remedial 业务规则（step②）之前执行，fail-closed
+- [x] dev verify 43/43 全绿（Case40 改判「存在跨组织的考勤对象」走 step① + 新增 Case42 同 org 非本班走 step② + **Case43 关键回归：跨 org 学生持 remedial 仍被 step① 拦截**）
+- [x] dev-test finally 补 remedial 兜底清理（外键引用 schedule）
+- [x] tsc --noEmit 0 错
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿
+- [ ] git commit `fix(franchise): M2.5 批 4A v3 — Codex stop-time review 第 7 轮：batchAttendance 加学生 org 边界守卫，堵补课例外跨组织扣课时后门`
 
 ---
 

@@ -44,9 +44,25 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
   });
   if (!schedule) throw new Error("排课不存在");
 
-  // 安全收口：考勤对象必须是本班在读成员，或对本排课有待补课记录（插班补课）。
-  // 否则拒绝——schedule 虽已 org 守卫，但伪造他班/跨 org 学生 studentId 会触发其 ClassHour 被扣减（跨组织写入）
   const recordStudentIds = input.records.map((r) => r.studentId);
+
+  // ① org 边界守卫（安全底线，独立于 member/remedial 业务规则）：
+  // 考勤对象本人必须属于本 org —— Balance.deduct 会扣减 record.studentId 的 ClassHour（其 org 随学生派生）。
+  // member/remedial 业务检查不足以保证学生在 org 内：历史脏数据可能存在跨 org 的 ClassStudent 行，
+  // 攻击者也可能让跨 org 学生持有指向本排课的 remedial → 必须先用学生归属 org 兜死，否则补课例外会放行跨组织扣课时。
+  if (!orgScope.orgScopeAll) {
+    const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+    const inOrgStudents = await prisma.student.findMany({
+      where: { id: { in: recordStudentIds }, campus: { organizationId: { in: orgIds } } },
+      select: { id: true },
+    });
+    const inOrgSet = new Set(inOrgStudents.map((s) => s.id));
+    const crossOrg = recordStudentIds.filter((sid) => !inOrgSet.has(sid));
+    if (crossOrg.length > 0) throw new Error("存在跨组织的考勤对象");
+  }
+
+  // ② 业务收口：考勤对象必须是本班在读成员，或对本排课有待补课记录（插班补课）。
+  // 防止给同 org 内、非本班的学生乱点名扣课时。
   const [members, remedials] = await Promise.all([
     prisma.classStudent.findMany({
       where: { classId: schedule.classId, studentId: { in: recordStudentIds }, status: 1 },

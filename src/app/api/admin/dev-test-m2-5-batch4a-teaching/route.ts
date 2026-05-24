@@ -450,7 +450,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     try { await updateClass(classA!.id, { classroomId: classroomB!.id } as never, aCtx); } catch (e) { updRoomErr = e as Error; }
     push("Case39 updateClass(classA, classroomB跨org教室) 拒绝", "throw 教室不存在或不属于该校区", updRoomErr?.message ?? "no-throw", updRoomErr?.message === "教室不存在或不属于该校区");
 
-    // Case40 batchAttendance 自有 scheduleA 但点名对象是跨 org 学生 studentB（非本班成员/无补课）
+    // Case40 batchAttendance 自有 scheduleA 但点名对象是跨 org 学生 studentB（org 边界守卫 step① 拦截）
     let attCrossErr: Error | null = null;
     try {
       await batchAttendance({
@@ -458,7 +458,33 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
         records: [{ studentId: studentB!.id, status: 1, deduct: 0 } as never],
       } as never, aCtx);
     } catch (e) { attCrossErr = e as Error; }
-    push("Case40 batchAttendance(scheduleA, 跨org学生studentB) 拒绝", "throw 存在不属于该班级的考勤对象", attCrossErr?.message ?? "no-throw", attCrossErr?.message === "存在不属于该班级的考勤对象");
+    push("Case40 batchAttendance(scheduleA, 跨org学生studentB) 拒绝", "throw 存在跨组织的考勤对象", attCrossErr?.message ?? "no-throw", attCrossErr?.message === "存在跨组织的考勤对象");
+
+    // Case42 batchAttendance 同 org 内但非本班成员的 studentA（org 边界放行，业务检查 step② 拦截）
+    let attNonMemberErr: Error | null = null;
+    try {
+      await batchAttendance({
+        scheduleId: scheduleA!.id,
+        records: [{ studentId: studentA!.id, status: 1, deduct: 0 } as never],
+      } as never, aCtx);
+    } catch (e) { attNonMemberErr = e as Error; }
+    push("Case42 batchAttendance(scheduleA, 同org非本班studentA) 拒绝", "throw 存在不属于该班级的考勤对象", attNonMemberErr?.message ?? "no-throw", attNonMemberErr?.message === "存在不属于该班级的考勤对象");
+
+    // Case43 关键回归：跨 org 学生 studentB 持有指向 scheduleA 的待补课记录，
+    // 「补课例外」business 检查会放行，但 org 边界守卫 step① 必须先拦截（防补课例外放行跨组织扣课时）
+    const remedialCross = await prisma.remedial.create({
+      data: { studentId: studentB!.id, scheduleId: scheduleA!.id, status: 0, remedialType: 1, deduct: 1 },
+      select: { id: true },
+    });
+    let attRemedialCrossErr: Error | null = null;
+    try {
+      await batchAttendance({
+        scheduleId: scheduleA!.id,
+        records: [{ studentId: studentB!.id, status: 1, deduct: 0 } as never],
+      } as never, aCtx);
+    } catch (e) { attRemedialCrossErr = e as Error; }
+    push("Case43 batchAttendance(scheduleA, 跨org学生studentB+持remedial) 仍拒绝", "throw 存在跨组织的考勤对象", attRemedialCrossErr?.message ?? "no-throw", attRemedialCrossErr?.message === "存在跨组织的考勤对象");
+    await prisma.remedial.delete({ where: { id: remedialCross.id } }).catch(() => null);
 
     // Case41 createHomework 自有 classA 指定 studentIds=[跨org studentB] → 外部学生被静默剔除（0 关联）
     const hwTest = await createHomework(
@@ -497,6 +523,8 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       }
       if (attendanceB) await prisma.attendance.delete({ where: { id: attendanceB.id } }).catch(() => null);
       const schIds = [scheduleA?.id, scheduleB?.id].filter((x): x is string => !!x);
+      // 先清 remedial（外键引用 schedule，否则删 schedule 报 FK）
+      if (schIds.length > 0) await prisma.remedial.deleteMany({ where: { scheduleId: { in: schIds } } });
       if (schIds.length > 0) await prisma.schedule.deleteMany({ where: { id: { in: schIds } } });
       const clsIds = [classA?.id, classB?.id].filter((x): x is string => !!x);
       if (clsIds.length > 0) await prisma.class.deleteMany({ where: { id: { in: clsIds } } });
