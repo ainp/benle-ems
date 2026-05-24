@@ -40,26 +40,29 @@ async function checkAndDetachIfPeriodLow(
 export async function batchAttendance(input: BatchAttendanceInput, orgScope: OrgScopeInput) {
   const schedule = await prisma.schedule.findFirst({
     where: withOrgScope({ id: input.scheduleId }, orgScope),
-    include: { class: true },
+    include: { class: { include: { campus: { select: { organizationId: true } } } } },
   });
   if (!schedule) throw new Error("排课不存在");
 
   const recordStudentIds = input.records.map((r) => r.studentId);
 
-  // ① org 边界守卫（安全底线，独立于 member/remedial 业务规则）：
-  // 考勤对象本人必须属于本 org —— Balance.deduct 会扣减 record.studentId 的 ClassHour（其 org 随学生派生）。
-  // member/remedial 业务检查不足以保证学生在 org 内：历史脏数据可能存在跨 org 的 ClassStudent 行，
-  // 攻击者也可能让跨 org 学生持有指向本排课的 remedial → 必须先用学生归属 org 兜死，否则补课例外会放行跨组织扣课时。
-  if (!orgScope.orgScopeAll) {
-    const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
-    const inOrgStudents = await prisma.student.findMany({
-      where: { id: { in: recordStudentIds }, campus: { organizationId: { in: orgIds } } },
-      select: { id: true },
-    });
-    const inOrgSet = new Set(inOrgStudents.map((s) => s.id));
-    const crossOrg = recordStudentIds.filter((sid) => !inOrgSet.has(sid));
-    if (crossOrg.length > 0) throw new Error("存在跨组织的考勤对象");
-  }
+  // ① org 数据完整性守卫（安全底线，独立于调用者 scope）：
+  // 考勤对象必须与本排课同属一个 org（student.org === schedule.org 单值比较）。
+  // 为何不是「学生 org ∈ 调用者 orgIds 集合」：多 org scope 用户（orgIds=[A,B]）即便能看到两个 org，
+  // 也不能在 A org 的排课上给 B org 学生点名——Balance.deduct 扣的是该学生 ClassHour（其 org 随学生派生），
+  // 这是跨组织扣课时。member/remedial 业务检查也不能兜（历史脏 ClassStudent 行 / 跨 org 学生持指向本排课的 remedial）。
+  // 不变量与调用者 scope 无关，对 orgScopeAll 同样成立。
+  const expectedOrgId = schedule.class.campus?.organizationId ?? null;
+  const recordStudents = await prisma.student.findMany({
+    where: { id: { in: recordStudentIds } },
+    select: { id: true, campus: { select: { organizationId: true } } },
+  });
+  const studentOrgMap = new Map(recordStudents.map((s) => [s.id, s.campus?.organizationId ?? null]));
+  // 不在 map（学生不存在）或 org 不等于排课 org → 拒绝（fail-closed）
+  const crossOrg = recordStudentIds.filter(
+    (sid) => !studentOrgMap.has(sid) || studentOrgMap.get(sid) !== expectedOrgId,
+  );
+  if (crossOrg.length > 0) throw new Error("存在跨组织的考勤对象");
 
   // ② 业务收口：考勤对象必须是本班在读成员，或对本排课有待补课记录（插班补课）。
   // 防止给同 org 内、非本班的学生乱点名扣课时。

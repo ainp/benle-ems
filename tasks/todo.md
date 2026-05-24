@@ -186,7 +186,19 @@
 - [x] tsc --noEmit 0 错
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿
-- [ ] git commit `fix(franchise): M2.5 批 4A v3 — Codex stop-time review 第 7 轮：batchAttendance 加学生 org 边界守卫，堵补课例外跨组织扣课时后门`
+- [x] git commit `fix(franchise): M2.5 批 4A v3 — Codex stop-time review 第 7 轮：batchAttendance 加学生 org 边界守卫，堵补课例外跨组织扣课时后门`（bae31f1）
+
+### 4A v4 修复（Codex stop-time review 第 8 轮：多 org scope 下仍可跨组织扣课时）— 2026-05-24
+> 根因：v3 的 step① 用「学生 org ∈ 调用者 orgIds 集合」判定。多 org scope 用户（orgIds=[A,B]）即便能看两个 org，
+> 在 A org 排课上给 B org 学生点名时——studentB.org=B ∈ [A,B] 通过 step①，若该生又持指向本排课的 remedial 则 step② 也放行 → 仍跨组织扣课时。
+- [x] **step① 改为「学生 org === 排课 org」单值比较**：排课归属 org 取 `schedule.class.campus.organizationId`（单一真理源），
+      考勤对象 student.campus.organizationId 必须等于它。不变量与调用者 scope 无关，对 orgScopeAll 也成立；
+      学生不存在/org 不匹配一律 fail-closed 拒绝
+- [x] dev verify 44/44 全绿（**新增 Case44 关键回归：multiCtx[A,B] 在 scheduleA(A) 给 studentB(B)+持remedial 点名被拒**）
+- [x] tsc --noEmit 0 错
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿
+- [ ] git commit `fix(franchise): M2.5 批 4A v4 — Codex stop-time review 第 8 轮：batchAttendance org 守卫改「学生 org===排课 org」单值比较，堵多 org scope 跨组织扣课时`
 
 ---
 

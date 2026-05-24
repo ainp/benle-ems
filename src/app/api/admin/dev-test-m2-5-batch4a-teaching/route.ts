@@ -471,7 +471,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     push("Case42 batchAttendance(scheduleA, 同org非本班studentA) 拒绝", "throw 存在不属于该班级的考勤对象", attNonMemberErr?.message ?? "no-throw", attNonMemberErr?.message === "存在不属于该班级的考勤对象");
 
     // Case43 关键回归：跨 org 学生 studentB 持有指向 scheduleA 的待补课记录，
-    // 「补课例外」business 检查会放行，但 org 边界守卫 step① 必须先拦截（防补课例外放行跨组织扣课时）
+    // 「补课例外」business 检查会放行，但 org 完整性守卫 step① 必须先拦截（防补课例外放行跨组织扣课时）
     const remedialCross = await prisma.remedial.create({
       data: { studentId: studentB!.id, scheduleId: scheduleA!.id, status: 0, remedialType: 1, deduct: 1 },
       select: { id: true },
@@ -484,6 +484,18 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       } as never, aCtx);
     } catch (e) { attRemedialCrossErr = e as Error; }
     push("Case43 batchAttendance(scheduleA, 跨org学生studentB+持remedial) 仍拒绝", "throw 存在跨组织的考勤对象", attRemedialCrossErr?.message ?? "no-throw", attRemedialCrossErr?.message === "存在跨组织的考勤对象");
+
+    // Case44 关键回归（多 org scope）：调用者同时拥有 orgA+orgB scope，studentB(orgB)+持remedial 通过旧「学生 org ∈ 集合」检查，
+    // 但排课在 orgA → student.org !== schedule.org 必须拦截（防多 org scope 下跨组织扣课时）
+    const multiCtx = { orgIds: [orgA!.id, orgB!.id], orgScopeAll: false };
+    let attMultiOrgErr: Error | null = null;
+    try {
+      await batchAttendance({
+        scheduleId: scheduleA!.id,
+        records: [{ studentId: studentB!.id, status: 1, deduct: 0 } as never],
+      } as never, multiCtx);
+    } catch (e) { attMultiOrgErr = e as Error; }
+    push("Case44 batchAttendance(multiCtx[A,B], scheduleA(A)+studentB(B)+持remedial) 拒绝", "throw 存在跨组织的考勤对象", attMultiOrgErr?.message ?? "no-throw", attMultiOrgErr?.message === "存在跨组织的考勤对象");
     await prisma.remedial.delete({ where: { id: remedialCross.id } }).catch(() => null);
 
     // Case41 createHomework 自有 classA 指定 studentIds=[跨org studentB] → 外部学生被静默剔除（0 关联）
