@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import type { PaymentQueryInput, OfflinePaymentInput, OfflineDepositPaymentInput, ReviewPaymentInput } from "@/schemas/finance";
 import { generateClassHoursForOrder, recycleUnconsumedClassHours } from "./class-hour-generator";
 import { assertReconcileAnomalyState } from "@/lib/payment-state";
@@ -37,9 +38,28 @@ function assertOrderPayable(order: { status: number; approvalStatus: number }) {
 
 // ========== 支付单 ==========
 
-/** 为订单创建支付单 */
-export async function createPaymentForOrder(orderId: string) {
-  const order = await prisma.order.findUnique({ where: { id: orderId } });
+/**
+ * Payment 组合 org 过滤片段（M2.5 批 3）：
+ * Payment.organizationId 直列优先；兼容历史 null 数据由 nested order/deposit 兜底。
+ * 仅在列表/状态查询路径使用，入口写入路径请走 order/deposit 直接守卫（更明确）。
+ */
+function paymentScopeWhere(orgScope: OrgScopeInput): Record<string, unknown> {
+  if (orgScope.orgScopeAll) return {};
+  const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+  return {
+    OR: [
+      { organizationId: { in: orgIds } },
+      { order: { organizationId: { in: orgIds } } },
+      { deposit: { campus: { organizationId: { in: orgIds } } } },
+    ],
+  };
+}
+
+/** 为订单创建支付单（入口加 order org 守卫） */
+export async function createPaymentForOrder(orderId: string, orgScope: OrgScopeInput) {
+  const order = await prisma.order.findFirst({
+    where: withOrgScope({ id: orderId }, orgScope),
+  });
   if (!order) throw new Error("订单不存在");
   assertOrderPayable(order);
   // 审批中（approvalStatus=1）允许并行创建支付；仅审批已拒绝（=3）会被 assertOrderPayable 拦截
@@ -60,7 +80,7 @@ export async function createPaymentForOrder(orderId: string) {
 }
 
 /** 查询支付单列表 */
-export async function queryPayments(input: PaymentQueryInput) {
+export async function queryPayments(input: PaymentQueryInput, orgScope: OrgScopeInput) {
   const { orderId, bizType, status, payMethod, subChannel, reviewStatus, startDate, endDate, campusId, page, pageSize } = input;
   const skip = (page - 1) * pageSize;
 
@@ -71,13 +91,23 @@ export async function queryPayments(input: PaymentQueryInput) {
   if (payMethod) where.payMethod = payMethod;
   if (subChannel) where.subChannel = subChannel;
   if (reviewStatus !== undefined) where.reviewStatus = reviewStatus;
-  // campusId: 需要兼容订单和定金两种业务
+  // campusId: 需要兼容订单和定金两种业务（与 org 过滤合并到 AND 数组中避免 OR 重叠）
+  const ands: Array<Record<string, unknown>> = [];
   if (campusId) {
-    where.OR = [
-      { order: { campusId } },
-      { deposit: { campusId } },
-    ];
+    ands.push({ OR: [{ order: { campusId } }, { deposit: { campusId } }] });
   }
+  // M2.5 批 3：org scope 过滤（同样用 OR 兜底，与 campusId 共存时合并到 AND）
+  if (!orgScope.orgScopeAll) {
+    const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+    ands.push({
+      OR: [
+        { organizationId: { in: orgIds } },
+        { order: { organizationId: { in: orgIds } } },
+        { deposit: { campus: { organizationId: { in: orgIds } } } },
+      ],
+    });
+  }
+  if (ands.length > 0) where.AND = ands;
   if (startDate || endDate) {
     where.createdAt = {
       ...(startDate && { gte: new Date(startDate) }),
@@ -122,9 +152,11 @@ export async function queryPayments(input: PaymentQueryInput) {
 // ========== 线下支付 ==========
 
 /** 提交线下支付凭证（Order.status 0→5，Payment.status 直接 5：已支付待对账） */
-export async function createOfflinePayment(input: OfflinePaymentInput) {
+export async function createOfflinePayment(input: OfflinePaymentInput, orgScope: OrgScopeInput) {
   const result = await prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({ where: { id: input.orderId } });
+    const order = await tx.order.findFirst({
+      where: withOrgScope({ id: input.orderId }, orgScope),
+    });
     if (!order) throw new Error("订单不存在");
     // 仅"待支付"或"凭证被拒后回到 0"的订单允许重新提交凭证；审批已拒绝的订单不许付款
     assertOrderPayable(order);
@@ -193,10 +225,24 @@ export async function createOfflinePayment(input: OfflinePaymentInput) {
   return result.payment;
 }
 
-/** 提交定金线下支付凭证 */
-export async function createOfflineDepositPayment(input: OfflineDepositPaymentInput) {
+/** 提交定金线下支付凭证（入口加 deposit.campus.organizationId 守卫） */
+export async function createOfflineDepositPayment(
+  input: OfflineDepositPaymentInput,
+  orgScope: OrgScopeInput,
+) {
   return prisma.$transaction(async (tx) => {
-    const deposit = await tx.deposit.findUnique({ where: { id: input.depositId } });
+    const depositOrgWhere = orgScope.orgScopeAll
+      ? {}
+      : {
+          campus: {
+            organizationId: {
+              in: orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"],
+            },
+          },
+        };
+    const deposit = await tx.deposit.findFirst({
+      where: { id: input.depositId, ...depositOrgWhere },
+    });
     if (!deposit) throw new Error("定金记录不存在");
     if (deposit.status !== 0) throw new Error("该定金已支付或已使用");
 
@@ -245,11 +291,14 @@ export async function createOfflineDepositPayment(input: OfflineDepositPaymentIn
 export async function reviewOfflinePayment(
   paymentId: string,
   input: ReviewPaymentInput,
-  reviewerUserId: string
+  reviewerUserId: string,
+  orgScope: OrgScopeInput,
 ) {
   const transferActivationPdfIds: string[] = [];
   const result = await prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    const payment = await tx.payment.findFirst({
+      where: { id: paymentId, ...paymentScopeWhere(orgScope) },
+    });
     if (!payment) throw new Error("支付单不存在");
     if (payment.reviewStatus !== 1) throw new Error("当前状态不允许审核");
 
@@ -398,10 +447,13 @@ export async function reviewOfflinePayment(
 export async function markReconcileAnomaly(
   paymentId: string,
   reviewerUserId: string,
-  reviewComment: string
+  reviewComment: string,
+  orgScope: OrgScopeInput,
 ) {
   const result = await prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    const payment = await tx.payment.findFirst({
+      where: { id: paymentId, ...paymentScopeWhere(orgScope) },
+    });
     if (!payment) throw new Error("支付单不存在");
     if (payment.reviewStatus !== 1) throw new Error("当前状态不允许标记异常");
 
@@ -484,10 +536,13 @@ export async function reapproveReconcileAnomaly(
   paymentId: string,
   reviewerUserId: string,
   reviewComment: string,
+  orgScope: OrgScopeInput,
 ) {
   const transferActivationPdfIds: string[] = [];
   const result = await prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    const payment = await tx.payment.findFirst({
+      where: { id: paymentId, ...paymentScopeWhere(orgScope) },
+    });
     if (!payment) throw new Error("支付单不存在");
     const { isOffline } = assertReconcileAnomalyState(payment, "重新对账通过");
 
@@ -585,9 +640,12 @@ export async function createReconcileMismatchRefund(
   reviewerUserId: string,
   actualAmount: number,
   reviewComment: string,
+  orgScope: OrgScopeInput,
 ) {
   const result = await prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    const payment = await tx.payment.findFirst({
+      where: { id: paymentId, ...paymentScopeWhere(orgScope) },
+    });
     if (!payment) throw new Error("支付单不存在");
     assertReconcileAnomalyState(payment, "金额不符退款");
     if (!payment.orderId) throw new Error("该支付单未关联订单");
@@ -745,9 +803,12 @@ export async function closeReconcileLost(
   paymentId: string,
   reviewerUserId: string,
   reviewComment: string,
+  orgScope: OrgScopeInput,
 ) {
   const result = await prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    const payment = await tx.payment.findFirst({
+      where: { id: paymentId, ...paymentScopeWhere(orgScope) },
+    });
     if (!payment) throw new Error("支付单不存在");
     assertReconcileAnomalyState(payment, "确认丢账并关闭");
     if (!payment.orderId) throw new Error("该支付单未关联订单");
@@ -881,11 +942,11 @@ export async function closeReconcileLost(
 
 // ========== 微信支付（Native 扫码） ==========
 
-/** 创建微信支付单，返回 code_url 供前端生成二维码 */
-export async function createWechatPayment(orderId: string) {
+/** 创建微信支付单，返回 code_url 供前端生成二维码（入口加 order org 守卫） */
+export async function createWechatPayment(orderId: string, orgScope: OrgScopeInput) {
   return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({
-      where: { id: orderId },
+    const order = await tx.order.findFirst({
+      where: withOrgScope({ id: orderId }, orgScope),
       include: { student: { select: { name: true } } },
     });
     if (!order) throw new Error("订单不存在");
@@ -951,11 +1012,20 @@ export async function createWechatPayment(orderId: string) {
   });
 }
 
-/** 定金微信支付 — 创建微信支付单 */
-export async function createWechatDepositPayment(depositId: string) {
+/** 定金微信支付 — 创建微信支付单（入口加 deposit.campus.organizationId 守卫） */
+export async function createWechatDepositPayment(depositId: string, orgScope: OrgScopeInput) {
   return prisma.$transaction(async (tx) => {
-    const deposit = await tx.deposit.findUnique({
-      where: { id: depositId },
+    const depositOrgWhere = orgScope.orgScopeAll
+      ? {}
+      : {
+          campus: {
+            organizationId: {
+              in: orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"],
+            },
+          },
+        };
+    const deposit = await tx.deposit.findFirst({
+      where: { id: depositId, ...depositOrgWhere },
       include: { student: { select: { name: true } } },
     });
     if (!deposit) throw new Error("定金记录不存在");
@@ -1020,11 +1090,11 @@ export async function createWechatDepositPayment(depositId: string) {
 
 // ========== 支付宝当面付 ==========
 
-/** 订单支付宝支付 — 创建当面付预下单，返回二维码 */
-export async function createAlipayPayment(orderId: string) {
+/** 订单支付宝支付 — 创建当面付预下单，返回二维码（入口加 order org 守卫） */
+export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInput) {
   return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({
-      where: { id: orderId },
+    const order = await tx.order.findFirst({
+      where: withOrgScope({ id: orderId }, orgScope),
       include: { student: { select: { name: true } } },
     });
     if (!order) throw new Error("订单不存在");
@@ -1075,11 +1145,20 @@ export async function createAlipayPayment(orderId: string) {
   });
 }
 
-/** 定金支付宝支付 — 创建当面付预下单 */
-export async function createAlipayDepositPayment(depositId: string) {
+/** 定金支付宝支付 — 创建当面付预下单（入口加 deposit.campus.organizationId 守卫） */
+export async function createAlipayDepositPayment(depositId: string, orgScope: OrgScopeInput) {
   return prisma.$transaction(async (tx) => {
-    const deposit = await tx.deposit.findUnique({
-      where: { id: depositId },
+    const depositOrgWhere = orgScope.orgScopeAll
+      ? {}
+      : {
+          campus: {
+            organizationId: {
+              in: orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"],
+            },
+          },
+        };
+    const deposit = await tx.deposit.findFirst({
+      where: { id: depositId, ...depositOrgWhere },
       include: { student: { select: { name: true } } },
     });
     if (!deposit) throw new Error("定金记录不存在");
@@ -1361,10 +1440,10 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
   if (result?.pdfIds.length) triggerAgreementPdfGenerationAsync(result.pdfIds);
 }
 
-/** 查询单个支付单状态（用于前端轮询） */
-export async function getPaymentStatus(paymentId: string) {
-  const payment = await prisma.payment.findUnique({
-    where: { id: paymentId },
+/** 查询单个支付单状态（用于前端轮询；入口加 org 守卫） */
+export async function getPaymentStatus(paymentId: string, orgScope: OrgScopeInput) {
+  const payment = await prisma.payment.findFirst({
+    where: { id: paymentId, ...paymentScopeWhere(orgScope) },
     select: { id: true, status: true, successTime: true },
   });
   if (!payment) throw new Error("支付单不存在");
@@ -1373,10 +1452,12 @@ export async function getPaymentStatus(paymentId: string) {
 
 // ========== 模拟支付 ==========
 
-/** 模拟支付成功回调（开发用，对齐微信/支付宝路径：→ status=5） */
-export async function simulatePaymentSuccess(paymentId: string) {
+/** 模拟支付成功回调（开发用，对齐微信/支付宝路径：→ status=5；入口加 org 守卫） */
+export async function simulatePaymentSuccess(paymentId: string, orgScope: OrgScopeInput) {
   const result = await prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({ where: { id: paymentId } });
+    const payment = await tx.payment.findFirst({
+      where: { id: paymentId, ...paymentScopeWhere(orgScope) },
+    });
     if (!payment) throw new Error("支付单不存在");
     if (payment.status !== 0) throw new Error("支付单状态不允许");
 

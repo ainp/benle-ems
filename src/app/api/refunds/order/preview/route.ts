@@ -21,7 +21,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       return error("FORBIDDEN", "无权访问其他校区的订单", 403);
     }
 
-    const data = await previewOrderRefund(orderId);
+    const data = await previewOrderRefund(orderId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(data);
   } catch (e) {
     const message = e instanceof Error ? e.message : "预览整单退费失败";

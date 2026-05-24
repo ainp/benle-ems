@@ -26,7 +26,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       pageSize: sp.get("pageSize"),
     });
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const result = await queryRefunds(parsed.data);
+    const result = await queryRefunds(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询退款失败";
@@ -34,12 +34,12 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const parsed = createRefundSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const refund = await createRefund(parsed.data);
+    const refund = await createRefund(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(refund);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建退款失败";

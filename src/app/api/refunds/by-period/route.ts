@@ -30,7 +30,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const access = await checkOrderItemAccess(orderItemId, ctx);
     if (access.error) return access.error;
 
-    const data = await previewPeriodRefund({ orderItemId, seqNos });
+    const data = await previewPeriodRefund({ orderItemId, seqNos }, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(data);
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "预览失败", 500);
@@ -51,6 +51,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
       userId: ctx.userId,
       isSuperAdmin: ctx.isSuperAdmin,
       roles: ctx.roles,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
     });
     return success(refund);
   } catch (e) {

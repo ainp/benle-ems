@@ -9,7 +9,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const input = offlinePaymentSchema.parse(body);
-    const result = await createOfflinePayment(input);
+    const result = await createOfflinePayment(input, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     if (e instanceof Error && e.name === "ZodError") {

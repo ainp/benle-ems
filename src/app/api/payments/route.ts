@@ -32,7 +32,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       pageSize: sp.get("pageSize"),
     });
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const result = await queryPayments(parsed.data);
+    const result = await queryPayments(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询支付失败";
@@ -41,11 +41,11 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 }
 
 /** POST /api/payments — 为订单创建支付单 */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     if (!body.orderId) return error("VALIDATION_ERROR", "请指定订单 ID");
-    const payment = await createPaymentForOrder(body.orderId);
+    const payment = await createPaymentForOrder(body.orderId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(payment);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建支付失败";

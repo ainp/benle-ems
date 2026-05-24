@@ -27,6 +27,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
       userId: ctx.userId,
       isSuperAdmin: ctx.isSuperAdmin,
       roles: ctx.roles,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
     });
     return success(refund);
   } catch (e) {

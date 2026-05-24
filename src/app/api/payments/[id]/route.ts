@@ -30,7 +30,7 @@ async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: R
       }
     }
 
-    const result = await simulatePaymentSuccess(id);
+    const result = await simulatePaymentSuccess(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "支付确认失败";

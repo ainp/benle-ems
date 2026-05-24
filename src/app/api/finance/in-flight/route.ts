@@ -15,7 +15,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (e instanceof CampusForbiddenError) return error("FORBIDDEN", e.message, 403);
       throw e;
     }
-    const data = await queryInFlightSummary(campusId);
+    const data = await queryInFlightSummary({ orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }, campusId);
     return success(data);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询在途资金失败";

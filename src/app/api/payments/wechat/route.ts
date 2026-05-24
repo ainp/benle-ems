@@ -14,14 +14,15 @@ const wechatPaySchema = z.object({
 );
 
 /** POST /api/payments/wechat — 创建微信支付订单，返回 codeUrl */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const { orderId, depositId } = wechatPaySchema.parse(body);
 
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     const result = depositId
-      ? await createWechatDepositPayment(depositId)
-      : await createWechatPayment(orderId!);
+      ? await createWechatDepositPayment(depositId, orgScope)
+      : await createWechatPayment(orderId!, orgScope);
 
     return success(result);
   } catch (e) {

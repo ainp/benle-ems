@@ -30,7 +30,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
     const body = await request.json();
     const parsed = reviewSuperviseSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const result = await reviewSupervisePay(id, parsed.data);
+    const result = await reviewSupervisePay(id, parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "审核失败";

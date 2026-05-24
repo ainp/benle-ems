@@ -34,7 +34,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       approvalStatus: sp.get("approvalStatus") ? Number(sp.get("approvalStatus")) : undefined,
       page: Number(sp.get("page") || 1),
       pageSize: Number(sp.get("pageSize") || 20),
-    });
+    }, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";
@@ -47,15 +47,16 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
     const submit = request.nextUrl.searchParams.get("submit") === "1";
     const body = await request.json();
 
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     if (submit) {
       const parsed = classHourRefundExecuteSchema.safeParse(body);
       if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-      const refund = await createClassHourRefundRequest(parsed.data, ctx.userId);
+      const refund = await createClassHourRefundRequest(parsed.data, { userId: ctx.userId, orgScope });
       return success(refund);
     } else {
       const parsed = classHourRefundCalcSchema.safeParse(body);
       if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-      const quote = await previewClassHourRefund(parsed.data);
+      const quote = await previewClassHourRefund(parsed.data, orgScope);
       return success(quote);
     }
   } catch (e) {

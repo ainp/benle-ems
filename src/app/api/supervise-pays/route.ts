@@ -27,7 +27,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       pageSize: sp.get("pageSize"),
     });
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const result = await querySupervisePays(parsed.data);
+    const result = await querySupervisePays(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询监管支付失败";

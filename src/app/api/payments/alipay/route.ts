@@ -13,14 +13,15 @@ const alipayPaySchema = z.object({
 );
 
 /** POST /api/payments/alipay — 创建支付宝当面付预下单，返回二维码 */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const { orderId, depositId } = alipayPaySchema.parse(body);
 
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     const result = depositId
-      ? await createAlipayDepositPayment(depositId)
-      : await createAlipayPayment(orderId!);
+      ? await createAlipayDepositPayment(depositId, orgScope)
+      : await createAlipayPayment(orderId!, orgScope);
 
     return success(result);
   } catch (e) {

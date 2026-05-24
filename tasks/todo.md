@@ -113,6 +113,26 @@
 
 ---
 
+## M2.5 批 3：财务线接入 withOrgScope — 2026-05-24
+
+> 对齐 `plan_franchise.md` M2.5 第 3 批（财务线，沿用批 1/2 节奏）
+> 决策（用户已确认）：完整 5 service 一次推完（finance-payment / finance-refund / finance-misc / deposit / franchise-settlement 跳过—已有更严格 FranchiseSettlementScope）
+
+### v1：service 接入 + API 路由 ctx 注入
+- [x] `finance-payment.service.ts`：17 个 export 中 15 个接入 orgScope（webhook handleAlipayNotify/handleWechatNotify 例外，系统级回调无 ctx），新增 `paymentScopeWhere` 3-way OR fallback helper（直列 Payment.organizationId + nested order/deposit.campus）
+- [x] `finance-refund.service.ts`：21 个 export 全部接入 orgScope，新增 `refundScopeWhere` OR helper（直列 + nested campus + nested payment.{org|order.org}）+ `orderScopeWhere`
+- [x] `finance-misc.service.ts`：5 个 query 函数全部接入 orgScope；queryPaymentApps/createPaymentApp/queryReconciliations 是系统级配置不做隔离（注释说明 M2.6 灰度时再补 reconciliation tradeNo 反查）
+- [x] `deposit.service.ts`：6 个函数全部接入 orgScope；Deposit 无 organizationId 直列，统一走 `depositOrgScopeWhere` campus 嵌套；refundDeposit/applyDeposits 用 updateMany + 状态约束原子化
+- [x] **跳过 franchise-settlement.service.ts** — 已有更严格的 `FranchiseSettlementScope { isHq, isHqFinance, orgIds, userId } + assertScopeRead`，比 OrgScopeInput 更细颗粒
+- [x] 财务 API 路由 ctx 注入（17 个路由：payments × 9 + refunds × 7 + finance/in-flight + supervise-pays × 2 + deposits + payment-apps + reconciliations）
+- [x] tsc --noEmit 0 错
+- [x] dev-test 端点 `/api/admin/dev-test-m2-5-batch3-finance` 33/33 全绿（含 query × 8 + deposit × 4 + 入口守卫 × 15 + preview × 3 + 原子性 × 1 + fakeCtx × 1 + super_admin × 2）
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 9/9 全绿（dev-test 403 拒绝 + payments/refunds/class-hour/in-flight/supervise-pays/reconciliations/payment-apps GET 200 字段契约）
+- [ ] git commit `feat(franchise): M2.5 批 3 财务线接入 withOrgScope — 5 service 全量 + 17 API 路由 ctx 注入`
+
+---
+
 ## M3-A 第五批：加盟商运营看板（HQ 视角）— 2026-05-21
 
 > 对齐 `plan_franchise.md` 5.3 节遗留 — 总部视角整体经营仪表盘

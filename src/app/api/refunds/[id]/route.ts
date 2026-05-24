@@ -29,7 +29,7 @@ async function handlePost(_request: NextRequest, ctx: AuthContext, { params }: R
       }
     }
 
-    const result = await confirmRefund(id);
+    const result = await confirmRefund(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "退款确认失败";
@@ -63,13 +63,14 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
 
     if (action === "approve") {
       // 按 refundType 分发：1=按课时退、2=按期退、3=整单退、4=转期差价退款、5=审批拒退、6=对账金额不符退款
+      const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
       const refund = await prisma.refund.findUnique({
         where: { id },
         select: { refundType: true },
       });
       if (!refund) return error("NOT_FOUND", "退款记录不存在", 404);
       if (refund.refundType === 2) {
-        const result = await approvePeriodRefund(id, ctx.userId, comment);
+        const result = await approvePeriodRefund(id, ctx.userId, comment, orgScope);
         return success(result);
       }
       if (refund.refundType === 4) {
@@ -86,22 +87,22 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
       }
       if (refund.refundType === 5) {
         // 审批拒退：Payment 10→20 + Order 5→30 + ClassHour 回收 + 释放优惠券/线索/定金
-        const result = await approveApprovalRejectedRefund(id, ctx.userId, comment);
+        const result = await approveApprovalRejectedRefund(id, ctx.userId, comment, orgScope);
         return success(result);
       }
       if (refund.refundType === 6) {
         // 对账金额不符退款：Payment 10→20 + Order 5→30 + ClassHour 回收 + 释放优惠券/线索/定金
-        const result = await approveReconcileMismatchRefund(id, ctx.userId, comment);
+        const result = await approveReconcileMismatchRefund(id, ctx.userId, comment, orgScope);
         return success(result);
       }
       const result = refund.refundType === 3
-        ? await approveOrderRefund(id, ctx.userId, comment)
-        : await approveClassHourRefund(id, ctx.userId, comment);
+        ? await approveOrderRefund(id, ctx.userId, comment, orgScope)
+        : await approveClassHourRefund(id, ctx.userId, comment, orgScope);
       return success(result);
     }
     if (action === "reject") {
       // reject 不动 ClassHour，所有 refundType 通用此入口
-      const result = await rejectClassHourRefund(id, ctx.userId, comment);
+      const result = await rejectClassHourRefund(id, ctx.userId, comment, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
       // 拒绝 refundType=4 时同步把关联转期标记 cancelled
       await prisma.periodTransfer.updateMany({
         where: { refundId: id, status: "pending" },

@@ -11,7 +11,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
     const { id } = await params;
     const body = await request.json().catch(() => ({}));
     const comment: string | undefined = body?.comment;
-    const result = await approvePeriodRefund(id, ctx.userId, comment);
+    const result = await approvePeriodRefund(id, ctx.userId, comment, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "审批失败", 500);

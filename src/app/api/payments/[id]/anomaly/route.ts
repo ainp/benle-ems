@@ -16,7 +16,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
     const { id } = await params;
     const body = await request.json();
     const { reviewComment } = anomalySchema.parse(body);
-    const result = await markReconcileAnomaly(id, ctx.userId, reviewComment);
+    const result = await markReconcileAnomaly(id, ctx.userId, reviewComment, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     if (e instanceof Error && e.name === "ZodError") {
