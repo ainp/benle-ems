@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { isPrivilegedForRowFilter } from "@/lib/permissions";
 import { saveAnnotationSchema } from "@/schemas/homework";
 import { saveAnnotation, assertTeacherOwnsAttachment } from "@/services/homework.service";
@@ -25,7 +26,8 @@ async function handlePut(request: NextRequest, ctx: MiniAuthContext, { params }:
       await assertTeacherOwnsAttachment(id, ctx.userId);
     }
 
-    const result = await saveAnnotation(id, parsed.data);
+    const orgScope = await getMiniOrgScope(ctx);
+    const result = await saveAnnotation(id, parsed.data, orgScope);
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "保存标注失败";

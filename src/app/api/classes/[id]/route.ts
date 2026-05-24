@@ -7,10 +7,10 @@ import { getDataScope } from "@/lib/data-scope";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const cls = await getClassById(id);
+    const cls = await getClassById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!cls) return notFound("班级不存在");
     return success(cls);
   } catch (e) {
@@ -18,13 +18,13 @@ async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: R
   }
 }
 
-async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handlePut(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
     const body = await request.json();
     const parsed = updateClassSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const cls = await updateClass(id, parsed.data);
+    const cls = await updateClass(id, parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(cls);
   } catch (e) {
     return serverError(e, "更新班级失败");
@@ -36,7 +36,11 @@ async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }:
     const { id } = await params;
     // 教师视角（getDataScope=teacher）只能删自己创建的班级
     const isTeacherOnly = getDataScope(ctx) === "teacher";
-    await deleteClass(id, { isTeacherOnly, userId: ctx.userId });
+    await deleteClass(id, {
+      isTeacherOnly,
+      userId: ctx.userId,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
     return success({ deleted: true });
   } catch (e) {
     return serverError(e, "删除班级失败");

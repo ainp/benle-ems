@@ -14,7 +14,7 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
     const parsed = gradeSubmissionSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await gradeSubmission(id, studentId, parsed.data, ctx.userId);
+    const result = await gradeSubmission(id, studentId, parsed.data, ctx.userId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "批改失败";

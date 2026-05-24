@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import type { BatchAttendanceInput } from "@/schemas/class";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import { generateAttendanceNo } from "./schedule.helpers";
 import { checkAndNotifySalesLowBalance, checkAndNotifyParentLowBalance, sendRemedialCompleteNotification } from "./wechat-notification.service";
 import * as Balance from "./class-hour-balance.service";
@@ -35,10 +36,10 @@ async function checkAndDetachIfPeriodLow(
   }
 }
 
-/** 批量考勤点名（事务：考勤记录 + FIFO 跨多记录扣课时 + Ledger） */
-export async function batchAttendance(input: BatchAttendanceInput) {
-  const schedule = await prisma.schedule.findUnique({
-    where: { id: input.scheduleId },
+/** 批量考勤点名（事务：考勤记录 + FIFO 跨多记录扣课时 + Ledger）— 入口加 org 守卫 */
+export async function batchAttendance(input: BatchAttendanceInput, orgScope: OrgScopeInput) {
+  const schedule = await prisma.schedule.findFirst({
+    where: withOrgScope({ id: input.scheduleId }, orgScope),
     include: { class: true },
   });
   if (!schedule) throw new Error("排课不存在");
@@ -145,14 +146,15 @@ export async function batchAttendance(input: BatchAttendanceInput) {
   });
 }
 
-/** 修改单条考勤状态（事务：回滚/补扣课时 + 更新 Attendance + Ledger） */
+/** 修改单条考勤状态（事务：回滚/补扣课时 + 更新 Attendance + Ledger）— 入口加 org 守卫 */
 export async function modifyAttendance(
   attendanceId: string,
   newStatus: number,
+  orgScope: OrgScopeInput,
   operatorId?: string,
 ) {
-  const attendance = await prisma.attendance.findUnique({
-    where: { id: attendanceId },
+  const attendance = await prisma.attendance.findFirst({
+    where: withOrgScope({ id: attendanceId }, orgScope),
     include: {
       schedule: { include: { class: true } },
     },
@@ -221,10 +223,14 @@ export async function modifyAttendance(
   });
 }
 
-/** 撤销排课的全部考勤（事务：回滚所有课时 + 删除 Attendance + Schedule.status→0） */
-export async function revokeAttendance(scheduleId: string, operatorId?: string) {
-  const schedule = await prisma.schedule.findUnique({
-    where: { id: scheduleId },
+/** 撤销排课的全部考勤（事务：回滚所有课时 + 删除 Attendance + Schedule.status→0）— 入口加 org 守卫 */
+export async function revokeAttendance(
+  scheduleId: string,
+  orgScope: OrgScopeInput,
+  operatorId?: string,
+) {
+  const schedule = await prisma.schedule.findFirst({
+    where: withOrgScope({ id: scheduleId }, orgScope),
     include: { class: true, attendances: true },
   });
   if (!schedule) throw new Error("排课不存在");

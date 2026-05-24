@@ -28,7 +28,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await querySchedules(parsed.data);
+    const result = await querySchedules(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询排课失败";
@@ -36,12 +36,12 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const parsed = createScheduleSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const { schedule, studentWarnings, holidayWarnings } = await createSchedule(parsed.data);
+    const { schedule, studentWarnings, holidayWarnings } = await createSchedule(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success({ ...schedule, studentWarnings, holidayWarnings });
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建排课失败";

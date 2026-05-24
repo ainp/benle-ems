@@ -5,10 +5,10 @@ import { success, error, notFound } from "@/lib/api-response";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const schedule = await getScheduleById(id);
+    const schedule = await getScheduleById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!schedule) return notFound("排课不存在");
     return success(schedule);
   } catch (e) {
@@ -17,12 +17,13 @@ async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: R
 }
 
 /** PUT 用于取消排课 */
-async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handlePut(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
     const body = await request.json();
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     if (body._action === "cancel") {
-      const result = await cancelSchedule(id);
+      const result = await cancelSchedule(id, orgScope);
       return success(result);
     }
     if (body._action === "edit") {
@@ -30,7 +31,7 @@ async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: Ro
         scheduleDate: body.scheduleDate,
         startTime: body.startTime,
         endTime: body.endTime,
-      });
+      }, orgScope);
       return success(result);
     }
     return error("VALIDATION_ERROR", "不支持的操作");

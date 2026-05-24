@@ -28,14 +28,14 @@ async function handleGet(_request: NextRequest, _ctx: AuthContext, { params }: R
 }
 
 /** POST /api/schedules/[id]/attendance — 批量考勤点名 */
-async function handlePost(request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handlePost(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
     const body = await request.json();
     const parsed = batchAttendanceSchema.safeParse({ ...body, scheduleId: id });
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const results = await batchAttendance(parsed.data);
+    const results = await batchAttendance(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     // 异步发送家长考勤通知（不阻塞响应）
     void sendAttendanceNotifications(id, results);
     return success(results);
@@ -51,16 +51,17 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
     const { id } = await params;
     const body = await request.json();
 
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     if (body._action === "modify") {
       if (!body.attendanceId || !body.newStatus) {
         return error("VALIDATION_ERROR", "缺少 attendanceId 或 newStatus");
       }
-      const result = await modifyAttendance(body.attendanceId, body.newStatus, ctx.userId);
+      const result = await modifyAttendance(body.attendanceId, body.newStatus, orgScope, ctx.userId);
       return success(result);
     }
 
     if (body._action === "revoke") {
-      const result = await revokeAttendance(id, ctx.userId);
+      const result = await revokeAttendance(id, orgScope, ctx.userId);
       return success(result);
     }
 

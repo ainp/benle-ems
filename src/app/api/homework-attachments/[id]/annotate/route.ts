@@ -19,7 +19,7 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
       await assertTeacherOwnsAttachment(id, ctx.userId);
     }
 
-    const result = await saveAnnotation(id, parsed.data);
+    const result = await saveAnnotation(id, parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "保存标注失败";

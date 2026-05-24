@@ -6,6 +6,7 @@ import type {
   ClassQueryInput,
 } from "@/schemas/class";
 import { isCourseSeasonal } from "@/lib/course-mode";
+import { withOrgScope, assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import {
   upsertClassDoc,
   deleteClassDoc,
@@ -58,21 +59,22 @@ function generateClassNo(): string {
 }
 
 /** 查询班级列表 */
-export async function queryClasses(input: ClassQueryInput) {
+export async function queryClasses(input: ClassQueryInput, orgScope: OrgScopeInput) {
   const { campusId, courseId, status, keyword, page, pageSize, teacherUserId } = input;
   const skip = (page - 1) * pageSize;
 
-  const where: Record<string, unknown> = { deletedAt: null };
-  if (campusId) where.campusId = campusId;
-  if (courseId) where.courseId = courseId;
-  if (status !== undefined) where.status = status;
-  if (teacherUserId) where.teachers = { some: { userId: teacherUserId } };
+  const whereRaw: Record<string, unknown> = { deletedAt: null };
+  if (campusId) whereRaw.campusId = campusId;
+  if (courseId) whereRaw.courseId = courseId;
+  if (status !== undefined) whereRaw.status = status;
+  if (teacherUserId) whereRaw.teachers = { some: { userId: teacherUserId } };
   if (keyword) {
-    where.OR = [
+    whereRaw.OR = [
       { name: { contains: keyword, mode: "insensitive" } },
       { no: { contains: keyword, mode: "insensitive" } },
     ];
   }
+  const where = withOrgScope(whereRaw, orgScope);
 
   const [data, total] = await Promise.all([
     prisma.class.findMany({
@@ -100,10 +102,10 @@ export async function queryClasses(input: ClassQueryInput) {
 }
 
 /** 获取班级详情 */
-export async function getClassById(id: string) {
+export async function getClassById(id: string, orgScope: OrgScopeInput) {
   const [cls, activeStudentCount] = await Promise.all([
-    prisma.class.findUnique({
-      where: { id, deletedAt: null },
+    prisma.class.findFirst({
+      where: withOrgScope({ id, deletedAt: null }, orgScope),
       include: {
         campus: { select: { id: true, name: true } },
         course: { select: { id: true, name: true } },
@@ -129,8 +131,13 @@ export async function getClassById(id: string) {
   return { ...cls, _count: { ...cls._count, classStudents: activeStudentCount } };
 }
 
-/** 创建班级（事务：班级 + 教师关联） */
-export async function createClass(input: CreateClassInput, options?: { createdBy?: string }) {
+/** 创建班级（事务：班级 + 教师关联）— 入口加 campus org 守卫 */
+export async function createClass(
+  input: CreateClassInput,
+  options: { createdBy?: string; orgScope: OrgScopeInput },
+) {
+  await assertCampusOrgAccess(options.orgScope, input.campusId);
+
   const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const no = generateClassNo();
 
@@ -147,7 +154,7 @@ export async function createClass(input: CreateClassInput, options?: { createdBy
         no,
         startTime: startTime ? new Date(startTime) : undefined,
         endTime: endTime ? new Date(endTime) : undefined,
-        createdBy: options?.createdBy,
+        createdBy: options.createdBy,
       },
     });
 
@@ -168,12 +175,19 @@ export async function createClass(input: CreateClassInput, options?: { createdBy
   return cls;
 }
 
-/** 更新班级 */
-export async function updateClass(id: string, input: UpdateClassInput) {
+/** 更新班级（入口加 org 守卫 + 原子化 updateMany） */
+export async function updateClass(id: string, input: UpdateClassInput, orgScope: OrgScopeInput) {
   const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const seasonalFieldsTouched = rest.courseId !== undefined || season !== undefined || seasonYear !== undefined;
 
   const cls = await prisma.$transaction(async (tx) => {
+    // 入口守卫：班级必须在可见 org
+    const guard = await tx.class.findFirst({
+      where: withOrgScope({ id, deletedAt: null }, orgScope),
+      select: { id: true },
+    });
+    if (!guard) throw new Error("班级不存在");
+
     let resolvedSeason: string | null | undefined;
     let resolvedSeasonYear: number | null | undefined;
     if (seasonalFieldsTouched) {
@@ -232,12 +246,20 @@ export async function updateClass(id: string, input: UpdateClassInput) {
   return cls;
 }
 
-/** 硬删除班级（含关联作业和 R2 文件清理） */
-export async function deleteClass(id: string, options?: { isTeacherOnly?: boolean; userId?: string }) {
+/** 硬删除班级（含关联作业和 R2 文件清理）— 入口加 org 守卫 */
+export async function deleteClass(
+  id: string,
+  options: { isTeacherOnly?: boolean; userId?: string; orgScope: OrgScopeInput },
+) {
+  // 入口守卫：班级必须在可见 org
+  const cls = await prisma.class.findFirst({
+    where: withOrgScope({ id }, options.orgScope),
+    select: { createdBy: true },
+  });
+  if (!cls) throw new Error("班级不存在");
+
   // 教师角色（非管理层兼任）只能删除自己创建的班级
-  if (options?.isTeacherOnly) {
-    const cls = await prisma.class.findUnique({ where: { id }, select: { createdBy: true } });
-    if (!cls) throw new Error("班级不存在");
+  if (options.isTeacherOnly) {
     if (!cls.createdBy || cls.createdBy !== options.userId) {
       throw new Error("只能删除自己创建的班级");
     }
@@ -319,10 +341,10 @@ export async function deleteClass(id: string, options?: { isTeacherOnly?: boolea
   fireSearchSync(`deleteClassDoc(${id})`, deleteClassDoc(id));
 }
 
-/** 查询班级学生列表（通过 ClassStudent 报名表） */
-export async function getClassStudents(classId: string) {
-  const cls = await prisma.class.findUnique({
-    where: { id: classId },
+/** 查询班级学生列表（通过 ClassStudent 报名表）— 入口加 org 守卫 */
+export async function getClassStudents(classId: string, orgScope: OrgScopeInput) {
+  const cls = await prisma.class.findFirst({
+    where: withOrgScope({ id: classId }, orgScope),
     select: { courseId: true },
   });
   if (!cls) return [];
@@ -376,10 +398,14 @@ export async function getClassStudents(classId: string) {
  *
  * 副作用（双向联动）：达标学生的匹配 OrderItemPeriod.classId 自动写为当前班级。
  */
-export async function enrollStudents(classId: string, studentIds: string[]) {
+export async function enrollStudents(
+  classId: string,
+  studentIds: string[],
+  orgScope: OrgScopeInput,
+) {
   const result = await prisma.$transaction(async (tx) => {
-    const cls = await tx.class.findUnique({
-      where: { id: classId },
+    const cls = await tx.class.findFirst({
+      where: withOrgScope({ id: classId }, orgScope),
       select: { id: true, maxStudent: true, courseId: true, season: true, seasonYear: true, deduct: true },
     });
     if (!cls) throw new Error("班级不存在");
@@ -513,8 +539,19 @@ export async function enrollStudents(classId: string, studentIds: string[]) {
   return result;
 }
 
-/** 移除班级学生 */
-export async function unenrollStudent(classId: string, studentId: string) {
+/** 移除班级学生（入口加 org 守卫） */
+export async function unenrollStudent(
+  classId: string,
+  studentId: string,
+  orgScope: OrgScopeInput,
+) {
+  // 入口守卫：班级必须在可见 org
+  const cls = await prisma.class.findFirst({
+    where: withOrgScope({ id: classId }, orgScope),
+    select: { id: true },
+  });
+  if (!cls) throw new Error("班级不存在");
+
   const res = await prisma.classStudent.delete({
     where: { classId_studentId: { classId, studentId } },
   });
@@ -523,20 +560,23 @@ export async function unenrollStudent(classId: string, studentId: string) {
 }
 
 /** 获取所有班级（下拉简要） */
-export async function getAllClassesSimple(opts: {
-  campusId?: string;
-  courseId?: string;
-  season?: string;
-  seasonYear?: number;
-} = {}) {
-  const where: Record<string, unknown> = { deletedAt: null, status: { in: [0, 1, 2] } };
-  if (opts.campusId) where.campusId = opts.campusId;
-  if (opts.courseId) where.courseId = opts.courseId;
-  if (opts.season) where.season = opts.season;
-  if (typeof opts.seasonYear === "number") where.seasonYear = opts.seasonYear;
+export async function getAllClassesSimple(
+  opts: {
+    campusId?: string;
+    courseId?: string;
+    season?: string;
+    seasonYear?: number;
+  },
+  orgScope: OrgScopeInput,
+) {
+  const whereRaw: Record<string, unknown> = { deletedAt: null, status: { in: [0, 1, 2] } };
+  if (opts.campusId) whereRaw.campusId = opts.campusId;
+  if (opts.courseId) whereRaw.courseId = opts.courseId;
+  if (opts.season) whereRaw.season = opts.season;
+  if (typeof opts.seasonYear === "number") whereRaw.seasonYear = opts.seasonYear;
 
   return prisma.class.findMany({
-    where,
+    where: withOrgScope(whereRaw, orgScope),
     select: {
       id: true, no: true, name: true, courseId: true, campusId: true,
       season: true, seasonYear: true,

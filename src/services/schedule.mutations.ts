@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { withOrgScope, assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import type { CreateScheduleInput } from "@/schemas/class";
 import { generateScheduleNo, detectConflicts } from "./schedule.helpers";
 import { checkDateHolidays, getHolidayKnownUntil } from "./holiday.service";
@@ -12,8 +13,10 @@ const UNKNOWN_HOLIDAY_HINT =
 export { batchAttendance } from "./schedule-attendance";
 export { createHomework, submitHomework } from "./schedule-homework";
 
-/** 创建单次排课（含假期检查 + 冲突检测） */
-export async function createSchedule(input: CreateScheduleInput) {
+/** 创建单次排课（含假期检查 + 冲突检测）— 入口加 campus org 守卫 */
+export async function createSchedule(input: CreateScheduleInput, orgScope: OrgScopeInput) {
+  await assertCampusOrgAccess(orgScope, input.campusId);
+
   // 假期检查
   const holidays = await checkDateHolidays(input.scheduleDate, input.campusId);
   const holidayWarnings: string[] = [];
@@ -67,22 +70,26 @@ export async function createSchedule(input: CreateScheduleInput) {
   return { schedule, studentWarnings, holidayWarnings };
 }
 
-/** 批量生成排课（基于班级属性 + 每天独立配时间） */
-export async function batchCreateSchedules(input: {
-  classId: string;
-  campusId: string;
-  schedule: Array<{ weekday: number; startTime: string; endTime: string }>;
-}) {
+/** 批量生成排课（基于班级属性 + 每天独立配时间）— 入口加 class org 守卫 */
+export async function batchCreateSchedules(
+  input: {
+    classId: string;
+    campusId: string;
+    schedule: Array<{ weekday: number; startTime: string; endTime: string }>;
+  },
+  orgScope: OrgScopeInput,
+) {
   const { classId, campusId, schedule } = input;
+  await assertCampusOrgAccess(orgScope, campusId);
 
   // 构建每天专属时间表
   const scheduleMap = new Map(
     schedule.map((s) => [s.weekday, { startTime: s.startTime, endTime: s.endTime }])
   );
 
-  // 读取班级信息
-  const cls = await prisma.class.findUnique({
-    where: { id: classId },
+  // 读取班级信息（org 守卫：class 必须在可见 org）
+  const cls = await prisma.class.findFirst({
+    where: withOrgScope({ id: classId }, orgScope),
     include: {
       teachers: { where: { type: 1 }, select: { userId: true } },
     },
@@ -189,12 +196,15 @@ export async function batchCreateSchedules(input: {
   };
 }
 
-/** 编辑排课（修改日期/时间，含冲突+假期检测） */
+/** 编辑排课（修改日期/时间，含冲突+假期检测）— 入口加 org 守卫 */
 export async function updateSchedule(
   id: string,
-  input: { scheduleDate?: string; startTime?: string; endTime?: string }
+  input: { scheduleDate?: string; startTime?: string; endTime?: string },
+  orgScope: OrgScopeInput,
 ) {
-  const schedule = await prisma.schedule.findUnique({ where: { id } });
+  const schedule = await prisma.schedule.findFirst({
+    where: withOrgScope({ id }, orgScope),
+  });
   if (!schedule) throw new Error("排课不存在");
   if (schedule.status !== 0) throw new Error("只能编辑未开始的排课");
 
@@ -241,9 +251,11 @@ export async function updateSchedule(
   return { schedule: updated, studentWarnings, holidayWarnings };
 }
 
-/** 取消排课 */
-export async function cancelSchedule(id: string) {
-  const schedule = await prisma.schedule.findUnique({ where: { id } });
+/** 取消排课（入口加 org 守卫） */
+export async function cancelSchedule(id: string, orgScope: OrgScopeInput) {
+  const schedule = await prisma.schedule.findFirst({
+    where: withOrgScope({ id }, orgScope),
+  });
   if (!schedule) throw new Error("排课不存在");
   if (schedule.status === 1) throw new Error("已完成的排课不能取消");
   return prisma.schedule.update({ where: { id }, data: { status: 2 } });

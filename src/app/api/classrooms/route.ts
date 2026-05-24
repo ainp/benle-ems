@@ -8,7 +8,7 @@ import { resolveCampusFilter, CampusForbiddenError } from "@/lib/campus-scope";
 async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const campusId = resolveCampusFilter(ctx, request.nextUrl.searchParams.get("campusId"));
-    const data = await queryClassrooms(campusId);
+    const data = await queryClassrooms({ orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }, campusId);
     return success(data);
   } catch (e) {
     if (e instanceof CampusForbiddenError) return forbidden(e.message);
@@ -17,12 +17,12 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
   }
 }
 
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const parsed = createClassroomSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const classroom = await createClassroom(parsed.data);
+    const classroom = await createClassroom(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(classroom);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建教室失败";

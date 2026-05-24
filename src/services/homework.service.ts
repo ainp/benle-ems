@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import { signAttachments, signAttachmentUrl, signContentUrls } from "@/lib/qiniu";
 import type { SaveAnnotationInput } from "@/schemas/homework";
 import {
@@ -7,6 +8,26 @@ import {
   notifyHomeworkSubmitted,
   notifyHomeworkGraded,
 } from "./homework-notification.service";
+
+/** 入口守卫：homework.classId 必须在可见 org，否则抛错 */
+async function assertHomeworkOrgAccess(homeworkId: string, orgScope: OrgScopeInput): Promise<void> {
+  if (orgScope.orgScopeAll) return;
+  const hw = await prisma.homework.findFirst({
+    where: withOrgScope({ id: homeworkId }, orgScope),
+    select: { id: true },
+  });
+  if (!hw) throw new Error("作业不存在");
+}
+
+/** 入口守卫：classId 必须在可见 org（用于 createHomework 等以 classId 入参的场景） */
+async function assertClassOrgAccess(classId: string, orgScope: OrgScopeInput): Promise<void> {
+  if (orgScope.orgScopeAll) return;
+  const cls = await prisma.class.findFirst({
+    where: withOrgScope({ id: classId }, orgScope),
+    select: { id: true },
+  });
+  if (!cls) throw new Error("班级不存在");
+}
 
 // ======================== 类型定义 ========================
 
@@ -65,8 +86,10 @@ export interface GradeSubmissionInput {
 
 // ======================== 作业 CRUD ========================
 
-/** 创建作业（事务：作业 + 指定学生 + 附件） */
-export async function createHomework(input: CreateHomeworkInput) {
+/** 创建作业（事务：作业 + 指定学生 + 附件）— 入口加 class org 守卫 */
+export async function createHomework(input: CreateHomeworkInput, orgScope: OrgScopeInput) {
+  await assertClassOrgAccess(input.classId, orgScope);
+
   const { studentIds, attachments, expiryDate, ...data } = input;
 
   const result = await prisma.$transaction(async (tx) => {
@@ -115,8 +138,14 @@ export async function createHomework(input: CreateHomeworkInput) {
   return result;
 }
 
-/** 更新作业 */
-export async function updateHomework(id: string, input: UpdateHomeworkInput) {
+/** 更新作业（入口加 org 守卫） */
+export async function updateHomework(
+  id: string,
+  input: UpdateHomeworkInput,
+  orgScope: OrgScopeInput,
+) {
+  await assertHomeworkOrgAccess(id, orgScope);
+
   const { attachments, expiryDate, studentIds, ...data } = input;
 
   return prisma.$transaction(async (tx) => {
@@ -178,8 +207,10 @@ export async function updateHomework(id: string, input: UpdateHomeworkInput) {
   });
 }
 
-/** 硬删除作业（含 R2 文件清理） */
-export async function deleteHomework(id: string) {
+/** 硬删除作业（含 R2 文件清理）— 入口加 org 守卫 */
+export async function deleteHomework(id: string, orgScope: OrgScopeInput) {
+  await assertHomeworkOrgAccess(id, orgScope);
+
   const { deleteFile } = await import("./upload.service");
 
   // 先查出所有需要删除的 R2 文件 key
@@ -223,13 +254,23 @@ export async function deleteHomework(id: string) {
   }
 }
 
-/** 查询班级作业列表 */
+/** 查询班级作业列表（入口加 class org 守卫） */
 export async function queryHomeworks(
   classId: string,
+  orgScope: OrgScopeInput,
   page = 1,
   pageSize = 20,
   status?: number,
 ) {
+  // 入口守卫：班级不在可见 org → 返回空（与 schedule.queries.queryHomeworks 一致，查询出口不抛错）
+  if (!orgScope.orgScopeAll) {
+    const cls = await prisma.class.findFirst({
+      where: withOrgScope({ id: classId }, orgScope),
+      select: { id: true },
+    });
+    if (!cls) return { data: [], total: 0, page, pageSize };
+  }
+
   const skip = (page - 1) * pageSize;
   const where: Prisma.HomeworkWhereInput = { classId };
   if (status !== undefined) where.status = status;
@@ -294,10 +335,10 @@ export async function queryHomeworks(
   return { data: enriched, total, page, pageSize };
 }
 
-/** 获取作业详情 */
-export async function getHomeworkDetail(id: string) {
-  const homework = await prisma.homework.findUnique({
-    where: { id },
+/** 获取作业详情（入口加 org 守卫） */
+export async function getHomeworkDetail(id: string, orgScope: OrgScopeInput) {
+  const homework = await prisma.homework.findFirst({
+    where: withOrgScope({ id }, orgScope),
     include: {
       creator: { select: { id: true, nickname: true } },
       class: { select: { id: true, name: true, no: true } },
@@ -381,13 +422,16 @@ export async function submitHomework(
 
 // ======================== 批改 ========================
 
-/** 批改学生作业 */
+/** 批改学生作业（入口加 org 守卫） */
 export async function gradeSubmission(
   homeworkId: string,
   studentId: string,
   input: GradeSubmissionInput,
   gradedBy: string,
+  orgScope: OrgScopeInput,
 ) {
+  await assertHomeworkOrgAccess(homeworkId, orgScope);
+
   const result = await prisma.homeworkStudent.update({
     where: { homeworkId_studentId: { homeworkId, studentId } },
     data: {
@@ -405,11 +449,27 @@ export async function gradeSubmission(
   return result;
 }
 
-/** 保存批注：矢量 JSON + 合成 PNG 双轨（家长看合成图，教师可二次编辑矢量） */
+/** 保存批注：矢量 JSON + 合成 PNG 双轨（家长看合成图，教师可二次编辑矢量）— 入口加 org 守卫 */
 export async function saveAnnotation(
   attachmentId: string,
   input: SaveAnnotationInput,
+  orgScope: OrgScopeInput,
 ) {
+  // 入口守卫：附件所属作业的 class 必须在可见 org
+  if (!orgScope.orgScopeAll) {
+    const att = await prisma.homeworkAttachment.findFirst({
+      where: {
+        id: attachmentId,
+        OR: [
+          { homework: withOrgScope({}, orgScope) },
+          { hwStudent: { homework: withOrgScope({}, orgScope) } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (!att) throw new Error("附件不存在");
+  }
+
   return prisma.homeworkAttachment.update({
     where: { id: attachmentId },
     data: {
@@ -420,9 +480,17 @@ export async function saveAnnotation(
   });
 }
 
-export async function getAttachmentForAnnotate(attachmentId: string) {
-  const a = await prisma.homeworkAttachment.findUnique({
-    where: { id: attachmentId },
+export async function getAttachmentForAnnotate(attachmentId: string, orgScope: OrgScopeInput) {
+  const a = await prisma.homeworkAttachment.findFirst({
+    where: orgScope.orgScopeAll
+      ? { id: attachmentId }
+      : {
+          id: attachmentId,
+          OR: [
+            { homework: withOrgScope({}, orgScope) },
+            { hwStudent: { homework: withOrgScope({}, orgScope) } },
+          ],
+        },
     select: {
       id: true, fileUrl: true, width: true, height: true,
       annotations: true, annotatedFileUrl: true, annotatedFileKey: true,

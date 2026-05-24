@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { queryHomeworks, getStudentHomeworks } from "@/services/homework.service";
 import { paginated, error } from "@/lib/api-response";
 
@@ -8,7 +9,7 @@ import { paginated, error } from "@/lib/api-response";
  * 老师：?classId=xxx → 班级作业列表
  * 家长：?studentId=xxx → 学生作业列表
  */
-async function handleGet(request: NextRequest, _ctx: MiniAuthContext) {
+async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
     const classId = sp.get("classId");
@@ -16,8 +17,9 @@ async function handleGet(request: NextRequest, _ctx: MiniAuthContext) {
     const page = Number(sp.get("page") || 1);
     const pageSize = Number(sp.get("pageSize") || 20);
 
+    const orgScope = await getMiniOrgScope(ctx);
     if (classId) {
-      const result = await queryHomeworks(classId, page, pageSize, 1); // 只返回已发布
+      const result = await queryHomeworks(classId, orgScope, page, pageSize, 1); // 只返回已发布
       return paginated(result.data, result.total, result.page, result.pageSize);
     }
 

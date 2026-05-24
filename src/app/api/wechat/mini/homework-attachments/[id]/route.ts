@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { isPrivilegedForRowFilter } from "@/lib/permissions";
 import { getAttachmentForAnnotate, assertTeacherOwnsAttachment } from "@/services/homework.service";
 import { success, error } from "@/lib/api-response";
@@ -16,7 +17,8 @@ async function handleGet(_request: NextRequest, ctx: MiniAuthContext, { params }
       await assertTeacherOwnsAttachment(id, ctx.userId);
     }
 
-    const att = await getAttachmentForAnnotate(id);
+    const orgScope = await getMiniOrgScope(ctx);
+    const att = await getAttachmentForAnnotate(id, orgScope);
     if (!att) return error("NOT_FOUND", "附件不存在", 404);
     return success(att);
   } catch (e) {

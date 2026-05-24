@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { submitHomeworkSchema } from "@/schemas/homework";
 import { submitHomework, getHomeworkDetail } from "@/services/homework.service";
 import { success, error } from "@/lib/api-response";
@@ -7,10 +8,11 @@ import { success, error } from "@/lib/api-response";
 type RouteParams = { params: Promise<{ id: string; studentId: string }> };
 
 /** GET /api/wechat/mini/homeworks/[id]/student/[studentId] — 获取学生视角的作业详情 */
-async function handleGet(_request: NextRequest, _ctx: MiniAuthContext, { params }: RouteParams) {
+async function handleGet(_request: NextRequest, ctx: MiniAuthContext, { params }: RouteParams) {
   try {
     const { id, studentId } = await params;
-    const homework = await getHomeworkDetail(id);
+    const orgScope = await getMiniOrgScope(ctx);
+    const homework = await getHomeworkDetail(id, orgScope);
     if (!homework) return error("NOT_FOUND", "作业不存在", 404);
 
     // 只返回该学生的提交信息

@@ -13,12 +13,15 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     // simple 模式仅需登录（给 sales 等无 classes:read 的角色用作下拉数据源）
     if (sp.get("simple") === "true") {
       const rawYear = sp.get("seasonYear");
-      const data = await getAllClassesSimple({
-        campusId: sp.get("campusId") || undefined,
-        courseId: sp.get("courseId") || undefined,
-        season: sp.get("season") || undefined,
-        seasonYear: rawYear ? parseInt(rawYear, 10) : undefined,
-      });
+      const data = await getAllClassesSimple(
+        {
+          campusId: sp.get("campusId") || undefined,
+          courseId: sp.get("courseId") || undefined,
+          season: sp.get("season") || undefined,
+          seasonYear: rawYear ? parseInt(rawYear, 10) : undefined,
+        },
+        { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+      );
       return success(data);
     }
 
@@ -41,7 +44,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await queryClasses(parsed.data);
+    const result = await queryClasses(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     return serverError(e, "查询班级失败");
@@ -53,7 +56,10 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
     const body = await request.json();
     const parsed = createClassSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const cls = await createClass(parsed.data, { createdBy: ctx.userId });
+    const cls = await createClass(parsed.data, {
+      createdBy: ctx.userId,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
     return success(cls);
   } catch (e) {
     return serverError(e, "创建班级失败");

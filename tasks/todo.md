@@ -143,6 +143,25 @@
 - [x] prod smoke 9/9 全绿
 - [ ] git commit `fix(franchise): M2.5 批 3 v2 — Codex stop-time review 第 5 轮：6 个 tx.payment.create 显式 organizationId 修复事务内 Extension 不生效漏洞`
 
+## M2.5 批 4：教学线接入 withOrgScope — 2026-05-24
+
+> 对齐 `plan_franchise.md` M2.5 第 4 批（教学线，沿用批 1/2/3 节奏）
+> 决策（用户已确认 2026-05-24）：拆 4A/4B 两子批。4A = class/classroom/schedule/homework 核心；4B = remedial/class-hour-*/combination/holiday-conflict（后续）
+
+### 4A v1：教学核心 4 service 接入 + API 路由 ctx 注入
+- [x] `class.service.ts`：queryClasses / getClassById / createClass / updateClass / deleteClass / getClassStudents / enrollStudents / unenrollStudent / getAllClassesSimple（9 函数全接入；写入入口 assertCampusOrgAccess，update/delete/enroll/unenroll findFirst 守卫抛"班级不存在"，查询出口 withOrgScope 过滤）
+- [x] `classroom.service.ts`：queryClassrooms / createClassroom / updateClassroom / deleteClassroom（4 函数；**Classroom 无 organizationId 直列**，统一走 `classroomOrgScopeWhere` campus 嵌套，与 Deposit 同款）
+- [x] `schedule.queries.ts`：querySchedules / getScheduleById / queryHomeworks（class findFirst 守卫返回空）
+- [x] `schedule.mutations.ts`：createSchedule / batchCreateSchedules / updateSchedule / cancelSchedule（写入 assertCampusOrgAccess + findFirst 守卫抛"排课不存在"）
+- [x] `schedule-attendance.ts`：batchAttendance / modifyAttendance / revokeAttendance（schedule/attendance findFirst 守卫）
+- [x] `homework.service.ts`：createHomework / updateHomework / deleteHomework / queryHomeworks / getHomeworkDetail / gradeSubmission / saveAnnotation / getAttachmentForAnnotate 接入；新增 assertHomeworkOrgAccess / assertClassOrgAccess 守卫；**queryHomeworks 改返回空（与 schedule.queries 一致，查询出口不抛错）**；submitHomework/getStudentHomeworks/assertTeacherOwnsAttachment 家长/教师视角不动
+- [x] API 路由 ctx 注入（14 个 PC 路由：classes × 4 + classrooms × 2 + schedules × 4 + homeworks × 3 + homework-attachments/annotate；6 个 mini 路由加 getMiniOrgScope）
+- [x] tsc --noEmit 0 错
+- [x] dev-test 端点 `/api/admin/dev-test-m2-5-batch4a-teaching` 34/34 全绿（含 query × 8 + class 写入守卫 × 6 + classroom × 4 + schedule × 6 + attendance × 3 + homework × 8 + fakeCtx × 2 + schedule.queries 复用 × 1）
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿（dev-test 403 拒绝 + classes/classes?simple/classrooms/schedules/homeworks GET 200 字段契约）
+- [ ] git commit `feat(franchise): M2.5 批 4A 教学核心接入 withOrgScope`
+
 ---
 
 ## M3-A 第五批：加盟商运营看板（HQ 视角）— 2026-05-21

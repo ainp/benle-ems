@@ -5,10 +5,10 @@ import { success, error } from "@/lib/api-response";
 
 type RouteParams = { params: Promise<{ id: string; studentId: string }> };
 
-async function handleDelete(_request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id, studentId } = await params;
-    await unenrollStudent(id, studentId);
+    await unenrollStudent(id, studentId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success({ deleted: true });
   } catch (e) {
     const message = e instanceof Error ? e.message : "移除学生失败";

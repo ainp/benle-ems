@@ -5,7 +5,7 @@ import { createHomework, queryHomeworks } from "@/services/homework.service";
 import { success, paginated, error } from "@/lib/api-response";
 
 /** GET /api/homeworks?classId&status&page&pageSize — 查询班级作业列表 */
-async function handleGet(request: NextRequest, _ctx: AuthContext) {
+async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
     const classId = sp.get("classId");
@@ -15,7 +15,7 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
     const pageSize = Number(sp.get("pageSize") || 20);
     const status = sp.get("status") !== null ? Number(sp.get("status")) : undefined;
 
-    const result = await queryHomeworks(classId, page, pageSize, status);
+    const result = await queryHomeworks(classId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }, page, pageSize, status);
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询作业失败";
@@ -30,7 +30,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
     const parsed = createHomeworkSchemaV2.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const homework = await createHomework({ ...parsed.data, creatorId: ctx.userId });
+    const homework = await createHomework({ ...parsed.data, creatorId: ctx.userId }, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(homework);
   } catch (e) {
     const message = e instanceof Error ? e.message : "创建作业失败";
