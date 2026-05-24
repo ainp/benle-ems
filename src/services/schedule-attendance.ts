@@ -40,7 +40,7 @@ async function checkAndDetachIfPeriodLow(
 export async function batchAttendance(input: BatchAttendanceInput, orgScope: OrgScopeInput) {
   const schedule = await prisma.schedule.findFirst({
     where: withOrgScope({ id: input.scheduleId }, orgScope),
-    include: { class: { include: { campus: { select: { organizationId: true } } } } },
+    include: { class: true },
   });
   if (!schedule) throw new Error("排课不存在");
 
@@ -51,13 +51,15 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
   // 为何不是「学生 org ∈ 调用者 orgIds 集合」：多 org scope 用户（orgIds=[A,B]）即便能看到两个 org，
   // 也不能在 A org 的排课上给 B org 学生点名——Balance.deduct 扣的是该学生 ClassHour（其 org 随学生派生），
   // 这是跨组织扣课时。member/remedial 业务检查也不能兜（历史脏 ClassStudent 行 / 跨 org 学生持指向本排课的 remedial）。
+  // 口径对齐：排课归属与学生归属都取 denormalized 的 `organizationId` 列（与 withOrgScope/RLS/getOrgIdBySchedule 同一真理源），
+  // 不再用 class.campus 关系链重新派生——否则两条路径漂移（如班级改派校区而冗余列未更新）会引入跨 org 回归。
   // 不变量与调用者 scope 无关，对 orgScopeAll 同样成立。
-  const expectedOrgId = schedule.class.campus?.organizationId ?? null;
+  const expectedOrgId = schedule.organizationId;
   const recordStudents = await prisma.student.findMany({
     where: { id: { in: recordStudentIds } },
-    select: { id: true, campus: { select: { organizationId: true } } },
+    select: { id: true, organizationId: true },
   });
-  const studentOrgMap = new Map(recordStudents.map((s) => [s.id, s.campus?.organizationId ?? null]));
+  const studentOrgMap = new Map(recordStudents.map((s) => [s.id, s.organizationId]));
   // 不在 map（学生不存在）或 org 不等于排课 org → 拒绝（fail-closed）
   const crossOrg = recordStudentIds.filter(
     (sid) => !studentOrgMap.has(sid) || studentOrgMap.get(sid) !== expectedOrgId,

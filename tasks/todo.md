@@ -198,7 +198,20 @@
 - [x] tsc --noEmit 0 错
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿
-- [ ] git commit `fix(franchise): M2.5 批 4A v4 — Codex stop-time review 第 8 轮：batchAttendance org 守卫改「学生 org===排课 org」单值比较，堵多 org scope 跨组织扣课时`
+- [x] git commit `fix(franchise): M2.5 批 4A v4 — Codex stop-time review 第 8 轮：batchAttendance org 守卫改「学生 org===排课 org」单值比较，堵多 org scope 跨组织扣课时`（fa93a76）
+
+### 4A v5 修复（Codex stop-time review 第 9 轮：org 口径与仓库 Schedule.organizationId 不一致）— 2026-05-24
+> 根因：v4 的 step① 用 `schedule.class.campus.organizationId` 推导排课归属 org，但全仓（withOrgScope / RLS / getOrgIdBySchedule）
+> 实际以 denormalized 的 `Schedule.organizationId` 列为准。两条路径可能漂移（如班级改派校区而 schedule 冗余列未更新）→ 引入第二真理源，存在跨 org 回归。
+- [x] **step① org 口径对齐**：`expectedOrgId = schedule.organizationId`（denormalized 列），学生侧用 `student.organizationId`，
+      与 withOrgScope/RLS/getOrgIdBySchedule 同一真理源，不再走 class.campus 关系链重新派生
+- [x] schedule findFirst include 回退 `{ class: true }`（不再需要 campus 嵌套）
+- [x] 确认 prisma-org-extension 从 campusId 派生 Student.organizationId（行 194-196）+ getOrgIdBySchedule 直读 Schedule.organizationId（行 102-103），denormalized 列即 canonical 口径
+- [x] dev verify 44/44 全绿（Case42 同 org 非本班学生通过 step① 证明 student.organizationId===schedule.organizationId 列已填充且一致）
+- [x] tsc --noEmit 0 错
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿
+- [ ] git commit `fix(franchise): M2.5 批 4A v5 — Codex stop-time review 第 9 轮：batchAttendance org 守卫口径对齐 Schedule.organizationId denormalized 列`
 
 ---
 
