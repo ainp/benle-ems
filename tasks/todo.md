@@ -129,7 +129,19 @@
 - [x] dev-test 端点 `/api/admin/dev-test-m2-5-batch3-finance` 33/33 全绿（含 query × 8 + deposit × 4 + 入口守卫 × 15 + preview × 3 + 原子性 × 1 + fakeCtx × 1 + super_admin × 2）
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 9/9 全绿（dev-test 403 拒绝 + payments/refunds/class-hour/in-flight/supervise-pays/reconciliations/payment-apps GET 200 字段契约）
-- [ ] git commit `feat(franchise): M2.5 批 3 财务线接入 withOrgScope — 5 service 全量 + 17 API 路由 ctx 注入`
+- [x] git commit `feat(franchise): M2.5 批 3 财务线接入 withOrgScope — 5 service 全量 + 17 API 路由 ctx 注入`（6129c6d）
+
+### v2 修复（Codex stop-time review 第 5 轮）— 2026-05-24
+- [x] **写入侧 column 直查路径漏洞**：6 个 `tx.payment.create` 缺显式 organizationId
+      - 事务内 Prisma Extension 不生效（参见 prisma-org-extension.ts 注释），新建 Payment 落 NULL
+      - 跨 org 隔离仅靠 nested order/deposit 兜底，column 直查 organizationId 缺失
+      - 修复：6 个路径（createOfflinePayment/createOfflineDepositPayment/createWechatPayment/createWechatDepositPayment/createAlipayPayment/createAlipayDepositPayment）显式从 order.organizationId / deposit.campus.organizationId 派生
+      - deposit 4 个路径同步加 `include: { campus: { select: { organizationId: true } } }`
+- [x] dev verify 36/36 全绿（新增 Case34-36：v2 修复后 Payment.organizationId 直列正确 + fakeCtx 拒绝无半成品）
+- [x] tsc --noEmit 0 错
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 9/9 全绿
+- [ ] git commit `fix(franchise): M2.5 批 3 v2 — Codex stop-time review 第 5 轮：6 个 tx.payment.create 显式 organizationId 修复事务内 Extension 不生效漏洞`
 
 ---
 

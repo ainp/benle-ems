@@ -190,6 +190,8 @@ export async function createOfflinePayment(input: OfflinePaymentInput, orgScope:
         proofRemark: input.proofRemark,
         channelOrderNo: input.channelOrderNo,
         reviewStatus: 1, // 待审核
+        // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId（从 order 派生）
+        organizationId: order.organizationId,
       },
     });
 
@@ -242,6 +244,7 @@ export async function createOfflineDepositPayment(
         };
     const deposit = await tx.deposit.findFirst({
       where: { id: input.depositId, ...depositOrgWhere },
+      include: { campus: { select: { organizationId: true } } },
     });
     if (!deposit) throw new Error("定金记录不存在");
     if (deposit.status !== 0) throw new Error("该定金已支付或已使用");
@@ -271,6 +274,8 @@ export async function createOfflineDepositPayment(
         proofRemark: input.proofRemark,
         channelOrderNo: input.channelOrderNo,
         reviewStatus: 1, // 待审核
+        // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId（从 deposit.campus 派生）
+        organizationId: deposit.campus?.organizationId ?? null,
       },
     });
   });
@@ -1005,6 +1010,8 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
         payMethod: "wechat",
         channelOrderNo: codeUrl, // 暂存 code_url，回调时更新为微信交易号
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
+        // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId
+        organizationId: order.organizationId,
       },
     });
 
@@ -1026,7 +1033,10 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
         };
     const deposit = await tx.deposit.findFirst({
       where: { id: depositId, ...depositOrgWhere },
-      include: { student: { select: { name: true } } },
+      include: {
+        student: { select: { name: true } },
+        campus: { select: { organizationId: true } },
+      },
     });
     if (!deposit) throw new Error("定金记录不存在");
     if (deposit.status !== 0) throw new Error("该定金已支付或已使用");
@@ -1081,6 +1091,8 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
         payMethod: "wechat",
         channelOrderNo: codeUrl,
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
+        // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId（从 deposit.campus 派生）
+        organizationId: deposit.campus?.organizationId ?? null,
       },
     });
 
@@ -1138,6 +1150,8 @@ export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInp
         payMethod: "alipay",
         channelOrderNo: qrCode, // 暂存二维码内容，回调时更新为支付宝交易号
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
+        // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId
+        organizationId: order.organizationId,
       },
     });
 
@@ -1159,7 +1173,10 @@ export async function createAlipayDepositPayment(depositId: string, orgScope: Or
         };
     const deposit = await tx.deposit.findFirst({
       where: { id: depositId, ...depositOrgWhere },
-      include: { student: { select: { name: true } } },
+      include: {
+        student: { select: { name: true } },
+        campus: { select: { organizationId: true } },
+      },
     });
     if (!deposit) throw new Error("定金记录不存在");
     if (deposit.status !== 0) throw new Error("该定金已支付或已使用");
@@ -1199,6 +1216,8 @@ export async function createAlipayDepositPayment(depositId: string, orgScope: Or
         payMethod: "alipay",
         channelOrderNo: qrCode,
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
+        // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId（从 deposit.campus 派生）
+        organizationId: deposit.campus?.organizationId ?? null,
       },
     });
 

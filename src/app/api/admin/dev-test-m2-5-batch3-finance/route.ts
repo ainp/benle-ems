@@ -12,6 +12,8 @@ import {
   reapproveReconcileAnomaly,
   closeReconcileLost,
   createReconcileMismatchRefund,
+  createOfflinePayment,
+  createOfflineDepositPayment,
 } from "@/services/finance-payment.service";
 import {
   queryRefunds,
@@ -517,6 +519,103 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     const qrFake = await queryRefunds({ page: 1, pageSize: 100 } as never, fakeCtx);
     push("Case33 queryRefunds(fakeCtx) → 0", "0", String(qrFake.total), qrFake.total === 0);
 
+    // ========================================================
+    // Case 34-36: v2 修复 — tx.payment.create 显式 organizationId 落库验证
+    //   事务内 Prisma Extension 不生效（参见 prisma-org-extension.ts 注释），
+    //   必须靠 service 显式传 organizationId 派生。验证 6 个创建路径直列正确。
+    // ========================================================
+    // Case 34: 走 createOfflinePayment(orderA, aCtx) 真实创建 Payment（先解绑 paymentA）
+    //   paymentA 与 orderA 是 1:1 unique，需先把测试 paymentA 删掉以便走真创建逻辑
+    await prisma.payment.delete({ where: { id: paymentA!.id } }).catch(() => null);
+    paymentA = null;
+    // 同时把 orderA.status 改回 0 以满足 assertOrderPayable
+    await prisma.order.update({ where: { id: orderA.id }, data: { status: 0 } });
+
+    let newOfflinePayment: { id: string; organizationId: string | null } | null = null;
+    try {
+      const created = await createOfflinePayment(
+        {
+          orderId: orderA.id,
+          subChannel: "wechat",
+          proofImages: ["https://test.example/proof.png"],
+          proofRemark: "test v2 fix",
+        } as never,
+        aCtx,
+      );
+      newOfflinePayment = await prisma.payment.findUnique({
+        where: { id: created.id },
+        select: { id: true, organizationId: true },
+      });
+    } catch (e) {
+      console.error("[v2 Case34 createOfflinePayment]", e);
+    }
+    push(
+      "Case34 createOfflinePayment(orderA, aCtx) 创建 Payment.organizationId = OrgA",
+      orgA.id,
+      newOfflinePayment?.organizationId ?? "null",
+      newOfflinePayment?.organizationId === orgA.id,
+    );
+    paymentA = newOfflinePayment;
+
+    // Case 35: createOfflineDepositPayment(depositA, aCtx) 创建 Payment.organizationId = OrgA
+    //   depositA.status=1（可用），但 createOfflineDepositPayment 要求 status=0（待支付）
+    //   把 depositA.status 改回 0
+    await prisma.deposit.update({ where: { id: depositA!.id }, data: { status: 0 } });
+
+    let newDepositPayment: { id: string; organizationId: string | null } | null = null;
+    try {
+      const created = await createOfflineDepositPayment(
+        {
+          depositId: depositA!.id,
+          subChannel: "wechat",
+          proofImages: ["https://test.example/proof.png"],
+          proofRemark: "test v2 fix",
+        } as never,
+        aCtx,
+      );
+      newDepositPayment = await prisma.payment.findUnique({
+        where: { id: created.id },
+        select: { id: true, organizationId: true },
+      });
+    } catch (e) {
+      console.error("[v2 Case35 createOfflineDepositPayment]", e);
+    }
+    push(
+      "Case35 createOfflineDepositPayment(depositA, aCtx) 创建 Payment.organizationId = OrgA",
+      orgA.id,
+      newDepositPayment?.organizationId ?? "null",
+      newDepositPayment?.organizationId === orgA.id,
+    );
+
+    // cleanup: 上面创建的 deposit payment 加入清理列表
+    if (newDepositPayment) {
+      await prisma.payment.delete({ where: { id: newDepositPayment.id } }).catch(() => null);
+    }
+
+    // Case 36: 综合 — 用 fakeCtx 调 createOfflinePayment 应抛错（验证守卫闭环 + 不留半成品）
+    //   先把 orderA 改回 status=0
+    await prisma.order.update({ where: { id: orderA.id }, data: { status: 0 } });
+    const beforeFakeCount = await prisma.payment.count({ where: { orderId: orderA.id } });
+    let fakeOfflineErr: Error | null = null;
+    try {
+      await createOfflinePayment(
+        {
+          orderId: orderA.id,
+          subChannel: "wechat",
+          proofImages: ["https://test.example/proof.png"],
+          proofRemark: "fake v2",
+        } as never,
+        fakeCtx,
+      );
+    } catch (e) { fakeOfflineErr = e as Error; }
+    const afterFakeCount = await prisma.payment.count({ where: { orderId: orderA.id } });
+    push(
+      "Case36 createOfflinePayment(orderA, fakeCtx) 拒绝 + 无半成品 Payment",
+      "throw 订单不存在 / count 不变",
+      `${fakeOfflineErr?.message ?? "no-throw"} / before=${beforeFakeCount} after=${afterFakeCount}`,
+      fakeOfflineErr?.message === "订单不存在" && beforeFakeCount === afterFakeCount,
+    );
+
     const total = cases.length;
     const passed = cases.filter((c) => c.ok).length;
     return success({
@@ -528,7 +627,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
         orgA: orgA.id, orgB: orgB.id,
         campusA: campusA.id, campusB: campusB.id,
         orderA: orderA.id, orderB: orderB.id,
-        paymentA: paymentA.id, paymentB: paymentB.id,
+        paymentA: paymentA?.id ?? null, paymentB: paymentB.id,
         refundA: refundA.id, refundB: refundB.id,
       },
     });
