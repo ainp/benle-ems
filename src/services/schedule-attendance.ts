@@ -60,10 +60,19 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
     select: { id: true, organizationId: true },
   });
   const studentOrgMap = new Map(recordStudents.map((s) => [s.id, s.organizationId]));
-  // 不在 map（学生不存在）或 org 不等于排课 org → 拒绝（fail-closed）
-  const crossOrg = recordStudentIds.filter(
-    (sid) => !studentOrgMap.has(sid) || studentOrgMap.get(sid) !== expectedOrgId,
-  );
+  // fail-closed：拒绝以下任一情况——
+  // (a) 学生不存在（不在 map）；
+  // (b) 排课归属为空（expectedOrgId == null）；
+  // (c) 学生归属为空（sOrg == null）；
+  // (d) 学生 org 与排课 org 不相等。
+  // 关键：nullable 列的 `!==` 比较会把 null===null 当成相等放行，必须先各自非空再比较，
+  // 否则两条都未回填的脏数据（学生 org=null、排课 org=null）会被当成「同 org」而通过守卫。
+  // prod 已 backfill（schedules/students null-org 行均为 0），此处仅为防御历史/未来脏数据兜底。
+  const crossOrg = recordStudentIds.filter((sid) => {
+    if (!studentOrgMap.has(sid)) return true;
+    const sOrg = studentOrgMap.get(sid);
+    return expectedOrgId == null || sOrg == null || sOrg !== expectedOrgId;
+  });
   if (crossOrg.length > 0) throw new Error("存在跨组织的考勤对象");
 
   // ② 业务收口：考勤对象必须是本班在读成员，或对本排课有待补课记录（插班补课）。

@@ -498,6 +498,29 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     push("Case44 batchAttendance(multiCtx[A,B], scheduleA(A)+studentB(B)+持remedial) 拒绝", "throw 存在跨组织的考勤对象", attMultiOrgErr?.message ?? "no-throw", attMultiOrgErr?.message === "存在跨组织的考勤对象");
     await prisma.remedial.delete({ where: { id: remedialCross.id } }).catch(() => null);
 
+    // Case45 关键回归（Codex Round10）：nullable organizationId 的 `!==` 比较会把 null===null 当成「同 org」放行。
+    // 构造 studentA 为 classA 在读成员（业务检查 step② 会放行），再把 scheduleA.org 与 studentA.org 双双置 null，
+    // 旧实现 expectedOrgId(null) === sOrg(null) 为真 → 跨 org 守卫漏过 → 成员检查放行 → 真扣课时（BUG）。
+    // 新实现 fail-closed：expectedOrgId==null 直接拦截。用 superCtx(orgScopeAll) 才能查到 null-org 排课。
+    const csNull = await prisma.classStudent.create({
+      data: { classId: classA!.id, studentId: studentA!.id, status: 1 },
+      select: { id: true },
+    });
+    await prisma.$executeRawUnsafe(`UPDATE schedules SET "organizationId" = NULL WHERE id = $1`, scheduleA!.id);
+    await prisma.$executeRawUnsafe(`UPDATE students SET "organizationId" = NULL WHERE id = $1`, studentA!.id);
+    let attNullOrgErr: Error | null = null;
+    try {
+      await batchAttendance({
+        scheduleId: scheduleA!.id,
+        records: [{ studentId: studentA!.id, status: 1, deduct: 0 } as never],
+      } as never, superCtx);
+    } catch (e) { attNullOrgErr = e as Error; }
+    push("Case45 batchAttendance(superCtx, scheduleA.org=null+studentA.org=null+成员) fail-closed 拒绝", "throw 存在跨组织的考勤对象", attNullOrgErr?.message ?? "no-throw", attNullOrgErr?.message === "存在跨组织的考勤对象");
+    // 恢复 org 冗余列 + 清理临时成员关系
+    await prisma.$executeRawUnsafe(`UPDATE schedules SET "organizationId" = $1 WHERE id = $2`, orgA!.id, scheduleA!.id);
+    await prisma.$executeRawUnsafe(`UPDATE students SET "organizationId" = $1 WHERE id = $2`, orgA!.id, studentA!.id);
+    await prisma.classStudent.delete({ where: { id: csNull.id } }).catch(() => null);
+
     // Case41 createHomework 自有 classA 指定 studentIds=[跨org studentB] → 外部学生被静默剔除（0 关联）
     const hwTest = await createHomework(
       { classId: classA!.id, title: `${TAG}HwTest`, content: "t", contentFormat: 1, status: 0, creatorId: ctx.userId, studentIds: [studentB!.id] } as never,

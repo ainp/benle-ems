@@ -211,7 +211,23 @@
 - [x] tsc --noEmit 0 错
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿
-- [ ] git commit `fix(franchise): M2.5 批 4A v5 — Codex stop-time review 第 9 轮：batchAttendance org 守卫口径对齐 Schedule.organizationId denormalized 列`
+- [x] git commit `fix(franchise): M2.5 批 4A v5 — Codex stop-time review 第 9 轮：batchAttendance org 守卫口径对齐 Schedule.organizationId denormalized 列`（97c5c2c）
+
+### 4A v6 修复（Codex stop-time review 第 10 轮：nullable organizationId 的 null==null 放行）— 2026-05-25
+> 根因：v5 的 step① 用 `studentOrgMap.get(sid) !== expectedOrgId` 比较 nullable 列，
+> 当排课 org 与学生 org 都为 null（历史/未来未回填脏数据）时 `null !== null` 为 false → 被当成「同 org」放行，
+> 叠加成员/补课业务检查放行 → 真扣课时。属于 fail-open 漏洞。
+- [x] **step① 改 fail-closed**：拒绝条件改为「学生不存在 || expectedOrgId==null || sOrg==null || sOrg!==expectedOrgId」，
+      nullable 列先各自非空再比较，杜绝 null===null 当成相等
+- [x] 部署前确认 prod 安全：`docker exec postgres-claude psql` 查 `schedules`/`students` 的 null-org 行均为 0（RLS M1.3 已 backfill），
+      fail-closed 不会误伤正常考勤（铁律12 不擅自降级行级过滤的前置核实）
+- [x] dev-test 加 Case45：studentA 设为 classA 在读成员 + raw SQL 把 scheduleA.org/studentA.org 双双置 null + superCtx 点名，
+      旧实现 null===null 漏过、新实现 fail-closed 拦截；测后恢复 org 冗余列 + 清理临时成员关系
+- [x] dev verify 45/45 全绿
+- [x] tsc --noEmit 0 错
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿
+- [x] git commit `fix(franchise): M2.5 批 4A v6 — Codex stop-time review 第 10 轮：batchAttendance org 守卫改 fail-closed，堵 nullable organizationId 的 null==null 跨组织扣课时`
 
 ---
 
