@@ -2143,3 +2143,19 @@ dev 阶段没捕获该错误（Next.js 15 dev mode 缓存了旧定义）。
 - **dev build ≠ prod build 是 Next.js 15 的版本特性，不是 bug**：写 route.ts 时假设"dev 能跑 = prod 能跑"已经不成立。所有 route.ts 提交前应在本地跑 `npm run build` 验证，或在 ssh-deploy 前 prepare 阶段触发完整 build。
 - **Route segment 校验是 Next.js 升级时的常见破坏性变更**：未来升级 16/17 时建议先 grep `app/**/route.ts` 找出所有非 HTTP-method 的命名 export，预先迁移到独立文件。
 - **被迫外抽其实回到了合理架构**：route.ts 本来就该薄，业务逻辑 / scope 计算 / 权限校验都属于 service/lib 层。这次"被迫"外抽其实修了一个潜在的架构腐化。
+
+### #194 — 行级/org 过滤「守住入口、漏掉出口」：选择器过滤了、最终拉数据的函数没过滤
+
+**症状**：M2.5 批 5 勘察 SchoolIn 时发现，批 1 给 `listSchools` / `listClassesBySchool`（学校选择器 / 班级列表）都加了 `orgScope`，但真正返回学生名单的 `listClassmates` **完全没有 org 形参、函数体零过滤**——admin + mini 双端任意销售可越 org 看到所有加盟商学生（P0）。
+
+**根因（同一家族的第 N 次复发）**：
+- 一个功能链路常有「入口/导航查询」与「出口/数据查询」两类函数。给「入口」加了权限过滤会产生"已经做了隔离"的错觉，但攻击者直接打「出口」端点（带任意 schoolDictId/grade/classNo）即可绕过。
+- 与 [[lessons]] 批 4B Codex 第 11 轮 `reviewAdjust`（守了 adjust 入口、漏了实际被扣的 classHour）、attendance v3-v6（守了排课、漏了学生 org）是**同一反模式**：守卫了「入口记录」却没守「实际被读/写的资源」。
+
+**修复**：`listClassmates` 加 `orgScope: OrgScopeInput` 形参 → `withOrgScope` 注入 sameClass + otherClasses 两段 `student.where`（Student.organizationId 直列）；admin + mini 两端调用侧都补传 scope。
+
+**举一反三检查清单（接入行级/org 过滤时）**：
+1. 列出该功能链路**所有**对外端点，逐个问"它返回的是导航元数据还是真实业务行？"——返回真实行的必须过滤。
+2. 选择器/计数/详情/导出**各是一个独立出口**，一个都不能漏（导出和详情最容易被忘）。
+3. 写 dev-test 时，对「出口」函数显式构造跨 org 入参（如他人 org 的 schoolDictId）断言返回空/拒绝（本批 Case9/10 P0 回归守卫即此意图）。
+4. 单租户期「故意突破行级过滤」的特性（如 SchoolIn 看全公司），进多租户后语义要重新界定为「突破个人行级、但不越 org 边界」，不能直接沿用 orgScopeAll=true 占位。
