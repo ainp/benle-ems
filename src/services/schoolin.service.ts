@@ -18,7 +18,7 @@
  */
 
 import { Prisma } from "@prisma/client";
-import { buildOrgScopeClause, type OrgScopeInput } from "@/lib/org-scope";
+import { buildOrgScopeClause, withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import { prisma } from "@/lib/prisma";
 import { gradeLabel } from "@/lib/school-class-normalize";
 
@@ -199,29 +199,31 @@ export async function listClassmates(input: {
   /** otherClasses 段分页（sameClass 段一次性返回，因为通常 < 50 人） */
   page: number;
   pageSize: number;
+  /**
+   * M2.5 批 5：组织范围。SchoolIn 在多 org 下收敛为「突破销售个人行级、但不越 org 边界」——
+   * 销售看本 org 跨校区同学，看不到别家加盟商。Student 有 organizationId 直列，withOrgScope
+   * 顶层注入即可。修前本函数对全 org 敞开（批 1 只给 listSchools/listClassesBySchool 加了 scope）。
+   */
+  orgScope: OrgScopeInput;
 }): Promise<{
   sameClass: StudentBrief[];
   otherClasses: StudentBrief[];
   sameClassTotal: number;
   otherClassesTotal: number;
 }> {
-  const { schoolDictId, grade, classNo, page, pageSize } = input;
+  const { schoolDictId, grade, classNo, page, pageSize, orgScope } = input;
 
-  const baseWhere = {
-    deletedAt: null,
-    detail: {
-      campusSchool: { schoolDictId },
+  const sameClassWhere = withOrgScope(
+    {
+      deletedAt: null,
+      detail: {
+        campusSchool: { schoolDictId },
+        normalizedGrade: grade,
+        normalizedClassNo: classNo,
+      },
     },
-  } as const;
-
-  const sameClassWhere = {
-    ...baseWhere,
-    detail: {
-      campusSchool: { schoolDictId },
-      normalizedGrade: grade,
-      normalizedClassNo: classNo,
-    },
-  };
+    orgScope,
+  );
 
   const [sameClassRows, sameClassTotal] = await Promise.all([
     prisma.student.findMany({
@@ -241,18 +243,21 @@ export async function listClassmates(input: {
     // 必须显式 OR + IS NULL — PG 三值逻辑下 NOT(NULL=x AND ...) 是 UNKNOWN，
     // 简单的 NOT-AND 会把未识别学生从结果中误删（等价于 PG 的 IS DISTINCT FROM）。
     // TODO(perf): 嵌套 OR 在 relation filter 上可能降级 SeqScan，数据量起来后改 raw SQL
-    const otherWhere = {
-      ...baseWhere,
-      detail: {
-        campusSchool: { schoolDictId },
-        OR: [
-          { normalizedGrade: { not: grade } },
-          { normalizedGrade: null },
-          { normalizedClassNo: { not: classNo } },
-          { normalizedClassNo: null },
-        ],
+    const otherWhere = withOrgScope(
+      {
+        deletedAt: null,
+        detail: {
+          campusSchool: { schoolDictId },
+          OR: [
+            { normalizedGrade: { not: grade } },
+            { normalizedGrade: null },
+            { normalizedClassNo: { not: classNo } },
+            { normalizedClassNo: null },
+          ],
+        },
       },
-    };
+      orgScope,
+    );
     [otherRows, otherTotal] = await Promise.all([
       prisma.student.findMany({
         where: otherWhere,

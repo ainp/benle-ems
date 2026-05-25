@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// M2.5 批 5 mini 端统一接入 withOrgScope 验证（dev）— 重点 SchoolIn 跨 org 隔离
+// 跑法：node scripts/verify-m2-5-batch5-mini-dev.mjs
+
+import { chromium } from "playwright";
+
+const BASE = process.env.BASE ?? "http://localhost:20300";
+const ADMIN_USER = "admin";
+const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+
+const ok = (m) => console.log(`✅ ${m}`);
+const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
+const note = (m) => console.log(`ℹ️  ${m}`);
+
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`${BASE}/login`);
+    await page.fill('input[name="username"], input[type="text"]', ADMIN_USER);
+    await page.fill('input[type="password"]', ADMIN_PASS);
+    await page.click('button[type="submit"]');
+    await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+
+    const meCheck = await page.evaluate(async () => {
+      const r = await fetch("/api/orders?status=5&page=1&pageSize=1");
+      return { status: r.status };
+    });
+    if (meCheck.status !== 200) {
+      fail(`session 未就绪：${JSON.stringify(meCheck)}`);
+      return;
+    }
+    ok("登录 admin（session ok）");
+
+    const resp = await page.evaluate(async () => {
+      const r = await fetch("/api/admin/dev-test-m2-5-batch5-mini", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      return { status: r.status, json: await r.json() };
+    });
+
+    if (resp.status !== 200) {
+      fail(`端点调用失败：${resp.status} ${JSON.stringify(resp.json).slice(0, 700)}`);
+      return;
+    }
+    const data = resp.json?.data;
+    if (!data) {
+      fail(`返回无 data：${JSON.stringify(resp.json).slice(0, 600)}`);
+      return;
+    }
+
+    note(`断言总数：${data.total} 通过：${data.passed}`);
+    for (const c of data.cases) {
+      if (c.ok) ok(`${c.name}`);
+      else fail(`${c.name}（期望 ${c.expected} / 实际 ${c.actual}）`);
+    }
+
+    if (data.passed === data.total) {
+      console.log(`\n🎉 M2.5 批 5（mini/SchoolIn org 隔离）dev 全部 ${data.total} 项断言通过`);
+    } else {
+      console.log(`\n❌ ${data.total - data.passed}/${data.total} 项失败`);
+    }
+  } finally {
+    await browser.close();
+  }
+})();

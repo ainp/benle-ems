@@ -14,6 +14,7 @@ import {
   type MiniAuthContext,
 } from "@/lib/mini-auth";
 import { success, error, serverError } from "@/lib/api-response";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { getLeadBoardCounts } from "@/services/lead-board.service";
 
 async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
@@ -27,11 +28,11 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
       return error("VALIDATION_ERROR", "campusId 必填且用户必须绑定校区");
     }
 
-    // M2.5 批 1：mini 端 v1 暂不做 org 边界；批 5 统一接入
+    // M2.5 批 5：现场派生 mini org scope（双源 union）
     const counts = await getLeadBoardCounts({
       campusId,
       salesUserId: getMiniSalesScope(ctx),
-      orgScope: { orgIds: [], orgScopeAll: true },
+      orgScope: await getMiniOrgScope(ctx),
     });
     return success(counts);
   } catch (e) {

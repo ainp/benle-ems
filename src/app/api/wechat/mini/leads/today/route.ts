@@ -13,6 +13,7 @@ import {
   type MiniAuthContext,
 } from "@/lib/mini-auth";
 import { paginated, error, serverError } from "@/lib/api-response";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { getNewLeadsToday } from "@/services/lead-board.service";
 
 async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
@@ -31,8 +32,8 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
     const pageSize = Math.min(50, Math.max(1, parseInt(sp.get("pageSize") || "20", 10) || 20));
 
     const result = await getNewLeadsToday(
-      // M2.5 批 1：mini 端 v1 暂不做 org 边界；批 5 统一接入
-      { campusId, salesUserId: getMiniSalesScope(ctx), orgScope: { orgIds: [], orgScopeAll: true } },
+      // M2.5 批 5：现场派生 mini org scope（双源 union）
+      { campusId, salesUserId: getMiniSalesScope(ctx), orgScope: await getMiniOrgScope(ctx) },
       { page, pageSize },
     );
     return paginated(result.data, result.total, result.page, result.pageSize);

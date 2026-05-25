@@ -23,7 +23,15 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const page = Math.max(1, parseInt(sp.get("page") || "1", 10));
     const pageSize = Math.min(100, Math.max(1, parseInt(sp.get("pageSize") || "30", 10)));
 
-    const result = await listClassmates({ schoolDictId, grade, classNo, page, pageSize });
+    // M2.5 批 5：修 P0 — classmates 此前对全 org 敞开，补传 ctx org scope
+    const result = await listClassmates({
+      schoolDictId,
+      grade,
+      classNo,
+      page,
+      pageSize,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
 
     void recordAudit({
       userId: ctx.userId,

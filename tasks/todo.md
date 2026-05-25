@@ -279,6 +279,33 @@
 
 ---
 
+## M2.5 批 5：mini 端统一接入 withOrgScope（M2.5 收口）— 2026-05-24
+
+> 对齐 plan_franchise.md 第 17/433 行「后端查询 RLS 按 Organization 自动过滤」
+> 决策（用户已确认 2026-05-24）：① SchoolIn 由单租户期「突破销售行级看全公司」收敛为「突破销售个人行级、但不越 org 边界」（销售看本 org 跨校区同学，看不到别家加盟商）② mini 6 处 orgScopeAll=true 占位换真实 getMiniOrgScope ③ 其余 mini 读取（my-classes/my-students/homeworks/approvals）天然受 teacher/parent 行级兜底，本批仅审计不改
+
+### 🔴 P0：listClassmates 跨 org 泄露（批 1 漏掉）
+- [x] `schoolin.service.ts:listClassmates` 加 `orgScope: OrgScopeInput` 形参 → withOrgScope 注入 sameClassWhere + otherWhere（Student.organizationId 直列）。修前：学校/班级选择器已 org 过滤，但最终拉学生名单的 classmates 对全 org 敞开 → admin + mini 双端任意销售可见所有加盟商学生
+
+### mini 6 处占位 → getMiniOrgScope(ctx)
+- [x] `leads/[id]`（getLeadById）/ `leads/board/counts` / `leads/today` / `leads/unfollowed`
+- [x] `schoolin/schools` / `schoolin/classes`
+
+### classmates 两端补传 orgScope（修 P0 调用侧）
+- [x] admin `schoolin/classmates`：`{ orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }`
+- [x] mini `schoolin/classmates`：`getMiniOrgScope(ctx)`
+
+### 审计不改（行级兜底已安全）
+- [x] my-classes / my-students / homeworks* / approvals*：teacher 只关联本 org 班级、parent 只关联本 org 学生，跨 org 无关联；写入侧 org 防御批 2/4 已做
+
+### 验证
+- [x] tsc --noEmit 0 错
+- [x] dev-test 端点 `/api/admin/dev-test-m2-5-batch5-mini` + `verify-m2-5-batch5-mini-dev.mjs` 13/13 全绿（建 2 org 共用同校 + listSchools/listClassesBySchool/listClassmates 三出口 super/aScope/fakeScope + Case9/10 P0 回归守卫 sameClass/otherClasses 跨 org 不可见）
+- [x] `./deploy.sh prod ssh-deploy` 成功 + prod smoke `verify-m2-5-batch5-mini-prod.mjs` 7/7 全绿（dev-test 403 + SchoolIn schools→classes→classmates 链路 200 双段契约 same=7/other=13 + lead 看板 today/unfollowed/counts 字段契约，需先取真实 campusId）
+- [x] git commit
+
+---
+
 ## M3-A 第五批：加盟商运营看板（HQ 视角）— 2026-05-21
 
 > 对齐 `plan_franchise.md` 5.3 节遗留 — 总部视角整体经营仪表盘

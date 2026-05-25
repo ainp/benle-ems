@@ -13,6 +13,7 @@ import {
   type MiniAuthContext,
 } from "@/lib/mini-auth";
 import { success, notFound, forbidden, serverError } from "@/lib/api-response";
+import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { getLeadById } from "@/services/lead.service";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -27,8 +28,9 @@ async function handleGet(
     if (denied) return denied;
 
     const { id } = await params;
-    // M2.5 批 1：mini 端 v1 暂不做 org 边界（销售已被 salesUserId 行级过滤兜底）；批 5 统一接入
-    const lead = await getLeadById(id, { orgIds: [], orgScopeAll: true });
+    // M2.5 批 5：现场派生 mini org scope（双源 union），跨 org 线索返回不存在
+    const orgScope = await getMiniOrgScope(ctx);
+    const lead = await getLeadById(id, orgScope);
     if (!lead) return notFound("线索不存在");
 
     const salesScope = getMiniSalesScope(ctx);
