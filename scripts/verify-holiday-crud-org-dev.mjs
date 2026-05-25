@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// holiday CRUD（queryHolidays/createHoliday/updateHoliday/deleteHoliday）org 隔离验证（dev）
+//
+// 跑法：node scripts/verify-holiday-crud-org-dev.mjs
+// 前置：docker restart app-claude + /login 200（dev 容器 NODE_ENV=production 需重新 build）
+
+import { chromium } from "playwright";
+
+const BASE = process.env.BASE ?? "http://localhost:20300";
+const ADMIN_USER = "admin";
+const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+
+const ok = (m) => console.log(`✅ ${m}`);
+const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
+
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`${BASE}/login`);
+    await page.fill('input[name="username"], input[type="text"]', ADMIN_USER);
+    await page.fill('input[type="password"]', ADMIN_PASS);
+    await page.click('button[type="submit"]');
+    await page.waitForLoadState("networkidle", { timeout: 15000 }).catch(() => {});
+
+    const meCheck = await page.evaluate(async () => {
+      const r = await fetch("/api/holidays?year=2026");
+      return { status: r.status };
+    });
+    if (meCheck.status !== 200) { fail(`session 未就绪：${JSON.stringify(meCheck)}`); return; }
+    ok("admin 登录（session ok）");
+
+    const res = await page.evaluate(async () => {
+      const r = await fetch("/api/admin/dev-test-holiday-crud-org", {
+        method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+      });
+      return { status: r.status, json: await r.json().catch(() => ({})) };
+    });
+
+    if (res.status !== 200 || !res.json?.success) {
+      fail(`dev-test 端点未返回 success：${res.status} ${JSON.stringify(res.json).slice(0, 300)}`);
+      return;
+    }
+
+    const { summary, total, passed, cases } = res.json.data;
+    for (const c of cases) {
+      if (c.ok) ok(`${c.name}（expected=${c.expected} actual=${c.actual}）`);
+      else fail(`${c.name} 失败：expected=${c.expected} actual=${c.actual}`);
+    }
+    console.log(`\n${summary}（${passed}/${total}）`);
+    if (passed !== total) process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+})();

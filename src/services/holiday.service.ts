@@ -5,13 +5,35 @@ import { parseDateUTC } from "@/lib/date-utils";
 import { assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import { scanHolidayConflicts } from "./holiday-conflict.service";
 
-/** 查询假期列表（campusId 传值时同时返回全局假期） */
-export async function queryHolidays(params?: { year?: number; campusId?: string }) {
+/**
+ * Holiday 无 organizationId 直列 → 写守卫走 campus.organizationId 嵌套。
+ * 受限用户仅能操作「本 org 校区私有假期」；全局假期（campusId=null）无 campus 关系，
+ * 此条件天然不匹配 → 受限用户不可改/删全局假期（全局假期影响所有 org，仅 orgScopeAll 可碰）。
+ */
+function holidayWriteOrgWhere(orgScope: OrgScopeInput): Record<string, unknown> {
+  if (orgScope.orgScopeAll) return {};
+  const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+  return { campus: { organizationId: { in: orgIds } } };
+}
+
+/** 查询假期列表（campusId 传值时同时返回全局假期；受限用户仅见本 org 校区私有 + 全局假期） */
+export async function queryHolidays(orgScope: OrgScopeInput, params?: { year?: number; campusId?: string }) {
   const where: Record<string, unknown> = { deletedAt: null };
   if (params?.year) where.year = params.year;
+
+  // campusId 过滤与 org 边界都是 OR 形态，必须各自装进 AND 数组（同 key 直接赋值会互相覆盖）
+  const and: Record<string, unknown>[] = [];
   if (params?.campusId) {
-    where.OR = [{ campusId: params.campusId }, { campusId: null }];
+    and.push({ OR: [{ campusId: params.campusId }, { campusId: null }] });
   }
+  // org 边界：受限用户仅见「本 org 校区私有假期 + 全局假期(campusId=null)」；orgScopeAll 直通。
+  // 即便受限用户探测他人 org 的 campusId，AND 叠加后交集只剩全局假期 → fail-safe 不泄露他人私有
+  if (!orgScope.orgScopeAll) {
+    const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+    and.push({ OR: [{ campus: { organizationId: { in: orgIds } } }, { campusId: null }] });
+  }
+  if (and.length > 0) where.AND = and;
+
   return prisma.holiday.findMany({
     where,
     orderBy: [{ startDate: "asc" }, { level: "asc" }, { sort: "asc" }],
@@ -20,7 +42,13 @@ export async function queryHolidays(params?: { year?: number; campusId?: string 
 }
 
 /** 创建假期 */
-export async function createHoliday(input: CreateHolidayInput) {
+export async function createHoliday(input: CreateHolidayInput, orgScope: OrgScopeInput) {
+  // 入口守卫：指定校区时校验 campusId 归属可见 org；未指定（全局假期）仅 orgScopeAll 可创建
+  if (input.campusId) {
+    await assertCampusOrgAccess(orgScope, input.campusId);
+  } else if (!orgScope.orgScopeAll) {
+    throw new Error("无权创建全局假期");
+  }
   return prisma.holiday.create({
     data: {
       name: input.name,
@@ -37,7 +65,16 @@ export async function createHoliday(input: CreateHolidayInput) {
 }
 
 /** 更新假期 */
-export async function updateHoliday(id: string, data: UpdateHolidayInput) {
+export async function updateHoliday(id: string, data: UpdateHolidayInput, orgScope: OrgScopeInput) {
+  // 入口守卫：目标假期必须在可见范围（受限用户仅本 org 校区私有；全局假期不可改）
+  const existing = await prisma.holiday.findFirst({
+    where: { id, deletedAt: null, ...holidayWriteOrgWhere(orgScope) },
+    select: { id: true },
+  });
+  if (!existing) throw new Error("假期不存在");
+  // 若迁移到其他校区，校验新 campusId 归属可见 org（堵改 campusId 把假期挪到他人 org）
+  if (data.campusId) await assertCampusOrgAccess(orgScope, data.campusId);
+
   const updateData: Record<string, unknown> = { ...data };
   if (data.startDate) updateData.startDate = parseDateUTC(data.startDate);
   if (data.endDate) updateData.endDate = parseDateUTC(data.endDate);
@@ -48,7 +85,13 @@ export async function updateHoliday(id: string, data: UpdateHolidayInput) {
 }
 
 /** 删除假期（软删除） */
-export async function deleteHoliday(id: string) {
+export async function deleteHoliday(id: string, orgScope: OrgScopeInput) {
+  // 入口守卫：目标假期必须在可见范围（受限用户仅本 org 校区私有；全局假期不可删）
+  const existing = await prisma.holiday.findFirst({
+    where: { id, deletedAt: null, ...holidayWriteOrgWhere(orgScope) },
+    select: { id: true },
+  });
+  if (!existing) throw new Error("假期不存在");
   return prisma.holiday.update({
     where: { id },
     data: { deletedAt: new Date() },

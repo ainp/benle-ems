@@ -6,23 +6,23 @@ import { success, error } from "@/lib/api-response";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-async function handlePut(request: NextRequest, _auth: AuthContext, ctx?: Ctx) {
+async function handlePut(request: NextRequest, auth: AuthContext, ctx?: Ctx) {
   try {
     const { id } = await ctx!.params;
     const body = await request.json();
     const parsed = updateHolidaySchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-    const holiday = await updateHoliday(id, parsed.data);
+    const holiday = await updateHoliday(id, parsed.data, { orgIds: auth.orgIds, orgScopeAll: auth.orgScopeAll });
     return success(holiday);
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "更新失败", 500);
   }
 }
 
-async function handleDelete(_request: NextRequest, _auth: AuthContext, ctx?: Ctx) {
+async function handleDelete(_request: NextRequest, auth: AuthContext, ctx?: Ctx) {
   try {
     const { id } = await ctx!.params;
-    await deleteHoliday(id);
+    await deleteHoliday(id, { orgIds: auth.orgIds, orgScopeAll: auth.orgScopeAll });
     return success({ deleted: true });
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "删除失败", 500);

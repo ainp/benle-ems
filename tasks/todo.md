@@ -275,7 +275,16 @@
 - [x] dev-test 加 Case36（adjustDirty: campusA 入口 + classHourB 目标 → reviewAdjust(aCtx) 拒绝）+ Case36b（classHourB 余额未被改动二次确认）+ Case37（importPresetHolidays campusB 拒绝）
 - [x] dev verify 38/38 全绿 + tsc 0 错 + prod ssh-deploy + prod smoke 7/7 全绿
 - [x] git commit `fix(franchise): M2.5 批 4B v2 — Codex stop-time review 第 11 轮：reviewAdjust classHour org 守卫 + holiday import campusId 守卫`
-- [ ] 待办（举一反三，非 4B 范围，需与用户确认）：holiday CRUD（createHoliday/updateHoliday/deleteHoliday）+ queryHolidays 同样未做 org 隔离，属 settings 域，留作后续批次
+- [x] ~~待办（举一反三，非 4B 范围）~~ → **已完成（2026-05-25）见下方 settings 域补遗**
+
+### 举一反三补遗：holiday CRUD org 隔离（settings 域）— 2026-05-25
+> 用户确认「请去做」。Holiday 无 organizationId 直列 + campusId **可空**（全局假期 campusId=null），读/写 org 语义需区分：
+> - **读**（queryHolidays）：受限用户见「本 org 校区私有假期 + 全局假期」；orgScopeAll 直通
+> - **写**（create/update/delete）：受限用户仅能操作「本 org 校区私有假期」，**不能创建/改/删全局假期**（全局影响所有 org，仅 orgScopeAll 可碰）
+- [x] `holiday.service.ts`：新增 `holidayWriteOrgWhere`（campus.organizationId 嵌套，全局假期天然排除）；queryHolidays 加 orgScope（campusId 过滤与 org 边界都是 OR → 各自装进 AND 数组防互相覆盖；受限用户探测他人 org campusId 时 AND 叠加后交集仅剩全局 → fail-safe）；createHoliday 加守卫（campusId 非空→assertCampusOrgAccess，空→仅 orgScopeAll）；updateHoliday/deleteHoliday 加 findFirst 入口守卫 + update 改 campusId 时校验新归属
+- [x] 路由 ctx 注入：`holidays/route.ts`（GET/POST）+ `holidays/[id]/route.ts`（PUT/DELETE）
+- [x] dev-test 端点 `/api/admin/dev-test-holiday-crud-org` + `verify-holiday-crud-org-dev.mjs` 16/16 全绿（query×3 含 fail-safe + create×4 + update×5 含改 campusId 拒绝 + delete×4 含全局拒绝）
+- [x] tsc 0 错 + `./deploy.sh prod ssh-deploy` + `verify-holiday-crud-org-prod.mjs` 3/3 全绿（dev-test 403 + GET 无回归 + campusId 路径不崩）
 
 ---
 
