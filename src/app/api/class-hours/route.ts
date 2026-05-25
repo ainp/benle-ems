@@ -40,7 +40,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await queryClassHours(parsed.data);
+    const result = await queryClassHours(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询课时失败";

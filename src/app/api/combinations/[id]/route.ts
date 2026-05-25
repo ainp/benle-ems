@@ -5,10 +5,10 @@ import { success, error } from "@/lib/api-response";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-async function handleDelete(_request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handleDelete(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    await deleteCombination(id);
+    await deleteCombination(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success({ deleted: true });
   } catch (e) {
     const message = e instanceof Error ? e.message : "删除失败";

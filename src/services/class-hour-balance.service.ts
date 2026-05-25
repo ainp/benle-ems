@@ -15,6 +15,17 @@ import type { OrgScopeInput } from "@/lib/org-scope";
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 type Client = TxClient | PrismaClient;
 
+/**
+ * 纵深防御：给 ClassHour where 注入 organizationId 过滤。
+ * orgScope 未传（undefined）= 系统级，不过滤——兼容 cron / 订单流 / 已在调用方守卫 org 的入口（如考勤 v6）。
+ * 传入且 !orgScopeAll = fail-closed 强制（orgIds=[] 拼 ["__NO_ORG__"] 必返 0 行）。
+ */
+function applyOrgScope<T extends Record<string, unknown>>(where: T, orgScope?: OrgScopeInput): T {
+  if (!orgScope || orgScope.orgScopeAll) return where;
+  const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+  return { ...where, organizationId: { in: orgIds } };
+}
+
 export type BalanceSummary = {
   totalPeriod: number;
   totalRemains: number;
@@ -63,9 +74,10 @@ export async function getBalanceByDeliveryMode(
   client: Client,
   studentId: string,
   courseId: string | null,
+  orgScope?: OrgScopeInput,
 ): Promise<DeliveryModeBalance> {
   const records = await client.classHour.findMany({
-    where: { studentId, courseId: courseId ?? undefined, deprecated: false },
+    where: applyOrgScope({ studentId, courseId: courseId ?? undefined, deprecated: false }, orgScope),
     select: {
       periodRemains: true,
       tuitionRemains: true,
@@ -90,12 +102,13 @@ export async function getBalance(
   client: Client,
   studentId: string,
   courseId: string | null,
+  orgScope?: OrgScopeInput,
 ): Promise<BalanceSummary> {
-  const where: Prisma.ClassHourWhereInput = {
+  const where: Prisma.ClassHourWhereInput = applyOrgScope({
     studentId,
     courseId: courseId ?? undefined,
     deprecated: false,
-  };
+  }, orgScope);
   const records = await client.classHour.findMany({
     where,
     orderBy: { createdAt: "asc" },
@@ -124,8 +137,9 @@ export async function check(
   studentId: string,
   courseId: string | null,
   requiredPeriods: number,
+  orgScope?: OrgScopeInput,
 ): Promise<boolean> {
-  const { totalRemains } = await getBalance(client, studentId, courseId);
+  const { totalRemains } = await getBalance(client, studentId, courseId, orgScope);
   return totalRemains >= requiredPeriods;
 }
 
@@ -149,9 +163,11 @@ export async function deduct(
     description?: string;
     operatorId?: string;
     allowPartial?: boolean;
+    /** 纵深防御：传入则强制只扣可见 org 的 ClassHour（fail-closed）；不传=系统级 */
+    orgScope?: OrgScopeInput;
   },
 ): Promise<DeductResult> {
-  const { studentId, courseId, periods, entryType, sourceType, sourceId, description, operatorId, allowPartial } = params;
+  const { studentId, courseId, periods, entryType, sourceType, sourceId, description, operatorId, allowPartial, orgScope } = params;
 
   if (periods <= 0) {
     return {
@@ -164,12 +180,12 @@ export async function deduct(
   }
 
   const records = await tx.classHour.findMany({
-    where: {
+    where: applyOrgScope({
       studentId,
       courseId: courseId ?? undefined,
       deprecated: false,
       periodRemains: { gt: 0 },
-    },
+    }, orgScope),
     orderBy: { createdAt: "asc" },
   });
 
@@ -245,9 +261,11 @@ export async function credit(
     originalEntryType?: "ATTENDANCE" | "ADJUST_DEDUCT" | "TRANSFER_OUT" | "REFUND";
     description?: string;
     operatorId?: string;
+    /** 纵深防御：传入则只回滚可见 org 的 ClassHour（跨 org 记录自然跳过）；不传=系统级 */
+    orgScope?: OrgScopeInput;
   },
 ): Promise<{ totalCredited: number; totalTuitionCredited: number; affected: Array<{ classHourId: string; periods: number }> }> {
-  const { sourceType, sourceId, originalEntryType, description, operatorId } = params;
+  const { sourceType, sourceId, originalEntryType, description, operatorId, orgScope } = params;
 
   const ledgerWhere: Prisma.ClassHourLedgerWhereInput = {
     sourceType,
@@ -269,7 +287,7 @@ export async function credit(
     const back = -entry.delta;
     if (back <= 0) continue;
 
-    const ch = await tx.classHour.findUnique({ where: { id: entry.classHourId } });
+    const ch = await tx.classHour.findFirst({ where: applyOrgScope({ id: entry.classHourId }, orgScope) });
     if (!ch) continue;
 
     const tuitionBack = ch.unitPrice * back;

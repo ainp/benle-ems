@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import type {
   CreateRemedialInput,
   UpdateRemedialInput,
@@ -12,21 +13,37 @@ import { sendRemedialCompleteNotification } from "./wechat-notification.service"
 
 const ERR_SAME_CLASS = "插班补课不可选学生原班的排课";
 
+/**
+ * Remedial 无 organizationId 直列（campusId nullable，studentId 非空）→ 走 student.organizationId 嵌套。
+ * Student 有 organizationId canonical 直列，比 nullable campus 更可靠。
+ */
+function remedialOrgWhere(orgScope: OrgScopeInput): Prisma.RemedialWhereInput {
+  if (orgScope.orgScopeAll) return {};
+  const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+  return { student: { organizationId: { in: orgIds } } };
+}
+
 /** 向后兼容：旧补课记录 deduct=0 视为原始排课的 deduct */
 function effectiveDeduct(remedialDeduct: number, scheduleDeduct: number): number {
   return remedialDeduct > 0 ? remedialDeduct : scheduleDeduct;
 }
 
 /** 创建补课安排 */
-export async function createRemedial(input: CreateRemedialInput) {
-  // 校验：考勤记录存在且为请假/缺课
-  const attendance = await prisma.attendance.findUnique({
-    where: { id: input.attendanceId },
+export async function createRemedial(input: CreateRemedialInput, orgScope: OrgScopeInput) {
+  // 入口守卫：考勤记录必须在可见 org（Attendance 有 organizationId 直列）
+  const attendance = await prisma.attendance.findFirst({
+    where: withOrgScope({ id: input.attendanceId }, orgScope),
   });
   if (!attendance) throw new Error("考勤记录不存在");
   if (attendance.status !== 3 && attendance.status !== 4) {
     throw new Error("仅请假或缺课的考勤可安排补课");
   }
+  // 入口守卫：补课对象学生必须在可见 org（Student 有直列）——补课最终扣的是该生 ClassHour
+  const studentInScope = await prisma.student.findFirst({
+    where: withOrgScope({ id: input.studentId }, orgScope),
+    select: { id: true },
+  });
+  if (!studentInScope) throw new Error("学生不存在");
 
   const origSchedule = await prisma.schedule.findUnique({
     where: { id: attendance.scheduleId },
@@ -53,8 +70,9 @@ export async function createRemedial(input: CreateRemedialInput) {
   // 插班补课需要目标排课
   if (input.remedialType === 1) {
     if (!input.scheduleId) throw new Error("插班补课需选择目标排课");
-    const targetSchedule = await prisma.schedule.findUnique({
-      where: { id: input.scheduleId },
+    // 入口守卫：目标排课必须在可见 org（Schedule 有直列）——防把跨 org 排课设为插班目标
+    const targetSchedule = await prisma.schedule.findFirst({
+      where: withOrgScope({ id: input.scheduleId }, orgScope),
       select: { deduct: true, status: true, classId: true },
     });
     if (!targetSchedule) throw new Error("目标排课不存在");
@@ -103,15 +121,16 @@ export async function createRemedial(input: CreateRemedialInput) {
 }
 
 /** 补课列表查询 */
-export async function listRemedials(query: RemedialQueryInput) {
+export async function listRemedials(query: RemedialQueryInput, orgScope: OrgScopeInput) {
   const { page = 1, pageSize = 20, campusId, classId, scheduleId, studentId, status, keyword, remedialType } = query;
 
-  const where: Prisma.RemedialWhereInput = {};
+  const where: Prisma.RemedialWhereInput = { ...remedialOrgWhere(orgScope) };
   if (studentId) where.studentId = studentId;
   if (status !== undefined) where.status = status;
   if (remedialType !== undefined) where.remedialType = remedialType;
   if (scheduleId) where.scheduleId = scheduleId;
-  if (keyword) where.student = { name: { contains: keyword } };
+  // keyword 合并进 student 过滤（保留 remedialOrgWhere 已注入的 organizationId，避免覆盖）
+  if (keyword) where.student = { ...(where.student as object | undefined), name: { contains: keyword } };
   if (campusId) where.campusId = campusId;
 
   // classId 仍通过 attendance → schedule 过滤（班级强绑考勤）
@@ -161,8 +180,8 @@ export async function listRemedials(query: RemedialQueryInput) {
 }
 
 /** 编辑补课安排（仅待补课状态可编辑） */
-export async function updateRemedial(id: string, input: UpdateRemedialInput) {
-  const remedial = await prisma.remedial.findUnique({ where: { id } });
+export async function updateRemedial(id: string, input: UpdateRemedialInput, orgScope: OrgScopeInput) {
+  const remedial = await prisma.remedial.findFirst({ where: { id, ...remedialOrgWhere(orgScope) } });
   if (!remedial) throw new Error("补课记录不存在");
   if (remedial.status !== 0) throw new Error("仅待补课状态可编辑");
 
@@ -178,7 +197,8 @@ export async function updateRemedial(id: string, input: UpdateRemedialInput) {
   if (newType === 1) {
     const targetScheduleId = input.scheduleId ?? remedial.scheduleId;
     if (!targetScheduleId) throw new Error("插班补课需选择目标排课");
-    const schedule = await prisma.schedule.findUnique({ where: { id: targetScheduleId } });
+    // 入口守卫：目标排课必须在可见 org（防改为跨 org 排课）
+    const schedule = await prisma.schedule.findFirst({ where: withOrgScope({ id: targetScheduleId }, orgScope) });
     if (!schedule) throw new Error("目标排课不存在");
     if (schedule.status !== 0) throw new Error("目标排课不在未开始状态");
 
@@ -229,8 +249,8 @@ export async function updateRemedial(id: string, input: UpdateRemedialInput) {
 }
 
 /** 标记补课完成 */
-export async function completeRemedial(id: string) {
-  const remedial = await prisma.remedial.findUnique({ where: { id } });
+export async function completeRemedial(id: string, orgScope: OrgScopeInput) {
+  const remedial = await prisma.remedial.findFirst({ where: { id, ...remedialOrgWhere(orgScope) } });
   if (!remedial) throw new Error("补课记录不存在");
   if (remedial.status !== 0) throw new Error("仅待补课状态可标记完成");
 
@@ -244,8 +264,8 @@ export async function completeRemedial(id: string) {
 }
 
 /** 取消补课 */
-export async function cancelRemedial(id: string) {
-  const remedial = await prisma.remedial.findUnique({ where: { id } });
+export async function cancelRemedial(id: string, orgScope: OrgScopeInput) {
+  const remedial = await prisma.remedial.findFirst({ where: { id, ...remedialOrgWhere(orgScope) } });
   if (!remedial) throw new Error("补课记录不存在");
   if (remedial.status !== 0) throw new Error("仅待补课状态可取消");
 
@@ -261,12 +281,14 @@ export async function cancelRemedial(id: string) {
  * - sum(active remedial deduct) < schedule.deduct
  * - 按校区过滤（通过 attendance.schedule.campusId）
  */
-export async function listPendingAttendances(query: PendingRemedialQueryInput) {
+export async function listPendingAttendances(query: PendingRemedialQueryInput, orgScope: OrgScopeInput) {
   const { page = 1, pageSize = 20, campusId, classId, keyword, recentDays, countOnly } = query;
 
-  const attendanceWhere: Prisma.AttendanceWhereInput = {
-    status: { in: [3, 4] },
-  };
+  // Attendance 有 organizationId 直列 → withOrgScope 过滤
+  const attendanceWhere: Prisma.AttendanceWhereInput = withOrgScope(
+    { status: { in: [3, 4] } },
+    orgScope,
+  );
 
   if (keyword) attendanceWhere.student = { name: { contains: keyword } };
 
@@ -336,7 +358,7 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput) {
   }
   const balances = new Map<string, number>();
   for (const [key, { studentId, courseId }] of balanceKeys) {
-    const b = await Balance.getBalance(prisma, studentId, courseId);
+    const b = await Balance.getBalance(prisma, studentId, courseId, orgScope);
     balances.set(key, b.totalRemains);
   }
 
@@ -363,13 +385,16 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput) {
 }
 
 /** 仅统计待安排数量（用于侧边栏徽标） */
-export async function countPendingAttendances(campusId?: string) {
-  // 查询所有请假/缺课考勤 + 活跃补课 deduct
+export async function countPendingAttendances(orgScope: OrgScopeInput, campusId?: string) {
+  // 查询所有请假/缺课考勤 + 活跃补课 deduct（Attendance withOrgScope）
   const attendances = await prisma.attendance.findMany({
-    where: {
-      status: { in: [3, 4] },
-      ...(campusId ? { schedule: { campusId } } : {}),
-    },
+    where: withOrgScope(
+      {
+        status: { in: [3, 4] },
+        ...(campusId ? { schedule: { campusId } } : {}),
+      },
+      orgScope,
+    ),
     select: {
       schedule: { select: { deduct: true } },
       remedials: {
@@ -397,10 +422,11 @@ export async function countPendingAttendances(campusId?: string) {
  * - 校验每个学生剩余课时 >= remedialDeduct
  * - 事务内批量创建
  */
-export async function batchCreateRemedial(input: BatchCreateRemedialInput) {
+export async function batchCreateRemedial(input: BatchCreateRemedialInput, orgScope: OrgScopeInput) {
   return prisma.$transaction(async (tx) => {
-    const targetSchedule = await tx.schedule.findUnique({
-      where: { id: input.scheduleId },
+    // 入口守卫：目标排课必须在可见 org（Schedule 有直列）
+    const targetSchedule = await tx.schedule.findFirst({
+      where: withOrgScope({ id: input.scheduleId }, orgScope),
       select: { id: true, status: true, campusId: true, deduct: true, classId: true, class: { select: { courseId: true } } },
     });
     if (!targetSchedule) throw new Error("目标排课不存在");
@@ -408,8 +434,9 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput) {
     const targetCourseId = targetSchedule.class.courseId;
     if (!targetCourseId) throw new Error("目标排课所属班级未绑定课程");
 
+    // 入口守卫：考勤记录 withOrgScope 过滤——跨 org 考勤被排除后 count 不匹配直接抛错
     const attendances = await tx.attendance.findMany({
-      where: { id: { in: input.attendanceIds } },
+      where: withOrgScope({ id: { in: input.attendanceIds } }, orgScope),
       include: {
         schedule: { select: { campusId: true, deduct: true, classId: true } },
         remedials: { where: { status: { in: [0, 1] } }, select: { id: true, deduct: true } },
@@ -450,7 +477,7 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput) {
     const insufficient: string[] = [];
     for (const a of attendances) {
       const remedialDeduct = recordDeducts.get(a.id)!;
-      const b = await Balance.getBalance(tx, a.studentId, targetCourseId);
+      const b = await Balance.getBalance(tx, a.studentId, targetCourseId, orgScope);
       if (b.totalRemains < remedialDeduct) {
         const stu = await tx.student.findUnique({ where: { id: a.studentId }, select: { name: true } });
         insufficient.push(`${stu?.name ?? a.studentId}（剩 ${b.totalRemains} / 需 ${remedialDeduct}）`);

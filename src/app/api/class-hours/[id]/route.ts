@@ -46,7 +46,7 @@ async function checkClassHourAccess(
 async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
-    const classHour = await getClassHourById(id);
+    const classHour = await getClassHourById(id, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!classHour) return notFound("课时记录不存在");
 
     const denied = await checkClassHourAccess(classHour, ctx);

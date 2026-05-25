@@ -33,12 +33,13 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       throw e;
     }
 
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     if (parsed.data.countOnly) {
-      const count = await countPendingAttendances(campusId);
+      const count = await countPendingAttendances(orgScope, campusId);
       return success({ count });
     }
 
-    const result = await listPendingAttendances({ ...parsed.data, campusId });
+    const result = await listPendingAttendances({ ...parsed.data, campusId }, orgScope);
     return paginated(result.data, result.total, parsed.data.page, parsed.data.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";

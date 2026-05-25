@@ -14,20 +14,21 @@ import {
  */
 async function handlePost(
   request: NextRequest,
-  _ctx: AuthContext,
+  ctx: AuthContext,
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await params;
     const body = (await request.json()) as { action?: string };
     if (!body.action) return error("VALIDATION_ERROR", "缺少 action");
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
 
     if (body.action === "cancel") {
-      await cancelScheduleForHoliday(id);
+      await cancelScheduleForHoliday(id, orgScope);
     } else if (body.action === "dismiss") {
-      await setScheduleConflictDismissed(id, true);
+      await setScheduleConflictDismissed(id, true, orgScope);
     } else if (body.action === "undismiss") {
-      await setScheduleConflictDismissed(id, false);
+      await setScheduleConflictDismissed(id, false, orgScope);
     } else {
       return error("VALIDATION_ERROR", `未知 action：${body.action}`);
     }

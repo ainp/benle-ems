@@ -533,7 +533,7 @@ export async function collectCampusSummary(ctx: AuthContext, params: HomeSummary
     }),
     // 待安排补课：复用 remedial.service.countPendingAttendances（与 /api/remedials/pending 同口径）
     // 多校区时取首个 id；countPendingAttendances 内部按单值过滤，多校区聚合留待该 service 单独适配
-    countPendingAttendances(campusIds?.[0]).catch(() => 0),
+    countPendingAttendances(orgScope, campusIds?.[0]).catch(() => 0),
     // 学员预警：近 14 天累计缺勤 ≥2
     getRepeatAbsentStudents(campusIds, undefined, orgScope),
     // 学员预警：课时余额 ≤2

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import type { HolidayPreset } from "@/lib/holiday-presets";
 import type { CreateHolidayInput, UpdateHolidayInput } from "@/schemas/holiday";
 import { parseDateUTC } from "@/lib/date-utils";
+import { assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import { scanHolidayConflicts } from "./holiday-conflict.service";
 
 /** 查询假期列表（campusId 传值时同时返回全局假期） */
@@ -76,9 +77,13 @@ export async function getAvailablePresetYears(): Promise<number[]> {
 /** 批量导入预设假期。items 可指定每个名称的级别覆盖（便于前端在导入前调整） */
 export async function importPresetHolidays(
   year: number,
+  orgScope: OrgScopeInput,
   campusId?: string | null,
   items?: { name: string; level?: 1 | 2 }[],
 ) {
+  // 入口守卫：指定校区时校验 campusId 归属可见 org（堵 campus_admin 传他人 org campusId 创建校区私有假期）
+  if (campusId) await assertCampusOrgAccess(orgScope, campusId);
+
   const presets = await getPresetsByYear(year);
   if (!presets) throw new Error(`暂无 ${year} 年的假期预设数据，请先在"预设数据源"中拉取`);
 
@@ -126,7 +131,7 @@ export async function importPresetHolidays(
   }
 
   // 后置：扫描冲突（导入新假期可能命中既有未开始排课）
-  const conflicts = imported > 0 ? await scanHolidayConflicts({ year }) : [];
+  const conflicts = imported > 0 ? await scanHolidayConflicts(orgScope, { year }) : [];
 
   return { imported, total: toImport.length, conflictCount: conflicts.length };
 }

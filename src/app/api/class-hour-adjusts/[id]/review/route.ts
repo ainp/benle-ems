@@ -32,7 +32,7 @@ async function handlePost(request: NextRequest, ctx: AuthContext, { params }: Ro
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
     // 使用当前用户 ID 作为审核人
-    const result = await reviewAdjust(id, parsed.data, ctx.userId);
+    const result = await reviewAdjust(id, parsed.data, ctx.userId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "审核失败";

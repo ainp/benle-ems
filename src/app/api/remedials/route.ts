@@ -6,7 +6,7 @@ import { sendRemedialNotification } from "@/services/wechat-notification.service
 import { success, error } from "@/lib/api-response";
 
 /** GET /api/remedials — 补课列表 */
-async function handleGet(request: NextRequest, _ctx: AuthContext) {
+async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const sp = request.nextUrl.searchParams;
     const parsed = remedialQuerySchema.safeParse({
@@ -22,7 +22,7 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
     });
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const { data, total } = await listRemedials(parsed.data);
+    const { data, total } = await listRemedials(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(data, { total, page: parsed.data.page, pageSize: parsed.data.pageSize });
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";
@@ -31,13 +31,13 @@ async function handleGet(request: NextRequest, _ctx: AuthContext) {
 }
 
 /** POST /api/remedials — 创建补课安排 */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const parsed = createRemedialSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await createRemedial(parsed.data);
+    const result = await createRemedial(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     // 异步发送家长补课通知（不阻塞响应）
     void sendRemedialNotification(result.id);
     return success(result);

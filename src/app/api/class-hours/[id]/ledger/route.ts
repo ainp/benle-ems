@@ -14,8 +14,9 @@ async function handleGet(request: NextRequest, ctx: AuthContext, { params }: Rou
   try {
     const { id } = await params;
 
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     // 先检查父课时记录的访问权限
-    const classHour = await getClassHourById(id);
+    const classHour = await getClassHourById(id, orgScope);
     if (!classHour) return notFound("课时记录不存在");
 
     const scope = getDataScope(ctx);
@@ -47,7 +48,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext, { params }: Rou
 
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await queryLedger(parsed.data);
+    const result = await queryLedger(parsed.data, orgScope);
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询日志失败";

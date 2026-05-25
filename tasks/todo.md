@@ -1,5 +1,16 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-05-25：Codex 工具调用解析失败诊断与修复
+
+> 症状：`The model's tool call could not be parsed (retry also failed)`；目标是在当前仓库定位导致工具调用 JSON/schema 无法解析的根因并修复。
+
+- [x] 读取 `tasks/lessons.md` 与最近 git log，确认历史约束和近期改动背景
+- [x] 全仓定位 `src/` 中 OpenAI/Codex/LLM 工具调用、`tools`、`tool_choice`、JSON schema、API 参数相关代码：`src/` 无 LLM function-calling，只有前端画布工具栏数组
+- [x] 检查 schema 合规性：`.claude/settings.json` 与 Codex 插件 `review-output.schema.json` 均可 JSON.parse，schema 无空 enum/非法 type
+- [x] 定位具体根因文件和行号：`CLAUDE.md:30/33/49/89-94` 与用户级 `~/.codex/AGENTS.md:28/45` 的伪工具/强制子代理/大文件上下文规则会诱导无效工具调用；本仓库新增 `AGENTS.md:9-14` 覆盖
+- [x] 运行类型检查/单元测试/专项验证，证明工具调用可正常解析：当前会话修复后继续成功执行 `exec_command`/`apply_patch` 工具调用；`codex doctor` 本地配置加载正常但受沙箱网络限制无法连 ChatGPT 端点
+- [x] 在本节记录最终根因、修复点和验证方式：根因不是业务 `src/`，而是 Codex/Claude 项目提示层使用不存在的 `AskUserQuestion` 伪工具并鼓励不可用子代理；修复为只调用真实工具名、普通文本兜底、定向读取大文件
+
 ## M2.5 批 1：销售线接入 withOrgScope — 2026-05-23
 
 > 对齐 `plan_franchise.md` M2.5 全仓 service 渐进接入 withOrgScope
@@ -228,6 +239,43 @@
 - [x] `./deploy.sh prod ssh-deploy` 成功
 - [x] prod smoke 7/7 全绿
 - [x] git commit `fix(franchise): M2.5 批 4A v6 — Codex stop-time review 第 10 轮：batchAttendance org 守卫改 fail-closed，堵 nullable organizationId 的 null==null 跨组织扣课时`
+
+## M2.5 批 4B：教学辅助线接入 withOrgScope — 2026-05-25
+
+> 对齐 `plan_franchise.md` M2.5 第 4 批拆分（4B = remedial/class-hour-*/combination/holiday-conflict）
+> 决策（用户已确认 2026-05-25）：① 一次性全做 7 service ② balance/generator 两个内部层补纵深防御（可选 orgScope 参数，传则 fail-closed 强制，不传=系统级兼容既有 cron/订单流调用方）
+
+### 模型 org 归属口径（决定过滤方式）
+- **ClassHour**：有 organizationId 直列 + 在 Extension 12 表 → 查询 `withOrgScope`，写入 Extension 自动注入
+- **Attendance**：有 organizationId 直列 + 在 12 表 → listPendingAttendances/countPendingAttendances 直接 `withOrgScope`
+- **ClassHourLedger**：无直列 → 走 `classHour.organizationId` 关系嵌套
+- **ClassHourAdjust**：无直列（campusId 非空）→ 走 `campus.organizationId` 嵌套
+- **Remedial**：无直列（campusId nullable，studentId 非空）→ 走 `student.organizationId` 嵌套（Student 有直列 canonical 列，比 nullable campus 更可靠）
+- **Combination**：无直列（campusId nullable）→ 走 `campus.organizationId` 嵌套（fail-closed，与 4A classroom 同款）
+
+### 4B v1：7 service 接入 + API 路由 ctx 注入
+- [ ] `class-hour-query.service.ts`：queryClassHours（+orgScope 参数 withOrgScope）/ getClassHourById（findUnique→findFirst withOrgScope 守卫）/ getStudentClassHourSummary（withOrgScope）/ queryLedger（classHour 嵌套）/ queryPendingAdjusts（campus 嵌套）
+- [ ] `class-hour-adjust.service.ts`（🔴 高危直接动 ClassHour 余额）：createAdjust 校验 classHourId+targetClassHourId org ∈ scope（findFirst withOrgScope 守卫）；reviewAdjust 经 adjust.classHour org 守卫
+- [ ] `remedial.service.ts`（Codex v3 点名补课攻击面源头）：createRemedial 校验 attendance/student/targetSchedule org；batchCreateRemedial 校验 targetSchedule+每条 attendance+每个 student org；listRemedials（student 嵌套）；listPendingAttendances/countPendingAttendances（Attendance withOrgScope）；update/complete/cancel findFirst 守卫；Balance.getBalance 串入 orgScope
+- [ ] `combination.service.ts`：queryCombinations（campus 嵌套）；createCombination（campusId present 时 assertCampusOrgAccess）；deleteCombination（findFirst campus 嵌套守卫）
+- [ ] `holiday-conflict.service.ts`：scanHolidayConflicts（schedule 查询 withOrgScope）；cancelScheduleForHoliday/setScheduleConflictDismissed（findFirst schedule withOrgScope 守卫）
+- [ ] `class-hour-balance.service.ts`（纵深防御）：getBalance/getBalanceByDeliveryMode/check/deduct 加可选 orgScope → ClassHour where 注入 organizationId；credit 对解析出的 classHour assert org；默认 undefined=系统级（兼容既有调用方）
+- [ ] `class-hour-generator.ts`（纵深防御）：generateClassHoursForOrder/recycleUnconsumedClassHours 加可选 orgScope → assert order.organizationId ∈ scope；默认 undefined=系统级
+- [ ] API 路由 ctx 注入：class-hours(GET) + class-hours/[id](GET) + class-hours/[id]/ledger(GET) + class-hour-adjusts(GET/POST) + class-hour-adjusts/[id]/review(POST) + combinations(GET/POST) + combinations/[id](DELETE) + schedule-holiday-conflicts(GET) + schedule-holiday-conflicts/[id](POST) + remedials(GET/POST) + remedials/[id](PATCH/POST) + remedials/batch(POST) + remedials/pending(GET)
+- [x] tsc --noEmit 0 错
+- [x] dev-test 端点 `/api/admin/dev-test-m2-5-batch4b-teaching-aux` 35/35 全绿（query × 11 + adjust 守卫 × 3 + remedial 守卫 × 9 + combination × 4 + holiday-conflict × 4 + balance/generator 纵深防御 × 4）
+- [x] `./deploy.sh prod ssh-deploy` 成功
+- [x] prod smoke 7/7 全绿（dev-test 403 + class-hours/class-hour-adjusts/combinations/remedials/pending-count/holiday-conflicts GET 字段契约）
+- [x] git commit `feat(franchise): M2.5 批 4B 教学辅助线接入 withOrgScope`
+
+### 4B v2 修复（Codex stop-time review 第 11 轮：reviewAdjust + holiday import 两处 fail-open）— 2026-05-25
+> 与 attendance v3-v6 同类：守卫了入口记录但未守卫「实际被改的资源」
+- [x] **finding 1 reviewAdjust**：原只用 campus.organizationId 守卫 adjust 入口，但实际被扣减的 `classHour`（line 111）与配对 `pairedCH`（line 159）用 findUnique 无 org 校验 → 跨 org 脏数据（adjust.campus 在 scope 但 classHourId 指向他人 org ClassHour）经审批扣减他人课时。改 findFirst + withOrgScope：primary 跨 org 直接 throw，paired 跨 org 跳过写入（均杜绝跨 org 写）
+- [x] **finding 2 importPresetHolidays**：未校验 `campusId` 归属 → campus_admin 可传他人 org campusId 创建校区私有假期。加 `assertCampusOrgAccess`（campusId 非空时，置于 getPresetsByYear 之前）
+- [x] dev-test 加 Case36（adjustDirty: campusA 入口 + classHourB 目标 → reviewAdjust(aCtx) 拒绝）+ Case36b（classHourB 余额未被改动二次确认）+ Case37（importPresetHolidays campusB 拒绝）
+- [x] dev verify 38/38 全绿 + tsc 0 错 + prod ssh-deploy + prod smoke 7/7 全绿
+- [x] git commit `fix(franchise): M2.5 批 4B v2 — Codex stop-time review 第 11 轮：reviewAdjust classHour org 守卫 + holiday import campusId 守卫`
+- [ ] 待办（举一反三，非 4B 范围，需与用户确认）：holiday CRUD（createHoliday/updateHoliday/deleteHoliday）+ queryHolidays 同样未做 org 隔离，属 settings 域，留作后续批次
 
 ---
 

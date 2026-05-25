@@ -5,8 +5,16 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
+import { assertOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
+
+/** 纵深防御：ClassHour where 注入 org 过滤（undefined=系统级不过滤） */
+function applyOrgScope<T extends Record<string, unknown>>(where: T, orgScope?: OrgScopeInput): T {
+  if (!orgScope || orgScope.orgScopeAll) return where;
+  const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+  return { ...where, organizationId: { in: orgIds } };
+}
 
 /**
  * 为已支付订单的课程项生成课时记录和 Ledger
@@ -19,7 +27,8 @@ export async function generateClassHoursForOrder(
   tx: TxClient,
   orderId: string,
   sourceType: string,
-  sourceId: string
+  sourceId: string,
+  orgScope?: OrgScopeInput,
 ) {
   const order = await tx.order.findUnique({
     where: { id: orderId },
@@ -27,6 +36,10 @@ export async function generateClassHoursForOrder(
   });
 
   if (!order) return;
+  // 纵深防御：传入 orgScope 时校验订单归属 org（防跨 org 触发课时生成）
+  if (orgScope && !assertOrgAccess(orgScope, order.organizationId)) {
+    throw new Error("无权为该订单生成课时");
+  }
 
   // 防重复：如果该订单已有课时记录则跳过
   const existing = await tx.classHour.count({ where: { orderId } });
@@ -99,9 +112,10 @@ export async function recycleUnconsumedClassHours(
   tx: TxClient,
   orderId: string,
   errorContext: string,
+  orgScope?: OrgScopeInput,
 ): Promise<{ recycled: number; ids: string[] }> {
   const classHours = await tx.classHour.findMany({
-    where: { orderId },
+    where: applyOrgScope({ orderId }, orgScope),
     select: { id: true, period: true, periodRemains: true },
   });
   const consumed = classHours.filter((ch) => ch.periodRemains < ch.period);

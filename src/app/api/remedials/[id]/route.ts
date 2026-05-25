@@ -7,23 +7,24 @@ import { success, error } from "@/lib/api-response";
 type RouteParams = { params: Promise<{ id: string }> };
 
 /** PUT /api/remedials/[id] — 更新补课（编辑/完成/取消） */
-async function handlePut(request: NextRequest, _ctx: AuthContext, { params }: RouteParams) {
+async function handlePut(request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
     const { id } = await params;
     const body = await request.json();
+    const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
 
     if (body._action === "complete") {
-      const result = await completeRemedial(id);
+      const result = await completeRemedial(id, orgScope);
       return success(result);
     }
     if (body._action === "cancel") {
-      const result = await cancelRemedial(id);
+      const result = await cancelRemedial(id, orgScope);
       return success(result);
     }
     if (body._action === "update") {
       const parsed = updateRemedialSchema.safeParse(body);
       if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
-      const result = await updateRemedial(id, parsed.data);
+      const result = await updateRemedial(id, parsed.data, orgScope);
       return success(result);
     }
 

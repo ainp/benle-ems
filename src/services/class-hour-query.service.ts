@@ -1,18 +1,34 @@
 import { prisma } from "@/lib/prisma";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import type {
   ClassHourQueryInput,
   LedgerQueryInput,
 } from "@/schemas/class-hour";
 
+/**
+ * ClassHourLedger / ClassHourAdjust 无 organizationId 直列：
+ * Ledger 走 classHour.organizationId 嵌套，Adjust 走 campus.organizationId 嵌套。
+ * fail-closed：orgScopeAll=false 且 orgIds=[] 时拼 ["__NO_ORG__"] 必返 0 行。
+ */
+function nestedOrgWhere(
+  orgScope: OrgScopeInput,
+  relation: "classHour" | "campus",
+): Record<string, unknown> {
+  if (orgScope.orgScopeAll) return {};
+  const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
+  return { [relation]: { organizationId: { in: orgIds } } };
+}
+
 // ========== 课时余额查询 ==========
 
 /** 查询课时余额列表 */
-export async function queryClassHours(input: ClassHourQueryInput) {
+export async function queryClassHours(input: ClassHourQueryInput, orgScope: OrgScopeInput) {
   const { campusId, studentId, courseId, deprecated, salesUserId, teacherUserId, page, pageSize } = input;
   const skip = (page - 1) * pageSize;
 
+  // ClassHour 有 organizationId 直列 → withOrgScope 直接过滤
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const where: Record<string, any> = {};
+  const where: Record<string, any> = withOrgScope({}, orgScope);
   if (campusId) where.campusId = campusId;
   if (studentId) where.studentId = studentId;
   if (courseId) where.courseId = courseId;
@@ -55,10 +71,10 @@ export async function queryClassHours(input: ClassHourQueryInput) {
   return { data, total, page, pageSize };
 }
 
-/** 获取课时详情（含 Ledger） */
-export async function getClassHourById(id: string) {
-  return prisma.classHour.findUnique({
-    where: { id },
+/** 获取课时详情（含 Ledger）— org 守卫：不在 scope 内返回 null（API 层转 404） */
+export async function getClassHourById(id: string, orgScope: OrgScopeInput) {
+  return prisma.classHour.findFirst({
+    where: withOrgScope({ id }, orgScope),
     include: {
       student: { select: { id: true, name: true } },
       campus: { select: { id: true, name: true } },
@@ -77,8 +93,8 @@ export async function getClassHourById(id: string) {
 }
 
 /** 查询学生课时汇总 */
-export async function getStudentClassHourSummary(studentId: string, campusId?: string) {
-  const where: Record<string, unknown> = { studentId, deprecated: false };
+export async function getStudentClassHourSummary(studentId: string, orgScope: OrgScopeInput, campusId?: string) {
+  const where: Record<string, unknown> = withOrgScope({ studentId, deprecated: false }, orgScope);
   if (campusId) where.campusId = campusId;
 
   const classHours = await prisma.classHour.findMany({
@@ -102,19 +118,20 @@ export async function getStudentClassHourSummary(studentId: string, campusId?: s
 
 // ========== Ledger 查询 ==========
 
-/** 查询课时变更日志 */
-export async function queryLedger(input: LedgerQueryInput) {
+/** 查询课时变更日志（ClassHourLedger 无直列 → classHour.organizationId 嵌套过滤） */
+export async function queryLedger(input: LedgerQueryInput, orgScope: OrgScopeInput) {
   const { classHourId, page, pageSize } = input;
   const skip = (page - 1) * pageSize;
 
+  const where = { classHourId, ...nestedOrgWhere(orgScope, "classHour") };
   const [data, total] = await Promise.all([
     prisma.classHourLedger.findMany({
-      where: { classHourId },
+      where,
       skip,
       take: pageSize,
       orderBy: { createdAt: "desc" },
     }),
-    prisma.classHourLedger.count({ where: { classHourId } }),
+    prisma.classHourLedger.count({ where }),
   ]);
 
   return { data, total, page, pageSize };
@@ -122,9 +139,9 @@ export async function queryLedger(input: LedgerQueryInput) {
 
 // ========== 待审核调整查询 ==========
 
-/** 查询待审核调整列表 */
-export async function queryPendingAdjusts(campusId?: string) {
-  const where: Record<string, unknown> = { status: 1 };
+/** 查询待审核调整列表（ClassHourAdjust 无直列 → campus.organizationId 嵌套过滤） */
+export async function queryPendingAdjusts(orgScope: OrgScopeInput, campusId?: string) {
+  const where: Record<string, unknown> = { status: 1, ...nestedOrgWhere(orgScope, "campus") };
   if (campusId) where.campusId = campusId;
 
   return prisma.classHourAdjust.findMany({

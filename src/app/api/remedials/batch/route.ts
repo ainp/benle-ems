@@ -6,13 +6,13 @@ import { sendRemedialNotification } from "@/services/wechat-notification.service
 import { success, error } from "@/lib/api-response";
 
 /** POST /api/remedials/batch — 批量安排插班补课到同一目标排课 */
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const parsed = batchCreateRemedialSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const result = await batchCreateRemedial(parsed.data);
+    const result = await batchCreateRemedial(parsed.data, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     // 异步发送家长通知
     for (const id of result.ids) void sendRemedialNotification(id);
     return success(result);

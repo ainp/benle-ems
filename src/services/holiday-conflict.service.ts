@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
 /**
  * 排课与假期冲突项
@@ -34,10 +35,13 @@ export type HolidayConflictItem = {
  * - holiday.level = 1（强制停课）
  * - 全局假期 + schedule 所属校区的私有假期
  */
-export async function scanHolidayConflicts(params?: {
-  year?: number;
-  includeDismissed?: boolean;
-}): Promise<HolidayConflictItem[]> {
+export async function scanHolidayConflicts(
+  orgScope: OrgScopeInput,
+  params?: {
+    year?: number;
+    includeDismissed?: boolean;
+  },
+): Promise<HolidayConflictItem[]> {
   const where: Record<string, unknown> = {
     deletedAt: null,
     status: 1,
@@ -67,11 +71,15 @@ export async function scanHolidayConflicts(params?: {
     return filter;
   });
 
-  const scheduleWhere: Record<string, unknown> = {
-    deletedAt: null,
-    status: 0,
-    OR: orFilters,
-  };
+  // Schedule 有 organizationId 直列 → withOrgScope 过滤（只扫可见 org 的排课）
+  const scheduleWhere: Record<string, unknown> = withOrgScope(
+    {
+      deletedAt: null,
+      status: 0,
+      OR: orFilters,
+    },
+    orgScope,
+  );
   if (!params?.includeDismissed) scheduleWhere.holidayConflictDismissed = false;
 
   const schedules = await prisma.schedule.findMany({
@@ -115,16 +123,26 @@ export async function scanHolidayConflicts(params?: {
   return result;
 }
 
-/** 取消排课（status=2） */
-export async function cancelScheduleForHoliday(scheduleId: string) {
+/** 取消排课（status=2）— 入口加 org 守卫 */
+export async function cancelScheduleForHoliday(scheduleId: string, orgScope: OrgScopeInput) {
+  const guard = await prisma.schedule.findFirst({
+    where: withOrgScope({ id: scheduleId }, orgScope),
+    select: { id: true },
+  });
+  if (!guard) throw new Error("排课不存在");
   return prisma.schedule.update({
     where: { id: scheduleId },
     data: { status: 2 },
   });
 }
 
-/** 标记忽略 / 取消忽略 */
-export async function setScheduleConflictDismissed(scheduleId: string, dismissed: boolean) {
+/** 标记忽略 / 取消忽略 — 入口加 org 守卫 */
+export async function setScheduleConflictDismissed(scheduleId: string, dismissed: boolean, orgScope: OrgScopeInput) {
+  const guard = await prisma.schedule.findFirst({
+    where: withOrgScope({ id: scheduleId }, orgScope),
+    select: { id: true },
+  });
+  if (!guard) throw new Error("排课不存在");
   return prisma.schedule.update({
     where: { id: scheduleId },
     data: { holidayConflictDismissed: dismissed },

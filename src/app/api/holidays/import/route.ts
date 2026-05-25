@@ -4,13 +4,14 @@ import { importHolidaysSchema } from "@/schemas/holiday";
 import { importPresetHolidays } from "@/services/holiday.service";
 import { success, error } from "@/lib/api-response";
 
-async function handlePost(request: NextRequest, _ctx: AuthContext) {
+async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
     const parsed = importHolidaysSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
     const result = await importPresetHolidays(
       parsed.data.year,
+      { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
       parsed.data.campusId,
       parsed.data.items,
     );
