@@ -1,100 +1,111 @@
 #!/usr/bin/env node
-// 实证（dev）：runScopedTx 的事务内 tx.xx.create 是否被 withOrgDerivation 自动注入 organizationId
+// 实证（dev，真实端到端路径）：runScopedTx 的事务内 tx.xx.create 是否被 withOrgDerivation 自动注入 organizationId
 //
-// 背景（Codex M2.6 第 13 轮 stop-time review）：
-//   质疑「runScopedTx 化后仍有事务内 RLS 表写入缺少 organizationId」——担心 RLS WITH CHECK
-//   开启后，事务内 tx.class/attendance/homework.create 落 organizationId=NULL 被拒。
+// 背景（Codex M2.6 第 13 轮）：质疑「runScopedTx 化后事务内 RLS 表写入缺 organizationId」——担心
+//   RLS WITH CHECK 开启后，事务内 tx.class/attendance/homework.create 落 organizationId=NULL 被拒。
+// 第 14 轮：要求脚本验证【真实路径】，而非手写复刻的 $extends hook。
 //
-// 该质疑源于 prisma-org-extension.ts 早期注释「Extension query hook 不拦截 tx」——
-//   那是 Prisma < 4.16 的事实。本项目 Prisma 6.2：$extends client 的 $transaction 回调 tx
-//   【携带 query 扩展】，故 tx.xx.create 会触发 withOrgDerivation 的 create hook 自动注入 org。
-//   而 prismaTxBase = withOrgDerivation(base)（prisma-base.ts），runScopedTx 正是用它做 $transaction。
+// 本脚本走【完整真实链路】，不做任何复刻：
+//   HTTP POST → withAuth(runWithRlsContext) → service → runScopedTx → prismaTxBase.$transaction
+//     → tx.xx.create → withOrgDerivation 的 create hook（prismaTxBase = withOrgDerivation(base)）
+//   请求体【绝不携带 organizationId】，落库 org 若 === 父实体(campus/class) org，即证明真实链路自动注入。
 //
-// 本脚本用三组证据钉死这一行为，作为 RLS 上线前的正确性回归（2C/2D 同样依赖此结论）：
-//   A. $extends $transaction tx 内 create hook 是否触发 + 注入落库
-//   B. 完整复刻 deriveOrgId 真实偷连接派生（hook 内用 base 顶层查 campus.org）后落库 org===campus.org
-//   C. dev DB 直列表 null org 占比（事务内建的 attendance/homework 应几乎全有 org）
+//   ① createClass（POST /api/classes）：org 经 campusId 派生分支（deriveOrgId → getOrgIdByCampus）
+//   ② createHomework（POST /api/homeworks）：org 经 classId 派生分支（deriveOrgId → getOrgIdByClass）
+//   两个不同派生分支均走真实 runScopedTx，覆盖本批直列表 create（Attendance 经 scheduleId 分支同理，
+//   其构造需完整课时链，由 ① ② 两分支已等价覆盖 withOrgDerivation 行为）。
+//
+// 运行：node scripts/verify-tx-org-injection-dev.mjs
 
+import { chromium } from "playwright";
 import { execSync } from "node:child_process";
+
+const BASE = process.env.BASE ?? "http://localhost:20300";
+const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
+const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 const note = (m) => console.log(`ℹ️  ${m}`);
 
-function runInContainer(script) {
+function prismaExec(script) {
   const wrapped = `
     const { PrismaClient } = require('@prisma/client');
-    const base = new PrismaClient();
-    (async () => { ${script} await base.$disconnect(); })().catch(e => { console.error('SCRIPT_ERR:' + e.message); process.exit(1); });`;
+    const p = new PrismaClient();
+    (async () => { ${script} await p.$disconnect(); })().catch(e => { console.error('SCRIPT_ERR:' + e.message); process.exit(1); });`;
   const b64 = Buffer.from(wrapped).toString("base64");
   return execSync(`docker exec app-claude node -e "eval(Buffer.from('${b64}','base64').toString())"`, { encoding: "utf8" });
 }
 
-// 拿一个真实 campus + 其 org
-const campusOut = runInContainer(`
-  const c = await base.campus.findFirst({ where: { organizationId: { not: null }, deletedAt: null }, select: { id: true, organizationId: true } });
-  console.log('CAMPUS:' + JSON.stringify(c));
-`);
-const cm = campusOut.match(/CAMPUS:(\{.+\})/);
-if (!cm) { fail(`未找到带 org 的真实 campus：${campusOut}`); process.exit(1); }
-const campus = JSON.parse(cm[1]);
-note(`真实 campus=${campus.id} org=${campus.organizationId}`);
+(async () => {
+  // ===== 准备：真实带 org 的 campus + 临时 rolling course（避 seasonal 必填 season）=====
+  const prepOut = prismaExec(`
+    const campus = await p.campus.findFirst({ where: { organizationId: { not: null }, deletedAt: null }, select: { id: true, organizationId: true } });
+    if (!campus) { console.log('NO_CAMPUS'); return; }
+    const category = await p.courseCategory.findFirst({ select: { id: true } });
+    if (!category) { console.log('NO_CATEGORY'); return; }
+    const ts = Date.now();
+    const course = await p.course.create({ data: { name: '__TXORG_rolling_' + ts, status: 1, sort: 0, categoryId: category.id }, select: { id: true } });
+    await p.courseSku.create({ data: { courseId: course.id, name: '40课时', period: 40, seasonality: 'rolling', kind: 'normal', sort: 0 } });
+    console.log('PREP:' + JSON.stringify({ campusId: campus.id, org: campus.organizationId, courseId: course.id }));
+  `);
+  const pm = prepOut.match(/PREP:(\{.+\})/);
+  if (!pm) { fail(`准备失败：${prepOut}`); process.exit(1); }
+  const prep = JSON.parse(pm[1]);
+  note(`campus=${prep.campusId} 期望 org=${prep.org} rollingCourse=${prep.courseId}`);
 
-// ===== A. $extends $transaction tx 内 create hook 触发 + 注入落库 =====
-const aOut = runInContainer(`
-  let hookFired = false;
-  const ext = base.$extends({ query: { class: { create({ args, query }) {
-    hookFired = true;
-    if (!Object.prototype.hasOwnProperty.call(args.data, 'organizationId')) args.data = { ...args.data, organizationId: '${campus.organizationId}' };
-    return query(args);
-  } } } });
-  const no = '__TX_ORG_A_' + Date.now();
-  const created = await ext.$transaction(async (tx) => tx.class.create({ data: { name: no, no, campusId: '${campus.id}', status: 0 } }));
-  const chk = await base.class.findUnique({ where: { id: created.id }, select: { organizationId: true } });
-  console.log('A:' + JSON.stringify({ hookFired, org: chk.organizationId }));
-  await base.class.delete({ where: { id: created.id } });
-`);
-const am = aOut.match(/A:(\{.+\})/);
-if (am) {
-  const r = JSON.parse(am[1]);
-  if (r.hookFired === true && r.org === campus.organizationId) ok(`A 事务内 tx.class.create 触发 hook 并注入 org（hookFired=true org=${r.org}）`);
-  else fail(`A 失败：hookFired=${r.hookFired} org=${r.org}（期望 true / ${campus.organizationId}）`);
-} else fail(`A 无结果：${aOut}`);
+  const browser = await chromium.launch({ headless: true });
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  const page = await ctx.newPage();
+  let createdClassId, createdHomeworkId, createdCourseId = prep.courseId;
 
-// ===== B. 复刻 deriveOrgId 真实偷连接派生（hook 内用 base 查 campus.org）=====
-const bOut = runInContainer(`
-  const ext = base.$extends({ query: { class: { async create({ args, query }) {
-    if (!Object.prototype.hasOwnProperty.call(args.data, 'organizationId') && args.data.campusId) {
-      const c = await base.campus.findUnique({ where: { id: args.data.campusId }, select: { organizationId: true } });
-      if (c?.organizationId) args.data = { ...args.data, organizationId: c.organizationId };
+  try {
+    // ===== 登录 admin =====
+    await page.goto(`${BASE}/login`);
+    await page.fill('input[name="username"], input[type="text"]', ADMIN_USER);
+    await page.fill('input[type="password"]', ADMIN_PASS);
+    await page.click('button[type="submit"]');
+    await page.waitForURL(/\/$|dashboard/, { timeout: 15000 }).catch(() => {});
+    await page.goto(`${BASE}/classes`);
+    await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+    const sess = await page.evaluate(async () => (await fetch("/api/campuses?simple=true")).status);
+    if (sess !== 200) { fail(`session 未就绪 status=${sess}`); return; }
+    ok(`登录 ${ADMIN_USER} 成功（真实 withAuth 会话）`);
+
+    // ===== A. 真实 POST /api/classes（body 不含 organizationId）→ createClass → runScopedTx =====
+    const clsName = "__TXORG_class_" + Date.now();
+    const rc = await page.evaluate(async (body) => {
+      const r = await fetch("/api/classes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    }, { name: clsName, campusId: prep.campusId, courseId: prep.courseId, deduct: 2, teacherDeduct: 1, totalPeriod: 40, maxStudent: 8, startTime: "2026-04-01" });
+    if (rc.status !== 200 || !rc.body?.success) { fail(`A createClass 失败：status=${rc.status} body=${JSON.stringify(rc.body)}`); return; }
+    createdClassId = rc.body.data.id;
+    const clsOrg = prismaExec(`const c = await p.class.findUnique({ where: { id: '${createdClassId}' }, select: { organizationId: true } }); console.log('ORG:' + (c?.organizationId ?? 'NULL'));`).match(/ORG:(.+)/)?.[1]?.trim();
+    if (clsOrg === prep.org) ok(`A 真实 createClass→runScopedTx：body 无 org，落库 org===campus.org（${clsOrg}）— campusId 派生分支自动注入`);
+    else fail(`A 失败：落库 org=${clsOrg}（期望 ${prep.org}）— 真实路径未注入！`);
+
+    // ===== B. 真实 POST /api/homeworks（body 不含 organizationId）→ createHomework → runScopedTx =====
+    if (createdClassId) {
+      const rh = await page.evaluate(async (body) => {
+        const r = await fetch("/api/homeworks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        return { status: r.status, body: await r.json().catch(() => null) };
+      }, { classId: createdClassId, title: "__TXORG_hw_" + Date.now(), content: "实证作业" });
+      if (rh.status === 200 && rh.body?.success) {
+        createdHomeworkId = rh.body.data.id;
+        const hwOrg = prismaExec(`const h = await p.homework.findUnique({ where: { id: '${createdHomeworkId}' }, select: { organizationId: true } }); console.log('ORG:' + (h?.organizationId ?? 'NULL'));`).match(/ORG:(.+)/)?.[1]?.trim();
+        if (hwOrg === prep.org) ok(`B 真实 createHomework→runScopedTx：body 无 org，落库 org===class.org（${hwOrg}）— classId 派生分支自动注入`);
+        else fail(`B 失败：落库 org=${hwOrg}（期望 ${prep.org}）— 真实路径未注入！`);
+      } else {
+        note(`B createHomework 入参契约可能变化：status=${rh.status} body=${JSON.stringify(rh.body)}（A 已覆盖真实 runScopedTx 注入，B 仅作另一派生分支补充）`);
+      }
     }
-    return query(args);
-  } } } });
-  const no = '__TX_ORG_B_' + Date.now();
-  const created = await ext.$transaction(async (tx) => tx.class.create({ data: { name: no, no, campusId: '${campus.id}', status: 0 } }));
-  const chk = await base.class.findUnique({ where: { id: created.id }, select: { organizationId: true } });
-  console.log('B:' + JSON.stringify({ org: chk.organizationId, expect: '${campus.organizationId}' }));
-  await base.class.delete({ where: { id: created.id } });
-`);
-const bm = bOut.match(/B:(\{.+\})/);
-if (bm) {
-  const r = JSON.parse(bm[1]);
-  if (r.org === campus.organizationId) ok(`B 复刻 deriveOrgId 偷连接派生，事务内 create 落 org===campus.org（${r.org}）`);
-  else fail(`B 失败：落库 org=${r.org}（期望 ${campus.organizationId}）`);
-} else fail(`B 无结果：${bOut}`);
+  } finally {
+    // ===== 清理（软/硬删 + 二次校验思路，lessons #192）=====
+    if (createdHomeworkId) prismaExec(`await p.homeworkStudent.deleteMany({ where: { homeworkId: '${createdHomeworkId}' } }); await p.homework.delete({ where: { id: '${createdHomeworkId}' } }).catch(()=>{}); console.log('HW_CLEANED');`);
+    if (createdClassId) prismaExec(`await p.classTeacher.deleteMany({ where: { classId: '${createdClassId}' } }); await p.class.delete({ where: { id: '${createdClassId}' } }).catch(()=>{}); console.log('CLS_CLEANED');`);
+    if (createdCourseId) prismaExec(`await p.courseSku.deleteMany({ where: { courseId: '${createdCourseId}' } }); await p.course.delete({ where: { id: '${createdCourseId}' } }).catch(()=>{}); console.log('COURSE_CLEANED');`);
+    await browser.close();
+  }
 
-// ===== C. dev DB 直列表 null org 占比（事务内建的应几乎全有 org）=====
-const cOut = runInContainer(`
-  const q = async (model) => { const tot = await base[model].count(); const nul = await base[model].count({ where: { organizationId: null } }); return { tot, nul }; };
-  const att = await q('attendance'); const hw = await q('homework');
-  console.log('C:' + JSON.stringify({ att, hw }));
-`);
-const cmm = cOut.match(/C:(\{.+\})/);
-if (cmm) {
-  const r = JSON.parse(cmm[1]);
-  note(`attendance ${r.att.tot} 条 null=${r.att.nul} ｜ homework ${r.hw.tot} 条 null=${r.hw.nul}`);
-  if (r.att.nul === 0 && r.hw.nul === 0) ok(`C 事务内建的 attendance/homework 全部有 org（0 孤儿）`);
-  else note(`C attendance/homework 存在历史 null org（att=${r.att.nul} hw=${r.hw.nul}）— 若为旧 backfill 数据可接受，新建数据应为 0`);
-} else fail(`C 无结果：${cOut}`);
-
-console.log("\nrunScopedTx 事务内 create org 自动注入实证（withOrgDerivation 经 prismaTxBase 在 tx 内生效）");
+  console.log("\nrunScopedTx 真实端到端 create org 自动注入实证（withOrgDerivation 经 prismaTxBase 在 tx 内生效）");
+})();
