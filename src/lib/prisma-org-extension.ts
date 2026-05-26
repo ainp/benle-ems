@@ -115,7 +115,9 @@ async function getOrgIdByClass(client: PrismaClient, classId: string): Promise<s
 //   tx.xxx 调用（事务客户端不继承 Extension）」—— 那是 Prisma < 4.16 的事实。本项目 Prisma 6.2：
 //   $extends client 的 $transaction 回调 tx【携带 query 扩展】，故 prismaTxBase（= withOrgDerivation(base)，
 //   见 prisma-base.ts）做的事务内 tx.xx.create 会触发本文件 create hook、自动派生注入 organizationId。
-//   实证：scripts/verify-tx-org-injection-dev.mjs —— runScopedTx 内 tx.class.create 不传 org → 落 org===campus.org。
+//   实证：dev-test-rls-phase1 端点 B8（脚本 verify-rls-phase1-dev.mjs，17/17）—— RLS 强开
+//   （__setRlsEnabledForTest）下真实 runScopedTx(scope=orgA) 内 tx.class.create 不传 org →
+//   经 campusId 派生注入 orgA → WITH CHECK 通过、落 org=orgA（与 B4 显式跨 org 写被拦成对）。
 //   因此「事务内 create 落 NULL」的旧前提已不成立；runScopedTx 内对直列表（Class/Schedule/Attendance/
 //   Homework/ClassHour 等 13 张 MODELS）的 create 无需手动补 org，hook 已覆盖。
 //
