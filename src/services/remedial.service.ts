@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import type {
   CreateRemedialInput,
@@ -423,7 +424,7 @@ export async function countPendingAttendances(orgScope: OrgScopeInput, campusId?
  * - 事务内批量创建
  */
 export async function batchCreateRemedial(input: BatchCreateRemedialInput, orgScope: OrgScopeInput) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     // 入口守卫：目标排课必须在可见 org（Schedule 有直列）
     const targetSchedule = await tx.schedule.findFirst({
       where: withOrgScope({ id: input.scheduleId }, orgScope),

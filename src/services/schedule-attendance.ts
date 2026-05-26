@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { Prisma } from "@prisma/client";
 import type { BatchAttendanceInput } from "@/schemas/class";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
@@ -94,7 +95,8 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
   const invalid = recordStudentIds.filter((sid) => !allowedStudentIds.has(sid));
   if (invalid.length > 0) throw new Error("存在不属于该班级的考勤对象");
 
-  return prisma.$transaction(async (tx) => {
+  const completedRemedialIds: string[] = [];
+  const attendanceResults = await runScopedTx(async (tx) => {
     const results: { studentId: string; attendanceId: string; deducted: number; status: number; isRemedial: boolean }[] = [];
 
     for (const record of input.records) {
@@ -157,8 +159,8 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
       results.push({ studentId: record.studentId, attendanceId: attendance.id, deducted: deduct, status: record.status, isRemedial: pendingRemedials.length > 0 });
       for (const pr of pendingRemedials) {
         await tx.remedial.update({ where: { id: pr.id }, data: { status: 1 } });
-        // 异步发送补课完成通知（事务外）
-        void sendRemedialCompleteNotification(pr.id);
+        // 收集待通知 ID，事务提交后体外发送（helper 内部用全局 prisma，不能在 runScopedTx 体内触发守卫）
+        completedRemedialIds.push(pr.id);
       }
 
       if (deduct > 0) {
@@ -194,6 +196,10 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
 
     return results;
   });
+
+  // 事务提交后再发补课完成通知（fire-and-forget；helper 内部用全局 prisma，须在 runScopedTx 体外执行）
+  for (const id of completedRemedialIds) void sendRemedialCompleteNotification(id);
+  return attendanceResults;
 }
 
 /** 修改单条考勤状态（事务：回滚/补扣课时 + 更新 Attendance + Ledger）— 入口加 org 守卫 */
@@ -216,8 +222,8 @@ export async function modifyAttendance(
   const oldDeducted = attendance.status === 1 || attendance.status === 2;
   const newDeducted = newStatus === 1 || newStatus === 2;
 
-  return prisma.$transaction(async (tx) => {
-    const affectedClassHourIds = new Set<string>();
+  const affectedClassHourIds = new Set<string>();
+  const modifyResult = await runScopedTx(async (tx) => {
 
     // 旧状态扣了课时 → 按本条考勤回滚对应 Ledger
     if (oldDeducted && !newDeducted) {
@@ -263,14 +269,16 @@ export async function modifyAttendance(
       });
     }
 
-    // 事务提交后异步检查 Sales + Parent 余额通知
-    for (const id of affectedClassHourIds) {
-      void checkAndNotifySalesLowBalance(id);
-      void checkAndNotifyParentLowBalance(id);
-    }
-
     return { attendanceId, oldStatus: attendance.status, newStatus, deductChange: newDeduct - attendance.deduct };
   });
+
+  // 事务提交后再检查 Sales + Parent 余额通知（fire-and-forget；helper 用全局 prisma，须在 runScopedTx 体外执行）
+  for (const id of affectedClassHourIds) {
+    void checkAndNotifySalesLowBalance(id);
+    void checkAndNotifyParentLowBalance(id);
+  }
+
+  return modifyResult;
 }
 
 /** 撤销排课的全部考勤（事务：回滚所有课时 + 删除 Attendance + Schedule.status→0）— 入口加 org 守卫 */
@@ -287,7 +295,7 @@ export async function revokeAttendance(
   if (schedule.status !== 1) throw new Error("仅已完成的排课可撤销考勤");
   if (schedule.attendances.length === 0) throw new Error("该排课没有考勤记录");
 
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     // 按考勤 ID 逐条回滚（Ledger 以 sourceId=attendance.id 为优先，兼容旧数据 sourceId=scheduleId）
     for (const att of schedule.attendances) {
       if (att.deduct > 0) {

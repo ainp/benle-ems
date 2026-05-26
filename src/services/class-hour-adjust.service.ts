@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import { withOrgScope, assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import type { CreateAdjustInput, ReviewAdjustInput } from "@/schemas/class-hour";
 import { checkAndNotifySalesLowBalance, checkAndNotifyParentLowBalance } from "./wechat-notification.service";
@@ -29,7 +30,7 @@ export async function createAdjust(input: CreateAdjustInput, orgScope: OrgScopeI
     const target = await prisma.classHour.findFirst({ where: withOrgScope({ id: input.targetClassHourId }, orgScope) });
     if (!target) throw new Error("目标课时记录不存在");
 
-    return prisma.$transaction(async (tx) => {
+    return runScopedTx(async (tx) => {
       const outNo = generateAdjustNo();
       const inNo = generateAdjustNo();
 
@@ -95,7 +96,8 @@ export async function reviewAdjust(adjustId: string, input: ReviewAdjustInput, c
   if (!adjust) throw new Error("调整记录不存在");
   if (adjust.status !== 1) throw new Error("该调整已审核");
 
-  return prisma.$transaction(async (tx) => {
+  const notifyClassHourIds: string[] = [];
+  const result = await runScopedTx(async (tx) => {
     await tx.classHourAdjust.update({
       where: { id: adjustId },
       data: {
@@ -187,20 +189,25 @@ export async function reviewAdjust(adjustId: string, input: ReviewAdjustInput, c
       }
     }
 
-    // 异步检查 Sales + Parent 余额不足通知（DEDUCT/TRANSFER_OUT 减少了课时）
+    // 收集待通知 classHourId（DEDUCT/TRANSFER_OUT 减少了课时），事务提交后体外发送
     if (adjust.classHourId && adjust.operatePeriod < 0) {
-      void checkAndNotifySalesLowBalance(adjust.classHourId);
-      void checkAndNotifyParentLowBalance(adjust.classHourId);
+      notifyClassHourIds.push(adjust.classHourId);
     }
     // 配对记录（TRANSFER_OUT 的对端 TRANSFER_IN 不检查，因为是增加课时；但 TRANSFER_OUT 本身减少了课时需检查）
     if (adjust.pairedAdjustId) {
       const pairedAdj = await tx.classHourAdjust.findUnique({ where: { id: adjust.pairedAdjustId } });
       if (pairedAdj?.classHourId && pairedAdj.operatePeriod < 0) {
-        void checkAndNotifySalesLowBalance(pairedAdj.classHourId);
-        void checkAndNotifyParentLowBalance(pairedAdj.classHourId);
+        notifyClassHourIds.push(pairedAdj.classHourId);
       }
     }
 
     return { approved: true };
   });
+
+  // 事务提交后再检查 Sales + Parent 余额通知（fire-and-forget；helper 用全局 prisma，须在 runScopedTx 体外执行）
+  for (const id of notifyClassHourIds) {
+    void checkAndNotifySalesLowBalance(id);
+    void checkAndNotifyParentLowBalance(id);
+  }
+  return result;
 }

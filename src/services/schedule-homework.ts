@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { CreateHomeworkInput } from "@/schemas/class";
 import { parseDateUTC } from "@/lib/date-utils";
 
@@ -6,7 +7,7 @@ import { parseDateUTC } from "@/lib/date-utils";
 export async function createHomework(input: CreateHomeworkInput & { creatorId: string }) {
   const { studentIds, creatorId, ...data } = input;
 
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const homework = await tx.homework.create({
       data: {
         ...data,

@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type {
   CreateClassInput,
   UpdateClassInput,
@@ -150,7 +151,7 @@ export async function createClass(
   const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const no = generateClassNo();
 
-  const cls = await prisma.$transaction(async (tx) => {
+  const cls = await runScopedTx(async (tx) => {
     const resolved = rest.courseId
       ? await resolveCourseSeasonality(tx, rest.courseId, season, seasonYear)
       : { season: season ?? null, seasonYear: seasonYear ?? null };
@@ -189,7 +190,7 @@ export async function updateClass(id: string, input: UpdateClassInput, orgScope:
   const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
   const seasonalFieldsTouched = rest.courseId !== undefined || season !== undefined || seasonYear !== undefined;
 
-  const cls = await prisma.$transaction(async (tx) => {
+  const cls = await runScopedTx(async (tx) => {
     // 入口守卫：班级必须在可见 org
     const guard = await tx.class.findFirst({
       where: withOrgScope({ id, deletedAt: null }, orgScope),
@@ -302,7 +303,7 @@ export async function deleteClass(
   });
 
   // 事务内硬删除所有关联数据
-  await prisma.$transaction(async (tx) => {
+  await runScopedTx(async (tx) => {
     // 1. 删除作业相关附件
     await tx.homeworkAttachment.deleteMany({
       where: {
@@ -421,7 +422,7 @@ export async function enrollStudents(
   studentIds: string[],
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const cls = await tx.class.findFirst({
       where: withOrgScope({ id: classId }, orgScope),
       select: { id: true, maxStudent: true, courseId: true, season: true, seasonYear: true, deduct: true },
