@@ -54,6 +54,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
   const cases: CaseResult[] = [];
   let orgA: { id: string } | null = null;
   let orgB: { id: string } | null = null;
+  let campusA: { id: string } | null = null;
   const tagWhere = { name: { startsWith: TAG } };
 
   try {
@@ -107,6 +108,11 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       `INSERT INTO students (id,name,"updatedAt","organizationId") VALUES ($1,$2,now(),$3)`,
       `${TAG}sb_${ts}`, `${TAG}B`, orgB.id,
     );
+    // campusA 归属 orgA（raw 无 withOrgDerivation extension → 显式写 org）——供 B8 的 class.create 经 campusId 派生 orgA
+    campusA = await raw.campus.create({
+      data: { name: `${TAG}CampusA_${ts}`, organizationId: orgA.id },
+      select: { id: true },
+    });
 
     // A4：runScopedTx 内上下文不变形——orgId/bypass 原样保留（不再注入 suppress 开关）
     const a4 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
@@ -226,6 +232,32 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       ok: b7Cnt === 2 && b7Err === "",
     });
 
+    // B8：RLS 强开 + 真实 runScopedTx(scope=orgA) 内对真实业务表 tx.class.create【不传 organizationId】→
+    //   prismaTxBase 的 withOrgDerivation 经 campusId 派生注入 orgA → 注入值===current_org → WITH CHECK 通过 → 写成功。
+    //   这是 Codex 第 13-15 轮关切的直接正向实证（真实 runScopedTx + 真实 RLS 激活 + 真实 withOrgDerivation 三者协同）：
+    //   M2.6 把事务收敛进 runScopedTx 后，事务体内缺显式 org 的 create 不会被 WITH CHECK 拒，反而被自动补正确 org。
+    //   与 B4（显式跨 org 写被 WITH CHECK 拦）成对——B4 证「错的被拦」，B8 证「对的放行且 org 自动补全」。
+    const b8No = `${TAG}cls_${ts}`;
+    let b8Org = "";
+    let b8Err = "";
+    try {
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async (tx) => {
+          await tx.class.create({ data: { no: b8No, name: `${TAG}CLS`, campusId: campusA!.id, status: 0 } });
+        }),
+      );
+      const c = await raw.class.findFirst({ where: { no: b8No }, select: { organizationId: true } });
+      b8Org = c?.organizationId ?? "NULL";
+    } catch (e) {
+      b8Err = e instanceof Error ? e.message.slice(0, 60).replace(/\s+/g, " ") : String(e);
+    }
+    cases.push({
+      name: `B8 runScopedTx+RLS强开 内 tx.class.create 不传 org → withOrgDerivation 注入 + WITH CHECK 通过`,
+      expected: `写成功 & 落 org=${orgA.id}`,
+      actual: `org=${b8Org} err=${b8Err || "none"}`,
+      ok: b8Org === orgA.id && b8Err === "",
+    });
+
     // ===== C. withRlsInjection 工厂（flag-on，挂独立 client，经真实 ALS 驱动）=====
 
     // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通（cron/脚本 等价态，superuser 见全部 2）
@@ -303,7 +335,9 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
   } finally {
     // 复位 flag（关键：避免污染后续请求）
     __setRlsEnabledForTest(false);
+    await raw.class.deleteMany({ where: { no: { startsWith: TAG } } }).catch(() => {});
     await raw.student.deleteMany({ where: { name: { startsWith: TAG } } }).catch(() => {});
+    if (campusA) await raw.campus.delete({ where: { id: campusA.id } }).catch(() => {});
     if (orgA) await raw.organization.delete({ where: { id: orgA.id } }).catch(() => {});
     if (orgB) await raw.organization.delete({ where: { id: orgB.id } }).catch(() => {});
     await raw.$disconnect();
