@@ -111,12 +111,18 @@ async function getOrgIdByClass(client: PrismaClient, classId: string): Promise<s
 
 // ===== 事务内显式派生 helper（M1 fix Codex H1）=====
 //
-// 背景：Prisma Extension 的 query hook 不会拦截 tx.xxx 调用（事务客户端不继承 Extension）。
-// 业务上 refund 主路径全部在 prisma.$transaction 内（finance-refund/order-approval/finance-payment/period-transfer），
-// 因此事务内的 tx.refund.create 仍会落 organizationId=NULL，靠 backfill 兜底是滞后修复。
+// ⚠️ 历史注释订正（M2.6 实证，lessons #199）：本段原写「Prisma Extension query hook 不拦截
+//   tx.xxx 调用（事务客户端不继承 Extension）」—— 那是 Prisma < 4.16 的事实。本项目 Prisma 6.2：
+//   $extends client 的 $transaction 回调 tx【携带 query 扩展】，故 prismaTxBase（= withOrgDerivation(base)，
+//   见 prisma-base.ts）做的事务内 tx.xx.create 会触发本文件 create hook、自动派生注入 organizationId。
+//   实证：scripts/verify-tx-org-injection-dev.mjs —— runScopedTx 内 tx.class.create 不传 org → 落 org===campus.org。
+//   因此「事务内 create 落 NULL」的旧前提已不成立；runScopedTx 内对直列表（Class/Schedule/Attendance/
+//   Homework/ClassHour 等 13 张 MODELS）的 create 无需手动补 org，hook 已覆盖。
 //
-// 这个 helper 给 service 在 tx.refund.create 前显式调用，按三层兜底推导 orgId（与 Extension/backfill 同口径）。
-// 永远返回 string —— 不命中 campus/payment/order 时强制 HQ 兜底，避免事务内拿到 null 触发 RLS 写失败。
+// 本 helper 仍保留作【显式双保险 / fail-safe】：调用方在 tx.refund.create 前显式传 organizationId 时，
+//   deriveOrgId 因 args.data 已含该 key 而跳过（hasOwnProperty 短路），两者不冲突。refund 主路径
+//   （finance-refund/order-approval/finance-payment/period-transfer）沿用它，语义清晰且对 extension
+//   行为变更免疫。永远返回 string —— 不命中 campus/payment/order 时强制 HQ 兜底。
 //
 // 性能：tx 内不能复用进程 cache（事务隔离），每次都查实表；refund 创建本身已是 5-10ms 级，
 // 多 1-3 次 findUnique 影响可忽略；HQ 单例查询走主键索引同样毫秒级。
