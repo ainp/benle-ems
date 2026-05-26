@@ -3079,6 +3079,7 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
   - [x] **2A 资金 — 29 处 ✅ prod 已上线（commit 56b0ec5）**：finance-payment(14)/finance-refund(9)/order-crud(2)/order-approval(2)/order-query(2)。deposit 无独立事务。
     - 动手前审计：事务体零残留 `prisma.xx`，内部 DB helper 全接收 tx（号码生成/计算/断言/支付 SDK 纯函数）→ 守卫不误触发。
     - 验证：tsc 0 错 + 本地 build 222/222 + `verify-rls-phase1-dev` 15/15 回归 + `verify-partial-transfer-dev` 全绿 + `verify-m2-5-batch2-orders-dev` 28/28（createOrder/approve/reject/cancel/delete/resubmit + 原子性 Case21-23）+ prod smoke 3/3 + prod `/api/orders` 401（模块正常加载）。flag-off 行为不变、守卫无误触发。
+    - **Codex 第 12 轮（无鉴权回调/cron 包 bypass，commit 491083c）**：支付宝/微信 notify 路由 + expire-payments cron 这三个无 ALS 上下文入口触达 2A 的 runScopedTx，RLS 开启会 fail-closed 抛错。修：显式包 `runWithRlsBypass`（flag-off no-op）。release-pending 数组事务非 runScopedTx 不抛错留阶段 3。dev 新增 B7 正向对照、16/16 + prod smoke 3/3 + notify 路由 prod 验签 gate 生效。lessons #197。
   - [ ] 2B 教务 / 2C 线索学生 / 2D 作业（待用户批准后续批）。
 - [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成）。
 - [ ] **阶段 3 — cron/worker/脚本 bypass**。

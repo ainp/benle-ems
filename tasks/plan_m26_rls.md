@@ -114,6 +114,7 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
   - **2A 资金 ✅ 已完成（2026-05-26 prod 已上线）**：finance-payment(14) / finance-refund(9) / order-crud(2) / order-approval(2) / order-query(2) = **29 处**全部 `prisma.$transaction(async tx=>)` → `runScopedTx`。deposit 无独立事务（走 finance-payment）。
     - 动手前审计：29 处事务体**零残留 `prisma.xx`**，事务体内调用的 DB helper（generateClassHoursForOrder/recycleUnconsumedClassHours/tryActivateTransfersForOrder/activatePendingTransfers/resolveRefundOrgIdInTx/detachStudentFromClassIfNoActivePeriod）**全部接收 tx**，号码生成/计算/断言/支付 SDK 均纯函数 → 守卫不会误触发。
     - 验证：tsc 0 错 + 本地 build 222/222 + dev `verify-rls-phase1-dev` 15/15 回归 + `verify-partial-transfer-dev` 全绿（order-crud+transfer）+ `verify-m2-5-batch2-orders-dev` 28/28（createOrder/approve/reject/cancel/delete/resubmit/calculatePrice + 原子性 Case21-23）。flag-off 下行为不变、守卫始终在线无误触发。
+    - **Codex 第 12 轮修复（无鉴权回调/cron 包 bypass）**：2A 收敛后，`handleAlipayNotify`/`handleWechatNotify`（支付回调路由，无 withAuth）+ cron `expire-payments`（调 cancelOrder）这三个**无 ALS 上下文**入口会在 RLS 开启时被 runScopedTx fail-closed 抛错。修复：两 notify 路由 + expire-payments body 显式包 `runWithRlsBypass`（flag-off no-op）。`release-pending`（数组事务非 runScopedTx）不抛错，留阶段 3。dev 新增 B7 正向对照、16/16。详见 lessons #197。commit 491083c。
   - 2B 教务：schedule-attendance / schedule.mutations / class-hour-* / remedial / class
   - 2C 线索/学生：lead / visit / follow-up / student / agreement
   - 2D 作业/其他：homework / course-spu / combination …
