@@ -201,7 +201,6 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       txExtThrew = true;
       txExtErr = e instanceof Error ? e.message.slice(0, 80).replace(/\s+/g, " ") : "";
     }
-    // 不论结果如何都记录为「已观测」——关键是拿到真实行为定阶段 2 设计
     const txExtObserved =
       txExtThrew
         ? `事务内 hook 触发→嵌套报错（${txExtErr}）`
@@ -210,7 +209,9 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
           : txExtCount === 2
             ? "事务内 hook 未注入（count=2，需手动 activateOrgScopeInTx）"
             : `count=${txExtCount}`;
-    cases.push({ name: `场景11 [观测] $extends 交互事务行为：${txExtObserved}`, expected: "已观测", actual: txExtThrew ? "threw" : `count=${txExtCount}`, ok: true });
+    // 断言预期行为：hook 在交互事务内触发、不报错、脱离连接执行带 set_config 的 count → 读到 1。
+    // 若变成 threw / count=2，说明 Prisma 行为变化或机制前提崩，必须红以提示重审（不再伪绿）。
+    cases.push({ name: `场景11 $extends 交互事务行为：${txExtObserved}`, expected: "不报错且 count=1", actual: txExtThrew ? `threw:${txExtErr}` : `count=${txExtCount}`, ok: !txExtThrew && txExtCount === 1 });
 
     // 场景12：交互事务内手动 activateOrgScope（阶段 2 真实做法）→ 隔离生效，且不嵌套报错
     mockCtx = null; // 关掉 extension 自动注入，纯走手动 set_config（模拟阶段 2 在 tx 内手动激活）
@@ -236,22 +237,37 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     //   ext.$transaction 内经 hook 自动注入做 create，外层故意 throw 触发 rollback；
     //   若该行仍存在 = hook 在独立连接已 commit（脱离外层事务）→ 证明阶段 2 的 89 处交互事务
     //   绝不能依赖 extension 自动注入，必须事务内直通 + 手动 activateOrgScopeInTx（场景12 路径）。
+    // 不能吞错：必须校验「抛的是我们故意的 rollback」（证明 create 执行到了 throw），
+    // 否则 create 因别的原因失败 → atomLeak=0 会伪装成「原子性安全」的错误结论。
     mockCtx = { orgId: orgA.id, bypass: false };
     const probeId = `${TAG}atom_${ts}`;
+    const ROLLBACK_SENTINEL = "__M26_intentional_rollback__";
+    let sawIntentional = false;
+    let atomUnexpectedErr = "";
     try {
       await ext.$transaction(async (tx) => {
         await tx.student.create({ data: { id: probeId, name: `${TAG}ATOM`, organizationId: orgA!.id } });
-        throw new Error("intentional rollback");
+        throw new Error(ROLLBACK_SENTINEL);
       });
-    } catch {
-      /* 预期 throw，触发外层 rollback */
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes(ROLLBACK_SENTINEL)) sawIntentional = true;
+      else atomUnexpectedErr = msg.slice(0, 100).replace(/\s+/g, " ");
     }
     const atomLeak = await raw.student.count({ where: { id: probeId } });
-    const atomConclusion =
-      atomLeak === 1
-        ? "脱离外层事务（行未回滚）→ 阶段2 必须事务内直通+手动激活"
-        : "在外层事务内（行已回滚）→ extension 对事务安全";
-    cases.push({ name: `场景13 [实证] extension 自动注入交互事务内原子性：${atomConclusion}`, expected: "已实证", actual: `leakRows=${atomLeak}`, ok: true });
+    // 决定性断言：① 看到故意的 rollback（create 已执行到 throw）② 行泄漏（leakRows=1 = 脱离外层事务）。
+    // 任一不成立都红：sawIntentional=false → create 路径有真异常；leakRows=0 → 「脱离」前提不成立须重审。
+    const atomConclusion = !sawIntentional
+      ? `create 路径异常（${atomUnexpectedErr}）`
+      : atomLeak === 1
+        ? "脱离外层事务（行未回滚，leakRows=1）→ 阶段2 必须事务内直通+手动激活"
+        : "意外：行已回滚（leakRows=0）→ extension 竟在外层事务内，机制前提需重审";
+    cases.push({
+      name: `场景13 [实证] extension 自动注入交互事务原子性：${atomConclusion}`,
+      expected: "sawIntentional=true & leakRows=1（脱离已实证）",
+      actual: `sawIntentional=${sawIntentional} leakRows=${atomLeak}`,
+      ok: sawIntentional === true && atomLeak === 1,
+    });
 
     // 性能：scoped vs bare 延迟（各 10 次取均值）
     const t0 = Date.now();
