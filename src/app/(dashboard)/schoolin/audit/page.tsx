@@ -11,7 +11,7 @@ import Link from "next/link";
 import {
   SCHOOLIN_AUDIT_ACTION_LABELS,
   type SchoolInAuditAction,
-} from "@/services/schoolin-audit.service";
+} from "@/lib/schoolin-audit";
 
 interface AuditLog {
   id: string;

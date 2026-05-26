@@ -7,20 +7,23 @@
 //      - withAuth / withMiniAuth 在请求入口 runWithRlsContext(...) 注入
 //      - cron / 脚本用 runWithRlsBypass(...) 注入跨 org 上下文
 //   2. runScopedTx(fn)：统一交互式事务入口
-//      - 走 prismaTxBase（仅派生、【永不】挂 RLS hook）的 $transaction → hook 不触发 → 不偷连接
+//      - 走 prismaTxBase（prisma-base.ts，仅派生、【无】RLS hook/守卫）的 $transaction → 不偷连接
 //      - 事务内手动 activateOrgScopeInTx / activateRlsBypassInTx（与外层 tx 同连接，原子性保持）
+//      - 进入时置 ALS inScopedTx=true → 守卫拦截误用的全局 prisma.xx
 //      - 阶段 2 把全仓 89 处 prisma.$transaction(async tx=>) 收敛到这里
-//   3. withRlsInjection(base)：extension 工厂
-//      - 对「非事务的顶层 query」用数组事务自动注入 set_config（Prisma 官方 RLS 扩展模式）
+//   3. withScopedTxGuard(base)：事务内全局 prisma 守卫工厂（阶段 1 挂到查询单例 prisma）
+//      - 仅「抛错或直通」，绝不开数组事务 → 对裸 $transaction 零副作用，可安全提前挂
+//   4. withRlsInjection(base)：守卫 + 非事务 query 自动注入 set_config（Prisma 官方 RLS 扩展模式）
 //      - hook 内的 raw 必须用 base 闭包（非 extend 后 client），否则 $executeRawUnsafe 再进 hook → 无限递归
-//      - 【硬依赖】只建不挂；阶段 2.5 才把 prisma 改为 withRlsInjection(prismaTxBase)
+//      - 【硬依赖】只建不挂；阶段 2.5 才把 prisma 改为 withRlsInjection(prismaTxBase)（取代 withScopedTxGuard）
 //
-// ── suppressAutoInject 已删除（Codex review 第 10 轮：消灭可预期旁路）──────────────
-//   旧设计靠 ALS suppressAutoInject 让 hook 在交互事务内直通，但 hook 无法区分「tx 操作」与
-//   「事务内被误用的全局 prisma.xx」，后者会另取连接、不带 SET ROLE → superuser 静默全量旁路。
-//   新设计：交互事务一律走 prismaTxBase（无 hook 客户端），hook 根本不会在事务路径触发；
-//   而 runScopedTx 内若误用全局 prisma.xx，hook 照常注入 → 被 org scope 住（不再降级 superuser）。
-//   旁路从机制上消失，无需 suppressAutoInject 这一「人为可遗漏」的开关。详见 prisma.ts 注释。
+// ── Codex review 第 10/11 轮：双客户端 + 事务内守卫，从机制上消灭旁路与原子性逃逸 ────
+//   第 10 轮：旧设计靠 ALS suppressAutoInject 让 hook 在事务内直通，但 hook 无法区分「tx 操作」与
+//     「事务内误用的全局 prisma.xx」，后者另取连接、不带 SET ROLE → superuser 静默全量旁路。
+//   第 11 轮：即便把上述误用 scope 住，它仍在另一条连接 → 外层 rollback 不回滚（原子性逃逸，#195 场景 13）。
+//   定型：① 交互事务走 prismaTxBase（无 hook）→ tx.xx 干净、原子性靠 activate* 同连接保持；
+//         ② 查询单例 prisma 挂守卫 → runScopedTx 内（inScopedTx）误用全局 prisma.xx 直接抛错（fail-loud），
+//            既不旁路也不逃逸；③ 删除 suppressAutoInject（人为可遗漏开关 → 结构性旁路）。详见 prisma.ts。
 //
 // Feature flag：ENABLE_RLS=false（默认）下：
 //   - 上下文管线照常 run（零行为变化，因为 extension 未挂、runScopedTx 不注入，无消费者）
@@ -28,9 +31,13 @@
 //   - extension hook 直通
 //   这保证阶段 2.5 挂 extension 时上下文已全链路就位。
 
-import { AsyncLocalStorage } from "node:async_hooks";
+// 注意：用裸 "async_hooks" 而非 "node:async_hooks"。本模块经 prisma.ts 被 instrumentation 的
+// edge 编译链（middleware 存在 → instrumentation 也做 edge build）拉入，edge webpack 不处理
+// "node:" scheme（UnhandledSchemeError）；裸 async_hooks 走 Next edge 的 AsyncLocalStorage polyfill。
+// RLS 仅在 nodejs runtime 真正运行，edge 下不消费 ALS，仅需构建期可解析。
+import { AsyncLocalStorage } from "async_hooks";
 import { Prisma, PrismaClient } from "@prisma/client";
-import { prismaTxBase } from "./prisma";
+import { prismaTxBase } from "./prisma-base";
 import {
   rlsEnabled,
   activateOrgScopeInTx,
@@ -46,6 +53,12 @@ export interface RlsContext {
   orgId: string | null;
   /** true=跨 org 全量（super_admin / hq_* / cron / 脚本）；false=仅 orgId */
   bypass: boolean;
+  /**
+   * true=当前正处于 runScopedTx 的交互事务内（由 runScopedTx 自动置位）。
+   * 查询单例 prisma 的守卫 hook 据此拦截「事务内误用全局 prisma.xx」——抛错而非静默逃逸/旁路。
+   * 业务代码【绝不】手动设置。
+   */
+  inScopedTx?: boolean;
 }
 
 const storage = new AsyncLocalStorage<RlsContext>();
@@ -90,9 +103,12 @@ export function runWithRlsBypass<T>(fn: () => Promise<T>): Promise<T> {
  *   - bypass → 事务内 activateRlsBypassInTx
  *   - 受限 → 事务内 activateOrgScopeInTx(tx, orgId)；orgId 缺失 fail-closed 用哨兵
  *
- * 关键：走 prismaTxBase（无 RLS hook 的客户端）的 $transaction，hook 根本不会在事务路径触发，
+ * 关键：走 prismaTxBase（无 RLS hook、无守卫的基座）的 $transaction，hook 不会在事务路径触发，
  * 因此不存在「偷另一条连接开独立事务」破坏外层原子性的问题（lessons #195 / spike 场景 13）；
  * SET LOCAL ROLE + set_config 由 activate* 在外层 tx 同连接内手动执行，隔离与原子性双保。
+ *
+ * 进入事务时把 ALS inScopedTx 置 true：此时若 fn 内误用全局 prisma.xx（守卫单例），
+ * 守卫 hook 立即抛错，杜绝「另取连接 → 逃逸外层事务（原子性）+ 绕过隔离（旁路）」。
  *
  * @param fn  业务闭包，接收 tx（必须用 tx.xx.xxx 而非 prisma.xx.xxx）
  */
@@ -100,11 +116,20 @@ export async function runScopedTx<T>(
   fn: (tx: TxClient) => Promise<T>,
   opts?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel },
 ): Promise<T> {
+  const cur = getRlsContext();
+
   if (!rlsEnabled()) {
-    return prismaTxBase.$transaction((tx) => fn(tx as unknown as TxClient), opts);
+    // flag-off：退化普通事务，但仍设 inScopedTx → 守卫始终在线，runScopedTx 严格安全于裸 $transaction。
+    const offCtx: RlsContext = {
+      orgId: cur?.orgId ?? null,
+      bypass: cur?.bypass ?? true,
+      inScopedTx: true,
+    };
+    return storage.run(offCtx, () =>
+      prismaTxBase.$transaction((tx) => fn(tx as unknown as TxClient), opts),
+    );
   }
 
-  const cur = getRlsContext();
   // 无上下文却开了 scoped tx：请求外路径（cron/脚本）应显式 runWithRlsBypass 包裹。
   // fail-closed 抛错，避免静默降级成「看全部」（铁律 12）。
   if (!cur) {
@@ -114,25 +139,71 @@ export async function runScopedTx<T>(
     );
   }
 
-  // 上下文已由 runWithRlsContext/runWithRlsBypass 激活，无需再 storage.run。
-  // prismaTxBase 无 RLS hook → 事务内 tx 操作不触发自动注入，由下方 activate* 手动隔离。
-  return prismaTxBase.$transaction(async (tx) => {
-    if (cur.bypass) {
-      await activateRlsBypassInTx(tx);
-    } else {
-      await activateOrgScopeInTx(tx, cur.orgId ?? NO_ORG_SENTINEL);
-    }
-    return fn(tx as unknown as TxClient);
-  }, opts);
+  // prismaTxBase 无 RLS hook/守卫 → 事务内 tx 操作干净；inScopedTx=true 让守卫拦截误用的全局 prisma.xx。
+  return storage.run({ ...cur, inScopedTx: true }, () =>
+    prismaTxBase.$transaction(async (tx) => {
+      if (cur.bypass) {
+        await activateRlsBypassInTx(tx);
+      } else {
+        await activateOrgScopeInTx(tx, cur.orgId ?? NO_ORG_SENTINEL);
+      }
+      return fn(tx as unknown as TxClient);
+    }, opts),
+  );
 }
 
 /**
- * extension 工厂：给 base PrismaClient 叠加「非事务 query 自动注入 RLS set_config」。
+ * 事务内全局 prisma 守卫：runScopedTx 内（inScopedTx=true）任何经守卫单例的全局 prisma.xx 操作，
+ * 都意味着「本该用 tx.xx 却误用了全局单例」——它会另取连接，既逃逸外层事务（破坏原子性）
+ * 又绕过本事务的 org 隔离。直接抛错（fail-loud），逼迫改用注入的 tx 客户端。
  *
- * ⚠️ 只建不挂。阶段 2.5 才把 prisma 改为 withRlsInjection(prismaTxBase)。挂载后：
+ * 与 rlsEnabled 无关：原子性逃逸不依赖 RLS 是否开启，守卫始终在线。
+ */
+function assertNoStrayQueryInScopedTx(): void {
+  if (storage.getStore()?.inScopedTx) {
+    throw new Error(
+      "[runScopedTx] 检测到事务内使用全局 prisma.xx：会另取连接、逃逸外层事务（破坏原子性）" +
+        "并绕过本事务的 org 隔离。请改用注入的 tx 客户端（tx.xx）。",
+    );
+  }
+}
+
+/**
+ * 守卫工厂（阶段 1 挂到查询单例 prisma）：只加「事务内禁用全局 prisma」守卫，不做 RLS 注入。
+ *
+ * 为何阶段 1 单独挂守卫而非直接挂 withRlsInjection：withRlsInjection 在 flag-on 时会对非事务 query
+ * 开数组事务，而阶段 1「89 处交互事务尚未收敛」，若直接挂会让裸 prisma.$transaction 被偷连接破坏原子性
+ * （lessons #195）。守卫 hook 只抛错或直通、绝不开数组事务 → 对裸 $transaction 零副作用，可安全提前挂。
+ *
+ * 守卫只对「事务内」（inScopedTx）触发；正常请求路径 inScopedTx=false → 直通，零影响。
+ */
+export function withScopedTxGuard<T extends PrismaClient>(base: T): T {
+  const extended = base.$extends({
+    name: "scoped-tx-stray-guard",
+    query: {
+      async $allOperations({
+        args,
+        query,
+      }: {
+        args: unknown;
+        query: (a: unknown) => Promise<unknown>;
+      }) {
+        assertNoStrayQueryInScopedTx();
+        return query(args);
+      },
+    },
+  });
+  return extended as unknown as T;
+}
+
+/**
+ * extension 工厂：给 base PrismaClient 叠加「事务内全局 prisma 守卫 + 非事务 query 自动注入 RLS set_config」。
+ *
+ * ⚠️ 只建不挂。阶段 2.5 才把 prisma 改为 withRlsInjection(prismaTxBase)（取代阶段 1 的 withScopedTxGuard）。挂载后：
  *   - 非事务 query 经本 hook 数组事务注入 → 隔离
  *   - 交互事务走 prismaTxBase（无此 hook）→ 不偷连接、原子性保持（runScopedTx）
- *   - 即便 runScopedTx 内误用全局 prisma.xx，本 hook 照常注入 → 被 scope 住（不降级 superuser）
+ *   - runScopedTx 内误用全局 prisma.xx → 守卫（首行 assertNoStrayQueryInScopedTx）抛错，
+ *     杜绝原子性逃逸 + 旁路（绝不走到下方数组事务）
  *
  * @param base  未经 RLS 扩展的 client（可已套 withOrgDerivation）。
  *   hook 内的 raw 操作必须捕获 base 闭包 —— 若用 extend 后的 client，$executeRawUnsafe 会再进本 hook → 无限递归。
@@ -148,6 +219,7 @@ export function withRlsInjection<T extends PrismaClient>(base: T): T {
         args: unknown;
         query: (a: unknown) => Promise<unknown>;
       }) {
+        assertNoStrayQueryInScopedTx(); // 事务内误用全局 prisma.xx → 抛错（杜绝逃逸+旁路），先于一切
         if (!rlsEnabled()) return query(args);
         const c = storage.getStore();
         if (!c) return query(args); // 无上下文：裸跑（policy fail-open 兜底；阶段 6 deny 前）

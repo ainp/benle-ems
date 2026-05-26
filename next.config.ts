@@ -29,7 +29,7 @@ const nextConfig: NextConfig = {
 
   // serverExternalPackages 对 Server Components 生效，但 instrumentation.ts
   // 走的是 webpack server build；用函数式 externals 兼容 Next.js 默认 externals 类型
-  webpack: (config, { isServer }) => {
+  webpack: (config, { isServer, nextRuntime }) => {
     if (isServer) {
       const EXTERNAL_PATTERN = /^(bullmq|ioredis|express|@bull-board\/.+|qiniu)(\/.*)?$/;
       const ourExternal = (
@@ -49,6 +49,22 @@ const nextConfig: NextConfig = {
       } else {
         config.externals = [ourExternal];
       }
+    }
+
+    // ── M2.6：edge 编译链兜底 node 内置模块 ──────────────────────────────────
+    // middleware.ts 存在 → Next 对 instrumentation.ts 也做 edge build；其
+    // register() 动态 import('./lib/jobs') 虽被 NEXT_RUNTIME!=='nodejs' 守卫，但 webpack
+    // 仍会为 edge 编译该 chunk。链路 jobs→data-export→prisma→prisma-rls-context 引入
+    // async_hooks（RLS 上下文 ALS），edge 不提供该模块解析 → 构建报错。
+    // jobs 链仅在 nodejs runtime 运行，edge 永不加载该 chunk，故 edge 下 stub 成空模块即可
+    // 满足构建期解析、运行期零影响。仅作用于 edge，不改 nodejs server build（prod 运行不受影响）。
+    if (nextRuntime === "edge") {
+      config.resolve = config.resolve || {};
+      config.resolve.fallback = {
+        ...(config.resolve.fallback || {}),
+        async_hooks: false,
+        "node:async_hooks": false,
+      };
     }
     return config;
   },

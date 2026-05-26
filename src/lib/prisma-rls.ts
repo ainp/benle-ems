@@ -5,14 +5,14 @@
 //   withRlsBypass(fn)         — hq_admin / cron / 数据迁移：允许跨租户读写
 //
 // 工作原理：
-//   - 用 prisma.$transaction 开 interactive transaction
+//   - 用 prismaTxBase.$transaction 开 interactive transaction（无守卫/无注入基座，tx.xx 干净）
 //   - 在 transaction 内 set_config('app.enforce_rls', 'true', true) 启用 policy 检查
 //   - 同时 set_config('app.current_org_id', orgId, true) 或 'app.bypass_rls', 'true', true
 //   - fn 接收 tx 参数；fn 内所有 query 必须用 tx.xx.findMany 而非 prisma.xx.findMany，
 //     否则不在同一 connection / transaction，set_config(local=true) 不生效
 //
 // Feature flag：
-//   ENABLE_RLS=false（默认）下：withOrgScope/withRlsBypass 直接跑 fn(prisma)，
+//   ENABLE_RLS=false（默认）下：withOrgScope/withRlsBypass 直接跑 fn(prismaTxBase)，
 //   不开 transaction 也不设 setting；policy USING 默认 fail-open（enforce_rls != 'true' 返回 true），
 //   等价于无 RLS。这是 M1.3 部署后的默认状态。
 //
@@ -23,7 +23,9 @@
 //   4. 全量接入后考虑改 policy 为 deny-by-default（去掉 fail-open 第一段）
 
 import { PrismaClient, Prisma } from "@prisma/client";
-import { prisma } from "./prisma";
+// 用无守卫/无注入的基座做 $transaction（与 runScopedTx 同理，tx.xx 操作必须干净）。
+// 取自 prisma-base 而非 prisma.ts：打破 prisma.ts→prisma-rls-context→prisma-rls→prisma.ts 循环依赖。
+import { prismaTxBase } from "./prisma-base";
 
 export const ENABLE_RLS = process.env.ENABLE_RLS === "true";
 
@@ -61,9 +63,9 @@ export async function withOrgScope<T>(
 ): Promise<T> {
   if (!rlsEnabled()) {
     // flag=off：直接跑业务，DB policy 默认 fail-open
-    return fn(prisma as unknown as TxClient);
+    return fn(prismaTxBase as unknown as TxClient);
   }
-  return prisma.$transaction(async (tx) => {
+  return prismaTxBase.$transaction(async (tx) => {
     // SET LOCAL ROLE ems_app 切到非 superuser role，让 RLS policy 真正生效
     // （ems / ems_prod 是 SUPERUSER 自动绕过 policy，必须切 role）
     await tx.$executeRawUnsafe(`SET LOCAL ROLE ems_app`);
@@ -94,9 +96,9 @@ export async function withRlsBypass<T>(
   fn: (tx: TxClient) => Promise<T>,
 ): Promise<T> {
   if (!rlsEnabled()) {
-    return fn(prisma as unknown as TxClient);
+    return fn(prismaTxBase as unknown as TxClient);
   }
-  return prisma.$transaction(async (tx) => {
+  return prismaTxBase.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL ROLE ems_app`);
     await tx.$executeRawUnsafe(
       `SELECT set_config('app.enforce_rls', 'true', true), set_config('app.bypass_rls', 'true', true)`,

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { PrismaClient } from "@prisma/client";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { prisma } from "@/lib/prisma";
 import { success, forbidden, serverError } from "@/lib/api-response";
 import { isSuperAdmin } from "@/lib/permissions";
 import {
@@ -20,9 +21,10 @@ import { __setRlsEnabledForTest } from "@/lib/prisma-rls";
  *   A 上下文管线（flag 无关）：getRlsContext / runWithRlsContext / runWithRlsBypass / runScopedTx 内上下文不变形
  *   B runScopedTx（强制 flag-on）：受限读隔离 / bypass 全量 / 跨 org 写 WITH CHECK 拦 /
  *     原子性 rollback 保持（场景 13 的正向对照：手动激活路径不泄漏）/ 无上下文 fail-closed 抛错
- *   C withRlsInjection 工厂（强制 flag-on，挂独立 client，经真实 ALS 驱动）：
+ *   C withRlsInjection 工厂 + 真实 prisma 守卫（强制 flag-on，经真实 ALS 驱动）：
  *     无上下文直通 / 受限注入只见本 org / bypass 全量 /
- *     【旁路已闭】runScopedTx 内误用全局 hook client 仍被 scope 住（Codex 第 10 轮修复正向对照）
+ *     【旁路+逃逸双闭】runScopedTx 内误用全局 client（factory C4 / 真实 prisma C5）被守卫抛错
+ *     （Codex 第 10 轮「旁路」+ 第 11 轮「原子性逃逸」修复正向对照）
  *
  * 用 __setRlsEnabledForTest(true) 强开真实注入路径，finally 必复位。
  * 全仓尚无 service 用 runScopedTx，工厂未挂全局单例 → 强开期间对现有功能零副作用。
@@ -230,17 +232,46 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     );
     cases.push({ name: "C3 工厂 bypass 见全部 2", expected: "2", actual: String(c3), ok: c3 === 2 });
 
-    // C4：【旁路已闭】runScopedTx 内误用「带 hook 的全局 client」（用 factory 模拟 prisma 单例）——
-    // 旧设计 suppressAutoInject 会让其直通 → superuser 见全部 2（静默旁路）；
-    // 新设计删了 suppress，hook 照常按 ALS 上下文注入 orgA scope → 只见 1，旁路从机制上闭合。
-    const c4 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
-      runScopedTx(async () => factory.student.count({ where: tagWhere })),
-    );
+    // C4：【旁路+逃逸双闭】runScopedTx 内误用「带 hook+守卫的全局 client」（factory 模拟阶段 2.5 的 prisma 单例）——
+    // 旧 v1 suppressAutoInject 直通 → superuser 见全部 2（旁路）；旧 v2 hook 注入 → scope 住见 1（仍另连接逃逸外层事务）；
+    // 现 v3：守卫（withRlsInjection 首行）检测 inScopedTx → 直接抛错，操作根本不执行 → 既不旁路也不逃逸。
+    let c4Threw = false;
+    let c4Msg = "";
+    try {
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async () => factory.student.count({ where: tagWhere })),
+      );
+    } catch (e) {
+      c4Threw = true;
+      c4Msg = e instanceof Error ? e.message : "";
+    }
     cases.push({
-      name: "C4 旁路已闭：runScopedTx 内误用全局 hook client 仍被 scope 住只见 1",
-      expected: "1",
-      actual: String(c4),
-      ok: c4 === 1,
+      name: "C4 双闭：runScopedTx 内误用全局 hook client 被守卫抛错（不旁路/不逃逸）",
+      expected: "threw=true 且含「事务内使用全局 prisma」",
+      actual: `threw=${c4Threw} msg=${c4Msg.slice(0, 24)}`,
+      ok: c4Threw === true && c4Msg.includes("事务内使用全局 prisma"),
+    });
+
+    // C5：真实查询单例 prisma（阶段 1 = withScopedTxGuard）守卫验证——
+    // ① 事务外正常用 → 直通（守卫不拦，阶段1 无 RLS 注入故见全部 2）；② 事务内误用 → 抛错。
+    const c5Out = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+      prisma.student.count({ where: tagWhere }),
+    );
+    let c5InThrew = false;
+    let c5Msg = "";
+    try {
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async () => prisma.student.count({ where: tagWhere })),
+      );
+    } catch (e) {
+      c5InThrew = true;
+      c5Msg = e instanceof Error ? e.message : "";
+    }
+    cases.push({
+      name: "C5 真实 prisma 守卫：事务外直通(2)/事务内误用抛错",
+      expected: "out=2 & inThrew=true",
+      actual: `out=${c5Out} inThrew=${c5InThrew} msg=${c5Msg.slice(0, 16)}`,
+      ok: c5Out === 2 && c5InThrew === true && c5Msg.includes("事务内使用全局 prisma"),
     });
 
     const total = cases.length;

@@ -9,14 +9,15 @@
 
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import {
+  SCHOOLIN_AUDIT_ACTIONS,
+  SCHOOLIN_AUDIT_ACTION_LABELS,
+  type SchoolInAuditAction,
+} from "@/lib/schoolin-audit";
 
-export const SCHOOLIN_AUDIT_ACTIONS = ["view_schools", "view_classes", "view_classmates"] as const;
-export const SCHOOLIN_AUDIT_ACTION_LABELS: Record<SchoolInAuditAction, string> = {
-  view_schools: "查学校列表",
-  view_classes: "查班级列表",
-  view_classmates: "查校友",
-};
-export type SchoolInAuditAction = (typeof SCHOOLIN_AUDIT_ACTIONS)[number];
+// 常量/类型已迁至 @/lib/schoolin-audit（纯模块，client 安全）；此处 re-export 保持 server 调用方 import 路径不变。
+export { SCHOOLIN_AUDIT_ACTIONS, SCHOOLIN_AUDIT_ACTION_LABELS };
+export type { SchoolInAuditAction };
 
 interface RecordAuditInput {
   userId: string;

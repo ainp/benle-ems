@@ -71,17 +71,22 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
 → 交互事务**绝不能依赖 extension 自动注入**，必须「事务内直通 + 手动 `activateOrgScopeInTx`」
 （场景 12 实证：手动激活后操作在外层 tx 同连接内隔离生效，原子性保持）。
 
-**机制定型（含 spike 修正 + Codex 第 10 轮旁路修复）**：
-- **双客户端拆分**（`prisma.ts`，消灭旁路的关键）：
-  - `prismaTxBase` = 仅 `withOrgDerivation`、**永不**挂 RLS hook → `runScopedTx` 的 `$transaction` 走它
-  - `prisma` = 查询单例，阶段 2.5 改为 `withRlsInjection(prismaTxBase)`
-- 非事务 query：经 `prisma` 上的 extension 自动注入（数组事务）
+**机制定型（含 spike 修正 + Codex 第 10/11 轮修复）**：
+- **双客户端拆分**（`prisma-base.ts` + `prisma.ts`，消灭旁路的关键）：
+  - `prismaTxBase`（prisma-base.ts，叶子模块）= 仅 `withOrgDerivation`、**永不**挂 RLS hook/守卫 → `runScopedTx` 的 `$transaction` 走它
+  - `prisma`（prisma.ts）= 查询单例，阶段 1 = `withScopedTxGuard(prismaTxBase)`，阶段 2.5 改为 `withRlsInjection(prismaTxBase)`
+- 非事务 query：经 `prisma` 上的 extension 自动注入（数组事务，阶段 2.5）
 - 交互事务：收敛到统一入口 helper `runScopedTx` → `prismaTxBase.$transaction`（无 hook，不触发自动注入）
-  + 进入后手动 `activateOrgScopeInTx`（外层 tx 同连接，原子性保持）
-- **旁路闭合**：`runScopedTx` 内即便误用全局 `prisma.xx`，hook 照常按 ALS 注入 → 被 scope 住（不降级
-  superuser）。已删除 `suppressAutoInject`（人为可遗漏开关 → 结构性旁路，见 lessons #196）
+  + 进入后手动 `activateOrgScopeInTx`（外层 tx 同连接，原子性保持）+ ALS 置 `inScopedTx`
+- **旁路 + 原子性逃逸双闭（守卫）**：`runScopedTx` 内若误用全局 `prisma.xx`，`prisma` 上的守卫检测 `inScopedTx`
+  → **抛错**（fail-loud），杜绝「另取连接 → 逃逸外层事务（原子性）+ 绕过隔离（旁路）」。已删 `suppressAutoInject`
+  （人为可遗漏开关 → 结构性旁路，见 lessons #196）
 - **硬依赖**：全局挂 extension（`prisma=withRlsInjection(prismaTxBase)`）**必须在 89 处交互事务全部收敛到
   `runScopedTx` 之后**——否则裸 `prisma.$transaction` 会被 hook 偷连接破坏原子性 → 阶段顺序据此调整（见 §2）
+- **ALS→client/edge bundle 污染（已前置解决，阶段 2.5 必复现）**：prisma 单例挂任何 ALS-extension 会让
+  `async_hooks` 经 prisma 渗入 edge（middleware→instrumentation→jobs 链）与 client（"use client" 组件 import
+  prisma-importing service 的运行时值）编译。修复：裸 `async_hooks` + next.config edge `resolve.fallback.async_hooks=false`
+  + client 安全常量抽纯模块。详见 lessons #196。
 - 备选「每请求长事务 + ALS 存 tx + Proxy」未启用（spike 证明 extension 路径可行且开销可忽略）
 
 ---
@@ -89,13 +94,14 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
 ## 2. 阶段划分（每阶段独立可交付 + ENABLE_RLS 秒级回滚）
 
 - **阶段 0 — 机制 spike（dev）✅ 已完成**：`dev-test-rls-mechanism` 15/15 全绿。go（带 §1 设计约束）。
-- **阶段 1 — 上下文管线 + 事务入口 helper（不全局挂 extension）✅ 已完成（含 Codex 第 10 轮旁路修复）**：`dev-test-rls-phase1` 14/14 + prod smoke 3/3 全绿。
-  - 落地：`prisma.ts` 拆 `prismaTxBase`（无 hook，runScopedTx 用）/ `prisma`（查询单例，2.5 挂 hook）；
-    `prisma-rls-context.ts`（ALS + `getRlsContext` + `runWithRlsContext` + `runWithRlsBypass` + `runScopedTx`→`prismaTxBase.$transaction` + `withRlsInjection` 工厂只建不挂，**已删 suppressAutoInject**）；
-    `prisma-rls.ts` 加 `rlsEnabled()` + `__setRlsEnabledForTest` 测试钩子（force-on 验真实路径，不改 env/重启）；
-    `with-auth.ts` / `mini-auth.ts` 入口包 `runWithRlsContext` + 受限多-org `orgIds.length<=1` fail-closed 断言（仅 flag-on 拦）。
-  - 验证：A 上下文管线（含 withAuth 端到端 + runScopedTx 内上下文不变形）/ B runScopedTx（读隔离·bypass·WITH CHECK 写拦·原子性 rollback·无上下文 fail-closed）/ C 工厂三分支（无上下文直通·受限注入·bypass）+ **C4 旁路闭合**（runScopedTx 内误用全局 hook client 仍被 scope 住只见 1，非旧 superuser 见全部 2）。
-  - 关键证据：① B5 原子性 rollback 生效（leakRows=0）= spike 场景 13 的正向对照，证明 `runScopedTx` 手动激活保持原子性；② C4=1 = 旁路从机制上闭合的硬证据（lessons #196）。
+- **阶段 1 — 上下文管线 + 事务入口 helper（不全局挂 extension）✅ 已完成（含 Codex 第 10 轮旁路 + 第 11 轮原子性逃逸守卫 + ALS bundle 污染修复）**：`dev-test-rls-phase1` 15/15 + 本地 build ✓ + prod smoke 3/3 全绿。
+  - 落地：`prisma-base.ts`（叶子，`prismaTxBase` 仅派生无 hook，runScopedTx 用，打破循环依赖）；`prisma.ts`（`prisma` 阶段1=`withScopedTxGuard(prismaTxBase)`，2.5 改 `withRlsInjection`）；
+    `prisma-rls-context.ts`（ALS + `getRlsContext` + `runWithRlsContext` + `runWithRlsBypass` + `runScopedTx`→`prismaTxBase.$transaction`+`inScopedTx` + `withScopedTxGuard` + `withRlsInjection` 工厂只建不挂，**已删 suppressAutoInject**，裸 `async_hooks`）；
+    `prisma-rls.ts` 改用 `prismaTxBase` + `rlsEnabled()`/`__setRlsEnabledForTest` 钩子；
+    `with-auth.ts`/`mini-auth.ts` 入口包 `runWithRlsContext` + 受限多-org fail-closed 断言；
+    `next.config.ts` edge `resolve.fallback.async_hooks=false`；`@/lib/schoolin-audit.ts` 抽 client 安全常量。
+  - 验证：A 管线（withAuth 端到端 + runScopedTx 内上下文不变形）/ B runScopedTx（读隔离·bypass·WITH CHECK·原子性 rollback·无上下文 fail-closed）/ C 工厂三分支 + **C4/C5 守卫**（runScopedTx 内误用全局 hook client / 真实 prisma 单例 → 抛错，旁路+逃逸双闭）。
+  - 关键证据：① B5 原子性 rollback 生效（leakRows=0）= spike 场景 13 正向对照；② C4/C5 守卫抛错 = 旁路+原子性逃逸双闭的硬证据（lessons #196）。
 - **阶段 1 历史规划（保留备查）**：
   - `prisma-rls-context.ts`：ALS 存 `{ orgId, bypass, suppressAutoInject }` + `getRlsContext()`
   - `runScopedTx(fn)`：统一交互事务入口，进入时 ALS 设 `suppressAutoInject=true` +

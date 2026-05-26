@@ -3068,11 +3068,13 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 > 用户 2026-05-26 选定方案 C（全仓 RLS + deny-by-default）。DB 层 RLS 作为 M2.5 应用层 where 注入之上的第二道强制隔离。
 
 - [x] **阶段 0 — 机制 spike（dev）**：`dev-test-rls-mechanism` 15/15 全绿。go（带设计约束）。实证 `$extends` hook 在交互事务内偷连接破坏原子性（lessons #195）→ 阶段顺序改为「先收敛事务再挂 extension」。commit 150bafb。
-- [x] **阶段 1 — 上下文管线 + runScopedTx + 工厂（只建不挂）+ Codex 第 10 轮旁路修复**：commit 3071ccd + 旁路修复 commit。
-  - `prisma-rls-context.ts`（ALS + getRlsContext/runWithRlsContext/runWithRlsBypass/runScopedTx/withRlsInjection 工厂）+ `prisma-rls.ts` rlsEnabled()+__setRlsEnabledForTest 钩子 + with-auth/mini-auth 接入 + 受限多-org fail-closed 断言。
-  - **旁路修复**：`prisma.ts` 拆 `prismaTxBase`（无 hook，runScopedTx 用）/ `prisma`（查询单例，2.5 挂 hook）；**删除 suppressAutoInject**（人为可遗漏开关 → 结构性旁路）。runScopedTx 内误用全局 prisma.xx 现在被 scope 住而非降级 superuser。
-  - dev `dev-test-rls-phase1` 14/14（A 管线含上下文不变形 / B runScopedTx 读隔离·写拦·原子性·fail-closed / C 工厂三分支 + C4 旁路闭合见 1）+ prod smoke 3/3（端点守卫 + withAuth ALS 无回归）。
-  - flag-off 零行为变化已 prod 验证。lessons #196 沉淀（工厂防递归 + ALS 入口后无上下文假设失效 + force 钩子验真实路径 + 双客户端拆分消灭旁路：fail-safe 优于 fail-careful）。
+- [x] **阶段 1 — 上下文管线 + runScopedTx + 工厂（只建不挂）+ Codex 第 10/11 轮修复 + ALS bundle 污染修复**：commit 3071ccd + 旁路修复 b7e2292 + 守卫/build 修复 commit。
+  - `prisma-rls-context.ts`（ALS + getRlsContext/runWithRlsContext/runWithRlsBypass/runScopedTx/withScopedTxGuard/withRlsInjection 工厂）+ `prisma-rls.ts` 钩子 + with-auth/mini-auth 接入 + 受限多-org fail-closed 断言。
+  - **第 10 轮旁路修复**：拆 `prisma-base.ts:prismaTxBase`（无 hook，runScopedTx 用，叶子打破环）/ `prisma`（查询单例）；**删 suppressAutoInject**。
+  - **第 11 轮原子性逃逸守卫**：ALS 加 `inScopedTx` + `prisma` 挂 `withScopedTxGuard` → runScopedTx 内误用全局 prisma.xx **抛错**（fail-loud），同时堵旁路+跨连接逃逸。
+  - **ALS bundle 污染修复**：prisma 挂 ALS-extension 使 async_hooks 渗入 edge（middleware→instrumentation→jobs）+ client（schoolin/audit page import 运行时常量）编译。修：裸 async_hooks + next.config edge `fallback.async_hooks=false` + 抽 `@/lib/schoolin-audit.ts` 纯模块。**dev docker 报 qiniu / host 报 async_hooks 同根因，以 host native build 为准（铁律 15）**。
+  - dev `dev-test-rls-phase1` 15/15（A 管线 / B runScopedTx / C 工厂 + C4/C5 守卫抛错）+ 本地 build ✓ 222/222 + prod smoke 3/3 + schoolin/audit prod 200。
+  - flag-off 零行为变化已 prod 验证。lessons #196 沉淀（双客户端拆分消灭旁路 + 守卫 fail-loud 堵逃逸 + ALS→client/edge bundle 污染：阶段 2.5 必复现已前置解决）。
 - [ ] **阶段 2 — 89 处交互事务收敛到 runScopedTx**（4 子批：2A 资金 / 2B 教务 / 2C 线索学生 / 2D 作业）。
 - [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成）。
 - [ ] **阶段 3 — cron/worker/脚本 bypass**。
