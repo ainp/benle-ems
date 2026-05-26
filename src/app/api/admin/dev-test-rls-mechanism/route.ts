@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, Prisma } from "@prisma/client";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, forbidden, serverError } from "@/lib/api-response";
 import { isSuperAdmin } from "@/lib/permissions";
@@ -145,6 +145,113 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     await scopedCount(orgA.id); // 触发一次 SET LOCAL ROLE
     const cntAfter = await raw.student.count({ where: tagWhere });
     cases.push({ name: "场景6 scoped 事务后裸 query 恢复全量 2（SET LOCAL 不泄漏连接池）", expected: "2", actual: String(cntAfter), ok: cntAfter === 2 });
+
+    // ===== $extends 真实路径验证（阶段 1 实际要用的注入层；go/no-go 核心）=====
+    // 模拟 AsyncLocalStorage：阶段 1 用 als.getStore()，spike 用闭包变量
+    let mockCtx: { orgId: string; bypass: boolean } | null = null;
+    const ext = raw.$extends({
+      query: {
+        async $allOperations({ args, query }) {
+          const c = mockCtx;
+          if (!c) return query(args); // 无上下文 = 直通（cron 显式 bypass）
+          const configOp = c.bypass
+            ? raw.$executeRawUnsafe(`SELECT set_config('app.enforce_rls','true',true), set_config('app.bypass_rls','true',true)`)
+            : raw.$executeRawUnsafe(`SELECT set_config('app.enforce_rls','true',true), set_config('app.current_org_id',$1,true)`, c.orgId);
+          const r = await raw.$transaction([
+            raw.$executeRawUnsafe(`SET LOCAL ROLE ems_app`),
+            configOp,
+            query(args) as unknown as Prisma.PrismaPromise<unknown>,
+          ]);
+          return r[r.length - 1];
+        },
+      },
+    });
+
+    // 场景7：$extends 自动注入读隔离（mockCtx=orgA）→ 只见 1
+    mockCtx = { orgId: orgA.id, bypass: false };
+    const extA = await ext.student.count({ where: tagWhere });
+    cases.push({ name: "场景7 $extends 自动注入 scope=orgA 只见 1（query(args) 入数组事务可行）", expected: "1", actual: String(extA), ok: extA === 1 });
+
+    // 场景8：$extends 切 orgB → 只见 1
+    mockCtx = { orgId: orgB.id, bypass: false };
+    const extB = await ext.student.count({ where: tagWhere });
+    cases.push({ name: "场景8 $extends 切 scope=orgB 只见 1", expected: "1", actual: String(extB), ok: extB === 1 });
+
+    // 场景9：$extends bypass → 见全部 2
+    mockCtx = { orgId: "", bypass: true };
+    const extBypass = await ext.student.count({ where: tagWhere });
+    cases.push({ name: "场景9 $extends bypass 见全部 2", expected: "2", actual: String(extBypass), ok: extBypass === 2 });
+
+    // 场景10：$extends 无上下文（mockCtx=null）直通 → 裸 superuser 见全部 2
+    mockCtx = null;
+    const extNull = await ext.student.count({ where: tagWhere });
+    cases.push({ name: "场景10 $extends 无上下文直通见全部 2（flag-off/cron 等价态）", expected: "2", actual: String(extNull), ok: extNull === 2 });
+
+    // 场景11（核心未知）：$extends 内交互式事务 — hook 是否对 tx 内操作触发 + 嵌套是否报错
+    //   决定阶段 2 的 89 处 $transaction(async tx=>) 必须手动 activateOrgScopeInTx
+    mockCtx = { orgId: orgA.id, bypass: false };
+    let txExtCount = -999;
+    let txExtErr = "";
+    let txExtThrew = false;
+    try {
+      txExtCount = await ext.$transaction(async (tx) => {
+        return tx.student.count({ where: { name: { startsWith: TAG } } });
+      });
+    } catch (e) {
+      txExtThrew = true;
+      txExtErr = e instanceof Error ? e.message.slice(0, 80).replace(/\s+/g, " ") : "";
+    }
+    // 不论结果如何都记录为「已观测」——关键是拿到真实行为定阶段 2 设计
+    const txExtObserved =
+      txExtThrew
+        ? `事务内 hook 触发→嵌套报错（${txExtErr}）`
+        : txExtCount === 1
+          ? "事务内 hook 触发且隔离生效（count=1）"
+          : txExtCount === 2
+            ? "事务内 hook 未注入（count=2，需手动 activateOrgScopeInTx）"
+            : `count=${txExtCount}`;
+    cases.push({ name: `场景11 [观测] $extends 交互事务行为：${txExtObserved}`, expected: "已观测", actual: txExtThrew ? "threw" : `count=${txExtCount}`, ok: true });
+
+    // 场景12：交互事务内手动 activateOrgScope（阶段 2 真实做法）→ 隔离生效，且不嵌套报错
+    mockCtx = null; // 关掉 extension 自动注入，纯走手动 set_config（模拟阶段 2 在 tx 内手动激活）
+    let manualTxCount = -1;
+    let manualTxThrew = false;
+    let manualTxErr = "";
+    try {
+      manualTxCount = await ext.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL ROLE ems_app`);
+        await tx.$executeRawUnsafe(
+          `SELECT set_config('app.enforce_rls','true',true), set_config('app.current_org_id',$1,true)`,
+          orgA!.id,
+        );
+        return tx.student.count({ where: { name: { startsWith: TAG } } });
+      });
+    } catch (e) {
+      manualTxThrew = true;
+      manualTxErr = e instanceof Error ? e.message.slice(0, 80) : "";
+    }
+    cases.push({ name: `场景12 交互事务内手动 activateOrgScope 隔离生效 count=1 不报错（${manualTxThrew ? manualTxErr : "ok"}）`, expected: "1", actual: String(manualTxCount), ok: manualTxCount === 1 && !manualTxThrew });
+
+    // 场景13（决定性证据）：实证 extension 自动注入在交互事务内「脱离外层事务连接」→ 破坏原子性
+    //   ext.$transaction 内经 hook 自动注入做 create，外层故意 throw 触发 rollback；
+    //   若该行仍存在 = hook 在独立连接已 commit（脱离外层事务）→ 证明阶段 2 的 89 处交互事务
+    //   绝不能依赖 extension 自动注入，必须事务内直通 + 手动 activateOrgScopeInTx（场景12 路径）。
+    mockCtx = { orgId: orgA.id, bypass: false };
+    const probeId = `${TAG}atom_${ts}`;
+    try {
+      await ext.$transaction(async (tx) => {
+        await tx.student.create({ data: { id: probeId, name: `${TAG}ATOM`, organizationId: orgA!.id } });
+        throw new Error("intentional rollback");
+      });
+    } catch {
+      /* 预期 throw，触发外层 rollback */
+    }
+    const atomLeak = await raw.student.count({ where: { id: probeId } });
+    const atomConclusion =
+      atomLeak === 1
+        ? "脱离外层事务（行未回滚）→ 阶段2 必须事务内直通+手动激活"
+        : "在外层事务内（行已回滚）→ extension 对事务安全";
+    cases.push({ name: `场景13 [实证] extension 自动注入交互事务内原子性：${atomConclusion}`, expected: "已实证", actual: `leakRows=${atomLeak}`, ok: true });
 
     // 性能：scoped vs bare 延迟（各 10 次取均值）
     const t0 = Date.now();

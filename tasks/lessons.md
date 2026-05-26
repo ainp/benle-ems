@@ -2159,3 +2159,25 @@ dev 阶段没捕获该错误（Next.js 15 dev mode 缓存了旧定义）。
 2. 选择器/计数/详情/导出**各是一个独立出口**，一个都不能漏（导出和详情最容易被忘）。
 3. 写 dev-test 时，对「出口」函数显式构造跨 org 入参（如他人 org 的 schoolDictId）断言返回空/拒绝（本批 Case9/10 P0 回归守卫即此意图）。
 4. 单租户期「故意突破行级过滤」的特性（如 SchoolIn 看全公司），进多租户后语义要重新界定为「突破个人行级、但不越 org 边界」，不能直接沿用 orgScopeAll=true 占位。
+
+### #195 — Prisma `$extends` query hook 在交互事务内「偷连接」脱离外层事务 + go/no-go spike 必须验真实路径
+
+**背景**：M2.6 方案 C（全仓 RLS）阶段 0 机制 spike。第一版 spike 只用「裸 PrismaClient + 手动构造数组事务」验证了 DB 层 `SET LOCAL ROLE ems_app + set_config + 数组事务` 能隔离（8/8 绿），就下了 go 结论。Codex stop-time review 判「go/no-go 证据不足」。
+
+**Codex 抓的真问题**：阶段 1 实际要用的注入层是 **`$extends` 的 query hook 内把 `query(args)` 塞进 `$transaction([...])`**，而 spike 用的是手动数组事务这个**代用品**，根本没碰 `$extends`。最有风险的部分（hook 与现有 89 处交互事务 `$transaction(async tx=>)` 的交互）完全没验。
+
+**补强 spike 后实证到的关键行为（场景 11 + 13）**：
+- `$extends` query hook 在交互式事务 `ext.$transaction(async tx => tx.x.op())` 内**对 tx 操作也会触发**。
+- hook 内调的 `raw.$transaction([... query(args)])` 会**从连接池取另一条连接开独立事务** → 该操作**脱离外层事务连接**。
+- **决定性实证（场景 13）**：外层事务内经 hook 自动注入做 `create` 后 `throw` 触发 rollback，那行**仍存在（leakRows=1，未回滚）**——证明它在独立连接已 commit。
+- 表面「隔离生效 count=1」极具迷惑性，对读无害，但**对写直接破坏原子性**：若全局挂 extension，flag-on 时所有资金事务（89 处）的 rollback 会失效。
+
+**正确机制（spike 定型）**：
+- 非事务 query → extension 自动注入（数组事务）✅
+- 交互事务 → **绝不依赖 extension**，收敛到统一入口 `runScopedTx`：进入时 ALS 设 `suppressAutoInject=true` + 手动 `activateOrgScopeInTx(tx, orgId)`；hook 检测该标志 → `return query(args)` 直通（场景 12 实证：同连接隔离生效 + 原子性保持）。
+- **硬依赖顺序**：全局挂 extension 必须在 89 处交互事务全部收敛到 `runScopedTx` **之后**，否则裸 `prisma.$transaction` 被 hook 偷连接。阶段顺序据此从「先挂 extension 再改事务」改为「先收敛事务（阶段 2）→ 再全局挂（阶段 2.5）」。
+
+**复盘要点**：
+1. **go/no-go spike 必须验「将来真正要用的那条路径」，不能用简化代用品**。手动数组事务能隔离 ≠ `$extends` 自动注入能安全隔离——差别恰好在最危险的事务交互上。Codex 的「证据不足」是精准的。
+2. **ORM 抽象层的「黑盒重入」要专门验原子性**：任何「在 query hook 里再开事务/换连接」的设计，必须用「事务内写 + 故意 rollback + 查行是否泄漏」实证，不能靠"看起来 count 对了"。
+3. **superuser 连接永远绕过 RLS**（`BYPASSRLS`）：必须 `SET LOCAL ROLE` 到非 super role（ems_app）policy 才生效——这也是 spike 场景 3b 的意义。

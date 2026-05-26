@@ -49,26 +49,58 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
 
 **89 处交互式事务的特殊处理**：`$transaction(async tx=>)` 内的 `tx.xx` 不能再嵌套 `$transaction`。这 89 处需在 fn 开头手动注入一行 `await activateOrgScopeInTx(tx, orgId)`（helper 已存在）。模式统一，可批量改。
 
-**阶段 0 spike 出口标准（dev，三场景全绿才进阶段 1）**：
-1. 非事务调用：ALS 设 orgA → 只见 orgA 数据；设 orgB → 只见 orgB；跨 org 查 0 行
-2. 交互式事务：fn 头 activateOrgScopeInTx 后，tx 内写入被 WITH CHECK 拦跨 org
-3. bypass：ALS bypass=true → 见全量；cron 无 ALS → 走显式 withRlsBypass 见全量
-4. 嵌套/性能：确认 $extends 不会对交互式事务内操作二次包裹报错；单请求延迟增量可接受
-   ⚠️ 若 spike 证伪「数组事务自动注入」（如 Prisma 6 行为变化），回退备选：每请求一个 interactive transaction + ALS 存 tx + prisma Proxy 路由（service 零改但请求包长事务）
+**阶段 0 spike 结论（已完成 — `dev-test-rls-mechanism` 15/15 全绿，commit 见 todo）**：
+
+| 验证面 | 场景 | 结果 |
+|---|---|---|
+| 非事务 query 自动隔离 | 1/2/7/8（数组事务 + $extends 两条路径） | ✅ 只见本 org |
+| bypass | 3/9 | ✅ 见全量 |
+| 必须切 ems_app role（superuser 绕过 RLS） | 3b | ✅ 裸 superuser 见全量 |
+| WITH CHECK 写拦截 | 4 | ✅ 跨 org 写被拦 |
+| 交互事务内读隔离 | 5 | ✅ |
+| 连接池不泄漏（SET LOCAL 事务级） | 6 | ✅ |
+| 无上下文直通（flag-off/cron 态） | 10 | ✅ 见全量 |
+| 性能增量 | — | ✅ +0.5~1.1ms |
+
+**⚠️ 关键发现（场景 11 + 13，决定阶段顺序）**：
+`$extends` query hook 在**交互式事务 `$transaction(async tx=>)` 内对 tx 操作也会触发**，
+而 hook 内调的 `raw.$transaction([...])` 会**从连接池取另一条连接开独立事务** →
+该操作**脱离外层事务**。场景 13 实证：外层 throw rollback 后，hook 内 create 的行**仍存在
+（leakRows=1，未回滚）**。
+→ **若阶段 1 直接全局挂 extension，flag-on 时现有 89 处资金事务原子性会被悄悄破坏**。
+→ 交互事务**绝不能依赖 extension 自动注入**，必须「事务内直通 + 手动 `activateOrgScopeInTx`」
+（场景 12 实证：手动激活后操作在外层 tx 同连接内隔离生效，原子性保持）。
+
+**机制定型（含 spike 修正）**：
+- 非事务 query：extension 自动注入（数组事务）
+- 交互事务：收敛到统一入口 helper `runScopedTx`（设 ALS `suppressAutoInject=true` + 进入后
+  手动 `activateOrgScopeInTx`）；extension hook 检测 `suppressAutoInject` → `return query(args)` 直通
+- **硬依赖**：全局挂 extension **必须在 89 处交互事务全部收敛到 `runScopedTx` 之后**，否则裸
+  `prisma.$transaction` 会被 hook 偷连接破坏原子性 → 阶段顺序据此调整（见 §2）
+- 备选「每请求长事务 + ALS 存 tx + Proxy」未启用（spike 证明 extension 路径可行且开销可忽略）
 
 ---
 
 ## 2. 阶段划分（每阶段独立可交付 + ENABLE_RLS 秒级回滚）
 
-- **阶段 0 — 机制 spike（dev）**：写 `prisma-rls-context.ts`（ALS）+ extension 原型 + `verify-rls-mechanism-dev.mjs`。出口：上节 4 项全绿。**这是 go/no-go 关卡**。
-- **阶段 1 — 请求上下文管线**：ALS 接入 withAuth + withMiniAuth；prisma 单例挂 extension（ENABLE_RLS 守卫）。dev 回归（关 flag 行为不变 + 开 flag 隔离生效）。
-- **阶段 2 — 89 处交互式事务接入**（分 4 子批，按域）：
+- **阶段 0 — 机制 spike（dev）✅ 已完成**：`dev-test-rls-mechanism` 15/15 全绿。go（带 §1 设计约束）。
+- **阶段 1 — 上下文管线 + 事务入口 helper（不全局挂 extension）**：
+  - `prisma-rls-context.ts`：ALS 存 `{ orgId, bypass, suppressAutoInject }` + `getRlsContext()`
+  - `runScopedTx(fn)`：统一交互事务入口，进入时 ALS 设 `suppressAutoInject=true` +
+    `activateOrgScopeInTx(tx, orgId)`（或 bypass），fn 用 tx.xx
+  - extension 工厂（hook：无 ctx 或 `suppressAutoInject` → 直通；否则数组事务注入）—— **此阶段只建不挂**
+  - withAuth / withMiniAuth：`orgContext.run({ orgId: orgIds[0], bypass: orgScopeAll }, handler)`
+    + 受限用户 `orgIds.length <= 1` 断言
+  - dev 验证：ALS 取值正确 + runScopedTx 隔离生效 + extension 工厂单测（mock ctx）
+- **阶段 2 — 89 处交互事务收敛到 `runScopedTx`**（分 4 子批，按域；**必须先于阶段 2.5**）：
   - 2A 资金：finance-refund / finance-payment / order-crud / order-approval / deposit / order-query
   - 2B 教务：schedule-attendance / schedule.mutations / class-hour-* / remedial / class
   - 2C 线索/学生：lead / visit / follow-up / student / agreement
   - 2D 作业/其他：homework / course-spu / combination …
-  每子批：加 activateOrgScopeInTx + dev 验证「事务内跨 org 写被 WITH CHECK 拦」。
-- **阶段 3 — cron/worker/脚本 bypass**：8 job + outbox-worker + 所有 admin 回填脚本入口包 withRlsBypass（或 ALS bypass）。dev 验证 cron 仍能跨 org 跑。
+  每子批：迁移 `prisma.$transaction` → `runScopedTx` + dev 验证「事务内跨 org 写被 WITH CHECK 拦 + 原子性 rollback 正常」。
+- **阶段 2.5 — 全局挂 extension（硬依赖：阶段 2 全部完成后）**：prisma 单例叠加 extension（ENABLE_RLS 守卫）。
+  此时所有交互事务已设 `suppressAutoInject` → hook 对其直通；非事务 query 自动注入。dev 全量回归（关 flag 不变 + 开 flag 隔离 + 资金事务原子性回归）。
+- **阶段 3 — cron/worker/脚本 bypass**：8 job + outbox-worker + 所有 admin 回填脚本入口包 withRlsBypass（ALS bypass）。dev 验证 cron 仍能跨 org 跑。
 - **阶段 4 — raw SQL 13 处审计**：逐个确认在 ALS 上下文事务内 / 否则显式包 bypass。
 - **阶段 5 — prod 影子模式（强制关卡，1~2 周）**：prod `ENABLE_RLS=true` 但 **policy 仍 fail-open**。新增监控：cron `rls-shadow-audit` 扫「12 表是否出现本不该可见的 0 行查询 / null-org 行 / set_config 缺失连接」并告警 super_admin。出口：**连续 N 天 0 漏报**才进阶段 6。
 - **阶段 6 — deny-by-default 切换**：migration DROP+CREATE 12 policy 去掉 fail-open 第一段（`enforce_rls != 'true'` 直通段），改为「未设上下文即拒」。prod 灰度 + 即时回滚 migration 备好。verify prod。
