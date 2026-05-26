@@ -3076,6 +3076,10 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
   - dev `dev-test-rls-phase1` 15/15（A 管线 / B runScopedTx / C 工厂 + C4/C5 守卫抛错）+ 本地 build ✓ 222/222 + prod smoke 3/3 + schoolin/audit prod 200。
   - flag-off 零行为变化已 prod 验证。lessons #196 沉淀（双客户端拆分消灭旁路 + 守卫 fail-loud 堵逃逸 + ALS→client/edge bundle 污染：阶段 2.5 必复现已前置解决）。
 - [ ] **阶段 2 — 89 处交互事务收敛到 runScopedTx**（4 子批：2A 资金 / 2B 教务 / 2C 线索学生 / 2D 作业）。
+  - [x] **2A 资金 — 29 处 ✅ prod 已上线（commit 56b0ec5）**：finance-payment(14)/finance-refund(9)/order-crud(2)/order-approval(2)/order-query(2)。deposit 无独立事务。
+    - 动手前审计：事务体零残留 `prisma.xx`，内部 DB helper 全接收 tx（号码生成/计算/断言/支付 SDK 纯函数）→ 守卫不误触发。
+    - 验证：tsc 0 错 + 本地 build 222/222 + `verify-rls-phase1-dev` 15/15 回归 + `verify-partial-transfer-dev` 全绿 + `verify-m2-5-batch2-orders-dev` 28/28（createOrder/approve/reject/cancel/delete/resubmit + 原子性 Case21-23）+ prod smoke 3/3 + prod `/api/orders` 401（模块正常加载）。flag-off 行为不变、守卫无误触发。
+  - [ ] 2B 教务 / 2C 线索学生 / 2D 作业（待用户批准后续批）。
 - [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成）。
 - [ ] **阶段 3 — cron/worker/脚本 bypass**。
 - [ ] **阶段 4 — 13 处 raw SQL 审计**。
