@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { UpdateOrderInput, OrderQueryInput, CancelOrderInput } from "@/schemas/order";
 import type { CancelReasonCode } from "@/lib/order-cancel-reasons";
 import { isPhase2EnabledForCampus } from "@/lib/feature-flags";
@@ -399,7 +400,7 @@ export async function cancelOrder(
   // 否则走 Phase 1 老路径（立即真释放副作用）
   const usePhase2 = isPhase2EnabledForCampus(order.campusId);
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     // 1) 收集副作用快照（id + 金额）—— 用于审计 metadata、前端取消提示、业务数据回滚
     const couponsToRelease = await tx.coupon.findMany({
       where: { orderId: id }, select: { id: true, discountPrice: true },
@@ -610,7 +611,7 @@ export async function undoCancelOrder(
     throw new Error("该订单使用硬释放模式取消，无法撤销（请重新创建订单）");
   }
 
-  const restored = await prisma.$transaction(async (tx) => {
+  const restored = await runScopedTx(async (tx) => {
     // 1) 清除冻结标记（恢复优惠券/优惠码/定金的可用性）
     await tx.coupon.updateMany({
       where: { orderId: id, pendingReleaseAt: { not: null } },

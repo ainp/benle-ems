@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { CreateOrderInput, ResubmitOrderInput } from "@/schemas/order";
 import { calculatePrice } from "./order-price.service";
 import { createOrderApproval } from "./order-approval.service";
@@ -83,7 +84,7 @@ export async function createOrder(
     if (lead?.salesUserId) sellerId = lead.salesUserId;
   }
 
-  const order = await prisma.$transaction(async (tx) => {
+  const order = await runScopedTx(async (tx) => {
     // 1. 创建订单
     const order = await tx.order.create({
       data: {
@@ -301,7 +302,7 @@ export async function resubmitOrder(orderId: string, input: ResubmitOrderInput, 
   const needApproval = await anyPolicyNeedsApproval(effectivePolicyIds);
 
   // 5. 事务：更新订单 + 订单项 + 替换 OrderDiscount/DiscountLog
-  await prisma.$transaction(async (tx) => {
+  await runScopedTx(async (tx) => {
     // 更新订单价格和审批状态
     await tx.order.update({
       where: { id: orderId },

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import { Prisma } from "@prisma/client";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import type { PaymentQueryInput, OfflinePaymentInput, OfflineDepositPaymentInput, ReviewPaymentInput } from "@/schemas/finance";
@@ -153,7 +154,7 @@ export async function queryPayments(input: PaymentQueryInput, orgScope: OrgScope
 
 /** 提交线下支付凭证（Order.status 0→5，Payment.status 直接 5：已支付待对账） */
 export async function createOfflinePayment(input: OfflinePaymentInput, orgScope: OrgScopeInput) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const order = await tx.order.findFirst({
       where: withOrgScope({ id: input.orderId }, orgScope),
     });
@@ -232,7 +233,7 @@ export async function createOfflineDepositPayment(
   input: OfflineDepositPaymentInput,
   orgScope: OrgScopeInput,
 ) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const depositOrgWhere = orgScope.orgScopeAll
       ? {}
       : {
@@ -300,7 +301,7 @@ export async function reviewOfflinePayment(
   orgScope: OrgScopeInput,
 ) {
   const transferActivationPdfIds: string[] = [];
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const payment = await tx.payment.findFirst({
       where: { id: paymentId, ...paymentScopeWhere(orgScope) },
     });
@@ -455,7 +456,7 @@ export async function markReconcileAnomaly(
   reviewComment: string,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const payment = await tx.payment.findFirst({
       where: { id: paymentId, ...paymentScopeWhere(orgScope) },
     });
@@ -544,7 +545,7 @@ export async function reapproveReconcileAnomaly(
   orgScope: OrgScopeInput,
 ) {
   const transferActivationPdfIds: string[] = [];
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const payment = await tx.payment.findFirst({
       where: { id: paymentId, ...paymentScopeWhere(orgScope) },
     });
@@ -647,7 +648,7 @@ export async function createReconcileMismatchRefund(
   reviewComment: string,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const payment = await tx.payment.findFirst({
       where: { id: paymentId, ...paymentScopeWhere(orgScope) },
     });
@@ -810,7 +811,7 @@ export async function closeReconcileLost(
   reviewComment: string,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const payment = await tx.payment.findFirst({
       where: { id: paymentId, ...paymentScopeWhere(orgScope) },
     });
@@ -949,7 +950,7 @@ export async function closeReconcileLost(
 
 /** 创建微信支付单，返回 code_url 供前端生成二维码（入口加 order org 守卫） */
 export async function createWechatPayment(orderId: string, orgScope: OrgScopeInput) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const order = await tx.order.findFirst({
       where: withOrgScope({ id: orderId }, orgScope),
       include: { student: { select: { name: true } } },
@@ -1021,7 +1022,7 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
 
 /** 定金微信支付 — 创建微信支付单（入口加 deposit.campus.organizationId 守卫） */
 export async function createWechatDepositPayment(depositId: string, orgScope: OrgScopeInput) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const depositOrgWhere = orgScope.orgScopeAll
       ? {}
       : {
@@ -1104,7 +1105,7 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
 
 /** 订单支付宝支付 — 创建当面付预下单，返回二维码（入口加 order org 守卫） */
 export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInput) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const order = await tx.order.findFirst({
       where: withOrgScope({ id: orderId }, orgScope),
       include: { student: { select: { name: true } } },
@@ -1161,7 +1162,7 @@ export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInp
 
 /** 定金支付宝支付 — 创建当面付预下单（入口加 deposit.campus.organizationId 守卫） */
 export async function createAlipayDepositPayment(depositId: string, orgScope: OrgScopeInput) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const depositOrgWhere = orgScope.orgScopeAll
       ? {}
       : {
@@ -1234,7 +1235,7 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
     return;
   }
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     let pdfIds: string[] = [];
     const payment = await tx.payment.findFirst({ where: { no: out_trade_no } });
     if (!payment) {
@@ -1349,7 +1350,7 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
     return;
   }
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     let pdfIds: string[] = [];
     // 根据商户订单号查找支付单
     const payment = await tx.payment.findFirst({
@@ -1473,7 +1474,7 @@ export async function getPaymentStatus(paymentId: string, orgScope: OrgScopeInpu
 
 /** 模拟支付成功回调（开发用，对齐微信/支付宝路径：→ status=5；入口加 org 守卫） */
 export async function simulatePaymentSuccess(paymentId: string, orgScope: OrgScopeInput) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const payment = await tx.payment.findFirst({
       where: { id: paymentId, ...paymentScopeWhere(orgScope) },
     });

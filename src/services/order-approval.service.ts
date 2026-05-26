@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { Prisma } from "@prisma/client";
 import { sendApprovalResultNotification } from "./wechat-notification.service";
 import { generateClassHoursForOrder } from "./class-hour-generator";
@@ -91,7 +92,7 @@ export async function approveOrder(
   });
   if (!orderGuard) throw new Error("订单不存在");
 
-  await prisma.$transaction(async (tx) => {
+  await runScopedTx(async (tx) => {
     await tx.orderApproval.update({
       where: { orderId },
       data: {
@@ -152,7 +153,7 @@ export async function rejectOrder(
   if (!orderGuard) throw new Error("订单不存在");
 
   let createdRefundId: string | null = null;
-  await prisma.$transaction(async (tx) => {
+  await runScopedTx(async (tx) => {
     await tx.orderApproval.update({
       where: { orderId },
       data: {

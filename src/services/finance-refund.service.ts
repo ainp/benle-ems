@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type {
   CreateRefundInput,
   RefundQueryInput,
@@ -202,7 +203,7 @@ export async function createClassHourRefundRequest(
 ) {
   const operatorId = ctx.userId;
   const orgScope = ctx.orgScope;
-  const refund = await prisma.$transaction(async (tx) => {
+  const refund = await runScopedTx(async (tx) => {
     // 入口守卫：student 所在 campus 必须在 ctx 可见 org 范围
     if (!orgScope.orgScopeAll) {
       const orgIds = orgScope.orgIds.length > 0 ? orgScope.orgIds : ["__NO_ORG__"];
@@ -286,7 +287,7 @@ export async function approveClassHourRefund(
   comment: string | undefined,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const refund = await tx.refund.findFirst({
       where: { id: refundId, ...refundScopeWhere(orgScope) },
     });
@@ -345,7 +346,7 @@ export async function approveApprovalRejectedRefund(
   comment: string | undefined,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const refund = await tx.refund.findFirst({
       where: { id: refundId, ...refundScopeWhere(orgScope) },
       include: {
@@ -533,7 +534,7 @@ export async function approveReconcileMismatchRefund(
   comment: string | undefined,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const refund = await tx.refund.findFirst({
       where: { id: refundId, ...refundScopeWhere(orgScope) },
       include: {
@@ -929,7 +930,7 @@ export async function createPeriodRefundRequest(
   input: PeriodRefundInput,
   ctx: { userId: string; isSuperAdmin: boolean; roles: string[]; orgScope: OrgScopeInput },
 ) {
-  const refund = await prisma.$transaction(async (tx) => {
+  const refund = await runScopedTx(async (tx) => {
     // 守卫：仅 Order.status=10 允许（与整单退费一致；防 UI 绕过）+ 入口 org 守卫
     const guardItem = await tx.orderItem.findFirst({
       where: {
@@ -1088,7 +1089,7 @@ export async function approvePeriodRefund(
   comment: string | undefined,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     // 入口 org 守卫：refund findFirst + refundScopeWhere（兼容历史 null org 数据）
     const refund = await tx.refund.findFirst({
       where: { id: refundId, ...refundScopeWhere(orgScope) },
@@ -1416,7 +1417,7 @@ export async function createOrderRefundRequest(
   },
   ctx: { userId: string; isSuperAdmin: boolean; roles: string[]; orgScope: OrgScopeInput },
 ) {
-  const refund = await prisma.$transaction(async (tx) => {
+  const refund = await runScopedTx(async (tx) => {
     const order = await tx.order.findFirst({
       where: { id: input.orderId, ...orderScopeWhere(ctx.orgScope) },
       include: {
@@ -1524,7 +1525,7 @@ export async function approveOrderRefund(
   comment: string | undefined,
   orgScope: OrgScopeInput,
 ) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const refund = await tx.refund.findFirst({
       where: { id: refundId, ...refundScopeWhere(orgScope) },
     });
@@ -1652,7 +1653,7 @@ export async function approveOrderRefund(
 
 /** 确认退款成功（模拟） */
 export async function confirmRefund(refundId: string, orgScope: OrgScopeInput) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const refund = await tx.refund.findFirst({
       where: { id: refundId, ...refundScopeWhere(orgScope) },
       include: { payment: true },

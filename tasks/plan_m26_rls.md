@@ -111,7 +111,9 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
     + 受限用户 `orgIds.length <= 1` 断言
   - dev 验证：ALS 取值正确 + runScopedTx 隔离生效 + extension 工厂单测（mock ctx）
 - **阶段 2 — 89 处交互事务收敛到 `runScopedTx`**（分 4 子批，按域；**必须先于阶段 2.5**）：
-  - 2A 资金：finance-refund / finance-payment / order-crud / order-approval / deposit / order-query
+  - **2A 资金 ✅ 已完成（2026-05-26 prod 已上线）**：finance-payment(14) / finance-refund(9) / order-crud(2) / order-approval(2) / order-query(2) = **29 处**全部 `prisma.$transaction(async tx=>)` → `runScopedTx`。deposit 无独立事务（走 finance-payment）。
+    - 动手前审计：29 处事务体**零残留 `prisma.xx`**，事务体内调用的 DB helper（generateClassHoursForOrder/recycleUnconsumedClassHours/tryActivateTransfersForOrder/activatePendingTransfers/resolveRefundOrgIdInTx/detachStudentFromClassIfNoActivePeriod）**全部接收 tx**，号码生成/计算/断言/支付 SDK 均纯函数 → 守卫不会误触发。
+    - 验证：tsc 0 错 + 本地 build 222/222 + dev `verify-rls-phase1-dev` 15/15 回归 + `verify-partial-transfer-dev` 全绿（order-crud+transfer）+ `verify-m2-5-batch2-orders-dev` 28/28（createOrder/approve/reject/cancel/delete/resubmit/calculatePrice + 原子性 Case21-23）。flag-off 下行为不变、守卫始终在线无误触发。
   - 2B 教务：schedule-attendance / schedule.mutations / class-hour-* / remedial / class
   - 2C 线索/学生：lead / visit / follow-up / student / agreement
   - 2D 作业/其他：homework / course-spu / combination …
