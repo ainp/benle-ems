@@ -1,30 +1,36 @@
 // M2.6 阶段 1 — RLS 请求级上下文管线 + 统一交互事务入口 + extension 工厂（只建不挂）
 //
-// 设计依据：tasks/plan_m26_rls.md §1 机制定型（含阶段 0 spike 修正）+ lessons #195。
+// 设计依据：tasks/plan_m26_rls.md §1 机制定型（含阶段 0 spike 修正）+ lessons #195/#196。
 //
 // 三件套：
-//   1. AsyncLocalStorage 存 { orgId, bypass, suppressAutoInject }
+//   1. AsyncLocalStorage 存 { orgId, bypass }
 //      - withAuth / withMiniAuth 在请求入口 runWithRlsContext(...) 注入
 //      - cron / 脚本用 runWithRlsBypass(...) 注入跨 org 上下文
 //   2. runScopedTx(fn)：统一交互式事务入口
-//      - 进入时把 ALS suppressAutoInject 置 true（让 extension hook 直通，避免「偷连接」破坏原子性）
+//      - 走 prismaTxBase（仅派生、【永不】挂 RLS hook）的 $transaction → hook 不触发 → 不偷连接
 //      - 事务内手动 activateOrgScopeInTx / activateRlsBypassInTx（与外层 tx 同连接，原子性保持）
 //      - 阶段 2 把全仓 89 处 prisma.$transaction(async tx=>) 收敛到这里
 //   3. withRlsInjection(base)：extension 工厂
 //      - 对「非事务的顶层 query」用数组事务自动注入 set_config（Prisma 官方 RLS 扩展模式）
 //      - hook 内的 raw 必须用 base 闭包（非 extend 后 client），否则 $executeRawUnsafe 再进 hook → 无限递归
-//      - 检测 suppressAutoInject → 直通（交互事务由 runScopedTx 手动注入）
-//      - 【硬依赖】只建不挂；全局挂载必须在阶段 2「89 处事务全部收敛到 runScopedTx」之后（阶段 2.5）
+//      - 【硬依赖】只建不挂；阶段 2.5 才把 prisma 改为 withRlsInjection(prismaTxBase)
+//
+// ── suppressAutoInject 已删除（Codex review 第 10 轮：消灭可预期旁路）──────────────
+//   旧设计靠 ALS suppressAutoInject 让 hook 在交互事务内直通，但 hook 无法区分「tx 操作」与
+//   「事务内被误用的全局 prisma.xx」，后者会另取连接、不带 SET ROLE → superuser 静默全量旁路。
+//   新设计：交互事务一律走 prismaTxBase（无 hook 客户端），hook 根本不会在事务路径触发；
+//   而 runScopedTx 内若误用全局 prisma.xx，hook 照常注入 → 被 org scope 住（不再降级 superuser）。
+//   旁路从机制上消失，无需 suppressAutoInject 这一「人为可遗漏」的开关。详见 prisma.ts 注释。
 //
 // Feature flag：ENABLE_RLS=false（默认）下：
 //   - 上下文管线照常 run（零行为变化，因为 extension 未挂、runScopedTx 不注入，无消费者）
-//   - runScopedTx 退化为普通 prisma.$transaction
+//   - runScopedTx 退化为普通 prismaTxBase.$transaction
 //   - extension hook 直通
 //   这保证阶段 2.5 挂 extension 时上下文已全链路就位。
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Prisma, PrismaClient } from "@prisma/client";
-import { prisma } from "./prisma";
+import { prismaTxBase } from "./prisma";
 import {
   rlsEnabled,
   activateOrgScopeInTx,
@@ -40,8 +46,6 @@ export interface RlsContext {
   orgId: string | null;
   /** true=跨 org 全量（super_admin / hq_* / cron / 脚本）；false=仅 orgId */
   bypass: boolean;
-  /** true=当前处于交互事务内，extension hook 必须直通（由 runScopedTx 设置） */
-  suppressAutoInject: boolean;
 }
 
 const storage = new AsyncLocalStorage<RlsContext>();
@@ -67,10 +71,7 @@ export function runWithRlsContext<T>(
   ctx: { orgId: string | null; bypass: boolean },
   fn: () => Promise<T>,
 ): Promise<T> {
-  return storage.run(
-    { orgId: ctx.orgId, bypass: ctx.bypass, suppressAutoInject: false },
-    fn,
-  );
+  return storage.run({ orgId: ctx.orgId, bypass: ctx.bypass }, fn);
 }
 
 /**
@@ -78,22 +79,20 @@ export function runWithRlsContext<T>(
  * 阶段 3 接入；阶段 1 先提供。
  */
 export function runWithRlsBypass<T>(fn: () => Promise<T>): Promise<T> {
-  return storage.run(
-    { orgId: null, bypass: true, suppressAutoInject: false },
-    fn,
-  );
+  return storage.run({ orgId: null, bypass: true }, fn);
 }
 
 /**
  * 统一交互式事务入口（阶段 2 全仓收敛目标）。
  *
  * 读 ALS 上下文决定 orgId/bypass：
- *   - ENABLE_RLS=false → 退化为普通 prisma.$transaction（零行为变化）
+ *   - ENABLE_RLS=false → 退化为普通 prismaTxBase.$transaction（零行为变化）
  *   - bypass → 事务内 activateRlsBypassInTx
  *   - 受限 → 事务内 activateOrgScopeInTx(tx, orgId)；orgId 缺失 fail-closed 用哨兵
  *
- * 关键：进入事务前把 suppressAutoInject 置 true，让本事务内任何 tx 操作触发的 extension hook 直通，
- * 不再「偷另一条连接开独立事务」破坏外层原子性（lessons #195 / spike 场景 13）。
+ * 关键：走 prismaTxBase（无 RLS hook 的客户端）的 $transaction，hook 根本不会在事务路径触发，
+ * 因此不存在「偷另一条连接开独立事务」破坏外层原子性的问题（lessons #195 / spike 场景 13）；
+ * SET LOCAL ROLE + set_config 由 activate* 在外层 tx 同连接内手动执行，隔离与原子性双保。
  *
  * @param fn  业务闭包，接收 tx（必须用 tx.xx.xxx 而非 prisma.xx.xxx）
  */
@@ -102,10 +101,7 @@ export async function runScopedTx<T>(
   opts?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel },
 ): Promise<T> {
   if (!rlsEnabled()) {
-    return prisma.$transaction(
-      (tx) => fn(tx as unknown as TxClient),
-      opts,
-    );
+    return prismaTxBase.$transaction((tx) => fn(tx as unknown as TxClient), opts);
   }
 
   const cur = getRlsContext();
@@ -118,24 +114,25 @@ export async function runScopedTx<T>(
     );
   }
 
-  const scoped: RlsContext = { ...cur, suppressAutoInject: true };
-  return storage.run(scoped, () =>
-    prisma.$transaction(async (tx) => {
-      if (scoped.bypass) {
-        await activateRlsBypassInTx(tx);
-      } else {
-        await activateOrgScopeInTx(tx, scoped.orgId ?? NO_ORG_SENTINEL);
-      }
-      return fn(tx as unknown as TxClient);
-    }, opts),
-  );
+  // 上下文已由 runWithRlsContext/runWithRlsBypass 激活，无需再 storage.run。
+  // prismaTxBase 无 RLS hook → 事务内 tx 操作不触发自动注入，由下方 activate* 手动隔离。
+  return prismaTxBase.$transaction(async (tx) => {
+    if (cur.bypass) {
+      await activateRlsBypassInTx(tx);
+    } else {
+      await activateOrgScopeInTx(tx, cur.orgId ?? NO_ORG_SENTINEL);
+    }
+    return fn(tx as unknown as TxClient);
+  }, opts);
 }
 
 /**
  * extension 工厂：给 base PrismaClient 叠加「非事务 query 自动注入 RLS set_config」。
  *
- * ⚠️ 只建不挂。全局挂载（prisma 单例）必须在阶段 2「89 处交互事务全部收敛到 runScopedTx」之后，
- * 否则裸 prisma.$transaction(async tx=>) 内的 tx 操作会触发本 hook「偷连接」破坏原子性（lessons #195）。
+ * ⚠️ 只建不挂。阶段 2.5 才把 prisma 改为 withRlsInjection(prismaTxBase)。挂载后：
+ *   - 非事务 query 经本 hook 数组事务注入 → 隔离
+ *   - 交互事务走 prismaTxBase（无此 hook）→ 不偷连接、原子性保持（runScopedTx）
+ *   - 即便 runScopedTx 内误用全局 prisma.xx，本 hook 照常注入 → 被 scope 住（不降级 superuser）
  *
  * @param base  未经 RLS 扩展的 client（可已套 withOrgDerivation）。
  *   hook 内的 raw 操作必须捕获 base 闭包 —— 若用 extend 后的 client，$executeRawUnsafe 会再进本 hook → 无限递归。
@@ -154,7 +151,6 @@ export function withRlsInjection<T extends PrismaClient>(base: T): T {
         if (!rlsEnabled()) return query(args);
         const c = storage.getStore();
         if (!c) return query(args); // 无上下文：裸跑（policy fail-open 兜底；阶段 6 deny 前）
-        if (c.suppressAutoInject) return query(args); // 交互事务内：runScopedTx 已手动注入
 
         // 数组事务：SET LOCAL ROLE + set_config + 真实 query 进同一 batch/连接，SET LOCAL 事务级生效
         const configOp = c.bypass

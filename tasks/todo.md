@@ -3068,10 +3068,11 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 > 用户 2026-05-26 选定方案 C（全仓 RLS + deny-by-default）。DB 层 RLS 作为 M2.5 应用层 where 注入之上的第二道强制隔离。
 
 - [x] **阶段 0 — 机制 spike（dev）**：`dev-test-rls-mechanism` 15/15 全绿。go（带设计约束）。实证 `$extends` hook 在交互事务内偷连接破坏原子性（lessons #195）→ 阶段顺序改为「先收敛事务再挂 extension」。commit 150bafb。
-- [x] **阶段 1 — 上下文管线 + runScopedTx + 工厂（只建不挂）**：commit 3071ccd。
+- [x] **阶段 1 — 上下文管线 + runScopedTx + 工厂（只建不挂）+ Codex 第 10 轮旁路修复**：commit 3071ccd + 旁路修复 commit。
   - `prisma-rls-context.ts`（ALS + getRlsContext/runWithRlsContext/runWithRlsBypass/runScopedTx/withRlsInjection 工厂）+ `prisma-rls.ts` rlsEnabled()+__setRlsEnabledForTest 钩子 + with-auth/mini-auth 接入 + 受限多-org fail-closed 断言。
-  - dev `dev-test-rls-phase1` 14/14（A 管线 / B runScopedTx 读隔离·写拦·原子性·fail-closed / C 工厂三分支）+ prod smoke 3/3（端点守卫 + withAuth ALS 无回归）。
-  - flag-off 零行为变化已 prod 验证。lessons #196 沉淀（工厂防递归 + ALS 入口后无上下文假设失效 + force 钩子验真实路径）。
+  - **旁路修复**：`prisma.ts` 拆 `prismaTxBase`（无 hook，runScopedTx 用）/ `prisma`（查询单例，2.5 挂 hook）；**删除 suppressAutoInject**（人为可遗漏开关 → 结构性旁路）。runScopedTx 内误用全局 prisma.xx 现在被 scope 住而非降级 superuser。
+  - dev `dev-test-rls-phase1` 14/14（A 管线含上下文不变形 / B runScopedTx 读隔离·写拦·原子性·fail-closed / C 工厂三分支 + C4 旁路闭合见 1）+ prod smoke 3/3（端点守卫 + withAuth ALS 无回归）。
+  - flag-off 零行为变化已 prod 验证。lessons #196 沉淀（工厂防递归 + ALS 入口后无上下文假设失效 + force 钩子验真实路径 + 双客户端拆分消灭旁路：fail-safe 优于 fail-careful）。
 - [ ] **阶段 2 — 89 处交互事务收敛到 runScopedTx**（4 子批：2A 资金 / 2B 教务 / 2C 线索学生 / 2D 作业）。
 - [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成）。
 - [ ] **阶段 3 — cron/worker/脚本 bypass**。

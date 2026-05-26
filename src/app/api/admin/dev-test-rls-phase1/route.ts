@@ -17,11 +17,12 @@ import { __setRlsEnabledForTest } from "@/lib/prisma-rls";
  * POST /api/admin/dev-test-rls-phase1
  *
  * M2.6 阶段 1 — 验证真实代码路径（非代用品；回应 Codex「测真实路径」教训 lessons #195）：
- *   A 上下文管线（flag 无关）：getRlsContext / runWithRlsContext / runWithRlsBypass / runScopedTx 内 suppressAutoInject
+ *   A 上下文管线（flag 无关）：getRlsContext / runWithRlsContext / runWithRlsBypass / runScopedTx 内上下文不变形
  *   B runScopedTx（强制 flag-on）：受限读隔离 / bypass 全量 / 跨 org 写 WITH CHECK 拦 /
  *     原子性 rollback 保持（场景 13 的正向对照：手动激活路径不泄漏）/ 无上下文 fail-closed 抛错
  *   C withRlsInjection 工厂（强制 flag-on，挂独立 client，经真实 ALS 驱动）：
- *     无上下文直通 / 受限注入只见本 org / bypass 全量 / suppressAutoInject 直通
+ *     无上下文直通 / 受限注入只见本 org / bypass 全量 /
+ *     【旁路已闭】runScopedTx 内误用全局 hook client 仍被 scope 住（Codex 第 10 轮修复正向对照）
  *
  * 用 __setRlsEnabledForTest(true) 强开真实注入路径，finally 必复位。
  * 全仓尚无 service 用 runScopedTx，工厂未挂全局单例 → 强开期间对现有功能零副作用。
@@ -63,16 +64,16 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       name: "A1 withAuth 已建上下文（admin bypass，端到端接入证据）",
       expected: `present & bypass=${ctx.orgScopeAll}`,
       actual: a1 ? `present & bypass=${a1.bypass}` : "undefined",
-      ok: a1 !== undefined && a1.bypass === ctx.orgScopeAll && a1.suppressAutoInject === false,
+      ok: a1 !== undefined && a1.bypass === ctx.orgScopeAll,
     });
 
     // A2：runWithRlsContext 存受限上下文
     const a2 = await runWithRlsContext({ orgId: "org-x", bypass: false }, async () => getRlsContext());
     cases.push({
-      name: "A2 runWithRlsContext 存 {orgId:org-x,bypass:false,suppress:false}",
-      expected: "org-x|false|false",
-      actual: `${a2?.orgId}|${a2?.bypass}|${a2?.suppressAutoInject}`,
-      ok: a2?.orgId === "org-x" && a2?.bypass === false && a2?.suppressAutoInject === false,
+      name: "A2 runWithRlsContext 存 {orgId:org-x,bypass:false}",
+      expected: "org-x|false",
+      actual: `${a2?.orgId}|${a2?.bypass}`,
+      ok: a2?.orgId === "org-x" && a2?.bypass === false,
     });
 
     // A3：runWithRlsBypass 存 bypass 上下文
@@ -105,11 +106,19 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       `${TAG}sb_${ts}`, `${TAG}B`, orgB.id,
     );
 
-    // A4：runScopedTx 内 suppressAutoInject 被置 true（防 extension 偷连接的开关）
+    // A4：runScopedTx 内上下文不变形——orgId/bypass 原样保留（不再注入 suppress 开关）
     const a4 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
-      runScopedTx(async () => getRlsContext()?.suppressAutoInject),
+      runScopedTx(async () => {
+        const c = getRlsContext();
+        return `${c?.orgId}|${c?.bypass}`;
+      }),
     );
-    cases.push({ name: "A4 runScopedTx 内 suppressAutoInject=true（hook 直通开关）", expected: "true", actual: String(a4), ok: a4 === true });
+    cases.push({
+      name: "A4 runScopedTx 内上下文不变形（orgId 原样保留）",
+      expected: `${orgA.id}|false`,
+      actual: String(a4),
+      ok: a4 === `${orgA.id}|false`,
+    });
 
     // ===== B. runScopedTx 真实注入（flag-on）=====
 
@@ -221,15 +230,17 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     );
     cases.push({ name: "C3 工厂 bypass 见全部 2", expected: "2", actual: String(c3), ok: c3 === 2 });
 
-    // C4：suppressAutoInject 直通 — runScopedTx 内调工厂 client（独立连接）应直通见全部 2（不被二次注入）
+    // C4：【旁路已闭】runScopedTx 内误用「带 hook 的全局 client」（用 factory 模拟 prisma 单例）——
+    // 旧设计 suppressAutoInject 会让其直通 → superuser 见全部 2（静默旁路）；
+    // 新设计删了 suppress，hook 照常按 ALS 上下文注入 orgA scope → 只见 1，旁路从机制上闭合。
     const c4 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
       runScopedTx(async () => factory.student.count({ where: tagWhere })),
     );
     cases.push({
-      name: "C4 runScopedTx 内工厂 suppressAutoInject 直通见全部 2（不二次注入/不偷连接）",
-      expected: "2",
+      name: "C4 旁路已闭：runScopedTx 内误用全局 hook client 仍被 scope 住只见 1",
+      expected: "1",
       actual: String(c4),
-      ok: c4 === 2,
+      ok: c4 === 1,
     });
 
     const total = cases.length;

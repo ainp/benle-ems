@@ -2197,3 +2197,9 @@ dev 阶段没捕获该错误（Next.js 15 dev mode 缓存了旧定义）。
 **正向对照价值**：B5 用「runScopedTx 内 create + 故意 throw → 查 leakRows」实证手动激活路径 **leakRows=0（rollback 生效）**，正是 #195 场景 13「extension 自动注入 leakRows=1」的镜像反证 —— 双向都测，才证明「交互事务走 runScopedTx 手动激活」这个设计约束确实成立。
 
 **flag-off 零行为变化的部署确认**：阶段 1 改全局认证入口，但 prod ENABLE_RLS 未配置 → runWithRlsContext 照常 run 但无消费者、runScopedTx 退化普通事务、工厂未挂、断言不触发。prod smoke（端点守卫 403 + holidays/students 200）证明 flag-off 无回归。**部署前必查 deploy.sh env 覆盖坑（#168）**：本批 ssh 对比 VPS 与本地 .env.production.local key 集合一致（32/32）后才正常覆盖。
+
+**Codex stop-time review 第 10 轮修复 — 用「双客户端拆分」从机制上消灭 suppressAutoInject 旁路**：第一版设计靠 ALS `suppressAutoInject` 让 extension hook 在 `runScopedTx` 内直通（避免 #195「偷连接」破坏原子性）。Codex 指出**可预期旁路**：hook 无法区分「事务内的 tx 操作（应直通）」与「事务内被误用的全局 `prisma.xx`（应被 scope）」—— 后者会另取连接、不带 `SET LOCAL ROLE ems_app` → superuser → 静默全量读写旁路。在阶段 2「89 处事务 / 672 处 prisma 调用」收敛中，这种误用高度可预期。
+- **修复架构**：把 prisma 拆成职责互斥的两个客户端（`prisma.ts`）：① `prismaTxBase` = 仅 `withOrgDerivation`、**永不**叠加 RLS hook，`runScopedTx` 的 `$transaction` 走它 → hook 永不在事务路径触发 → 不偷连接，`activate*` 在外层 tx 同连接手动注入保原子性；② `prisma` = 查询单例，阶段 2.5 改为 `withRlsInjection(prismaTxBase)`。`runScopedTx` 内若误用全局 `prisma.xx`，hook 照常按 ALS 注入 → 被 org scope 住（不再降级 superuser）。`suppressAutoInject` 字段从 `RlsContext`/`runWithRlsContext`/`runWithRlsBypass`/工厂 hook **全删**。
+- **教训**：当「安全直通」依赖一个**人为可遗漏的运行时开关**（suppressAutoInject）来区分两类操作，而底层机制无法自证区分时，这就是结构性旁路——**改用「两个机制上不同的客户端」让错误路径自然走到被隔离的那条**，比靠开关「记得设对」健壮得多。fail-safe 优于 fail-careful。
+- **正向对照**：C4 用例从「runScopedTx 内工厂 client 直通见全部 2（旧 superuser 旁路）」改成「**仍被 scope 住只见 1**」——dev 14/14 全绿，C4=1 即旁路闭合的硬证据。A4 从「断言 suppressAutoInject=true」改成「断言 runScopedTx 内上下文 orgId 原样不变形」。
+- **阶段 2.5 循环依赖预警**：`prisma = withRlsInjection(prismaTxBase)` 时，`prisma-rls-context.ts` 反向 `import { prismaTxBase } from "./prisma"` 会成环。届时把 `prismaTxBase` 下沉到独立 base 模块（如 `prisma-base.ts`）打破环（prisma-base 为叶子，context 与 prisma 都 import 它）。已在 prisma.ts 注释标注。
