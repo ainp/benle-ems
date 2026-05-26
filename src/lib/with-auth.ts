@@ -3,6 +3,8 @@ import type { Session } from "next-auth";
 import { auth } from "./auth";
 import { hasPermission, isSuperAdmin, getEffectiveRoles, type RoleCode } from "./permissions";
 import { unauthorized, forbidden } from "./api-response";
+import { runWithRlsContext } from "./prisma-rls-context";
+import { ENABLE_RLS } from "./prisma-rls";
 
 /** 认证上下文，注入到 handler 中 */
 export interface AuthContext {
@@ -84,10 +86,22 @@ export function withAuth(
         isHqFinance: session.user.isHqFinance ?? false,
       };
 
-      if (routeContext !== undefined) {
-        return await (handler as HandlerWithParams<RouteContext>)(request, authCtx, routeContext);
+      // M2.6 阶段 1：把 RLS 上下文存入 ALS（flag-off 时无消费者，零行为变化）。
+      // bypass = orgScopeAll（super_admin / hq_*）；受限用户取单值 orgIds[0]。
+      const rlsBypass = authCtx.orgScopeAll;
+      // 受限多-org 用户：当前 prod 0 个；RLS current_org_id 单值不足以覆盖多 org，fail-closed
+      // 拒绝（铁律 12，绝不静默降级成只看到一个 org）。仅 ENABLE_RLS=true 时拦，避免影响 flag-off 现状。
+      if (ENABLE_RLS && !rlsBypass && authCtx.orgIds.length > 1) {
+        return forbidden("多 Organization 用户暂不支持（RLS 单值上下文）");
       }
-      return await (handler as HandlerWithoutParams)(request, authCtx);
+      const rlsOrgId = rlsBypass ? null : authCtx.orgIds[0] ?? null;
+
+      return await runWithRlsContext({ orgId: rlsOrgId, bypass: rlsBypass }, async () => {
+        if (routeContext !== undefined) {
+          return await (handler as HandlerWithParams<RouteContext>)(request, authCtx, routeContext);
+        }
+        return await (handler as HandlerWithoutParams)(request, authCtx);
+      });
     } catch (e) {
       console.error("[withAuth] 认证异常:", e);
       return unauthorized("认证服务异常");

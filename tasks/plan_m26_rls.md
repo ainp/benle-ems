@@ -84,7 +84,13 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
 ## 2. 阶段划分（每阶段独立可交付 + ENABLE_RLS 秒级回滚）
 
 - **阶段 0 — 机制 spike（dev）✅ 已完成**：`dev-test-rls-mechanism` 15/15 全绿。go（带 §1 设计约束）。
-- **阶段 1 — 上下文管线 + 事务入口 helper（不全局挂 extension）**：
+- **阶段 1 — 上下文管线 + 事务入口 helper（不全局挂 extension）✅ 已完成**：`dev-test-rls-phase1` 14/14 全绿。
+  - 落地：`prisma-rls-context.ts`（ALS + `getRlsContext` + `runWithRlsContext` + `runWithRlsBypass` + `runScopedTx` + `withRlsInjection` 工厂只建不挂）；
+    `prisma-rls.ts` 加 `rlsEnabled()` + `__setRlsEnabledForTest` 测试钩子（force-on 验真实路径，不改 env/重启）；
+    `with-auth.ts` / `mini-auth.ts` 入口包 `runWithRlsContext` + 受限多-org `orgIds.length<=1` fail-closed 断言（仅 flag-on 拦）。
+  - 验证：A 上下文管线（含 withAuth 端到端）/ B runScopedTx（读隔离·bypass·WITH CHECK 写拦·原子性 rollback·无上下文 fail-closed）/ C 工厂三分支（无上下文直通·受限注入·bypass·suppressAutoInject 直通）。
+  - 关键证据：B5 原子性 rollback 生效（leakRows=0）= spike 场景 13 的正向对照，证明 `runScopedTx` 手动激活保持原子性。
+- **阶段 1 历史规划（保留备查）**：
   - `prisma-rls-context.ts`：ALS 存 `{ orgId, bypass, suppressAutoInject }` + `getRlsContext()`
   - `runScopedTx(fn)`：统一交互事务入口，进入时 ALS 设 `suppressAutoInject=true` +
     `activateOrgScopeInTx(tx, orgId)`（或 bypass），fn 用 tx.xx

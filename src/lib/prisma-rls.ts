@@ -27,6 +27,19 @@ import { prisma } from "./prisma";
 
 export const ENABLE_RLS = process.env.ENABLE_RLS === "true";
 
+// 测试钩子（M2.6 阶段 1）：dev 验证端点用，让 spike/单测能强制启用真实注入路径而无需改 env/重启容器。
+// 仿照 prisma-org-extension.ts 的 __resetOrgDerivationCache 惯例；仅在带 prod 守卫的 dev-test 端点调用。
+// 生产 ENABLE_RLS=true 时 force 默认 false 不影响；命名 ForTest 表明意图。
+let _forceRlsEnabledForTest = false;
+export function __setRlsEnabledForTest(v: boolean): void {
+  _forceRlsEnabledForTest = v;
+}
+
+/** RLS 是否启用（env 常量 OR 测试强制）。所有 helper 用此函数而非裸 ENABLE_RLS，保证可测。 */
+export function rlsEnabled(): boolean {
+  return ENABLE_RLS || _forceRlsEnabledForTest;
+}
+
 // transaction client 的类型别名（fn 接收的参数）
 export type TxClient = Omit<PrismaClient, "$connect" | "$disconnect" | "$on" | "$transaction" | "$use" | "$extends">;
 
@@ -46,7 +59,7 @@ export async function withOrgScope<T>(
   orgId: string,
   fn: (tx: TxClient) => Promise<T>,
 ): Promise<T> {
-  if (!ENABLE_RLS) {
+  if (!rlsEnabled()) {
     // flag=off：直接跑业务，DB policy 默认 fail-open
     return fn(prisma as unknown as TxClient);
   }
@@ -80,7 +93,7 @@ export async function withOrgScope<T>(
 export async function withRlsBypass<T>(
   fn: (tx: TxClient) => Promise<T>,
 ): Promise<T> {
-  if (!ENABLE_RLS) {
+  if (!rlsEnabled()) {
     return fn(prisma as unknown as TxClient);
   }
   return prisma.$transaction(async (tx) => {
@@ -105,7 +118,7 @@ export async function activateOrgScopeInTx(
   tx: Prisma.TransactionClient,
   orgId: string,
 ): Promise<void> {
-  if (!ENABLE_RLS) return;
+  if (!rlsEnabled()) return;
   await tx.$executeRawUnsafe(`SET LOCAL ROLE ems_app`);
   await tx.$executeRawUnsafe(
     `SELECT set_config('app.enforce_rls', 'true', true), set_config('app.current_org_id', $1, true)`,
@@ -116,7 +129,7 @@ export async function activateOrgScopeInTx(
 export async function activateRlsBypassInTx(
   tx: Prisma.TransactionClient,
 ): Promise<void> {
-  if (!ENABLE_RLS) return;
+  if (!rlsEnabled()) return;
   await tx.$executeRawUnsafe(`SET LOCAL ROLE ems_app`);
   await tx.$executeRawUnsafe(
     `SELECT set_config('app.enforce_rls', 'true', true), set_config('app.bypass_rls', 'true', true)`,

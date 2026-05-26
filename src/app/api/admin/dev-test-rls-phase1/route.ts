@@ -1,0 +1,251 @@
+import { NextRequest } from "next/server";
+import { PrismaClient } from "@prisma/client";
+import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { success, forbidden, serverError } from "@/lib/api-response";
+import { isSuperAdmin } from "@/lib/permissions";
+import {
+  getRlsContext,
+  runWithRlsContext,
+  runWithRlsBypass,
+  runScopedTx,
+  withRlsInjection,
+  __runOutsideRlsContextForTest,
+} from "@/lib/prisma-rls-context";
+import { __setRlsEnabledForTest } from "@/lib/prisma-rls";
+
+/**
+ * POST /api/admin/dev-test-rls-phase1
+ *
+ * M2.6 阶段 1 — 验证真实代码路径（非代用品；回应 Codex「测真实路径」教训 lessons #195）：
+ *   A 上下文管线（flag 无关）：getRlsContext / runWithRlsContext / runWithRlsBypass / runScopedTx 内 suppressAutoInject
+ *   B runScopedTx（强制 flag-on）：受限读隔离 / bypass 全量 / 跨 org 写 WITH CHECK 拦 /
+ *     原子性 rollback 保持（场景 13 的正向对照：手动激活路径不泄漏）/ 无上下文 fail-closed 抛错
+ *   C withRlsInjection 工厂（强制 flag-on，挂独立 client，经真实 ALS 驱动）：
+ *     无上下文直通 / 受限注入只见本 org / bypass 全量 / suppressAutoInject 直通
+ *
+ * 用 __setRlsEnabledForTest(true) 强开真实注入路径，finally 必复位。
+ * 全仓尚无 service 用 runScopedTx，工厂未挂全局单例 → 强开期间对现有功能零副作用。
+ * 仅 dev + super_admin 可调。
+ */
+
+interface CaseResult {
+  name: string;
+  expected: string;
+  actual: string;
+  ok: boolean;
+}
+
+async function handlePost(_req: NextRequest, ctx: AuthContext) {
+  const dbUrl = process.env.DATABASE_URL ?? "";
+  if (dbUrl.includes("ems_prod")) {
+    return forbidden("dev-only 测试端点（检测到 prod DATABASE_URL）");
+  }
+  if (!isSuperAdmin(ctx.roles)) {
+    return forbidden("仅 super_admin 可调用");
+  }
+
+  const TAG = "__M26P1_";
+  const ts = Date.now();
+  const raw = new PrismaClient();
+  const factory = withRlsInjection(new PrismaClient());
+  const cases: CaseResult[] = [];
+  let orgA: { id: string } | null = null;
+  let orgB: { id: string } | null = null;
+  const tagWhere = { name: { startsWith: TAG } };
+
+  try {
+    // ===== A. 上下文管线（flag 无关，先测，不强开 RLS）=====
+
+    // A1：handler 已运行在 withAuth 的 runWithRlsContext 内（端到端证据）——
+    // admin=super_admin → orgScopeAll → bypass=true 上下文已就位，且与 ctx.orgScopeAll 一致。
+    const a1 = getRlsContext();
+    cases.push({
+      name: "A1 withAuth 已建上下文（admin bypass，端到端接入证据）",
+      expected: `present & bypass=${ctx.orgScopeAll}`,
+      actual: a1 ? `present & bypass=${a1.bypass}` : "undefined",
+      ok: a1 !== undefined && a1.bypass === ctx.orgScopeAll && a1.suppressAutoInject === false,
+    });
+
+    // A2：runWithRlsContext 存受限上下文
+    const a2 = await runWithRlsContext({ orgId: "org-x", bypass: false }, async () => getRlsContext());
+    cases.push({
+      name: "A2 runWithRlsContext 存 {orgId:org-x,bypass:false,suppress:false}",
+      expected: "org-x|false|false",
+      actual: `${a2?.orgId}|${a2?.bypass}|${a2?.suppressAutoInject}`,
+      ok: a2?.orgId === "org-x" && a2?.bypass === false && a2?.suppressAutoInject === false,
+    });
+
+    // A3：runWithRlsBypass 存 bypass 上下文
+    const a3 = await runWithRlsBypass(async () => getRlsContext());
+    cases.push({
+      name: "A3 runWithRlsBypass 存 {bypass:true}",
+      expected: "null|true",
+      actual: `${a3?.orgId}|${a3?.bypass}`,
+      ok: a3?.orgId === null && a3?.bypass === true,
+    });
+
+    // 现在强开 RLS，测真实注入（B/C/A4）
+    __setRlsEnabledForTest(true);
+
+    // 建 fixture（裸 superuser，RLS fail-open 不拦）
+    orgA = await raw.organization.create({
+      data: { name: `${TAG}OrgA_${ts}`, code: `${TAG}A_${ts}`, type: "franchisee", status: 1 },
+      select: { id: true },
+    });
+    orgB = await raw.organization.create({
+      data: { name: `${TAG}OrgB_${ts}`, code: `${TAG}B_${ts}`, type: "franchisee", status: 1 },
+      select: { id: true },
+    });
+    await raw.$executeRawUnsafe(
+      `INSERT INTO students (id,name,"updatedAt","organizationId") VALUES ($1,$2,now(),$3)`,
+      `${TAG}sa_${ts}`, `${TAG}A`, orgA.id,
+    );
+    await raw.$executeRawUnsafe(
+      `INSERT INTO students (id,name,"updatedAt","organizationId") VALUES ($1,$2,now(),$3)`,
+      `${TAG}sb_${ts}`, `${TAG}B`, orgB.id,
+    );
+
+    // A4：runScopedTx 内 suppressAutoInject 被置 true（防 extension 偷连接的开关）
+    const a4 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+      runScopedTx(async () => getRlsContext()?.suppressAutoInject),
+    );
+    cases.push({ name: "A4 runScopedTx 内 suppressAutoInject=true（hook 直通开关）", expected: "true", actual: String(a4), ok: a4 === true });
+
+    // ===== B. runScopedTx 真实注入（flag-on）=====
+
+    // B1：scope=orgA 读只见 1
+    const b1 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+      runScopedTx(async (tx) => tx.student.count({ where: tagWhere })),
+    );
+    cases.push({ name: "B1 runScopedTx scope=orgA 读只见 1", expected: "1", actual: String(b1), ok: b1 === 1 });
+
+    // B2：scope=orgB 读只见 1
+    const b2 = await runWithRlsContext({ orgId: orgB.id, bypass: false }, async () =>
+      runScopedTx(async (tx) => tx.student.count({ where: tagWhere })),
+    );
+    cases.push({ name: "B2 runScopedTx scope=orgB 读只见 1", expected: "1", actual: String(b2), ok: b2 === 1 });
+
+    // B3：bypass 读全部 2
+    const b3 = await runWithRlsBypass(async () =>
+      runScopedTx(async (tx) => tx.student.count({ where: tagWhere })),
+    );
+    cases.push({ name: "B3 runScopedTx bypass 读全部 2", expected: "2", actual: String(b3), ok: b3 === 2 });
+
+    // B4：scope=orgA 跨 org 写 orgB → WITH CHECK 拦
+    let b4Blocked = false;
+    let b4Err = "";
+    try {
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async (tx) => {
+          await tx.student.create({ data: { id: `${TAG}xw_${ts}`, name: `${TAG}XW`, organizationId: orgB!.id } });
+        }),
+      );
+    } catch (e) {
+      b4Blocked = true;
+      b4Err = e instanceof Error ? e.message.slice(0, 50).replace(/\s+/g, " ") : "";
+    }
+    cases.push({ name: `B4 runScopedTx scope=orgA 写 orgB 被 WITH CHECK 拦（${b4Err}）`, expected: "blocked=true", actual: `blocked=${b4Blocked}`, ok: b4Blocked === true });
+
+    // B5：原子性 — 事务内 throw 应 rollback（场景13 正向对照：手动激活路径不泄漏）
+    const b5Id = `${TAG}atom_${ts}`;
+    const ROLLBACK = "__M26P1_rollback__";
+    let b5Sentinel = false;
+    let b5Unexpected = "";
+    try {
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async (tx) => {
+          await tx.student.create({ data: { id: b5Id, name: `${TAG}ATOM`, organizationId: orgA!.id } });
+          throw new Error(ROLLBACK);
+        }),
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes(ROLLBACK)) b5Sentinel = true;
+      else b5Unexpected = msg.slice(0, 80).replace(/\s+/g, " ");
+    }
+    const b5Leak = await raw.student.count({ where: { id: b5Id } });
+    const b5Conclusion = !b5Sentinel
+      ? `create 路径异常（${b5Unexpected}）`
+      : b5Leak === 0
+        ? "rollback 生效（leakRows=0）→ runScopedTx 手动激活保持原子性"
+        : "泄漏（leakRows=1）→ runScopedTx 原子性被破坏，须重审";
+    cases.push({
+      name: `B5 runScopedTx 原子性：${b5Conclusion}`,
+      expected: "sawIntentional=true & leakRows=0",
+      actual: `sawIntentional=${b5Sentinel} leakRows=${b5Leak}`,
+      ok: b5Sentinel === true && b5Leak === 0,
+    });
+
+    // B6：无上下文调 runScopedTx（flag-on，storage.exit 脱离 withAuth 上下文）→ fail-closed 抛错（铁律 12）
+    let b6Threw = false;
+    let b6Msg = "";
+    try {
+      await __runOutsideRlsContextForTest(async () =>
+        runScopedTx(async (tx) => tx.student.count({ where: tagWhere })),
+      );
+    } catch (e) {
+      b6Threw = true;
+      b6Msg = e instanceof Error ? e.message : "";
+    }
+    cases.push({
+      name: "B6 无上下文 runScopedTx fail-closed 抛错",
+      expected: "threw=true 且含「缺少 RLS 上下文」",
+      actual: `threw=${b6Threw} msg=${b6Msg.slice(0, 30)}`,
+      ok: b6Threw === true && b6Msg.includes("缺少 RLS 上下文"),
+    });
+
+    // ===== C. withRlsInjection 工厂（flag-on，挂独立 client，经真实 ALS 驱动）=====
+
+    // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通（cron/脚本 等价态，superuser 见全部 2）
+    const c1 = await __runOutsideRlsContextForTest(async () => {
+      const seen = getRlsContext();
+      const cnt = await factory.student.count({ where: tagWhere });
+      return { seenUndefined: seen === undefined, cnt };
+    });
+    cases.push({
+      name: "C1 工厂无上下文（storage.exit）直通见全部 2",
+      expected: "seenUndefined=true & 2",
+      actual: `seenUndefined=${c1.seenUndefined} & ${c1.cnt}`,
+      ok: c1.seenUndefined === true && c1.cnt === 2,
+    });
+
+    // C2：scope=orgA → 自动注入只见 1
+    const c2 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+      factory.student.count({ where: tagWhere }),
+    );
+    cases.push({ name: "C2 工厂 scope=orgA 自动注入只见 1", expected: "1", actual: String(c2), ok: c2 === 1 });
+
+    // C3：bypass → 见全部 2
+    const c3 = await runWithRlsContext({ orgId: null, bypass: true }, async () =>
+      factory.student.count({ where: tagWhere }),
+    );
+    cases.push({ name: "C3 工厂 bypass 见全部 2", expected: "2", actual: String(c3), ok: c3 === 2 });
+
+    // C4：suppressAutoInject 直通 — runScopedTx 内调工厂 client（独立连接）应直通见全部 2（不被二次注入）
+    const c4 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+      runScopedTx(async () => factory.student.count({ where: tagWhere })),
+    );
+    cases.push({
+      name: "C4 runScopedTx 内工厂 suppressAutoInject 直通见全部 2（不二次注入/不偷连接）",
+      expected: "2",
+      actual: String(c4),
+      ok: c4 === 2,
+    });
+
+    const total = cases.length;
+    const passed = cases.filter((c) => c.ok).length;
+    return success({ summary: "M2.6 阶段1 RLS 上下文管线 + runScopedTx + 工厂", cases, total, passed, allOk: passed === total });
+  } catch (e) {
+    return serverError(e, "阶段1 验证失败");
+  } finally {
+    // 复位 flag（关键：避免污染后续请求）
+    __setRlsEnabledForTest(false);
+    await raw.student.deleteMany({ where: { name: { startsWith: TAG } } }).catch(() => {});
+    if (orgA) await raw.organization.delete({ where: { id: orgA.id } }).catch(() => {});
+    if (orgB) await raw.organization.delete({ where: { id: orgB.id } }).catch(() => {});
+    await raw.$disconnect();
+    await factory.$disconnect();
+  }
+}
+
+export const POST = withAuth(handlePost, { permission: "settings:write" });

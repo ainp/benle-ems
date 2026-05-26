@@ -6,6 +6,9 @@
 import { SignJWT, jwtVerify } from "jose";
 import { NextRequest, NextResponse } from "next/server";
 import { unauthorized, forbidden } from "./api-response";
+import { runWithRlsContext } from "./prisma-rls-context";
+import { ENABLE_RLS } from "./prisma-rls";
+import { getMiniOrgScope } from "./mini-org-scope";
 
 const JWT_SECRET_KEY = new TextEncoder().encode(
   process.env.AUTH_SECRET || "fallback-secret-key"
@@ -91,10 +94,28 @@ export function withMiniAuth(
         studentIds: payload.studentIds,
       };
 
-      if (routeContext !== undefined) {
-        return await (handler as HandlerWithParams<RouteContext>)(request, ctx, routeContext);
+      // M2.6 阶段 1：派生并存入 RLS 上下文。
+      // flag-off 时跳过派生（避免给所有 mini 读路径加一次 DB query），run bypass 占位（无消费者）。
+      let rlsCtx: { orgId: string | null; bypass: boolean } = { orgId: null, bypass: true };
+      if (ENABLE_RLS) {
+        const scope = await getMiniOrgScope(ctx);
+        if (scope.orgScopeAll) {
+          rlsCtx = { orgId: null, bypass: true };
+        } else {
+          // 受限多-org fail-closed（与 withAuth 同口径，铁律 12）
+          if (scope.orgIds.length > 1) {
+            return forbidden("多 Organization 用户暂不支持（RLS 单值上下文）");
+          }
+          rlsCtx = { orgId: scope.orgIds[0] ?? null, bypass: false };
+        }
       }
-      return await (handler as HandlerWithoutParams)(request, ctx);
+
+      return await runWithRlsContext(rlsCtx, async () => {
+        if (routeContext !== undefined) {
+          return await (handler as HandlerWithParams<RouteContext>)(request, ctx, routeContext);
+        }
+        return await (handler as HandlerWithoutParams)(request, ctx);
+      });
     } catch (e) {
       console.error("[withMiniAuth] 认证失败:", e);
       return unauthorized("认证令牌无效或已过期");
