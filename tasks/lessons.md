@@ -2181,3 +2181,19 @@ dev 阶段没捕获该错误（Next.js 15 dev mode 缓存了旧定义）。
 1. **go/no-go spike 必须验「将来真正要用的那条路径」，不能用简化代用品**。手动数组事务能隔离 ≠ `$extends` 自动注入能安全隔离——差别恰好在最危险的事务交互上。Codex 的「证据不足」是精准的。
 2. **ORM 抽象层的「黑盒重入」要专门验原子性**：任何「在 query hook 里再开事务/换连接」的设计，必须用「事务内写 + 故意 rollback + 查行是否泄漏」实证，不能靠"看起来 count 对了"。
 3. **superuser 连接永远绕过 RLS**（`BYPASSRLS`）：必须 `SET LOCAL ROLE` 到非 super role（ems_app）policy 才生效——这也是 spike 场景 3b 的意义。
+
+### #196 — M2.6 阶段 1：RLS 上下文管线落地 — withAuth 包 ALS 后「无上下文」假设失效 + 工厂 hook 防递归 + force 钩子验真实路径
+
+**背景**：方案 C 阶段 1。建 `prisma-rls-context.ts`（AsyncLocalStorage + `runWithRlsContext`/`runWithRlsBypass`/`runScopedTx` + `withRlsInjection` 工厂只建不挂），withAuth/mini-auth 入口接入。dev `dev-test-rls-phase1` 14/14 + prod smoke 3/3 全绿。
+
+**三个落地时才暴露、spike 没碰到的坑**：
+
+1. **工厂 hook 内的 raw 必须捕获 base 闭包，否则无限递归**：spike 用独立 `raw` client，hook 内 `raw.$executeRawUnsafe`/`raw.$transaction` 天然不经过 hook。但真正挂到单例时是 `client.$extends(...)` —— 若 hook 内用 **extend 后的 client** 调 `$executeRawUnsafe`，该 raw 操作会再进 `$allOperations` hook → 无限递归。正解：`withRlsInjection(base)` 内 `const extended = base.$extends({hook})`，hook 闭包只引用 `base`（未 extend），raw 操作走 base 不重入。这是「只建不挂」阶段必须写对、否则阶段 2.5 挂上即炸的隐患。
+
+2. **withAuth 全包 ALS 后，handler 内 `getRlsContext()` 不再是 undefined**：接入后每个请求 handler 都跑在 `runWithRlsContext` 内（admin super_admin → bypass 上下文）。验证端点原本想测「无上下文直通」`getRlsContext()===undefined`，结果拿到 admin 的 bypass 上下文 → 断言错。两个修正：① 把它改成 withAuth 端到端接入的**正向证据**（上下文存在且 bypass 与 ctx.orgScopeAll 一致）；② 真要测工厂的 `!c` 直通分支 / runScopedTx 无上下文 fail-closed，必须用 `AsyncLocalStorage.exit()`（加 `__runOutsideRlsContextForTest` 测试钩子）真正脱离上下文。**教训**：给「全局入口」加 ALS 包装后，所有「请求内」代码的「无上下文」假设都要重新审视。
+
+3. **验证 flag-on 真实路径用 force 测试钩子，别用代用品（呼应 #195）**：`ENABLE_RLS` 是 import 期求值的 const，dev 容器默认 false。要测真实的 `runScopedTx`/工厂注入而非镜像实现，加 `rlsEnabled()` 函数 + `__setRlsEnabledForTest(v)` 钩子（仿 `__resetOrgDerivationCache` 惯例），dev-test 端点 force-on → 跑真实代码 → finally 复位。因全仓尚无 service 用 runScopedTx、工厂未挂单例，force-on 期间对现有功能零副作用。
+
+**正向对照价值**：B5 用「runScopedTx 内 create + 故意 throw → 查 leakRows」实证手动激活路径 **leakRows=0（rollback 生效）**，正是 #195 场景 13「extension 自动注入 leakRows=1」的镜像反证 —— 双向都测，才证明「交互事务走 runScopedTx 手动激活」这个设计约束确实成立。
+
+**flag-off 零行为变化的部署确认**：阶段 1 改全局认证入口，但 prod ENABLE_RLS 未配置 → runWithRlsContext 照常 run 但无消费者、runScopedTx 退化普通事务、工厂未挂、断言不触发。prod smoke（端点守卫 403 + holidays/students 200）证明 flag-off 无回归。**部署前必查 deploy.sh env 覆盖坑（#168）**：本批 ssh 对比 VPS 与本地 .env.production.local key 集合一致（32/32）后才正常覆盖。

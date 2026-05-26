@@ -3060,3 +3060,21 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - 合同越权守卫严格化后，sales 测试场景需要 `seller=自己` 的订单作 fixture，否则 createAgreement 直接 403（dev 已建测试订单）
 - home-summary 缓存 key 改了，部署后旧缓存会失效一次，没有正确性影响
 - 6 个 list route 加越权守卫后，前端如果传错 campusId 会 403 报错 → toast 提示明确「无权访问该校区数据」即可
+
+---
+
+## M2.6 方案 C — 全仓 RLS + deny-by-default（详细计划见 tasks/plan_m26_rls.md）
+
+> 用户 2026-05-26 选定方案 C（全仓 RLS + deny-by-default）。DB 层 RLS 作为 M2.5 应用层 where 注入之上的第二道强制隔离。
+
+- [x] **阶段 0 — 机制 spike（dev）**：`dev-test-rls-mechanism` 15/15 全绿。go（带设计约束）。实证 `$extends` hook 在交互事务内偷连接破坏原子性（lessons #195）→ 阶段顺序改为「先收敛事务再挂 extension」。commit 150bafb。
+- [x] **阶段 1 — 上下文管线 + runScopedTx + 工厂（只建不挂）**：commit 3071ccd。
+  - `prisma-rls-context.ts`（ALS + getRlsContext/runWithRlsContext/runWithRlsBypass/runScopedTx/withRlsInjection 工厂）+ `prisma-rls.ts` rlsEnabled()+__setRlsEnabledForTest 钩子 + with-auth/mini-auth 接入 + 受限多-org fail-closed 断言。
+  - dev `dev-test-rls-phase1` 14/14（A 管线 / B runScopedTx 读隔离·写拦·原子性·fail-closed / C 工厂三分支）+ prod smoke 3/3（端点守卫 + withAuth ALS 无回归）。
+  - flag-off 零行为变化已 prod 验证。lessons #196 沉淀（工厂防递归 + ALS 入口后无上下文假设失效 + force 钩子验真实路径）。
+- [ ] **阶段 2 — 89 处交互事务收敛到 runScopedTx**（4 子批：2A 资金 / 2B 教务 / 2C 线索学生 / 2D 作业）。
+- [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成）。
+- [ ] **阶段 3 — cron/worker/脚本 bypass**。
+- [ ] **阶段 4 — 13 处 raw SQL 审计**。
+- [ ] **阶段 5 — prod 影子模式**（ENABLE_RLS=true + policy 仍 fail-open + 审计 cron，1~2 周 0 漏报）。
+- [ ] **阶段 6 — deny-by-default 切换**（migration 去 fail-open）。
