@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { parsePaymentNotify, type NotifyHeaders } from "@/lib/wechat-pay";
 import { handleWechatNotify } from "@/services/finance.service";
+import { runWithRlsBypass } from "@/lib/prisma-rls-context";
 
 /**
  * POST /api/payments/wechat/notify — 微信支付回调
@@ -21,8 +22,10 @@ export async function POST(request: NextRequest) {
     // 验签 + 解密
     const notifyData = parsePaymentNotify(headers, rawBody);
 
-    // 处理支付结果
-    await handleWechatNotify(notifyData);
+    // 处理支付结果。无鉴权回调（验签解密即信任）→ 无 withAuth/ALS 上下文。RLS 开启后
+    // handleWechatNotify 内 runScopedTx 会 fail-closed 抛错 → 回调失败 → 微信无限重试。
+    // 支付回调是可信系统入口、需跨 org 写目标订单，故显式包 runWithRlsBypass（等同 cron）。
+    await runWithRlsBypass(() => handleWechatNotify(notifyData));
 
     // 微信要求返回 200 + JSON
     return NextResponse.json({ code: "SUCCESS", message: "成功" });

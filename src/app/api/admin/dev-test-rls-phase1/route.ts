@@ -205,6 +205,27 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       ok: b6Threw === true && b6Msg.includes("缺少 RLS 上下文"),
     });
 
+    // B7：无鉴权回调/cron 修复模式（Codex 第 12 轮）——脱离 ALS 上下文（等价 notify/cron），
+    // 但显式包 runWithRlsBypass → runScopedTx 不再抛错、且跨 org 可见全部 2（"看全部"）。
+    // 这是支付 notify 路由 + expire-payments cron 的修复正向对照。
+    let b7Cnt = -1;
+    let b7Err = "";
+    try {
+      b7Cnt = await __runOutsideRlsContextForTest(async () =>
+        runWithRlsBypass(async () =>
+          runScopedTx(async (tx) => tx.student.count({ where: tagWhere })),
+        ),
+      );
+    } catch (e) {
+      b7Err = e instanceof Error ? e.message.slice(0, 40) : String(e);
+    }
+    cases.push({
+      name: `B7 无上下文+runWithRlsBypass→runScopedTx 成功跨org见全部（notify/cron 修复对照）${b7Err ? `（误抛:${b7Err}）` : ""}`,
+      expected: "cnt=2 不抛错",
+      actual: `cnt=${b7Cnt} err=${b7Err || "none"}`,
+      ok: b7Cnt === 2 && b7Err === "",
+    });
+
     // ===== C. withRlsInjection 工厂（flag-on，挂独立 client，经真实 ALS 驱动）=====
 
     // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通（cron/脚本 等价态，superuser 见全部 2）

@@ -14,12 +14,21 @@
 
 import { prisma } from "@/lib/prisma";
 import { isPhase2GloballyEnabled, isPhase2EnabledForCampus } from "@/lib/feature-flags";
+import { runWithRlsBypass } from "@/lib/prisma-rls-context";
 // cancelOrder 用动态 import：避免静态依赖 wechat-pay/alipay 把 Node 内置模块拉进
 // instrumentation 链路（lessons.md #109）。cron 内部调用，运行时才加载。
 
 const TIMEOUT_HOURS = Number(process.env.ORDER_PAYMENT_TIMEOUT_HOURS ?? "24");
 
+// 系统级 cron：无 withAuth → 无 ALS 上下文。整个 body 包 runWithRlsBypass：
+//   ① 内部跨 org 扫 payment/order 查询需「看全部」（RLS 开启后无 bypass 会被隔离成 0 行）；
+//   ② 调用的 cancelOrder（2A 已收敛 runScopedTx）在 RLS 开启且无上下文时会 fail-closed 抛错。
+// flag-off 下 runWithRlsBypass 为 no-op（runScopedTx 退化普通事务），行为不变。
 export async function expireOverduePayments(): Promise<void> {
+  return runWithRlsBypass(() => expireOverduePaymentsImpl());
+}
+
+async function expireOverduePaymentsImpl(): Promise<void> {
   if (!isPhase2GloballyEnabled()) return;
 
   const now = new Date();
