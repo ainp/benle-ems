@@ -1,0 +1,65 @@
+import { NextRequest } from "next/server";
+import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { success, forbidden, serverError } from "@/lib/api-response";
+import { isSuperAdmin } from "@/lib/permissions";
+import { collectRlsShadowFailures } from "@/lib/jobs/definitions/rls-shadow-audit";
+
+/**
+ * POST /api/admin/dev-test-rls-shadow
+ *
+ * M2.6 阶段 5 — rls-shadow-audit 四项 DB 侧巡检验证（dev-only + super_admin）。
+ *   ① policy/role 健康 ② 注入链路端到端冒烟 ③ null-org 黑洞 ④ fail-open 兜底仍在。
+ *
+ * collectRlsShadowFailures 全程 prismaTxBase 直接操作 DB 层，与 ENABLE_RLS flag 无关，
+ * 故 dev（flag-off 默认）即可完整验证巡检逻辑；空 failures = 四项全绿。
+ * 仅 dev + super_admin 可调（对齐 dev-test-rls-phase1 守卫）。
+ */
+
+interface CaseResult {
+  name: string;
+  expected: string;
+  actual: string;
+  ok: boolean;
+}
+
+async function handlePost(_req: NextRequest, ctx: AuthContext) {
+  const dbUrl = process.env.DATABASE_URL ?? "";
+  if (dbUrl.includes("ems_prod")) {
+    return forbidden("dev-only 测试端点（检测到 prod DATABASE_URL）");
+  }
+  if (!isSuperAdmin(ctx.roles)) {
+    return forbidden("仅 super_admin 可调用");
+  }
+
+  try {
+    const failures = await collectRlsShadowFailures();
+    const cases: CaseResult[] = [
+      {
+        name: "rls-shadow-audit 四项巡检全绿（policy/role + 注入冒烟 + null-org + fail-open）",
+        expected: "0",
+        actual: String(failures.length),
+        ok: failures.length === 0,
+      },
+      // 有异常时逐条暴露 detail，便于排查（dev 全绿时此处为空）
+      ...failures.map((f) => ({
+        name: `异常: ${f.check}`,
+        expected: "(无异常)",
+        actual: f.detail,
+        ok: false,
+      })),
+    ];
+
+    const total = cases.length;
+    const passed = cases.filter((c) => c.ok).length;
+    return success({
+      summary: passed === total ? "rls-shadow-audit 巡检全绿" : "rls-shadow-audit 巡检有异常",
+      total,
+      passed,
+      cases,
+    });
+  } catch (e) {
+    return serverError(e, "rls-shadow-audit 验证异常");
+  }
+}
+
+export const POST = withAuth(handlePost);

@@ -96,6 +96,16 @@ export function withAuth(
       }
       const rlsOrgId = rlsBypass ? null : authCtx.orgIds[0] ?? null;
 
+      // M2.6 阶段 5 影子期被动埋点（只读）：非 bypass 又无 org → withRlsInjection hook 将注入
+      // current_org_id=__NO_ORG__ → 12 张 RLS 表全部 0 行（真实漏报/数据缺失信号；cron 独立连接探测不到，
+      // 唯有在请求侧捕获）。不改鉴权结果、不抛错、不写库、零额外 DB 往返；正常态 0 命中即零开销。
+      // 出口判据通道 A：prod `docker logs app-claude | grep '[rls-shadow][ctx-missing]'` 连续 14 天为空。
+      if (ENABLE_RLS && !rlsBypass && !rlsOrgId) {
+        console.warn(
+          `[rls-shadow][ctx-missing] path=${request.nextUrl?.pathname ?? "?"} userId=${authCtx.userId} roles=${roles.join(",")}`,
+        );
+      }
+
       return await runWithRlsContext({ orgId: rlsOrgId, bypass: rlsBypass }, async () => {
         if (routeContext !== undefined) {
           return await (handler as HandlerWithParams<RouteContext>)(request, authCtx, routeContext);

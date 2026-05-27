@@ -214,6 +214,16 @@ export const JOB_CATALOG: readonly JobConfig[] = [
     manualTriggerable: true,
     handler: async () => (await import("./definitions/franchise-revenue-anomaly")).runFranchiseRevenueAnomaly,
   },
+  {
+    name: "rls-shadow-audit",
+    schedule: { cron: "0 */6 * * *", tz: APP_TZ },
+    description: "每 6 小时 RLS 影子期巡检：policy/role 健康 + 注入链路端到端冒烟 + null-org 黑洞 + fail-open 兜底；任一异常推 super_admin（M2.6 阶段 5）",
+    owner: "加盟模式 / 平台",
+    idempotencyKey: "Notification.type='rls_shadow_alert' + relatedId=YYYY-MM-DD（天粒度去重，每 6h 跑一天最多一条）",
+    runbook: "收告警看 body.failures：policy/ENABLE+FORCE 漂移→比对 enable_rls migration 重建；null-org 黑洞→POST /api/admin/backfill-organization-layer { dryRun:false }；注入冒烟失败→疑似注入链路/ems_app grant 问题，prod ENABLE_RLS=false 秒级回滚后排查；fail-open 被误设→查 ALTER DATABASE/ROLE SET app.enforce_rls；prod 通路：/admin/jobs → rls-shadow-audit → Add Job",
+    manualTriggerable: true,
+    handler: async () => (await import("./definitions/rls-shadow-audit")).rlsShadowAudit,
+  },
 ] as const;
 
 const JOB_INDEX: Map<string, JobConfig> = new Map(

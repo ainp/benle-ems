@@ -110,6 +110,14 @@ export function withMiniAuth(
         }
       }
 
+      // M2.6 阶段 5 影子期被动埋点（只读，与 withAuth 同款，铁律 9 同源）：
+      // 非 bypass 又无 org（scope.orgIds[0] 为空）→ hook 注入 __NO_ORG__ → 全 0 行。出口判据通道 A。
+      if (ENABLE_RLS && !rlsCtx.bypass && !rlsCtx.orgId) {
+        console.warn(
+          `[rls-shadow][ctx-missing] path=${request.nextUrl?.pathname ?? "?"} userId=${ctx.userId} userType=${ctx.userType} (mini)`,
+        );
+      }
+
       return await runWithRlsContext(rlsCtx, async () => {
         if (routeContext !== undefined) {
           return await (handler as HandlerWithParams<RouteContext>)(request, ctx, routeContext);
