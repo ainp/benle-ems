@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { CreateFollowUpInput } from "@/schemas/follow-up";
 import { getOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 
@@ -15,7 +16,7 @@ export async function createFollowUp(input: CreateFollowUpInput, createdById?: s
     if (lead.campusId !== input.campusId) throw new Error("线索与校区不匹配");
   }
 
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const now = new Date();
 
     const followUp = await tx.followUp.create({

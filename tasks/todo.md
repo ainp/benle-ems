@@ -3081,7 +3081,8 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
     - 验证：tsc 0 错 + 本地 build 222/222 + `verify-rls-phase1-dev` 15/15 回归 + `verify-partial-transfer-dev` 全绿 + `verify-m2-5-batch2-orders-dev` 28/28（createOrder/approve/reject/cancel/delete/resubmit + 原子性 Case21-23）+ prod smoke 3/3 + prod `/api/orders` 401（模块正常加载）。flag-off 行为不变、守卫无误触发。
     - **Codex 第 12 轮（无鉴权回调/cron 包 bypass，commit 491083c）**：支付宝/微信 notify 路由 + expire-payments cron 这三个无 ALS 上下文入口触达 2A 的 runScopedTx，RLS 开启会 fail-closed 抛错。修：显式包 `runWithRlsBypass`（flag-off no-op）。release-pending 数组事务非 runScopedTx 不抛错留阶段 3。dev 新增 B7 正向对照、16/16 + prod smoke 3/3 + notify 路由 prod 验签 gate 生效。lessons #197。
   - [x] **2B 教务 — 11 处 ✅ prod 已上线（commit fbbca05）**：schedule-attendance(3)/class(4)/class-hour-adjust(2)/remedial(1)/schedule-homework(1)。reviewAdjust/batchAttendance/modifyAttendance 三处事务体内 fire-and-forget 通知（helper 用全局 prisma）移到 runScopedTx 体外（事务内收集 ID→commit 后 void 调用），其余 8 处纯净机械替换。验证：tsc 0 + build + dev rls-phase1 16/16 + batch4a 45/45 + batch4b 38/38 + 零守卫误触发 + prod smoke 4/4 + schedule-count 3/3。lessons #198。
-  - [ ] 2C 线索学生 / 2D 作业（待用户批准后续批）。
+  - [x] **2C 线索学生 — 8 处 ✅ prod 已上线**：follow-up(1)/lead(2)/student(5)。全是纯净机械替换（fireSearchSync 本就在 tx 体外、无 fire-and-forget 通知、事务体零全局 prisma）。WITH CHECK 审计：事务内创建的 org 表只有 students/leads（与 Class 共用 campusId 派生 case），其余 student_details/follow_ups/student_campus_transfers 无 org 列无 policy。franchise-agreement(terminateFranchiseAgreement) 明确排除→归阶段 3 bypass（HQ 跨域管理操作，操作 organizations/raw SQL FOR UPDATE/无 policy 表）。验证：tsc 0 + build + dev rls-phase1 **18/18**（新增 B9 验 tx.student.create+tx.lead.create 派生注入）+ leads-audit 3 红经 git stash 对比证为预存在 + prod smoke 全绿（/api/students 200 + /api/leads 200）。lessons #200。
+  - [ ] 2D 作业/其他（homework / course-spu / combination …，**待用户批准**）。
 - [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成）。
 - [ ] **阶段 3 — cron/worker/脚本 bypass**。
 - [ ] **阶段 4 — 13 处 raw SQL 审计**。

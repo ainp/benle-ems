@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type {
   CreateStudentInput,
   UpdateStudentInput,
@@ -66,7 +67,7 @@ export async function createStudent(
     grade: detailFields.grade as string | undefined,
     schoolClass: detailFields.schoolClass as string | undefined,
   }));
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const s = await tx.student.create({
       data: {
         name: trimmedName,
@@ -240,7 +241,7 @@ export async function getStudentById(id: string, orgScope: OrgScopeInput) {
 /** 更新学生基础信息 */
 export async function updateStudent(id: string, input: UpdateStudentInput, orgScope: OrgScopeInput) {
   // P0/P1 原子化：事务内 findFirst(withOrgScope) → 重名校验 → updateMany(withOrgScope) 兜底
-  const updated = await prisma.$transaction(async (tx) => {
+  const updated = await runScopedTx(async (tx) => {
     const current = await tx.student.findFirst({
       where: withOrgScope({ id, deletedAt: null }, orgScope),
       select: { campusId: true, name: true },
@@ -296,7 +297,7 @@ export async function updateStudent(id: string, input: UpdateStudentInput, orgSc
 /** 更新学生详细信息 */
 export async function updateStudentDetail(studentId: string, input: UpdateStudentDetailInput, orgScope: OrgScopeInput) {
   // P0/P1 原子化：事务内 findFirst(withOrgScope) → 重算 → upsert
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const student = await tx.student.findFirst({
       where: withOrgScope({ id: studentId, deletedAt: null }, orgScope),
       select: { id: true },
@@ -330,7 +331,7 @@ export async function updateStudentDetail(studentId: string, input: UpdateStuden
 /** 删除学生（软删除） */
 export async function deleteStudent(id: string, orgScope: OrgScopeInput) {
   // P0/P1 原子化：事务内 updateMany(withOrgScope) → 同步作废课时
-  const student = await prisma.$transaction(async (tx) => {
+  const student = await runScopedTx(async (tx) => {
     const upd = await tx.student.updateMany({
       where: withOrgScope({ id, deletedAt: null }, orgScope),
       data: { deletedAt: new Date() },
@@ -587,7 +588,7 @@ export async function transferStudentCampus(
     );
   }
 
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     // 1. 更新 Student
     await tx.student.update({
       where: { id: studentId },

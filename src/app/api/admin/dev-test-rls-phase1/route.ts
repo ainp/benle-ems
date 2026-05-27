@@ -258,6 +258,41 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       ok: b8Org === orgA.id && b8Err === "",
     });
 
+    // B9：M2.6 批2C 实证 —— RLS 强开 + 真实 runScopedTx(scope=orgA) 内 tx.student.create + tx.lead.create【均不传 org】。
+    //   Student/Lead 与 Class 共用同一派生 case（campusId → getOrgIdByCampus 否则 HQ，见 prisma-org-extension deriveOrgId）：
+    //   withOrgDerivation 经 campusA 派生注入 orgA → 注入值===current_org → WITH CHECK 通过 → 双行落 orgA。
+    //   直接复刻 createLead/createStudent 的事务写模式（student.create + lead.create），与 B8(class) 同机制、覆盖批2C 写表。
+    const b9StuName = `${TAG}B9STU_${ts}`;
+    let b9StuOrg = "";
+    let b9LeadOrg = "";
+    let b9Err = "";
+    try {
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async (tx) => {
+          const stu = await tx.student.create({ data: { name: b9StuName, campusId: campusA!.id } });
+          await tx.lead.create({ data: { studentId: stu.id, campusId: campusA!.id } });
+        }),
+      );
+      const s = await raw.student.findFirst({ where: { name: b9StuName }, select: { id: true, organizationId: true } });
+      b9StuOrg = s?.organizationId ?? "NULL";
+      if (s) {
+        const l = await raw.lead.findUnique({ where: { studentId: s.id }, select: { organizationId: true } });
+        b9LeadOrg = l?.organizationId ?? "NULL";
+      }
+    } catch (e) {
+      b9Err = e instanceof Error ? e.message.slice(0, 60).replace(/\s+/g, " ") : String(e);
+    }
+    cases.push({
+      name: `B9 批2C: runScopedTx+RLS强开 内 tx.student.create+tx.lead.create 不传 org → 双行经 campusId 派生落 orgA + WITH CHECK 通过`,
+      expected: `student & lead 均落 org=${orgA.id}`,
+      actual: `stuOrg=${b9StuOrg} leadOrg=${b9LeadOrg} err=${b9Err || "none"}`,
+      ok: b9StuOrg === orgA.id && b9LeadOrg === orgA.id && b9Err === "",
+    });
+    // B9 即时清理：B9 写入的 student/lead 带 TAG 前缀，若留到 C 段会污染「按 TAG 统计学生数」的断言（C1/C2/C3/C5 基线=2）。
+    // 先删 lead（studentId FK 引用）再删 student。finally 块仍兜底。
+    await raw.lead.deleteMany({ where: { student: { name: b9StuName } } }).catch(() => {});
+    await raw.student.deleteMany({ where: { name: b9StuName } }).catch(() => {});
+
     // ===== C. withRlsInjection 工厂（flag-on，挂独立 client，经真实 ALS 驱动）=====
 
     // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通（cron/脚本 等价态，superuser 见全部 2）
@@ -336,6 +371,8 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     // 复位 flag（关键：避免污染后续请求）
     __setRlsEnabledForTest(false);
     await raw.class.deleteMany({ where: { no: { startsWith: TAG } } }).catch(() => {});
+    // B9 清理：lead 经 studentId FK 引用 student，必须先删 lead 再删 student
+    await raw.lead.deleteMany({ where: { student: { name: { startsWith: TAG } } } }).catch(() => {});
     await raw.student.deleteMany({ where: { name: { startsWith: TAG } } }).catch(() => {});
     if (campusA) await raw.campus.delete({ where: { id: campusA.id } }).catch(() => {});
     if (orgA) await raw.organization.delete({ where: { id: orgA.id } }).catch(() => {});

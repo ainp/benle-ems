@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { CreateLeadInput, UpdateLeadInput, LeadQueryInput } from "@/schemas/lead";
 import { findDuplicateStudentInCampus } from "@/services/student.service";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
@@ -22,7 +23,7 @@ export async function createLead(input: CreateLeadInput, createdById?: string) {
     );
   }
 
-  const lead = await prisma.$transaction(async (tx) => {
+  const lead = await runScopedTx(async (tx) => {
     // 1. 创建学生
     const student = await tx.student.create({
       data: {
@@ -143,7 +144,7 @@ export async function updateLead(id: string, input: UpdateLeadInput, orgScope: O
     input = { ...input, studentName: trimmedName };
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
+  const updated = await runScopedTx(async (tx) => {
     // P0/P1 defense-in-depth：事务内 findFirst(withOrgScope) 同步验所有权
     const lead = await tx.lead.findFirst({ where: withOrgScope({ id, deletedAt: null }, orgScope) });
     if (!lead) throw new Error("线索不存在");
