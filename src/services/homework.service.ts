@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { Prisma } from "@prisma/client";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import { signAttachments, signAttachmentUrl, signContentUrls } from "@/lib/qiniu";
@@ -92,7 +93,7 @@ export async function createHomework(input: CreateHomeworkInput, orgScope: OrgSc
 
   const { studentIds, attachments, expiryDate, ...data } = input;
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const homework = await tx.homework.create({
       data: {
         ...data,
@@ -150,7 +151,7 @@ export async function updateHomework(
 
   const { attachments, expiryDate, studentIds, ...data } = input;
 
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const homework = await tx.homework.update({
       where: { id },
       data: {
@@ -231,7 +232,7 @@ export async function deleteHomework(id: string, orgScope: OrgScopeInput) {
   });
 
   // 事务内删除数据库记录
-  await prisma.$transaction(async (tx) => {
+  await runScopedTx(async (tx) => {
     // 删除学生提交的附件
     await tx.homeworkAttachment.deleteMany({
       where: { hwStudent: { homeworkId: id } },
@@ -383,7 +384,7 @@ export async function submitHomework(
 ) {
   const { attachments } = input;
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     // upsert：如果老师预先分配了学生，这里更新；否则创建
     const hwStudent = await tx.homeworkStudent.upsert({
       where: { homeworkId_studentId: { homeworkId, studentId } },

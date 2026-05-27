@@ -3075,16 +3075,17 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
   - **ALS bundle 污染修复**：prisma 挂 ALS-extension 使 async_hooks 渗入 edge（middleware→instrumentation→jobs）+ client（schoolin/audit page import 运行时常量）编译。修：裸 async_hooks + next.config edge `fallback.async_hooks=false` + 抽 `@/lib/schoolin-audit.ts` 纯模块。**dev docker 报 qiniu / host 报 async_hooks 同根因，以 host native build 为准（铁律 15）**。
   - dev `dev-test-rls-phase1` 15/15（A 管线 / B runScopedTx / C 工厂 + C4/C5 守卫抛错）+ 本地 build ✓ 222/222 + prod smoke 3/3 + schoolin/audit prod 200。
   - flag-off 零行为变化已 prod 验证。lessons #196 沉淀（双客户端拆分消灭旁路 + 守卫 fail-loud 堵逃逸 + ALS→client/edge bundle 污染：阶段 2.5 必复现已前置解决）。
-- [ ] **阶段 2 — 89 处交互事务收敛到 runScopedTx**（4 子批：2A 资金 / 2B 教务 / 2C 线索学生 / 2D 作业）。
+- [ ] **阶段 2 — 交互事务收敛到 runScopedTx**（子批：2A 资金 29 / 2B 教务 11 / 2C 线索学生 8 / 2D 作业商品其他 12 ✅；2E period-transfer 5 待批；跨 org/数组事务归阶段 3）。
   - [x] **2A 资金 — 29 处 ✅ prod 已上线（commit 56b0ec5）**：finance-payment(14)/finance-refund(9)/order-crud(2)/order-approval(2)/order-query(2)。deposit 无独立事务。
     - 动手前审计：事务体零残留 `prisma.xx`，内部 DB helper 全接收 tx（号码生成/计算/断言/支付 SDK 纯函数）→ 守卫不误触发。
     - 验证：tsc 0 错 + 本地 build 222/222 + `verify-rls-phase1-dev` 15/15 回归 + `verify-partial-transfer-dev` 全绿 + `verify-m2-5-batch2-orders-dev` 28/28（createOrder/approve/reject/cancel/delete/resubmit + 原子性 Case21-23）+ prod smoke 3/3 + prod `/api/orders` 401（模块正常加载）。flag-off 行为不变、守卫无误触发。
     - **Codex 第 12 轮（无鉴权回调/cron 包 bypass，commit 491083c）**：支付宝/微信 notify 路由 + expire-payments cron 这三个无 ALS 上下文入口触达 2A 的 runScopedTx，RLS 开启会 fail-closed 抛错。修：显式包 `runWithRlsBypass`（flag-off no-op）。release-pending 数组事务非 runScopedTx 不抛错留阶段 3。dev 新增 B7 正向对照、16/16 + prod smoke 3/3 + notify 路由 prod 验签 gate 生效。lessons #197。
   - [x] **2B 教务 — 11 处 ✅ prod 已上线（commit fbbca05）**：schedule-attendance(3)/class(4)/class-hour-adjust(2)/remedial(1)/schedule-homework(1)。reviewAdjust/batchAttendance/modifyAttendance 三处事务体内 fire-and-forget 通知（helper 用全局 prisma）移到 runScopedTx 体外（事务内收集 ID→commit 后 void 调用），其余 8 处纯净机械替换。验证：tsc 0 + build + dev rls-phase1 16/16 + batch4a 45/45 + batch4b 38/38 + 零守卫误触发 + prod smoke 4/4 + schedule-count 3/3。lessons #198。
   - [x] **2C 线索学生 — 8 处 ✅ prod 已上线**：follow-up(1)/lead(2)/student(5)。全是纯净机械替换（fireSearchSync 本就在 tx 体外、无 fire-and-forget 通知、事务体零全局 prisma）。WITH CHECK 审计：事务内创建的 org 表只有 students/leads（与 Class 共用 campusId 派生 case），其余 student_details/follow_ups/student_campus_transfers 无 org 列无 policy。franchise-agreement(terminateFranchiseAgreement) 明确排除→归阶段 3 bypass（HQ 跨域管理操作，操作 organizations/raw SQL FOR UPDATE/无 policy 表）。验证：tsc 0 + build + dev rls-phase1 **18/18**（新增 B9 验 tx.student.create+tx.lead.create 派生注入）+ leads-audit 3 红经 git stash 对比证为预存在 + prod smoke 全绿（/api/students 200 + /api/leads 200）。lessons #200。
-  - [ ] 2D 作业/其他（homework / course-spu / combination …，**待用户批准**）。
-- [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成）。
-- [ ] **阶段 3 — cron/worker/脚本 bypass**。
+  - [x] **2D 作业/商品/其他 — 12 处 ✅ prod 已上线**：homework(4)/course-spu(2)/combination(1)/campus-school(1)/user(3)/order-item-periods 路由(1)。全是纯净机械替换（notify*/fireSearchSync 本就在 tx 体外、helper 吃 tx、事务体零全局 prisma）。WITH CHECK 审计：事务内创建的 org RLS 表只有 homeworks（Homework 走独有 classId→getOrgIdByClass 派生），其余 course_skus/combinations/users/order_item_periods/class_students 等全不在 12 RLS 表。收纳判据「事务内是否跨 org 操作 RLS 表」：user-transfer.executeTransfer（跨 org updateMany lead/order/schedule）+ class-levels.handleUpdate（跨 org 级联 class.updateMany）明确排除→阶段 3 bypass；period-transfer(5 处) 单 org 但复杂跨订单域→单列批 2E。验证：tsc 0 + build + dev rls-phase1 **19/19**（新增 B10 验 tx.homework.create 经 classId 派生）+ batch4b 38/38（combination 跨 org 拒绝不变）+ renewal-plan-sku 2 红经核查为预存在脚本漂移（断言不存在的 isRenewalPlan 列）+ prod smoke 全绿 + verify-2d-smoke-prod 3/3。lessons #201。
+  - [ ] **2E period-transfer — 5 处（274/388/634/739/781，待用户批准）**：单 org 跨订单域，触 orders/agreements/class_hours/refunds 多张 RLS 表，需 2A 级 WITH CHECK 审计。
+- [ ] **阶段 2.5 — 全局挂 extension**（硬依赖阶段 2 完成，含 2E）。
+- [ ] **阶段 3 — cron/worker/脚本 bypass**（含 franchise-agreement.terminateFranchiseAgreement / user-transfer.executeTransfer / class-levels.handleUpdate / release-pending 数组事务 / system-config 数组事务 / admin 回填脚本）。
 - [ ] **阶段 4 — 13 处 raw SQL 审计**。
 - [ ] **阶段 5 — prod 影子模式**（ENABLE_RLS=true + policy 仍 fail-open + 审计 cron，1~2 周 0 漏报）。
 - [ ] **阶段 6 — deny-by-default 切换**（migration 去 fail-open）。

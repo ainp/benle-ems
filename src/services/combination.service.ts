@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import { assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import type {
   CreateCombinationInput,
@@ -59,7 +60,7 @@ export async function createCombination(input: CreateCombinationInput, orgScope:
     throw new Error("无权创建全局组合优惠");
   }
 
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const combo = await tx.combination.create({
       data: {
         ...data,

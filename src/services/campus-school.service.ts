@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 
 // ========== 校区学校管理（CampusSchool） ==========
 
@@ -54,7 +55,7 @@ export async function addToDictAndEnable(campusId: string, dictData: {
   district: string;
   address?: string;
 }) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     // 创建或查找字典条目
     let schoolDict = await tx.schoolDict.findFirst({
       where: { city: dictData.city, name: dictData.name },

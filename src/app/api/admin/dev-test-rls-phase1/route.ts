@@ -293,6 +293,45 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     await raw.lead.deleteMany({ where: { student: { name: b9StuName } } }).catch(() => {});
     await raw.student.deleteMany({ where: { name: b9StuName } }).catch(() => {});
 
+    // B10：M2.6 批2D 实证 —— RLS 强开 + 真实 runScopedTx(scope=orgA) 内 tx.homework.create【不传 org】。
+    //   Homework 走【独有的派生 case】：data.classId → getOrgIdByClass（与 B8/B9 的 campusId → getOrgIdByCampus 是不同代码路径）。
+    //   先用 raw 建 class(显式 org=orgA) + user 夹具，runScopedTx 内 tx.homework.create 经 classId 反查 class.org 注入 orgA →
+    //   注入值===current_org → WITH CHECK 通过 → homework 落 orgA。直接复刻 createHomework 的事务写模式，覆盖批2D 唯一 RLS 写表。
+    const b10No = `${TAG}B10CLS_${ts}`;
+    const b10Title = `${TAG}B10HW_${ts}`;
+    const b10User = `${TAG}B10U_${ts}`;
+    let b10HwOrg = "";
+    let b10Err = "";
+    try {
+      const cls = await raw.class.create({
+        data: { no: b10No, name: `${TAG}B10CLS`, campusId: campusA!.id, organizationId: orgA.id, status: 0 },
+        select: { id: true },
+      });
+      const usr = await raw.user.create({
+        data: { username: b10User, passwordHash: "x", nickname: `${TAG}B10U` },
+        select: { id: true },
+      });
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async (tx) => {
+          await tx.homework.create({ data: { classId: cls.id, creatorId: usr.id, title: b10Title } });
+        }),
+      );
+      const hw = await raw.homework.findFirst({ where: { title: b10Title }, select: { organizationId: true } });
+      b10HwOrg = hw?.organizationId ?? "NULL";
+    } catch (e) {
+      b10Err = e instanceof Error ? e.message.slice(0, 60).replace(/\s+/g, " ") : String(e);
+    }
+    cases.push({
+      name: `B10 批2D: runScopedTx+RLS强开 内 tx.homework.create 不传 org → 经 classId→getOrgIdByClass 派生落 orgA + WITH CHECK 通过`,
+      expected: `homework 落 org=${orgA.id}`,
+      actual: `hwOrg=${b10HwOrg} err=${b10Err || "none"}`,
+      ok: b10HwOrg === orgA.id && b10Err === "",
+    });
+    // B10 即时清理：homework 引用 class+user，必须先删（否则 finally 删 campusA 时 class FK 阻塞）。顺序 homework→class→user。
+    await raw.homework.deleteMany({ where: { title: b10Title } }).catch(() => {});
+    await raw.class.deleteMany({ where: { no: b10No } }).catch(() => {});
+    await raw.user.deleteMany({ where: { username: b10User } }).catch(() => {});
+
     // ===== C. withRlsInjection 工厂（flag-on，挂独立 client，经真实 ALS 驱动）=====
 
     // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通（cron/脚本 等价态，superuser 见全部 2）
@@ -370,7 +409,10 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
   } finally {
     // 复位 flag（关键：避免污染后续请求）
     __setRlsEnabledForTest(false);
+    // B10 兜底：homework 经 classId/creatorId FK 引用 class/user，必须先删 homework 再删 class/user
+    await raw.homework.deleteMany({ where: { title: { startsWith: TAG } } }).catch(() => {});
     await raw.class.deleteMany({ where: { no: { startsWith: TAG } } }).catch(() => {});
+    await raw.user.deleteMany({ where: { username: { startsWith: TAG } } }).catch(() => {});
     // B9 清理：lead 经 studentId FK 引用 student，必须先删 lead 再删 student
     await raw.lead.deleteMany({ where: { student: { name: { startsWith: TAG } } } }).catch(() => {});
     await raw.student.deleteMany({ where: { name: { startsWith: TAG } } }).catch(() => {});

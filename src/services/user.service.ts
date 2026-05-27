@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import { hash } from "bcryptjs";
 import { upsertUserDoc, deleteUserDoc, fireSearchSync } from "./search.service";
 
@@ -65,7 +66,7 @@ export async function createUser(data: {
   }
   const passwordHash = await hash(password, 12);
 
-  const user = await prisma.$transaction(async (tx) => {
+  const user = await runScopedTx(async (tx) => {
     const created = await tx.user.create({
       data: {
         ...userData,
@@ -108,7 +109,7 @@ export async function updateUser(id: string, data: {
 }, operatorId?: string) {
   const { roleIds, campusId, campusIds, password, username, ...userData } = data;
 
-  const user = await prisma.$transaction(async (tx) => {
+  const user = await runScopedTx(async (tx) => {
     const updateData: Record<string, unknown> = { ...userData };
     let credentialChanged = false;
 
@@ -182,7 +183,7 @@ export async function updateUser(id: string, data: {
 
 /** 硬删除用户（有业务数据关联时拒绝删除） */
 export async function deleteUser(id: string) {
-  const deleted = await prisma.$transaction(async (tx) => {
+  const deleted = await runScopedTx(async (tx) => {
     // 先删除角色和校区关联（Cascade 关系）
     await tx.userRole.deleteMany({ where: { userId: id } });
     await tx.userCampus.deleteMany({ where: { userId: id } });

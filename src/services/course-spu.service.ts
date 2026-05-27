@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type {
   CreateCourseInput, UpdateCourseInput, CreateSkuInput, UpdateSkuInput,
   PeriodTemplateInput, CourseQueryInput,
@@ -134,7 +135,7 @@ async function assertRenewalPolicyValid(
 /** 添加 SKU（含期模板，事务内） */
 export async function createSku(input: CreateSkuInput) {
   const period = sumPeriod(input.periodTemplates);
-  const sku = await prisma.$transaction(async (tx) => {
+  const sku = await runScopedTx(async (tx) => {
     await assertRenewalPolicyValid(tx, input.renewalDiscountPolicyId);
     return tx.courseSku.create({
       data: {
@@ -165,7 +166,7 @@ export async function createSku(input: CreateSkuInput) {
 /** 更新 SKU（含期模板，整批替换，事务内） */
 export async function updateSku(id: string, input: UpdateSkuInput) {
   const period = sumPeriod(input.periodTemplates);
-  const sku = await prisma.$transaction(async (tx) => {
+  const sku = await runScopedTx(async (tx) => {
     await assertRenewalPolicyValid(tx, input.renewalDiscountPolicyId);
     await tx.courseSkuPeriodTemplate.deleteMany({ where: { skuId: id } });
     return tx.courseSku.update({

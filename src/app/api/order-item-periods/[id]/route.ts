@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error, notFound } from "@/lib/api-response";
 import { getDataScope } from "@/lib/data-scope";
@@ -106,7 +107,7 @@ async function handlePatch(request: NextRequest, ctx: AuthContext, { params }: R
 
     // 双向联动：写 period.classId 同时维护 ClassStudent；取消排班时不删 ClassStudent
     // （学生可能还有其他期在该班）
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runScopedTx(async (tx) => {
       const u = await tx.orderItemPeriod.update({
         where: { id },
         data: { classId: newClassId },
