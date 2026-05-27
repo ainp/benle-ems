@@ -50,16 +50,16 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       })),
     ];
 
-    // 第三通道埋点判定逻辑验证（reportNoContextQuery）：RLS 表 model op 告警 / 非 RLS 表跳过 / 节流
+    // 第三通道埋点判定逻辑验证（reportNoContextQuery）：RLS 表 model 告警 / 非 RLS model 跳过 / raw 一律告警 / 节流
     __clearNoCtxThrottleForTest();
-    const ncRls = reportNoContextQuery("Student", "findMany"); // RLS 表 → true
-    const ncNonRls = reportNoContextQuery("User", "findMany"); // 非 RLS 表 → false
-    const ncRaw = reportNoContextQuery(undefined, "$queryRaw"); // raw（无法判表）→ false
+    const ncRls = reportNoContextQuery("Student", "findMany"); // RLS 表 model → true
+    const ncNonRls = reportNoContextQuery("User", "findMany"); // 非 RLS 表 model → false
+    const ncRaw = reportNoContextQuery(undefined, "$queryRaw", "SELECT * FROM payments WHERE id=1"); // raw 一律告警（不漏 raw 查 RLS 表）→ true
     const ncThrottled = reportNoContextQuery("Student", "findMany"); // 5min 内重复 → 节流 false
     cases.push(
       { name: "no-context 埋点：RLS 表 model op 告警", expected: "true", actual: String(ncRls), ok: ncRls === true },
-      { name: "no-context 埋点：非 RLS 表跳过（无 policy 不泄露）", expected: "false", actual: String(ncNonRls), ok: ncNonRls === false },
-      { name: "no-context 埋点：raw 跳过（避免 health SELECT 1 噪音）", expected: "false", actual: String(ncRaw), ok: ncRaw === false },
+      { name: "no-context 埋点：非 RLS 表 model 跳过（无 policy 不泄露）", expected: "false", actual: String(ncNonRls), ok: ncNonRls === false },
+      { name: "no-context 埋点：raw 一律告警（不漏 raw 查 RLS 表，Codex v2 修）", expected: "true", actual: String(ncRaw), ok: ncRaw === true },
       { name: "no-context 埋点：同 model:op 5min 节流", expected: "false", actual: String(ncThrottled), ok: ncThrottled === false },
     );
 

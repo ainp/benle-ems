@@ -215,21 +215,59 @@ export function __clearNoCtxThrottleForTest(): void {
 }
 
 /**
+ * 尽力从 raw op 的 args 提取 SQL 文本前缀，供 no-context 告警人工判断查的哪张表（提取不出返回 "?"）。
+ * 覆盖 $queryRaw 模板（TemplateStringsArray）/ $queryRawUnsafe(sql,...) / Prisma.Sql 等多种形态；
+ * 解析失败不影响告警（raw 一律告警），仅丢失 hint。
+ */
+function rawSqlHint(args: unknown): string {
+  try {
+    if (typeof args === "string") return args.slice(0, 80);
+    if (Array.isArray(args)) {
+      const first = args[0];
+      if (typeof first === "string") return first.slice(0, 80); // $queryRawUnsafe(sql, ...)
+      if (Array.isArray(first)) return (first as string[]).join("?").slice(0, 80); // tagged template strings
+    }
+    if (args && typeof args === "object") {
+      const a = args as Record<string, unknown>;
+      if (typeof a.query === "string") return a.query.slice(0, 80);
+      if (typeof a.sql === "string") return a.sql.slice(0, 80);
+      if (Array.isArray(a.strings)) return (a.strings as string[]).join("?").slice(0, 80); // Prisma.Sql
+    }
+  } catch {
+    /* 提取失败：返回 "?"，不影响告警 */
+  }
+  return "?";
+}
+
+/**
  * 阶段 5 影子期第三通道：无 ALS 上下文 + flag-on 的 prisma 调用走 policy fail-open 裸跑（跨 org 全可见）。
  * 这正是**绕过 withAuth/withMiniAuth 的请求路径**（微信支付/消息回调、webhook、遗漏包装的 route），
  * 阶段 6 deny-by-default 后会返回 0 行挂掉——埋点 A（ctx-missing）只覆盖「经过 withAuth 但无 org」，
  * 探测不到这类完全无上下文的路径，cron 巡检也看不到瞬时请求态，故需此第三通道在 hook 中心点捕获。
- * 仅对 RLS 表 model op 告警（raw 的 model undefined 无法判表 + 避免 health SELECT 1 噪音；
- * raw 站点上下文来源已在阶段 4 审计确认）。节流防噪音。返回是否实际告警（供测试断言）。
+ *
+ * 覆盖判据（Codex stop-time review v2 修正 raw 漏报）：
+ *   - model op：仅 12 张 RLS 表 model 告警；非 RLS 表无 policy、裸跑不泄露 → 跳过。
+ *   - raw op（model=undefined）：**一律告警**。无法从 model 判表，且无上下文 raw 本就罕见
+ *     （阶段 4 审计确认现有 raw 站点全在上下文内），任何新的无上下文 raw 都可能查 RLS 表 →
+ *     宁可多报不漏报。原「排除 raw 避免 health SELECT 1 噪音」前提不成立——/api/health 纯
+ *     `{status:ok}` 不查 DB。附 rawSqlHint(args) SQL 片段供人工判表。
+ * 节流防噪音。返回是否实际告警（供测试断言）。
  */
-export function reportNoContextQuery(model: string | undefined, operation: string): boolean {
-  if (model === undefined || !RLS_TABLE_MODELS.has(model)) return false;
-  const key = `${model}:${operation}`;
+export function reportNoContextQuery(model: string | undefined, operation: string, args?: unknown): boolean {
+  let label: string;
+  if (model === undefined) {
+    label = "$raw"; // raw 一律告警（无法从 model 判表，宁可多报不漏报）
+  } else {
+    if (!RLS_TABLE_MODELS.has(model)) return false; // 非 RLS 表 model：无 policy、裸跑不泄露
+    label = model;
+  }
+  const key = `${label}:${operation}`;
   const now = Date.now();
   if (now - (_noCtxLastWarn.get(key) ?? 0) < NO_CTX_THROTTLE_MS) return false;
   _noCtxLastWarn.set(key, now);
+  const hint = model === undefined ? ` sql="${rawSqlHint(args)}"` : "";
   console.warn(
-    `[rls-shadow][no-context] model=${model} op=${operation} —— 无 ALS 上下文裸跑（flag-on policy fail-open、跨 org 可见）；` +
+    `[rls-shadow][no-context] model=${label} op=${operation}${hint} —— 无 ALS 上下文裸跑（flag-on policy fail-open、跨 org 可见）；` +
       `该路径阶段 6 deny 后将返回 0 行，需在入口包 runWithRlsContext（业务）或 runWithRlsBypass（系统/回调）`,
   );
   return true;
@@ -268,7 +306,8 @@ export function withRlsInjection<T extends PrismaClient>(base: T): T {
         if (!c) {
           // 阶段 5 影子期第三通道：无 ALS 上下文裸跑 → policy fail-open（跨 org 可见）。
           // 捕获绕过 withAuth 的请求路径（回调/webhook/遗漏包装），阶段 6 deny 后会 0 行。
-          reportNoContextQuery(model, operation);
+          // 传 args 供 raw op 提取 SQL hint（raw 一律告警，含 SQL 片段供人工判表）。
+          reportNoContextQuery(model, operation, args);
           return query(args); // 仍裸跑（fail-open 兜底；阶段 6 deny 前不改行为）
         }
 
