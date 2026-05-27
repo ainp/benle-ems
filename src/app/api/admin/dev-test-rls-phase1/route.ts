@@ -332,6 +332,46 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     await raw.class.deleteMany({ where: { no: b10No } }).catch(() => {});
     await raw.user.deleteMany({ where: { username: b10User } }).catch(() => {});
 
+    // B11：M2.6 批2E 实证 —— RLS 强开 + 真实 runScopedTx(scope=orgA) 内 tx.agreement.create【不传 org】。
+    //   Agreement 走【data.orderId → getOrgIdByOrder】派生 case（读 order.organizationId）：与 Payment 同函数，
+    //   但 Agreement 是独立 model 分支，且为批2E 转期 settle 路径（voidAndReplaceAgreementsForPeriod）唯一新增 RLS 写表。
+    //   先用 raw 建 student+order(均显式 org=orgA) 夹具，runScopedTx 内 tx.agreement.create 经 orderId 反查 order.org 注入 orgA →
+    //   注入值===current_org → WITH CHECK 通过 → agreement 落 orgA。直接复刻转期 settle 的事务写模式，覆盖批2E 关键派生。
+    const b11Stu = `${TAG}B11STU_${ts}`;
+    const b11OrderNo = `${TAG}B11ORD_${ts}`;
+    const b11AgNo = `${TAG}B11AG_${ts}`;
+    let b11AgOrg = "";
+    let b11Err = "";
+    try {
+      const stu = await raw.student.create({
+        data: { name: b11Stu, campusId: campusA!.id, organizationId: orgA.id },
+        select: { id: true },
+      });
+      const ord = await raw.order.create({
+        data: { no: b11OrderNo, studentId: stu.id, campusId: campusA!.id, organizationId: orgA.id },
+        select: { id: true },
+      });
+      await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+        runScopedTx(async (tx) => {
+          await tx.agreement.create({ data: { orderId: ord.id, agreementNo: b11AgNo } });
+        }),
+      );
+      const ag = await raw.agreement.findFirst({ where: { agreementNo: b11AgNo }, select: { organizationId: true } });
+      b11AgOrg = ag?.organizationId ?? "NULL";
+    } catch (e) {
+      b11Err = e instanceof Error ? e.message.slice(0, 60).replace(/\s+/g, " ") : String(e);
+    }
+    cases.push({
+      name: `B11 批2E: runScopedTx+RLS强开 内 tx.agreement.create 不传 org → 经 orderId→getOrgIdByOrder 派生落 orgA + WITH CHECK 通过`,
+      expected: `agreement 落 org=${orgA.id}`,
+      actual: `agOrg=${b11AgOrg} err=${b11Err || "none"}`,
+      ok: b11AgOrg === orgA.id && b11Err === "",
+    });
+    // B11 即时清理：agreement 引用 order，order 引用 student；顺序 agreement→order→student（finally 仍兜底）。
+    await raw.agreement.deleteMany({ where: { agreementNo: b11AgNo } }).catch(() => {});
+    await raw.order.deleteMany({ where: { no: b11OrderNo } }).catch(() => {});
+    await raw.student.deleteMany({ where: { name: b11Stu } }).catch(() => {});
+
     // ===== C. withRlsInjection 工厂（flag-on，挂独立 client，经真实 ALS 驱动）=====
 
     // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通（cron/脚本 等价态，superuser 见全部 2）
@@ -413,6 +453,10 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     await raw.homework.deleteMany({ where: { title: { startsWith: TAG } } }).catch(() => {});
     await raw.class.deleteMany({ where: { no: { startsWith: TAG } } }).catch(() => {});
     await raw.user.deleteMany({ where: { username: { startsWith: TAG } } }).catch(() => {});
+    // B11 兜底：agreement 经 orderId FK 引用 order，order 经 studentId/campusId FK 引用 student/campus；
+    // 必须先删 agreement 再删 order，且都早于 student/campus 删除。
+    await raw.agreement.deleteMany({ where: { agreementNo: { startsWith: TAG } } }).catch(() => {});
+    await raw.order.deleteMany({ where: { no: { startsWith: TAG } } }).catch(() => {});
     // B9 清理：lead 经 studentId FK 引用 student，必须先删 lead 再删 student
     await raw.lead.deleteMany({ where: { student: { name: { startsWith: TAG } } } }).catch(() => {});
     await raw.student.deleteMany({ where: { name: { startsWith: TAG } } }).catch(() => {});

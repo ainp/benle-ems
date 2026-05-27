@@ -282,8 +282,11 @@ function runPrisma(jsCode) {
     else fail(`⑤.1 partial.consumedHours 期望 2 得到 ${d.partial?.consumedHours}`);
     if (d.partial?.remainsHours === data.p2.periodHours - 2) ok(`⑤.2 partial.remainsHours=${data.p2.periodHours - 2}`);
     else fail(`⑤.2 partial.remainsHours 期望 ${data.p2.periodHours - 2} 得到 ${d.partial?.remainsHours}`);
-  } else if (t_preview.body?.error?.message?.includes("未找到 spring 期")) {
-    note(`⑤ partial transfer preview 跳过（订单内无 spring ref 期，正常）：${t_preview.body.error.message}`);
+  } else if (t_preview.body?.error?.message?.includes("作差价参考")) {
+    // 本脚本 step② 已退掉唯一的 spring 期（设 refundedAt+split），Phase 7 ref 守卫排除已退/已拆期作 ref，
+    // 故 ⑤ 转去 spring 必然无完整 ref → 预期跳过（与 transferPeriod 收敛 runScopedTx 无关，positive 验证见 verify-partial-transfer-dev.mjs）。
+    // 文案兼容：服务端报错为「订单内未找到完整未动的 spring 期作差价参考（已退/已拆的期不能作 ref）」。
+    note(`⑤ partial transfer preview 跳过（订单内无完整 spring ref 期，预期）：${t_preview.body.error.message}`);
   } else {
     fail(`⑤ transfer preview 失败：${JSON.stringify(t_preview).slice(0, 400)}`);
   }

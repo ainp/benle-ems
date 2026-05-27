@@ -10,6 +10,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { SeasonCode } from "@/lib/season";
 import {
@@ -271,7 +272,7 @@ export async function transferPeriod(req: TransferRequest) {
   const preview = await previewTransfer(req);
   if (preview.period.orderStatus !== 10) throw new Error("订单未对账，无法发起转期");
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const baseTransferData = {
       fromPeriodId: preview.period.id,
       fromSeason: preview.period.season, fromSeasonYear: preview.period.seasonYear, fromClassId: preview.period.classId,
@@ -385,7 +386,7 @@ export async function transferPeriod(req: TransferRequest) {
 
 /** 撤销 pending transfer */
 export async function cancelTransfer(transferId: string, operatorId: string) {
-  return prisma.$transaction(async (tx) => {
+  return runScopedTx(async (tx) => {
     const transfer = await tx.periodTransfer.findUnique({
       where: { id: transferId },
       include: { upgradeOrder: { select: { id: true, status: true } } },
@@ -631,7 +632,7 @@ export async function activatePendingTransfers(
  * 兼容 whole 模式（v2.0~v2.3）和 partial 模式（Phase 7 拆期）
  */
 export async function completeDowngradeTransfer(refundId: string, approverId: string) {
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await runScopedTx(async (tx) => {
     const transfer = await tx.periodTransfer.findFirst({
       where: { refundId, status: "pending" },
       include: {
@@ -736,6 +737,8 @@ export async function reseqAllTransferredOrderItems() {
   let totalPeriodsReseq = 0;
   let reseqOrderItems = 0;
   for (const orderItemId of orderItemIds) {
+    // M2.6：跨 org 一次性迁移（扫全库 active 转期），无单一 org 上下文 → 保留 prisma.$transaction，
+    // 阶段 3 统一包 withRlsBypass（与 reseq/repair 等 admin 维护脚本同列，不收入 2E scoped）。
     const r = await prisma.$transaction(async (tx) => {
       return reseqOrderItemPeriods(tx, orderItemId);
     });
@@ -778,6 +781,8 @@ export async function repairOrphanPendingTransfers(operatorId: string) {
   const allPdfIds: string[] = [];
   const repairedIds: string[] = [];
   for (const [orderId, transferIds] of byOrder) {
+    // M2.6：跨 org 一次性修复（扫全库孤儿 pending），activatePendingTransfers 会跨 org 写 agreements/class_hours，
+    // 无单一 org 上下文 → 保留 prisma.$transaction，阶段 3 统一包 withRlsBypass（不收入 2E scoped）。
     const r = await prisma.$transaction(async (tx) => {
       return activatePendingTransfers(tx, transferIds, orderId);
     });
