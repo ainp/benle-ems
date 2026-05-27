@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { verifySignature, parseWechatXml } from "@/lib/wechat";
+import { runWithRlsBypass } from "@/lib/prisma-rls-context";
 import { handleScanBind, handleUnsubscribe } from "@/services/wechat-bind.service";
 
 /** GET: 微信服务器验证 — 返回 echostr 纯文本 */
@@ -48,23 +49,27 @@ export async function POST(request: NextRequest) {
 
   // 任何内部异常都不可外泄：微信服务器 5 秒内未拿到 "success" 会展示"服务出现故障"
   try {
-    if (msgType === "event") {
-      if (event === "subscribe" && msg.EventKey) {
-        // 新关注 + 带参二维码（EventKey 格式: qrscene_bind:{userId}:{ts}）
-        console.log(`[微信回调] 新关注绑定: openId=${openId}, key=${msg.EventKey}`);
-        const result = await handleScanBind(msg.EventKey, openId);
-        console.log(`[微信回调] 绑定结果: ${result.message}`);
-      } else if (event === "SCAN" && msg.EventKey) {
-        // 已关注用户扫码（EventKey 格式: bind:{userId}:{ts}）
-        console.log(`[微信回调] 扫码绑定: openId=${openId}, key=${msg.EventKey}`);
-        const result = await handleScanBind(msg.EventKey, openId);
-        console.log(`[微信回调] 绑定结果: ${result.message}`);
-      } else if (event === "unsubscribe") {
-        // 取消关注 → 清除服务号 OpenID
-        console.log(`[微信回调] 取消关注: openId=${openId}`);
-        await handleUnsubscribe(openId);
+    // 微信服务器系统级回调，无登录 org 上下文；handleScanBind/handleUnsubscribe 碰 student（RLS 表）。
+    // 必须 runWithRlsBypass，否则 M2.6 阶段6 deny 后 updateMany 静默更新 0 条、绑定无声失效。
+    await runWithRlsBypass(async () => {
+      if (msgType === "event") {
+        if (event === "subscribe" && msg.EventKey) {
+          // 新关注 + 带参二维码（EventKey 格式: qrscene_bind:{userId}:{ts}）
+          console.log(`[微信回调] 新关注绑定: openId=${openId}, key=${msg.EventKey}`);
+          const result = await handleScanBind(msg.EventKey, openId);
+          console.log(`[微信回调] 绑定结果: ${result.message}`);
+        } else if (event === "SCAN" && msg.EventKey) {
+          // 已关注用户扫码（EventKey 格式: bind:{userId}:{ts}）
+          console.log(`[微信回调] 扫码绑定: openId=${openId}, key=${msg.EventKey}`);
+          const result = await handleScanBind(msg.EventKey, openId);
+          console.log(`[微信回调] 绑定结果: ${result.message}`);
+        } else if (event === "unsubscribe") {
+          // 取消关注 → 清除服务号 OpenID
+          console.log(`[微信回调] 取消关注: openId=${openId}`);
+          await handleUnsubscribe(openId);
+        }
       }
-    }
+    });
   } catch (err) {
     console.error("[微信回调] 处理异常:", err);
   }
