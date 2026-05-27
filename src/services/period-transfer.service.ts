@@ -737,9 +737,9 @@ export async function reseqAllTransferredOrderItems() {
   let totalPeriodsReseq = 0;
   let reseqOrderItems = 0;
   for (const orderItemId of orderItemIds) {
-    // M2.6：跨 org 一次性迁移（扫全库 active 转期），无单一 org 上下文 → 保留 prisma.$transaction，
-    // 阶段 3 统一包 withRlsBypass（与 reseq/repair 等 admin 维护脚本同列，不收入 2E scoped）。
-    const r = await prisma.$transaction(async (tx) => {
+    // M2.6 阶段 3：跨 org 一次性迁移（扫全库 active 转期）。bypass 由入口 route 注入
+    // （/api/admin/reseq-transferred-periods 包 runWithRlsBypass，含本函数顶层 findMany），此处收敛到 runScopedTx。
+    const r = await runScopedTx(async (tx) => {
       return reseqOrderItemPeriods(tx, orderItemId);
     });
     if (r.reseqCount > 0) {
@@ -781,9 +781,9 @@ export async function repairOrphanPendingTransfers(operatorId: string) {
   const allPdfIds: string[] = [];
   const repairedIds: string[] = [];
   for (const [orderId, transferIds] of byOrder) {
-    // M2.6：跨 org 一次性修复（扫全库孤儿 pending），activatePendingTransfers 会跨 org 写 agreements/class_hours，
-    // 无单一 org 上下文 → 保留 prisma.$transaction，阶段 3 统一包 withRlsBypass（不收入 2E scoped）。
-    const r = await prisma.$transaction(async (tx) => {
+    // M2.6 阶段 3：跨 org 一次性修复（扫全库孤儿 pending），activatePendingTransfers 跨 org 写 agreements/class_hours。
+    // bypass 由入口 route 注入（/api/admin/repair-orphan-period-transfers 包 runWithRlsBypass，含本函数顶层 findMany），收敛到 runScopedTx。
+    const r = await runScopedTx(async (tx) => {
       return activatePendingTransfers(tx, transferIds, orderId);
     });
     repaired += r.activated;

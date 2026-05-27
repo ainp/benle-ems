@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error, serverError } from "@/lib/api-response";
+import { runWithRlsBypass } from "@/lib/prisma-rls-context";
 import { terminateFranchiseAgreement } from "@/services/franchise-agreement.service";
 import { terminateFranchiseAgreementSchema } from "@/schemas/franchise-agreement";
 
@@ -22,7 +23,10 @@ async function handlePost(request: NextRequest, ctx: AuthContext, routeCtx: Rout
       const code = first?.code === "unrecognized_keys" ? "FORBIDDEN_FIELD" : "VALIDATION_ERROR";
       return error(code, first?.message ?? "终止参数不合法");
     }
-    const row = await terminateFranchiseAgreement(parsed.data, { requestedBy: ctx.userId });
+    // M2.6 阶段 3：HQ 跨域终止加盟协议（操作另一 org 的生命周期 + DataExportJob），入口显式 bypass。
+    const row = await runWithRlsBypass(() =>
+      terminateFranchiseAgreement(parsed.data, { requestedBy: ctx.userId }),
+    );
     return success(row);
   } catch (e) {
     return serverError(e, "终止加盟协议失败");

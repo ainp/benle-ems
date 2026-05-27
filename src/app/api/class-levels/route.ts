@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { runWithRlsBypass, runScopedTx } from "@/lib/prisma-rls-context";
 import { success, successDict, error } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 
@@ -71,14 +72,18 @@ async function handlePut(request: NextRequest, _ctx: AuthContext) {
     if (body.status !== undefined) updateData.status = body.status === 0 ? 0 : 1;
     if (body.remark !== undefined) updateData.remark = body.remark ? String(body.remark).trim() : null;
 
-    const result = await prisma.$transaction(async (tx) => {
-      const updated = await tx.dictionary.update({ where: { id }, data: updateData });
-      // 改名时级联更新已有班级（Class.level 存的是 value 字符串）
-      if (newName && newName !== current.value) {
-        await tx.class.updateMany({ where: { level: current.value }, data: { level: newName } });
-      }
-      return updated;
-    });
+    // M2.6 阶段 3：级别改名级联更新【所有 org】的班级（Class.level 存字符串字典值），属全局字典管理 →
+    // 入口显式 runWithRlsBypass（否则 scoped 会漏改其他 org 班级 → 不一致），内层交互事务走 runScopedTx。
+    const result = await runWithRlsBypass(() =>
+      runScopedTx(async (tx) => {
+        const updated = await tx.dictionary.update({ where: { id }, data: updateData });
+        // 改名时级联更新已有班级（Class.level 存的是 value 字符串）
+        if (newName && newName !== current.value) {
+          await tx.class.updateMany({ where: { level: current.value }, data: { level: newName } });
+        }
+        return updated;
+      }),
+    );
     return success(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : "更新失败";

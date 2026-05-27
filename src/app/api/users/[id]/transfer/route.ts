@@ -3,6 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { success, error, forbidden } from "@/lib/api-response";
 import { isSuperAdmin } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import { runWithRlsBypass } from "@/lib/prisma-rls-context";
 import { executeTransfer, type TransferPlan } from "@/services/user-transfer.service";
 import { sendUserTransferNotification } from "@/services/wechat-notification.service";
 import { DEPENDENCY_LABELS } from "@/services/user-dependencies.service";
@@ -65,7 +66,10 @@ async function handlePost(
   }
 
   try {
-    const result = await executeTransfer(id, body, ctx.userId);
+    // M2.6 阶段 3：离职转岗扫全 org 责任人（lead/order/schedule 等 RLS 表）并跨 org updateMany，
+    // 入口显式 runWithRlsBypass（flag-off no-op）；service 内交互事务已收敛到 runScopedTx。
+    // 注意：上方 campus_admin 管辖校验仍跑在请求级 scoped 上下文，仅本调用切 bypass。
+    const result = await runWithRlsBypass(() => executeTransfer(id, body, ctx.userId));
 
     // 异步通知接收人（不阻塞响应）
     if (result.totalAffected > 0) {

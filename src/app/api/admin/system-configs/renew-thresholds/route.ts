@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { isSuperAdmin } from "@/lib/permissions";
+import { runWithRlsBypass } from "@/lib/prisma-rls-context";
 import { readRenewThresholds, updateRenewThresholds } from "@/services/system-config.service";
 import { success, error } from "@/lib/api-response";
 
@@ -29,7 +30,8 @@ async function handlePatch(request: NextRequest, ctx: AuthContext) {
     const parsed = updateSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
 
-    const data = await updateRenewThresholds(parsed.data, { userId: ctx.userId });
+    // M2.6 阶段 3：全局续费门槛写入（system_configs 非单 org），入口显式 bypass。
+    const data = await runWithRlsBypass(() => updateRenewThresholds(parsed.data, { userId: ctx.userId }));
     return success(data);
   } catch (e) {
     const message = e instanceof Error ? e.message : "更新续费门槛失败";

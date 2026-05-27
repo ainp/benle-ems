@@ -15,6 +15,7 @@
 import { NextRequest } from "next/server";
 import { withAuth } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
+import { runWithRlsBypass, runScopedTx } from "@/lib/prisma-rls-context";
 import { activatePendingTransfers } from "@/services/period-transfer.service";
 import { triggerAgreementPdfGenerationAsync } from "@/lib/period-transfer-helpers";
 import { success, error } from "@/lib/api-response";
@@ -99,7 +100,7 @@ async function handlePost(request: NextRequest) {
 
     for (const [orderId, transferIds] of byOrderId) {
       try {
-        const r = await prisma.$transaction(async (tx) => {
+        const r = await runScopedTx(async (tx) => {
           return activatePendingTransfers(tx, transferIds, orderId);
         });
         allPdfIds.push(...r.newAgreementIds);
@@ -123,5 +124,9 @@ async function handlePost(request: NextRequest) {
   }
 }
 
-export const GET = withAuth(handleGet, { permission: "settings:write" });
-export const POST = withAuth(handlePost, { permission: "settings:write" });
+// M2.6 阶段 3：扫全库 pending 转期（跨 org）+ activatePendingTransfers 跨 org 写 → 整 handler 显式 runWithRlsBypass。
+export const GET = withAuth(() => runWithRlsBypass(() => handleGet()), { permission: "settings:write" });
+export const POST = withAuth(
+  (req: NextRequest) => runWithRlsBypass(() => handlePost(req)),
+  { permission: "settings:write" },
+);

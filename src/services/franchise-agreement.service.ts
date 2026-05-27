@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import type {
   CreateFranchiseAgreementInput,
   UpdateFranchiseAgreementInput,
@@ -134,7 +135,8 @@ export async function terminateFranchiseAgreement(
   //   3. **同协议并发终止守卫**：同一协议被双击/重试时，若事务外预检 status=1 + 事务内无条件 update({where:{id}})，
   //      第二次会覆盖 terminatedAt/terminationReason 审计字段。改用 `updateMany({where:{id, status:1}})` 条件更新 —
   //      PG 行级锁让两请求串行进入 UPDATE，但只有第一个 count=1 命中，第二个 count=0 → 抛错「已被终止」。
-  const { agreement, jobId, orgInfo, isOffboarding } = await prisma.$transaction(async (tx) => {
+  // M2.6 阶段 3：bypass 由入口 route 注入（HQ 跨域），此处仅把裸 prisma.$transaction 收敛到 runScopedTx。
+  const { agreement, jobId, orgInfo, isOffboarding } = await runScopedTx(async (tx) => {
     // ① 行级锁 organization — 阻塞其他并发的同 org terminate 事务到本事务提交
     await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${current.organizationId} FOR UPDATE`;
 

@@ -3,6 +3,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
 import { success, error, forbidden, serverError } from "@/lib/api-response";
 import { isSuperAdmin } from "@/lib/permissions";
+import { runWithRlsBypass, runScopedTx } from "@/lib/prisma-rls-context";
 import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
 
 /**
@@ -82,7 +83,8 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     cleanup.push(() => prisma.payment.delete({ where: { id: payment.id } }));
 
     // ===== 各场景在 tx 内调 helper =====
-    await prisma.$transaction(async (tx) => {
+    // M2.6 阶段 3：dev-test（HQ 兜底校验）→ runScopedTx 收敛裸事务，入口 bypass（resolveRefundOrgIdInTx 跨 org 解析）。
+    await runWithRlsBypass(() => runScopedTx(async (tx) => {
       const c1 = await resolveRefundOrgIdInTx(tx, { campusId: campus.id });
       cases.push({ name: "campusId-only → campus.org", expected: hq.id, actual: c1, ok: c1 === hq.id });
 
@@ -103,7 +105,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
 
       const c7 = await resolveRefundOrgIdInTx(tx, { campusId: "x", paymentId: "y", orderId: "z" });
       cases.push({ name: "全部不存在 → HQ 兜底", expected: hq.id, actual: c7, ok: c7 === hq.id });
-    });
+    }));
 
     // LIFO cleanup
     for (let i = cleanup.length - 1; i >= 0; i--) {

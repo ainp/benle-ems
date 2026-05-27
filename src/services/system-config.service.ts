@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import {
   RENEW_THRESHOLD_ROLLING_KEY,
   RENEW_THRESHOLD_SEASONAL_KEY,
@@ -88,8 +89,11 @@ export async function updateRenewThresholds(
   if (!Number.isInteger(seasonalThreshold) || seasonalThreshold < 0) {
     throw new Error("seasonalThreshold 必须是 ≥0 的整数");
   }
-  await prisma.$transaction([
-    prisma.systemConfig.upsert({
+  // M2.6 阶段 3：续费门槛是全局 system_configs（非单 org），bypass 由入口 route 注入。
+  // 原数组事务 prisma.$transaction([...]) 收敛为 runScopedTx 顺序 tx.xx（同样单事务原子；
+  // 避免数组事务每个 op 经扩展 hook 各偷连接破坏原子性 — 阶段 2.5 挂 withRlsInjection 的前提）。
+  await runScopedTx(async (tx) => {
+    await tx.systemConfig.upsert({
       where: { key: RENEW_THRESHOLD_ROLLING_KEY },
       create: {
         key: RENEW_THRESHOLD_ROLLING_KEY,
@@ -100,8 +104,8 @@ export async function updateRenewThresholds(
         value: String(rollingThreshold),
         updatedById: ctx.userId,
       },
-    }),
-    prisma.systemConfig.upsert({
+    });
+    await tx.systemConfig.upsert({
       where: { key: RENEW_THRESHOLD_SEASONAL_KEY },
       create: {
         key: RENEW_THRESHOLD_SEASONAL_KEY,
@@ -112,8 +116,8 @@ export async function updateRenewThresholds(
         value: String(seasonalThreshold),
         updatedById: ctx.userId,
       },
-    }),
-  ]);
+    });
+  });
   invalidateRenewThresholdsCache();
   return readRenewThresholds();
 }

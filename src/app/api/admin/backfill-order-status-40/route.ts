@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
+import { runWithRlsBypass, runScopedTx } from "@/lib/prisma-rls-context";
 import { success, error } from "@/lib/api-response";
 
 /**
@@ -43,7 +44,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
 
     const results: Array<{ no: string; reasonCode: string }> = [];
     for (const ord of toUpdate) {
-      await prisma.$transaction(async (tx) => {
+      await runScopedTx(async (tx) => {
         await tx.order.update({ where: { id: ord.id }, data: { status: 40 } });
         await tx.orderStatusLog.create({
           data: {
@@ -70,4 +71,8 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
   }
 }
 
-export const POST = withAuth(handlePost, { permission: "settings:write" });
+// M2.6 阶段 3：全 org 一次性回填迁移 → 整 handler 显式 runWithRlsBypass（顶层 findMany 扫全库 + 逐单 runScopedTx）。
+export const POST = withAuth(
+  (req: NextRequest, ctx: AuthContext) => runWithRlsBypass(() => handlePost(req, ctx)),
+  { permission: "settings:write" },
+);

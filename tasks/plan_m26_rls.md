@@ -152,14 +152,23 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
     - **为何这是硬阻塞**：`withScopedTxGuard`（阶段 1）的 hook 只「断言+直通」、**绝不开数组事务** → 对裸 `prisma.$transaction` 零副作用，可安全挂；而 `withRlsInjection` 在 **flag-on** 时 hook 会对裸事务内的 `tx.xx` 操作开 `base.$transaction([...])` 偷另一条连接 → 破坏外层事务原子性（spike 场景 13）。flag-off 下两者字节级等价、今天 prod 安全，但**阶段 5 开 flag 时上述 13 处裸事务全部变成原子性炸弹**。
     - **排序修正（关键）**：原 §2 顺序 `阶段 2 → 阶段 2.5 → 阶段 3` 倒置。正确顺序 **`阶段 2 → 阶段 3（收敛全部剩余裸交互/数组事务到 runScopedTx，跨 org/admin 入口包 runWithRlsBypass）→ 阶段 2.5（挂载）`**。阶段 2.5 的真正硬依赖是「**全仓裸交互 + 数组事务清零**」，而不仅是「请求路径单 org 事务收敛」。
     - **已回退**：`prisma.ts` 恢复为 `withScopedTxGuard(prismaTxBase)`；dev-test 端点删 D 段、恢复 C5。dev `verify-rls-phase1` 回到 **20/20** 基线。prod 同步回退部署。
-    - **再次启动条件**：阶段 3 完成、`grep -rn '[$]transaction' src/` 确认无任何经扩展 `prisma` 的裸交互/数组事务（仅剩 `prismaTxBase.$transaction` / `runScopedTx` / `raw.$transaction`）后，再切 `withRlsInjection` + 恢复 D 段验证。详见 lessons #203。
-- **阶段 3 — 剩余裸交互/数组事务收敛 + cron/worker/脚本 bypass（⚠️ 必须先于阶段 2.5）**：
-  - **(a) 全仓剩余 ~13 处裸交互/数组事务收敛到 runScopedTx**（这是阶段 2.5 挂载的真正硬前提，原计划遗漏）：
-    - 服务层 5 处 `prisma.$transaction(async tx=>)`：user-transfer.executeTransfer / franchise-agreement.terminateFranchiseAgreement / class-levels.handleUpdate / period-transfer.reseqAllTransferredOrderItems + repairOrphanPendingTransfers——均跨 org/HQ 域，转 `runScopedTx` 并在入口包 `runWithRlsBypass`；
-    - 数组事务 2 处 `prisma.$transaction([...])`：system-config / release-pending——评估改写为 runScopedTx(顺序 tx.xx) 或确认其在 flag-on 下不经单 op hook 路径（需 spike 验证数组事务的 hook 行为）；
-    - admin/dev-test 端点 6 处：repair-pending-transfers / cleanup-pending-order-classhours / backfill-order-status-40 / migrate-partial-merge-back / dev-test-refund-tx-helper / dev-test-m2-5-batch4b-teaching-aux——包 runWithRlsBypass + 转 runScopedTx。
-    - 收敛出口判据：`grep -rn '[$]transaction' src/` 仅剩 `prismaTxBase.$transaction` / `runScopedTx` / `raw.$transaction`（dev-test 专用 raw client）。
-  - **(b) cron/worker/脚本 bypass 上下文**：8 job + outbox-worker + 所有 admin 回填脚本入口包 withRlsBypass（ALS bypass）。dev 验证 cron 仍能跨 org 跑。
+    - **再次启动条件 ✅ 已满足（2026-05-27，阶段 3 完成后）**：`grep -rn '[$]transaction' src/` 确认无任何经扩展 `prisma` 的裸交互/数组事务（仅剩 `prismaTxBase.$transaction` / `runScopedTx` / 工厂内 `base.$transaction` / dev-test 探针 `raw`·`ext.$transaction`）。**阻塞解除，可再次尝试挂载**：把 `prisma.ts` 切 `withRlsInjection(prismaTxBase)` + dev-test 端点恢复 D 段验证。详见 lessons #203、#204。
+- **阶段 3 — 剩余裸交互/数组事务收敛 + cron/worker bypass ✅ 已完成（2026-05-27，commit 待填）**：
+  - **(a) 全仓剩余 13 处裸交互/数组事务收敛到 runScopedTx ✅**（阶段 2.5 挂载的真正硬前提）：
+    - **批 3A（服务层 5 交互 + 2 数组）**：
+      - user-transfer.executeTransfer：service 内 `prisma.$transaction`→`runScopedTx`；**bypass 在入口 route `/api/users/[id]/transfer` 包 runWithRlsBypass**（覆盖事务前 `scanUserActiveDependencies` 跨 org 扫 lead/order/schedule + 事务 updateMany；route 内 campus_admin 管辖校验仍跑请求级 scoped，仅本调用切 bypass）。
+      - franchise-agreement.terminateFranchiseAgreement：同模式，入口 route `/terminate` 包 bypass（HQ 跨域操作另一 org 生命周期 + DataExportJob）。
+      - class-levels.handlePut（路由即入口）：tx 处直接 `runWithRlsBypass(()=>runScopedTx(...))`（级别改名级联更新所有 org 的 Class.level 字符串 → 必须 bypass，否则漏改其他 org）。
+      - period-transfer.reseqAllTransferredOrderItems + repairOrphanPendingTransfers：service 内 tx→`runScopedTx`；bypass 在入口 route（reseq-transferred-periods / repair-orphan-period-transfers）包 runWithRlsBypass（覆盖顶层跨 org `findMany` + 逐期/逐单 runScopedTx）。
+      - **数组事务**（system-config.updateRenewThresholds / cron release-pending）：**确认改写为 `runScopedTx` 顺序 `tx.xx`**（不保留数组形态）——根因：flag-on 时 `withRlsInjection` 的 hook 对数组事务的【每个 op】各开 `base.$transaction([...])` 偷独立连接 → 破坏 batch 原子性，与裸交互事务同等危险，故一律收敛为单 runScopedTx 内顺序 await（原子等价）。system-config 入口 route 包 bypass（全局 system_configs 非单 org）；release-pending 是 cron 无上下文，**在函数体内包 `runWithRlsBypass(()=>runScopedTx(...))`**（否则 flag-on runScopedTx fail-closed）。
+    - **批 3B（admin/dev-test 端点 6 处）**：
+      - 4 个全 org 一次性迁移（repair-pending-transfers / cleanup-pending-order-classhours / backfill-order-status-40 / migrate-partial-merge-back）：tx→`runScopedTx` + **export 行 `withAuth((req,ctx)=>runWithRlsBypass(()=>handler(req,ctx)))`** 整 handler 包 bypass（顶层 findMany 扫全库 + 逐单 runScopedTx 都要 bypass，且保证 campus_admin 触发也全局）。
+      - dev-test-refund-tx-helper：tx 处 `runWithRlsBypass(()=>runScopedTx(...))`（resolveRefundOrgIdInTx 跨 org 解析）。
+      - dev-test-m2-5-batch4b-teaching-aux：**仅 tx→`runScopedTx`，绝不包 bypass**——该 case 刻意用受限 aCtx 断言 generateClassHoursForOrder 被 app-layer 守卫拒绝（"无权为该订单生成课时"，拒绝在入口校验时抛出、先于任何 tx 操作），包 bypass 会破坏负向语义。
+    - **收敛出口判据已满足**：`grep -rn '[$]transaction' src/` 仅剩 `prismaTxBase.$transaction`（基座 helper）/ `runScopedTx` / `base.$transaction`（withRlsInjection 工厂内部，2.5 才启用）/ `raw`·`ext.$transaction`（dev-test-rls-mechanism 机制探针独立 client）/ prisma-rls.ts:114（JSDoc @example 注释）。**零裸业务 prisma.$transaction**。
+    - **共享 helper tx-clean 复核**：reseqOrderItemPeriods / activatePendingTransfers / createDataExportJob(`ctx.tx ?? prisma`，调用方均传 tx) / resolveRefundOrgIdInTx 体内全用 tx，不会触发 runScopedTx 的「事务内全局 prisma」守卫（守卫与 flag 无关、始终在线，是本次唯一运行时风险点，已确认无踩）。
+  - **(b) cron/worker bypass 上下文 ✅**：**不逐个改 16 个 job 定义**，改在唯一 choke point `src/lib/jobs/worker.ts` 的 `await handler(...)` 外包一次 `runWithRlsBypass`——覆盖全部 catalog job（含 franchise 系列）+ outbox-worker + /admin/jobs 手动触发（均经 BullMQ `q.add` 入队 → 同一 worker）。cron 本质系统级跨 org，blanket bypass 语义正确。standalone `scripts/*.mjs` 用 ems/ems_prod superuser 直连、DB 层天然绕 RLS policy 且 flag-off 运行，不在运行时 RLS 范围，无需 wrap。
+  - **验证**：tsc 0 错 + 本地 build 成功（prebuild cron-catalog 同步校验通过）+ dev `verify-rls-phase1` **20/20**（守卫/工厂机制无回退；B6 证「无上下文 runScopedTx fail-closed」、B7 证「runWithRlsBypass→runScopedTx 跨 org 见全部」正是 3A/3C 用的模式）+ dev `verify-franchise-agreement-crud`（Case10 terminate 成功 status=0+terminatedAt、Case11 重复 terminate 守卫拒——即转换后的 terminateFranchiseAgreement；Case13 设置页 UI tab + cleanup FK 是预存在脚本 teardown 缺口，与 tx 转换无关）+ dev `verify-partial-refund-transfer` 核心断言全绿（period-transfer/refund 的 runScopedTx 路径端到端）。详见 lessons #204。
 - **阶段 4 — raw SQL 13 处审计**：逐个确认在 ALS 上下文事务内 / 否则显式包 bypass。
 - **阶段 5 — prod 影子模式（强制关卡，1~2 周）**：prod `ENABLE_RLS=true` 但 **policy 仍 fail-open**。新增监控：cron `rls-shadow-audit` 扫「12 表是否出现本不该可见的 0 行查询 / null-org 行 / set_config 缺失连接」并告警 super_admin。出口：**连续 N 天 0 漏报**才进阶段 6。
 - **阶段 6 — deny-by-default 切换**：migration DROP+CREATE 12 policy 去掉 fail-open 第一段（`enforce_rls != 'true'` 直通段），改为「未设上下文即拒」。prod 灰度 + 即时回滚 migration 备好。verify prod。

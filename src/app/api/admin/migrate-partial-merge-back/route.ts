@@ -17,6 +17,7 @@
 import { NextRequest } from "next/server";
 import { withAuth } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
+import { runWithRlsBypass, runScopedTx } from "@/lib/prisma-rls-context";
 import { success, error } from "@/lib/api-response";
 
 async function findCandidates() {
@@ -90,7 +91,7 @@ async function handlePost(_request: NextRequest) {
       const mainOrderNo = t.fromPeriod.orderItem.order.no;
 
       try {
-        await prisma.$transaction(async (tx) => {
+        await runScopedTx(async (tx) => {
           // 1. 把新期 P_new 的字段 merge 回原期 P1（保持 consumedHours 不变 = 已上 4 节）
           await tx.orderItemPeriod.update({
             where: { id: fromId },
@@ -147,5 +148,9 @@ async function handlePost(_request: NextRequest) {
   }
 }
 
-export const GET = withAuth(handleGet, { permission: "settings:write" });
-export const POST = withAuth(handlePost, { permission: "settings:write" });
+// M2.6 阶段 3：扫全库 partial 转期（跨 org）一次性合并迁移 → 整 handler 显式 runWithRlsBypass。
+export const GET = withAuth(() => runWithRlsBypass(() => handleGet()), { permission: "settings:write" });
+export const POST = withAuth(
+  (req: NextRequest) => runWithRlsBypass(() => handlePost(req)),
+  { permission: "settings:write" },
+);

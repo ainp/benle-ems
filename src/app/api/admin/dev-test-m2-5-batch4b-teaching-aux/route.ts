@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import { success, forbidden, serverError } from "@/lib/api-response";
 import { isSuperAdmin } from "@/lib/permissions";
 
@@ -342,8 +343,10 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     const chkBaCtx = await Balance.check(prisma, studentB!.id, null, 1, aCtx);
     push("Case34 Balance.check(studentB, 1, aCtx) → false", "false", String(chkBaCtx), chkBaCtx === false);
 
+    // M2.6 阶段 3：收敛裸事务到 runScopedTx（不包 bypass — 本例刻意用受限 aCtx 断言被 app-layer 守卫拒绝，
+    // bypass 会破坏负向语义）。拒绝在 generateClassHoursForOrder 入口 aCtx 校验时抛出，先于任何 tx 操作。
     const e35 = await errMsg(() =>
-      prisma.$transaction((tx) => generateClassHoursForOrder(tx, orderB!.id, "order", orderB!.id, aCtx)),
+      runScopedTx((tx) => generateClassHoursForOrder(tx, orderB!.id, "order", orderB!.id, aCtx)),
     );
     push("Case35 generateClassHoursForOrder(orderB, aCtx) → 拒绝", "无权为该订单生成课时", e35, e35 === "无权为该订单生成课时");
 

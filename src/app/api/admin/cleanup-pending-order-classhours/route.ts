@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
+import { runWithRlsBypass, runScopedTx } from "@/lib/prisma-rls-context";
 import { success, serverError } from "@/lib/api-response";
 
 /**
@@ -45,7 +46,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       }
 
       const ids = o.classHours.map((ch) => ch.id);
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await runScopedTx(async (tx) => {
         await tx.classHourLedger.deleteMany({
           where: { classHourId: { in: ids } },
         });
@@ -84,4 +85,8 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
   }
 }
 
-export const POST = withAuth(handlePost, { permission: "settings:write" });
+// M2.6 阶段 3：全 org 一次性清理迁移 → 整 handler 显式 runWithRlsBypass（顶层 findMany 扫全库 + 逐单 runScopedTx）。
+export const POST = withAuth(
+  (req: NextRequest, ctx: AuthContext) => runWithRlsBypass(() => handlePost(req, ctx)),
+  { permission: "settings:write" },
+);

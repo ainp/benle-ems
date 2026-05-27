@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { runScopedTx } from "@/lib/prisma-rls-context";
 import {
   scanUserActiveDependencies,
   DEPENDENCY_LABELS,
@@ -221,7 +222,9 @@ export async function executeTransfer(
   const counts = await scanUserActiveDependencies(fromUserId);
   await validatePlan(fromUserId, plan, counts);
 
-  const result = await prisma.$transaction(async (tx) => {
+  // M2.6 阶段 3：跨 org 转岗事务（updateMany 扫全租户）。bypass 由入口 route 注入，
+  // 此处仅把裸 prisma.$transaction 收敛到 runScopedTx（走无 hook 的 prismaTxBase，flag-off 等价）。
+  const result = await runScopedTx(async (tx) => {
     const details: Partial<Record<DepKey, TransferDetail>> = {};
     let total = 0;
 
