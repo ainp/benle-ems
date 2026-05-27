@@ -29,6 +29,8 @@ import { __setRlsEnabledForTest } from "@/lib/prisma-rls";
  *     真实业务查询单例对【非事务 query】按 ALS 自动注入——无上下文直通见全部(D1) /
  *     scope=orgA 只见本 org(D2，与阶段1 此处为2 形成分水岭) / scope=orgB(D3) / bypass 全量(D4) /
  *     事务内误用真实 prisma.xx 仍被守卫抛错(D5，双闭在线)
+ *   阶段 4 raw SQL 实证（强制 flag-on，真实 prisma 单例发非事务 $queryRaw）：
+ *     scope=orgA 自动注入只见 1(D6) / bypass 见全部 2(D7)——证 raw 与 model op 同被 hook 拦截注入
  *
  * 用 __setRlsEnabledForTest(true) 强开真实注入路径，finally 必复位。
  * 阶段 2+3 全仓裸交互/数组事务已收敛到 runScopedTx，prisma 单例 = withRlsInjection（阶段 2.5 已挂载）。
@@ -469,6 +471,27 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       actual: `threw=${d5Threw} msg=${d5Msg.slice(0, 16)}`,
       ok: d5Threw === true && d5Msg.includes("事务内使用全局 prisma"),
     });
+
+    // ===== 阶段 4 — raw SQL 自动注入实证（D6/D7）=====
+    // 阶段 4 审计主题是 raw SQL：$queryRaw/$executeRaw 与 model op 共用同一 $allOperations hook
+    //（prisma-rls-context.ts:17/209 的「hook 内 raw 必须用 base 闭包否则无限递归」即反证 raw 会再进 hook）。
+    // D2-D5 仅用 model op（prisma.student.count）证挂载；此处用真实 prisma 单例发【非事务 raw $queryRaw】，
+    // 直接实证 raw 同样被 hook 拦截 → 按 ALS 自动注入 set_config（scoped 只见本 org / bypass 见全部）。
+    // 这把全仓 12 处业务 raw SQL「在 ALS 上下文内即被正确注入隔离」从推理升级为实证。
+
+    // D6：scope=orgA → 真实 prisma.$queryRaw 自动注入只见 1（raw op 与 model op 同被 hook 拦截）
+    const d6Rows = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+      prisma.$queryRaw<Array<{ cnt: bigint }>>`SELECT count(*)::bigint AS cnt FROM students WHERE name LIKE ${TAG + "%"}`,
+    );
+    const d6 = Number(d6Rows[0]?.cnt ?? -1);
+    cases.push({ name: "D6 真实 prisma.$queryRaw scope=orgA 自动注入只见 1（raw 也走 hook）", expected: "1", actual: String(d6), ok: d6 === 1 });
+
+    // D7：bypass → 真实 prisma.$queryRaw 见全部 2（raw 注入 bypass 分支）
+    const d7Rows = await runWithRlsBypass(async () =>
+      prisma.$queryRaw<Array<{ cnt: bigint }>>`SELECT count(*)::bigint AS cnt FROM students WHERE name LIKE ${TAG + "%"}`,
+    );
+    const d7 = Number(d7Rows[0]?.cnt ?? -1);
+    cases.push({ name: "D7 真实 prisma.$queryRaw bypass 见全部 2（raw 注入 bypass 分支）", expected: "2", actual: String(d7), ok: d7 === 2 });
 
     const total = cases.length;
     const passed = cases.filter((c) => c.ok).length;
