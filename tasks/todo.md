@@ -1,5 +1,16 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-05-27：Codex 崩溃后恢复 M2.6 RLS 阶段 5 工作
+
+> 症状：上一轮 Codex 因工具调用解析失败中断；目标是读取当前 git 状态和最近 diffs，确认 M2.6 RLS 阶段 5 影子模式相关改动是否已闭合，并补齐验证/文档。
+
+- [x] 读取 `tasks/lessons.md`、`tasks/todo.md`、git status 和最近提交，确认工作区当前干净、`main` ahead 101、无 staged/unstaged diff
+- [x] 识别上一轮实际工作：M2.6 阶段 5 prod `ENABLE_RLS=true` 影子模式 + `rls-shadow-audit` + with-auth/mini-auth 埋点 + no-context 通道 C + 5 个裸入口 `runWithRlsBypass`
+- [x] 审查剩余裸 route：`health` / `file` / NextAuth / 改密 / 上传回调 / mini binduser / mini debug 均不直接访问 12 张 RLS policy 表；mini binduser 只做员工绑定，不 join students
+- [ ] 运行静态验证：TypeScript、cron catalog 同步、必要的 build
+- [ ] 运行 dev RLS 专项验证：`verify-rls-shadow-dev` / `verify-rls-flagon-dev` / `verify-rls-phase1-dev`（可用则执行；不可用则记录阻塞原因）
+- [ ] 如发现问题，直接修复并重新验证；最终记录结论
+
 ## 2026-05-25：Codex 工具调用解析失败诊断与修复
 
 > 症状：`The model's tool call could not be parsed (retry also failed)`；目标是在当前仓库定位导致工具调用 JSON/schema 无法解析的根因并修复。
@@ -3092,4 +3103,5 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] **阶段 2.5 — 全局挂 withRlsInjection ✅ 完成（2026-05-27，阶段 3 后第二次尝试成功）**：prisma.ts 业务查询单例 `withScopedTxGuard`→`withRlsInjection(prismaTxBase)`（守卫仍首行；非事务 query rlsEnabled() 为真时按 ALS 自动注入 set_config）+ dev-test 删 C5 恢复 D 段。验证：tsc 0 + build + dev rls-phase1 **24/24**（D2「真实 prisma scope=orgA 自动注入只见 1」是分水岭，阶段1 此处=2 → 挂载后=1；D5 事务内误用真实 prisma.xx 仍被守卫抛错）+ flag-off 回归 partial-refund-transfer + orders **28/28**（原子性真删，证零行为变化）+ prod 部署（flag-off 字节等价）+ prod rls-phase1 smoke 全绿。lessons #205。
 - [x] **阶段 4 — raw SQL 审计 ✅ 完成（2026-05-27）**：全仓 12 处业务 raw SQL 逐个分类，**零生产代码改动需求**（前序阶段 2/3/2.5 已铺好上下文）。机制确认 `$allOperations` hook 同样拦截 `$queryRaw/$executeRaw`（prisma-rls-context.ts:17/209 防递归注释即反证）。Category A（tx 内 raw 跑 scoped 连接）= period-transfer-helpers:345 / franchise-agreement:141 / class-hour-balance:499(tx)；Category B（请求路径 hook 自动注入，手动 orgScope 与 RLS 同源）= report-exec/report-exec-balance-sheet / home-summary(RLS 按 org 不按 campus 切，跨校区聚合不被腰斩) / schoolin(只破销售个人行级不越 org，与 RLS 一致) / franchise-dashboard(super_admin→bypass) / class-hour-balance(prisma)；cron（worker 单点 bypass）= monitor-organization-null(bypass 才看得到 NULL-org) / outbox-worker；admin 回填（super_admin→bypass）= backfill-organization-layer ×10 / dev-test-batch4a ×4(仅 dev)。新增实证 D6/D7（真实 prisma 单例发非事务 $queryRaw，scope 只见 1 / bypass 见 2，仅 dev-test 验证用例零业务改动）。验证：tsc 0 + build + dev rls-phase1 **26/26**（原 24 + D6/D7）+ prod 部署 + prod smoke 全绿。lessons #206。
 - [x] **阶段 5 — prod 影子模式 🔄 已启动（2026-05-27，commit a83b6e1；14 天观察期出口 2026-06-10）**：prod `ENABLE_RLS=true`。**语义澄清非纯影子**——带 ALS 上下文的请求开闸即按 org 真过滤（hook 注入 enforce_rls → policy 第一段失效进 org 匹配），fail-open 仅兜底未注入上下文的连接。交付物：① 请求侧只读埋点【A】`[rls-shadow][ctx-missing]`（经 withAuth 但非 bypass 又无 org → __NO_ORG__ 全 0 行）+【C】`[rls-shadow][no-context]`（hook `!c` 分支：**绕过 withAuth 的无上下文路径**查 RLS 表 → fail-open 跨 org 可见，阶段6 deny 即挂；**Codex stop-time review 补**——A 只覆盖经 withAuth 路径、cron 看不到瞬时请求态，故下沉到 hook 中心点埋点）② `rls-shadow-audit` cron（每 6h）四项 DB 巡检【B】：policy/role + 注入链路端到端冒烟 + null-org 黑洞 + fail-open 兜底 ③ compose dev/prod 补 `ENABLE_RLS` 映射（**坑：app-claude environment 显式列举无 env_file，不补映射 flag 不进容器**）。验证：dev shadow 四项全绿 + phase1 **26/26** + flag-on 全链路全绿（受限注入 org 隔离 28≥8≥0，orgIds=userOrgIds∪campusOrgIds 全角色 100% 有 org）；prod 6 容器健康无 #168 env-wipe（先拉 VPS env 再加 flag 根治）+ smoke students?simple 82 + prod DB 四项巡检全绿（policy 12/12/f + null-org 0 + fail-open null + 注入冒烟真实 org 94=94 match/none=0）+ cron 注册 redis repeat job。**出口三通道连续 14 天 0 漏报**（A: grep ctx-missing 空 / C: grep no-context 空——命中须先包 runWith* / B: 无 rls_shadow_alert）→ 报告用户批准进阶段 6。即时回滚 ENABLE_RLS=false。lessons #207。
+- [x] **阶段 5 收尾 — 阶段6前主动审计裸入口 ✅ prod 已上线（2026-05-27，commit e57e357）**：响应「必须死等 14 天吗」——no-context 风险面有限可枚举（route 入口），主动审计 251 route：239 经 withAuth/withMiniAuth，12 裸入口中 7 不碰 RLS 表、**5 个碰 RLS 表无上下文**（sign/[id]、sign/order、wechat/mp/callback、wechat/mini/login、parent-binduser）→ 阶段6 deny 后 0 行。**login/parent 顶层 model 非 RLS、关联 join students → 通道 C + 被动观察双盲**（实证「纯被动观察进阶段6不安全」）。mp/callback 的 student `updateMany` 在 deny 后静默更新 0 条最隐蔽。5 处统一包 `runWithRlsBypass`（语义同 cron worker；fire-and-forget 在 bypass 内发起继承上下文）。dev flag-on：sign 三端点返回数据 + 0 no-context + 四项巡检/埋点全绿；prod 部署后 5 容器 healthy + curl sign `success` + 0 no-context。**审计后阶段6 no-context 风险面主动清零，不依赖等触发**。无 server actions、middleware 不碰 prisma。lessons #208。
 - [ ] **阶段 6 — deny-by-default 切换**（migration 去 fail-open，需 14 天 0 漏报后用户批准）。
