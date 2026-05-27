@@ -3089,7 +3089,7 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
   - **(b) cron/worker bypass**：唯一 choke point `worker.ts` 的 `await handler` 外包一次 runWithRlsBypass → 覆盖 16 job + outbox-worker + 手动触发；standalone scripts 用 superuser 直连天然绕 RLS、flag-off，无需 wrap。
   - 验证：tsc 0 + build ✓ + dev rls-phase1 **20/20**（守卫/工厂无回退）+ dev franchise-agreement-crud（terminate Case10/11）+ dev partial-refund-transfer 核心全绿。lessons #204。
 - [x] **阶段 2.5 阻塞已解除 ✅**：阶段 3 完成后 `grep` 确认零裸业务事务，再启动条件满足。原过早挂载 876b5dc / 回退 4756f9f 复盘见 lessons #203。
-- [ ] **阶段 2.5 — 全局挂 withRlsInjection（待重新尝试，硬前提已满足）**：prisma.ts 切 `withRlsInjection(prismaTxBase)` + dev-test 恢复 D 段（验非事务 query 自动注入）+ flag-on dev 全链路验证 + prod flag-off 部署（字节等价）。
+- [x] **阶段 2.5 — 全局挂 withRlsInjection ✅ 完成（2026-05-27，阶段 3 后第二次尝试成功）**：prisma.ts 业务查询单例 `withScopedTxGuard`→`withRlsInjection(prismaTxBase)`（守卫仍首行；非事务 query rlsEnabled() 为真时按 ALS 自动注入 set_config）+ dev-test 删 C5 恢复 D 段。验证：tsc 0 + build + dev rls-phase1 **24/24**（D2「真实 prisma scope=orgA 自动注入只见 1」是分水岭，阶段1 此处=2 → 挂载后=1；D5 事务内误用真实 prisma.xx 仍被守卫抛错）+ flag-off 回归 partial-refund-transfer + orders **28/28**（原子性真删，证零行为变化）+ prod 部署（flag-off 字节等价）+ prod rls-phase1 smoke 全绿。lessons #205。
 - [ ] **阶段 4 — 13 处 raw SQL 审计**。
 - [ ] **阶段 5 — prod 影子模式**（ENABLE_RLS=true + policy 仍 fail-open + 审计 cron，1~2 周 0 漏报）。
 - [ ] **阶段 6 — deny-by-default 切换**（migration 去 fail-open）。

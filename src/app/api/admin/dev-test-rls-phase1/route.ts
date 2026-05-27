@@ -21,14 +21,18 @@ import { __setRlsEnabledForTest } from "@/lib/prisma-rls";
  *   A 上下文管线（flag 无关）：getRlsContext / runWithRlsContext / runWithRlsBypass / runScopedTx 内上下文不变形
  *   B runScopedTx（强制 flag-on）：受限读隔离 / bypass 全量 / 跨 org 写 WITH CHECK 拦 /
  *     原子性 rollback 保持（场景 13 的正向对照：手动激活路径不泄漏）/ 无上下文 fail-closed 抛错
- *   C withRlsInjection 工厂 + 真实 prisma 守卫（强制 flag-on，经真实 ALS 驱动）：
+ *   C withRlsInjection 工厂（强制 flag-on，独立 client，经真实 ALS 驱动）：
  *     无上下文直通 / 受限注入只见本 org / bypass 全量 /
- *     【旁路+逃逸双闭】runScopedTx 内误用全局 client（factory C4 / 真实 prisma C5）被守卫抛错
+ *     【旁路+逃逸双闭】runScopedTx 内误用全局 hook client（factory C4）被守卫抛错
  *     （Codex 第 10 轮「旁路」+ 第 11 轮「原子性逃逸」修复正向对照）
+ *   D 阶段 2.5（强制 flag-on，真实 prisma 单例 = withRlsInjection 全局挂载后）：
+ *     真实业务查询单例对【非事务 query】按 ALS 自动注入——无上下文直通见全部(D1) /
+ *     scope=orgA 只见本 org(D2，与阶段1 此处为2 形成分水岭) / scope=orgB(D3) / bypass 全量(D4) /
+ *     事务内误用真实 prisma.xx 仍被守卫抛错(D5，双闭在线)
  *
  * 用 __setRlsEnabledForTest(true) 强开真实注入路径，finally 必复位。
- * 全仓尚有约 13 处裸交互/数组事务未收敛（阶段 3），工厂未挂全局单例（prisma 仍 = withScopedTxGuard）
- * → 强开期间对现有功能零副作用。仅 dev + super_admin 可调。
+ * 阶段 2+3 全仓裸交互/数组事务已收敛到 runScopedTx，prisma 单例 = withRlsInjection（阶段 2.5 已挂载）。
+ * 仅 dev + super_admin 可调。
  */
 
 interface CaseResult {
@@ -419,26 +423,51 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
       ok: c4Threw === true && c4Msg.includes("事务内使用全局 prisma"),
     });
 
-    // C5：真实查询单例 prisma（阶段 1 = withScopedTxGuard）守卫验证——
-    // ① 事务外正常用 → 直通（守卫不拦，阶段1 无 RLS 注入故见全部 2）；② 事务内误用 → 抛错。
-    const c5Out = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+    // ===== D. 阶段 2.5 — 真实 prisma 单例已挂 withRlsInjection（全局挂载生效的直接实证）=====
+    // 阶段 1 时 prisma = withScopedTxGuard（纯守卫无注入），事务外查询见全部；
+    // 阶段 2.5 把 prisma.ts 改为 withRlsInjection(prismaTxBase) 后，全仓 service import 的【同一】
+    // 业务查询单例对【非事务 query】按 ALS 上下文自动注入隔离。以下用真实 prisma（非独立 factory）验证。
+
+    // D1：真正脱离 ALS（storage.exit）→ 真实 prisma !c 直通见全部 2（cron/脚本 fail-open 等价态，superuser 连接）
+    const d1 = await __runOutsideRlsContextForTest(async () =>
       prisma.student.count({ where: tagWhere }),
     );
-    let c5InThrew = false;
-    let c5Msg = "";
+    cases.push({ name: "D1 真实 prisma 无上下文(storage.exit)直通见全部 2", expected: "2", actual: String(d1), ok: d1 === 2 });
+
+    // D2：scope=orgA → 真实 prisma 自动注入只见 1（阶段 2.5 与阶段 1 的行为分水岭：阶段 1 此处 == 2）
+    const d2 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
+      prisma.student.count({ where: tagWhere }),
+    );
+    cases.push({ name: "D2 真实 prisma scope=orgA 自动注入只见 1（阶段 2.5 全局挂载生效）", expected: "1", actual: String(d2), ok: d2 === 1 });
+
+    // D3：scope=orgB → 只见 1
+    const d3 = await runWithRlsContext({ orgId: orgB.id, bypass: false }, async () =>
+      prisma.student.count({ where: tagWhere }),
+    );
+    cases.push({ name: "D3 真实 prisma scope=orgB 自动注入只见 1", expected: "1", actual: String(d3), ok: d3 === 1 });
+
+    // D4：bypass → 见全部 2
+    const d4 = await runWithRlsContext({ orgId: null, bypass: true }, async () =>
+      prisma.student.count({ where: tagWhere }),
+    );
+    cases.push({ name: "D4 真实 prisma bypass 见全部 2", expected: "2", actual: String(d4), ok: d4 === 2 });
+
+    // D5：事务内误用真实 prisma.xx → 守卫抛错（withRlsInjection 首行 assertNoStrayQueryInScopedTx，旁路+逃逸双闭仍在线）
+    let d5Threw = false;
+    let d5Msg = "";
     try {
       await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>
         runScopedTx(async () => prisma.student.count({ where: tagWhere })),
       );
     } catch (e) {
-      c5InThrew = true;
-      c5Msg = e instanceof Error ? e.message : "";
+      d5Threw = true;
+      d5Msg = e instanceof Error ? e.message : "";
     }
     cases.push({
-      name: "C5 真实 prisma 守卫：事务外直通(2)/事务内误用抛错",
-      expected: "out=2 & inThrew=true",
-      actual: `out=${c5Out} inThrew=${c5InThrew} msg=${c5Msg.slice(0, 16)}`,
-      ok: c5Out === 2 && c5InThrew === true && c5Msg.includes("事务内使用全局 prisma"),
+      name: "D5 事务内误用真实 prisma.xx 被守卫抛错（双闭仍在线）",
+      expected: "threw=true 且含「事务内使用全局 prisma」",
+      actual: `threw=${d5Threw} msg=${d5Msg.slice(0, 16)}`,
+      ok: d5Threw === true && d5Msg.includes("事务内使用全局 prisma"),
     });
 
     const total = cases.length;

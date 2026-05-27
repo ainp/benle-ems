@@ -1,6 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import { prismaTxBase } from "./prisma-base";
-import { withScopedTxGuard } from "./prisma-rls-context";
+import { withRlsInjection } from "./prisma-rls-context";
 
 // Prisma Client 单例模式
 // 开发环境防止热重载创建多个连接
@@ -19,18 +19,19 @@ import { withScopedTxGuard } from "./prisma-rls-context";
 //   - prismaTxBase（prisma-base.ts）：仅派生、【无】hook → runScopedTx 的 $transaction 走它，
 //       tx.xx 操作干净；activate* 同连接手动隔离，原子性保持。
 //   - prisma（本文件）：业务查询单例。
-//       · 阶段 1（当前）= withScopedTxGuard(prismaTxBase)：仅加「事务内禁用全局 prisma」守卫，无 RLS 注入。
-//         守卫 hook 只「抛错或直通」、【绝不开数组事务】→ 对裸 prisma.$transaction(async tx=>) 零副作用，可安全挂。
-//       · 阶段 2.5（待）= withRlsInjection(prismaTxBase)：守卫 + 非事务 query 按 ALS 自动注入 set_config。
-//         **硬依赖（必须先满足才能切）**：全仓裸交互/数组事务（`prisma.$transaction(async tx=>)` 与
-//         `prisma.$transaction([...])`）必须【全部】收敛到 runScopedTx（走无 hook 的 prismaTxBase）。否则
-//         flag-on 时 withRlsInjection 的 hook 会对裸事务内的 tx.xx 开 base.$transaction([...]) 偷另一条连接 →
-//         破坏外层事务原子性（spike 场景 13 / lessons #195、#203）。阶段 2 仅收敛了【请求路径单 org】事务，
-//         **尚有 user-transfer / franchise-agreement / class-levels / period-transfer(reseq/repair) / system-config /
-//         release-pending + admin/dev-test 端点共约 13 处裸交互/数组事务未收敛**（归阶段 3 bypass）→
-//         **阶段 3 必须先于阶段 2.5**（修正了 plan 原排序 2.5→3 的倒置）。
+//       · 阶段 1（历史）= withScopedTxGuard(prismaTxBase)：仅加「事务内禁用全局 prisma」守卫，无 RLS 注入。
+//         守卫 hook 只「抛错或直通」、【绝不开数组事务】→ 对裸 prisma.$transaction(async tx=>) 零副作用，可安全提前挂。
+//       · 阶段 2.5（当前）= withRlsInjection(prismaTxBase)：守卫 + 非事务 query 按 ALS 自动注入 set_config。
+//         **硬依赖已满足**（2026-05-27，阶段 3 完成）：全仓裸交互/数组事务（`prisma.$transaction(async tx=>)` 与
+//         `prisma.$transaction([...])`）已【全部】收敛到 runScopedTx（走无 hook 的 prismaTxBase）——阶段 2（2A-2E
+//         63 处请求路径单 org）+ 阶段 3（剩余 13 处跨 org/HQ/admin 裸事务 + cron/worker bypass）。`grep -rn
+//         '[$]transaction' src/` 已无任何经扩展 prisma 单例的裸事务，故 flag-on 时 hook 不会对裸事务内的 tx.xx 开
+//         base.$transaction([...]) 偷连接破坏原子性（spike 场景 13 / lessons #195、#203、#204）。
 //       守卫作用：runScopedTx 内（ALS inScopedTx=true）误用全局 prisma.xx 直接抛错 →
 //       从机制上同时杜绝「旁路」和「原子性逃逸」，逼迫改用 tx.xx。
+//
+// ⚠️ flag-off（ENABLE_RLS=false，dev/prod 默认）下 withRlsInjection 守卫后即 `return query(args)`，与
+//    withScopedTxGuard 字节级等价 → 零行为变化；隔离注入仅在 rlsEnabled() 为真（阶段 5 影子模式起）才激活。
 //
 // ⚠️ 业务 service 一律 import { prisma }。守卫只拦「事务内」的全局调用，正常请求路径零影响。
 
@@ -40,10 +41,10 @@ const globalForPrisma = globalThis as unknown as {
 
 /**
  * 业务查询单例。
- * 阶段 1（当前）== withScopedTxGuard(prismaTxBase)（守卫 only，对裸事务零副作用）。
- * 阶段 2.5（待，硬依赖全仓裸交互/数组事务收敛后）改为 withRlsInjection(prismaTxBase)。
+ * 阶段 2.5（当前）== withRlsInjection(prismaTxBase)：守卫 + 非事务 query 按 ALS 上下文自动注入 set_config。
+ * （阶段 1 历史为 withScopedTxGuard 纯守卫；阶段 2+3 全仓裸事务收敛完成后此处升级为注入版。）
  */
-export const prisma = globalForPrisma.prisma ?? withScopedTxGuard(prismaTxBase);
+export const prisma = globalForPrisma.prisma ?? withRlsInjection(prismaTxBase);
 
 if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
 
