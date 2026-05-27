@@ -197,6 +197,45 @@ export function withScopedTxGuard<T extends PrismaClient>(base: T): T {
 }
 
 /**
+ * 12 张 RLS policy 表的 Prisma model 名（与 enable_rls migration 一致）。
+ * 无上下文裸跑时仅对这些表告警——非 RLS 表无 policy、裸跑不泄露。
+ */
+const RLS_TABLE_MODELS = new Set<string>([
+  "Lead", "Visit", "Student", "Order", "Agreement", "Payment",
+  "Refund", "Class", "Schedule", "ClassHour", "Attendance", "Homework",
+]);
+
+/** [rls-shadow][no-context] 节流：同 model:operation 5 分钟最多告警一次，避免热路径刷屏 */
+const _noCtxLastWarn = new Map<string, number>();
+const NO_CTX_THROTTLE_MS = 5 * 60 * 1000;
+
+/** 测试用：清空 no-context 节流表（dev-test 端点重复断言前调） */
+export function __clearNoCtxThrottleForTest(): void {
+  _noCtxLastWarn.clear();
+}
+
+/**
+ * 阶段 5 影子期第三通道：无 ALS 上下文 + flag-on 的 prisma 调用走 policy fail-open 裸跑（跨 org 全可见）。
+ * 这正是**绕过 withAuth/withMiniAuth 的请求路径**（微信支付/消息回调、webhook、遗漏包装的 route），
+ * 阶段 6 deny-by-default 后会返回 0 行挂掉——埋点 A（ctx-missing）只覆盖「经过 withAuth 但无 org」，
+ * 探测不到这类完全无上下文的路径，cron 巡检也看不到瞬时请求态，故需此第三通道在 hook 中心点捕获。
+ * 仅对 RLS 表 model op 告警（raw 的 model undefined 无法判表 + 避免 health SELECT 1 噪音；
+ * raw 站点上下文来源已在阶段 4 审计确认）。节流防噪音。返回是否实际告警（供测试断言）。
+ */
+export function reportNoContextQuery(model: string | undefined, operation: string): boolean {
+  if (model === undefined || !RLS_TABLE_MODELS.has(model)) return false;
+  const key = `${model}:${operation}`;
+  const now = Date.now();
+  if (now - (_noCtxLastWarn.get(key) ?? 0) < NO_CTX_THROTTLE_MS) return false;
+  _noCtxLastWarn.set(key, now);
+  console.warn(
+    `[rls-shadow][no-context] model=${model} op=${operation} —— 无 ALS 上下文裸跑（flag-on policy fail-open、跨 org 可见）；` +
+      `该路径阶段 6 deny 后将返回 0 行，需在入口包 runWithRlsContext（业务）或 runWithRlsBypass（系统/回调）`,
+  );
+  return true;
+}
+
+/**
  * extension 工厂：给 base PrismaClient 叠加「事务内全局 prisma 守卫 + 非事务 query 自动注入 RLS set_config」。
  *
  * ⚠️ 只建不挂。阶段 2.5 才把 prisma 改为 withRlsInjection(prismaTxBase)（取代阶段 1 的 withScopedTxGuard）。挂载后：
@@ -215,14 +254,23 @@ export function withRlsInjection<T extends PrismaClient>(base: T): T {
       async $allOperations({
         args,
         query,
+        model,
+        operation,
       }: {
         args: unknown;
         query: (a: unknown) => Promise<unknown>;
+        model?: string;
+        operation: string;
       }) {
         assertNoStrayQueryInScopedTx(); // 事务内误用全局 prisma.xx → 抛错（杜绝逃逸+旁路），先于一切
         if (!rlsEnabled()) return query(args);
         const c = storage.getStore();
-        if (!c) return query(args); // 无上下文：裸跑（policy fail-open 兜底；阶段 6 deny 前）
+        if (!c) {
+          // 阶段 5 影子期第三通道：无 ALS 上下文裸跑 → policy fail-open（跨 org 可见）。
+          // 捕获绕过 withAuth 的请求路径（回调/webhook/遗漏包装），阶段 6 deny 后会 0 行。
+          reportNoContextQuery(model, operation);
+          return query(args); // 仍裸跑（fail-open 兜底；阶段 6 deny 前不改行为）
+        }
 
         // 数组事务：SET LOCAL ROLE + set_config + 真实 query 进同一 batch/连接，SET LOCAL 事务级生效
         const configOp = c.bypass
