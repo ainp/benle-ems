@@ -417,16 +417,40 @@ cmd_ssh_deploy() {
   cmd_set_ems_app_password
   log "重启 app-claude 让 prisma 用新 ems_app 密码重连（避免旧 credentials 缓存）..."
   ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml restart app-claude"
-  log "等待 app 就绪..."
+
+  # M2.6 阶段 7 关键门禁：等 /api/health 200 + 容器内 prisma 真实查 DB + 30s 日志无 Authentication failed
+  # /api/health 不查 DB（lessons #79），200 只证明 Next.js HTTP 在跑，必须复合证据才能证 ems_app 业务连接生效
+  log "等待 app HTTP 就绪..."
   local r=0
   while [ $r -lt 60 ]; do
     if ssh_cmd "wget -q --spider http://127.0.0.1:21300/api/health" 2>/dev/null; then
-      log "app 重启完成，业务连接 ems_app ✅"
+      log "  ✅ /api/health 200（HTTP 通路就绪，但尚未证明 DB 连接）"
       break
     fi
     r=$((r + 1))
     sleep 2
   done
+  if [ $r -ge 60 ]; then
+    err "app HTTP 启动超时（120s）"
+  fi
+
+  log "门禁 1/2：容器内 prisma 真实查 DB（证明 ems_app 业务连接生效）..."
+  local probe_out
+  probe_out=$(ssh_cmd "docker exec app-claude node -e 'const{PrismaClient}=require(\"@prisma/client\");const p=new PrismaClient();p.\$queryRaw\`SELECT 1 AS ok\`.then(r=>{console.log(\"PROBE_OK:\"+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(\"PROBE_FAIL:\"+e.message.split(\"\\n\")[0]);process.exit(1)})'" 2>&1)
+  if echo "$probe_out" | grep -q "^PROBE_OK:"; then
+    log "  ✅ prisma raw query 成功 → ems_app 业务连接已生效"
+  else
+    err "ems_app 业务连接探测失败：$probe_out\n  排查：./deploy.sh prod set-ems-app-password 重设密码后 docker compose restart app-claude"
+  fi
+
+  log "门禁 2/2：等 30s 看容器日志无 Authentication failed（兜底，捕获 BullMQ 等异步 job 的连接错）..."
+  sleep 30
+  local auth_fail_cnt
+  auth_fail_cnt=$(ssh_cmd "docker logs app-claude --since 35s 2>&1 | grep -c 'Authentication failed against database'")
+  if [ "$auth_fail_cnt" -gt 0 ]; then
+    err "重启后 30s 内仍有 ${auth_fail_cnt} 次 Authentication failed → ems_app 密码与 prisma env 不匹配\n  诊断：ssh deploy@${VPS_HOST} 'docker exec app-claude printenv EMS_APP_DB_PASSWORD | md5sum | cut -c1-12' 与 .env.production.local 对比"
+  fi
+  log "  ✅ 30s 日志清白（0 个 Authentication failed）→ ems_app 连接稳定"
 
   # 幂等同步种子数据（角色 + admin 已存在则跳过 + 课程级别字典 + 优惠政策）
   if [ "$SKIP_SEED" -eq 1 ]; then
