@@ -2,9 +2,14 @@
  * 支付宝当面付 API 客户端
  * 使用 RSA2(SHA256WithRSA) 签名，手动实现（避免引入 alipay-sdk 依赖）
  * 支持: 当面付预创建（扫码）、订单查询、退款
+ *
+ * ⚠️ Dev 环境：外向 API 调用（createPrecreateOrder/queryAlipayOrder/closeAlipayOrder/createAlipayRefund）
+ *   全部短路返回 mock 数据，绝不调用真实支付宝网关。
+ *   通知签名校验 verifyNotifySign 保留真实逻辑，dev 通过 mock-payment-notify 端点手工触发。
  */
 
 import { createSign, createVerify } from "crypto";
+import { isDev } from "@/lib/env";
 
 // ========== 配置 ==========
 
@@ -159,6 +164,10 @@ interface PrecreateResult {
 
 /** 当面付预创建订单，返回 qr_code 供前端生成二维码 */
 export async function createPrecreateOrder(params: PrecreateParams): Promise<string> {
+  if (isDev) {
+    console.log(`[alipay MOCK dev] createPrecreateOrder out_trade_no=${params.outTradeNo} amount=¥${params.totalAmount}`);
+    return `MOCK_ALIPAY_QRCODE_DEV_${params.outTradeNo}`;
+  }
   const result = await alipayRequest<PrecreateResult>("alipay.trade.precreate", {
     out_trade_no: params.outTradeNo,
     subject: params.subject,
@@ -180,6 +189,15 @@ interface QueryResult {
 
 /** 查询支付宝订单状态 */
 export async function queryAlipayOrder(outTradeNo: string): Promise<QueryResult> {
+  if (isDev) {
+    console.log(`[alipay MOCK dev] queryAlipayOrder ${outTradeNo} → WAIT_BUYER_PAY（dev 不会真实成功）`);
+    return {
+      trade_status: "WAIT_BUYER_PAY",
+      out_trade_no: outTradeNo,
+      trade_no: `MOCK_ALIPAY_TRADE_${outTradeNo}`,
+      total_amount: "0.00",
+    };
+  }
   return alipayRequest<QueryResult>("alipay.trade.query", {
     out_trade_no: outTradeNo,
   });
@@ -193,6 +211,10 @@ export async function queryAlipayOrder(outTradeNo: string): Promise<QueryResult>
  * - 用法：cancelOrder 时 best-effort 关闭，避免用户继续扫码成功后回调到达
  */
 export async function closeAlipayOrder(outTradeNo: string): Promise<void> {
+  if (isDev) {
+    console.log(`[alipay MOCK dev] closeAlipayOrder ${outTradeNo} → no-op`);
+    return;
+  }
   await alipayRequest("alipay.trade.close", {
     out_trade_no: outTradeNo,
   });
@@ -216,6 +238,15 @@ interface RefundResult {
 
 /** 申请退款 */
 export async function createAlipayRefund(params: RefundParams): Promise<RefundResult> {
+  if (isDev) {
+    console.log(`[alipay MOCK dev] createAlipayRefund out_request_no=${params.outRequestNo} amount=¥${params.refundAmount}`);
+    return {
+      trade_no: `MOCK_ALIPAY_TRADE_${params.outTradeNo}`,
+      out_trade_no: params.outTradeNo,
+      refund_fee: params.refundAmount,
+      fund_change: "Y",
+    };
+  }
   return alipayRequest<RefundResult>("alipay.trade.refund", {
     out_trade_no: params.outTradeNo,
     refund_amount: params.refundAmount,

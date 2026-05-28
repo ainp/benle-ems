@@ -39,7 +39,7 @@ for arg in "$@"; do
 done
 
 if [[ -z "$ENV" || -z "$CMD" ]]; then
-  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|logs|status|deploy|ssh-deploy|db-reset} [--skip-seed]"
+  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|logs|status|deploy|ssh-deploy|db-reset|encrypt|decrypt} [--skip-seed]"
   echo ""
   echo "  环境:"
   echo "    dev   - 本地开发环境（app + postgres + meilisearch + tunnel）"
@@ -57,6 +57,9 @@ if [[ -z "$ENV" || -z "$CMD" ]]; then
   echo "    deploy     - 完整部署（构建+启动+迁移）"
   echo "    ssh-deploy - 本地构建 → 传输镜像到 VPS → 远程重启（仅 prod）"
   echo "    db-reset   - 重置数据库到初始状态（清空数据+重新迁移+种子）"
+  echo "    encrypt      - sops 加密 .env.\$ENV.local → .env.\$ENV.local.enc（提交 Git 用）"
+  echo "    decrypt      - sops 解密 .env.\$ENV.local.enc → .env.\$ENV.local（首次 onboard 用）"
+  echo "    tunnel-check - 检查 Cloudflare Tunnel 健康（仅 dev）"
   exit 0
 fi
 
@@ -278,13 +281,28 @@ cmd_ssh_deploy() {
   ssh_cmd "docker load -i ${VPS_EMS_DIR}/ems-app-image.tar"
   log "镜像加载完成"
 
-  # 6. 传输 compose 和 env 文件，重启服务
+  # 6. 传输 compose（仅模板）+ 校验 VPS .env.production.local 存在 → 重启
+  # ⚠️ 关键：永不 scp .env.production.local（lessons #168 根因）
+  #   prod 真值一次性人工 ssh 上去设置；本地修改 .local 不会自动同步
   log "[ssh-deploy] 步骤 6/6: 重启服务..."
   scp -P "$VPS_PORT" "$COMPOSE_FILE" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/docker-compose.prod.yml"
   scp -P "$VPS_PORT" "$ENV_FILE" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/.env.production"
-  if [ -f "$ENV_LOCAL" ]; then
-    scp -P "$VPS_PORT" "$ENV_LOCAL" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/.env.production.local"
-  fi
+
+  # 校验 VPS 上 .env.production.local 存在且非空、权限 600
+  local remote_local_check
+  remote_local_check=$(ssh_cmd "if [ -s ${VPS_EMS_DIR}/.env.production.local ]; then perm=\$(stat -c '%a' ${VPS_EMS_DIR}/.env.production.local 2>/dev/null); echo \"OK \$perm\"; else echo MISSING; fi")
+  case "$remote_local_check" in
+    OK\ 600)
+      log "VPS .env.production.local 检查通过（chmod 600）"
+      ;;
+    OK\ *)
+      warn "VPS .env.production.local 权限非 600（${remote_local_check#OK }），建议 ssh 后 chmod 600"
+      ;;
+    MISSING|*)
+      err "VPS ${VPS_EMS_DIR}/.env.production.local 不存在或为空。\n  首次部署请人工执行：\n    scp .env.production.local ${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/.env.production.local\n    ssh ${VPS_USER}@${VPS_HOST} 'chmod 600 ${VPS_EMS_DIR}/.env.production.local'"
+      ;;
+  esac
+
   ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local up -d"
   log "服务已重启"
 
@@ -338,48 +356,170 @@ cmd_db_reset() {
 
   if [ "$ENV" = "prod" ]; then
     echo ""
-    warn "⚠️  即将重置生产数据库！所有数据将被清空！"
-    warn "操作内容: 删除全部表 → 重新迁移 → 写入初始种子数据"
+    warn "⚠️  即将重置生产环境！将清空 DB / 七牛 / Meili / Redis 全部数据！"
+    warn "操作清单:"
+    warn "  1/7 备份当前 DB → /opt/ems/backups/"
+    warn "  2/7 dry-run 七牛 bucket 列对象数"
+    warn "  3/7 prisma migrate reset（删全表+重跑迁移）"
+    warn "  4/7 qiniu wipe（输入 WIPE-QINIU 二次确认）"
+    warn "  5/7 Meili 删全部索引"
+    warn "  6/7 Redis FLUSHDB（清 BullMQ 队列+repeat scheduler）"
+    warn "  7/7 写入种子（角色/admin/课程级别/优惠政策）"
     echo ""
-    read -rp "确认重置生产数据库？输入 YES 继续: " confirm
+    read -rp "确认重置生产？输入 YES 继续: " confirm
     if [ "$confirm" != "YES" ]; then
       log "已取消"
       return
     fi
 
-    # 备份当前数据库
-    log "备份当前数据库..."
+    # ===== 步骤 1/7: 备份 DB =====
+    log "[1/7] 备份当前数据库..."
     local backup_file="ems-before-reset-$(date +%Y%m%d-%H%M%S).sql.gz"
     ssh_cmd "docker exec postgres-claude pg_dump -U \$(docker exec postgres-claude printenv POSTGRES_USER) ems | gzip > ${VPS_EMS_DIR}/backups/${backup_file}"
-    log "备份已保存: ${VPS_EMS_DIR}/backups/${backup_file}"
+    local backup_size
+    backup_size=$(ssh_cmd "du -h ${VPS_EMS_DIR}/backups/${backup_file} | cut -f1")
+    log "备份已保存: ${VPS_EMS_DIR}/backups/${backup_file} (${backup_size})"
 
-    # 重置: prisma migrate reset 默认会跑 package.json#prisma.seed（dev seed），生产不需要
-    # 加 --skip-seed 跳过自动 seed，下面手动跑 seed-prod.ts
-    log "重置数据库..."
+    # ===== 步骤 2/7: 七牛 dry-run =====
+    log "[2/7] 七牛 bucket 对象数 dry-run..."
+    if [ ! -f scripts/wipe-qiniu-bucket.mjs ]; then
+      err "缺 scripts/wipe-qiniu-bucket.mjs"
+    fi
+    # 从 .env.production.local 读 QINIU_* 环境变量给本地脚本（VPS 上的 env 同步）
+    if ! grep -q "^QINIU_ACCESS_KEY=" "$ENV_LOCAL" 2>/dev/null; then
+      err "$ENV_LOCAL 中缺 QINIU_ACCESS_KEY；本地需要七牛凭据来跑 wipe 脚本"
+    fi
+    # shellcheck disable=SC1090
+    set -a; . "$ENV_LOCAL"; set +a
+    node scripts/wipe-qiniu-bucket.mjs || err "七牛 dry-run 失败"
+
+    # ===== 步骤 3/7: DB reset =====
+    log "[3/7] 重置数据库（migrate reset --skip-seed）..."
     remote_compose "exec app-claude node /app/node_modules/prisma/build/index.js migrate reset --force --skip-seed"
     log "数据库已重置（全部迁移已重新执行）"
 
-    # 写入生产种子数据
-    read -rp "请输入 admin 初始密码（至少8位）: " admin_pw
+    # ===== 步骤 4/7: 七牛 wipe =====
+    log "[4/7] 清空七牛 bucket ${QINIU_BUCKET}..."
+    node scripts/wipe-qiniu-bucket.mjs --execute --i-know-this-is-prod || err "七牛清空失败/被取消"
+
+    # ===== 步骤 5/7: Meili 索引 =====
+    log "[5/7] 清空 Meilisearch 索引..."
+    # 进容器调 meili API（用容器内 env 中的 MEILI_MASTER_KEY，避免本地 leak）
+    ssh_cmd "docker exec app-claude sh -c '
+      MK=\$MEILI_MASTER_KEY
+      INDEXES=\$(wget -qO- --header=\"Authorization: Bearer \$MK\" http://meilisearch-claude:7700/indexes | grep -oE \"\\\"uid\\\":\\\"[^\\\"]+\\\"\" | sed \"s/\\\"uid\\\":\\\"//;s/\\\"//\")
+      for idx in \$INDEXES; do
+        echo \"  删除索引 \$idx\"
+        wget -qO- --method=DELETE --header=\"Authorization: Bearer \$MK\" http://meilisearch-claude:7700/indexes/\$idx > /dev/null
+      done
+    '" || warn "Meili 清理失败（不影响 DB 重置，可手动 ssh 后 curl -X DELETE）"
+
+    # ===== 步骤 6/7: Redis FLUSHDB =====
+    log "[6/7] 清空 Redis（BullMQ 队列 + repeat scheduler）..."
+    ssh_cmd "docker exec redis-claude sh -c 'redis-cli -a \$REDIS_PASSWORD FLUSHDB' 2>&1 | grep -v Warning" || warn "Redis 清理失败（可手动 ssh 后 redis-cli FLUSHDB）"
+
+    # ===== 步骤 7/7: 写入种子 =====
+    echo ""
+    log "[7/7] 写入生产种子数据..."
+    read -rsp "请输入 admin 初始密码（至少8位，输入不回显）: " admin_pw
+    echo ""
     if [ ${#admin_pw} -lt 8 ]; then
       err "密码长度不足 8 位"
     fi
+    read -rsp "再次输入确认密码: " admin_pw2
+    echo ""
+    if [ "$admin_pw" != "$admin_pw2" ]; then
+      err "两次输入不一致"
+    fi
     remote_compose "exec -e ADMIN_INITIAL_PASSWORD=${admin_pw} app-claude node /app/prisma/seed-prod.cjs"
-    log "种子数据已写入"
+    log "种子数据已写入（6 角色 + admin + 12 课程级别 + 7 优惠政策）"
 
     echo ""
-    log "🎉 数据库重置完成！"
-    info "admin 密码: 你刚才设置的密码"
-    info "备份文件: ${VPS_EMS_DIR}/backups/${backup_file}"
+    log "🎉 生产环境重置完成！"
+    info "  备份文件: ${VPS_EMS_DIR}/backups/${backup_file}（${backup_size}）"
+    info "  admin 密码: 刚才你设置的"
+    info "  访问地址: https://ems.ben-le.cn"
+    echo ""
+    warn "建议立即执行 smoke test：登录 → 建学生 → 建订单 → offline 支付 → 退费全流程"
 
   else
-    # 开发环境：直接 reset + seed
+    # 开发环境：直接 reset + seed（dev 七牛 bucket 不动，避免误删 dev 测试数据）
     log "[dev] 重置数据库..."
     compose exec app-claude npx prisma migrate reset --force
     log "重新导入种子数据..."
     compose exec app-claude npx prisma db seed
-    log "开发环境数据库重置完成"
+    log "开发环境数据库重置完成（dev 七牛/Meili/Redis 未清理；如需手动跑：)"
+    info "  Meili: docker exec app-claude curl -X DELETE -H \"Authorization: Bearer \$MEILI_MASTER_KEY\" http://meilisearch-claude:7700/indexes/<idx>"
+    info "  Redis: docker exec redis-claude redis-cli -a \$REDIS_PASSWORD FLUSHDB"
+    info "  七牛 dev bucket: node scripts/wipe-qiniu-bucket.mjs --execute（dev bucket 不含 prod 字样自动放行）"
   fi
+}
+
+AGE_KEY_FILE="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
+
+cmd_encrypt() {
+  if ! command -v sops >/dev/null 2>&1; then
+    err "sops 未安装。请先 brew install sops age"
+  fi
+  if [ ! -f "$ENV_LOCAL" ]; then
+    err "$ENV_LOCAL 不存在，无明文可加密"
+  fi
+  if [ ! -f "$AGE_KEY_FILE" ]; then
+    err "age key 文件不存在: $AGE_KEY_FILE\n  生成方法: age-keygen -o $AGE_KEY_FILE"
+  fi
+  local enc_file="${ENV_LOCAL}.enc"
+  log "加密 $ENV_LOCAL → $enc_file ..."
+  SOPS_AGE_KEY_FILE="$AGE_KEY_FILE" sops --input-type dotenv --output-type dotenv -e "$ENV_LOCAL" > "$enc_file" || err "sops 加密失败"
+  log "✅ 已生成 $enc_file（可提交 Git）"
+  info "如需 round-trip 验证：./deploy.sh $ENV decrypt"
+}
+
+cmd_tunnel_check() {
+  if [ "$ENV" != "dev" ]; then
+    err "tunnel-check 仅支持 dev 环境（prod 用 Caddy + Let's Encrypt 不走 Tunnel）"
+  fi
+  log "检查 tunnel-claude 容器..."
+  if ! docker ps --format '{{.Names}}' | grep -q "^tunnel-claude$"; then
+    err "tunnel-claude 容器未运行，先 ./deploy.sh dev up"
+  fi
+
+  log "拉最近 20 行日志..."
+  local logs
+  logs=$(docker logs tunnel-claude --tail 20 2>&1)
+
+  if echo "$logs" | grep -qE "Registered tunnel connection|connector_id"; then
+    log "✅ Cloudflare Tunnel 健康（找到 Registered 记录）"
+  elif echo "$logs" | grep -qE "198\.18\.[0-9]+\.[0-9]+|TLS handshake.*EOF"; then
+    err "❌ 检测到 Clash fake-ip 陷阱（lessons #156）。修复：\n  Clash dns.fake-ip-filter 加 '+.argotunnel.com' '+.cftunnel.com'\n  改完后：docker restart tunnel-claude"
+  else
+    warn "未找到明确健康/异常信号，原始日志："
+    echo "$logs" | tail -10
+  fi
+
+  log "测试公网访问..."
+  if curl -sSf --max-time 8 https://ems-dev-claude.ben-le.net/api/health > /dev/null 2>&1; then
+    log "✅ 公网访问 https://ems-dev-claude.ben-le.net 正常"
+  else
+    warn "公网访问失败，可能 Tunnel 中断或 app-claude 未就绪"
+  fi
+}
+
+cmd_decrypt() {
+  if ! command -v sops >/dev/null 2>&1; then
+    err "sops 未安装。请先 brew install sops age"
+  fi
+  local enc_file="${ENV_LOCAL}.enc"
+  if [ ! -f "$enc_file" ]; then
+    err "$enc_file 不存在"
+  fi
+  if [ ! -f "$AGE_KEY_FILE" ]; then
+    err "本地无 age private key（$AGE_KEY_FILE）。\n  新成员请联系 admin：发送你的 age public key 加入 .sops.yaml"
+  fi
+  log "解密 $enc_file → $ENV_LOCAL ..."
+  SOPS_AGE_KEY_FILE="$AGE_KEY_FILE" sops --input-type dotenv --output-type dotenv -d "$enc_file" > "$ENV_LOCAL" || err "sops 解密失败"
+  chmod 600 "$ENV_LOCAL"
+  log "✅ 已生成 ${ENV_LOCAL}（chmod 600）"
+  warn "注意：sops dotenv 模式会丢失空行和注释（不影响运行；KEY=VALUE 严格保留）"
 }
 
 # 主入口
@@ -395,6 +535,9 @@ case "$CMD" in
   deploy)     cmd_deploy ;;
   ssh-deploy) cmd_ssh_deploy ;;
   db-reset)   cmd_db_reset ;;
+  encrypt)    cmd_encrypt ;;
+  decrypt)    cmd_decrypt ;;
+  tunnel-check) cmd_tunnel_check ;;
   *)
     err "未知命令: $CMD（运行 $0 查看帮助）"
     ;;

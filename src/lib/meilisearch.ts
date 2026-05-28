@@ -1,9 +1,10 @@
 import { MeiliSearch } from "meilisearch";
+import { env } from "@/lib/env";
 
-/** Meilisearch 客户端单例 */
+/** Meilisearch 客户端单例（env 强校验保证非空） */
 export const meili = new MeiliSearch({
-  host: process.env.MEILI_URL || "http://localhost:7700",
-  apiKey: process.env.MEILI_MASTER_KEY || "ems_meili_dev_key",
+  host: env.MEILI_URL,
+  apiKey: env.MEILI_MASTER_KEY,
 });
 
 /** 索引名称常量 */

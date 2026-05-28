@@ -1,11 +1,12 @@
 import qiniu from "qiniu";
+import { env } from "@/lib/env";
 
-/* ───── 环境变量 ───── */
-const QINIU_ACCESS_KEY = process.env.QINIU_ACCESS_KEY || "";
-const QINIU_SECRET_KEY = process.env.QINIU_SECRET_KEY || "";
-export const QINIU_BUCKET = process.env.QINIU_BUCKET || "ems";
+/* ───── 环境变量（dev/prod 区别由 env.ts 校验） ───── */
+const QINIU_ACCESS_KEY = env.QINIU_ACCESS_KEY;
+const QINIU_SECRET_KEY = env.QINIU_SECRET_KEY;
+export const QINIU_BUCKET = env.QINIU_BUCKET || "ems";
 /** 七牛 CDN 域名，如 https://cdn.ems.ben-le.cn */
-export const QINIU_CDN_URL = process.env.QINIU_CDN_URL || "";
+export const QINIU_CDN_URL = env.QINIU_CDN_URL;
 
 /* ───── SDK 实例 ───── */
 const mac = new qiniu.auth.digest.Mac(QINIU_ACCESS_KEY, QINIU_SECRET_KEY);

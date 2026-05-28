@@ -2,10 +2,16 @@
  * 微信支付 v3 API 客户端
  * 使用 node:crypto 手动实现签名/验签/解密，避免引入额外依赖
  * 支持: Native 支付（扫码）、退款、订单查询
+ *
+ * ⚠️ Dev 环境：外向 API 调用（createNativeOrder/queryOrderByOutTradeNo/createRefundOrder/closeOrder）
+ *   全部短路返回 mock 数据，绝不调用真实微信支付平台（防止误扣款）。
+ *   回调解析函数（parsePaymentNotify/decryptNotifyResource）保留真实逻辑，dev 通过 mock-payment-notify
+ *   端点手工触发"已支付"事件来推进状态机。
  */
 
 import { createSign, createDecipheriv, createHash, randomUUID } from "crypto";
 import { readFileSync } from "fs";
+import { isDev } from "@/lib/env";
 
 // ========== 配置 ==========
 
@@ -115,6 +121,10 @@ interface NativeOrderResult {
 
 /** 创建 Native 支付订单，返回 code_url 供前端生成二维码 */
 export async function createNativeOrder(params: NativeOrderParams): Promise<string> {
+  if (isDev) {
+    console.log(`[wechat-pay MOCK dev] createNativeOrder out_trade_no=${params.outTradeNo} amount=¥${(params.totalAmount / 100).toFixed(2)}`);
+    return `MOCK_QRCODE_DEV_${params.outTradeNo}`;
+  }
   const config = getConfig();
 
   const result = await wechatPayRequest<NativeOrderResult>("POST", "/v3/pay/transactions/native", {
@@ -147,6 +157,15 @@ interface QueryOrderResult {
 
 /** 通过商户订单号查询支付状态 */
 export async function queryOrderByOutTradeNo(outTradeNo: string): Promise<QueryOrderResult> {
+  if (isDev) {
+    console.log(`[wechat-pay MOCK dev] queryOrderByOutTradeNo ${outTradeNo} → NOTPAY（dev 不会真实成功）`);
+    return {
+      trade_state: "NOTPAY",
+      trade_state_desc: "MOCK dev: 未支付",
+      out_trade_no: outTradeNo,
+      amount: { total: 0, payer_total: 0 },
+    };
+  }
   const config = getConfig();
   const path = `/v3/pay/transactions/out-trade-no/${outTradeNo}?mchid=${config.mchId}`;
   return wechatPayRequest<QueryOrderResult>("GET", path);
@@ -170,6 +189,14 @@ interface RefundResult {
 
 /** 申请退款 */
 export async function createRefundOrder(params: RefundParams): Promise<RefundResult> {
+  if (isDev) {
+    console.log(`[wechat-pay MOCK dev] createRefundOrder out_refund_no=${params.outRefundNo} amount=¥${(params.refundAmount / 100).toFixed(2)}`);
+    return {
+      refund_id: `MOCK_REFUND_DEV_${params.outRefundNo}`,
+      out_refund_no: params.outRefundNo,
+      status: "SUCCESS",
+    };
+  }
   return wechatPayRequest<RefundResult>("POST", "/v3/refund/domestic/refunds", {
     out_trade_no: params.outTradeNo,
     out_refund_no: params.outRefundNo,
@@ -297,6 +324,10 @@ export function parsePaymentNotify(
 
 /** 关闭未支付的订单 */
 export async function closeOrder(outTradeNo: string): Promise<void> {
+  if (isDev) {
+    console.log(`[wechat-pay MOCK dev] closeOrder ${outTradeNo} → no-op`);
+    return;
+  }
   const config = getConfig();
   await wechatPayRequest("POST", `/v3/pay/transactions/out-trade-no/${outTradeNo}/close`, {
     mchid: config.mchId,

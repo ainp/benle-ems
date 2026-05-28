@@ -11,9 +11,14 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
 
+  // 启动期 env 强校验（INSTRUCTIONS §6.2）
+  // 缺必填字段或 prod 缺关键字段时直接 throw，让容器 crash 暴露问题
+  const { env } = await import("./lib/env");
+  console.log(`[instrumentation] env 校验通过（NODE_ENV=${env.NODE_ENV}, RLS=${env.ENABLE_RLS}）`);
+
   // 唯一开关：REDIS_URL 缺失即跳过；其他场景一律启动
   // 紧急关闭：移除容器 REDIS_URL 环境变量重启
-  if (!process.env.REDIS_URL) {
+  if (!env.REDIS_URL) {
     console.warn("[instrumentation] REDIS_URL 未配置，跳过 BullMQ 启动");
     return;
   }

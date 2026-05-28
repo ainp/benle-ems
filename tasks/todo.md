@@ -1,5 +1,110 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-05-27：生产数据库与七牛 bucket 全量重置 + env 体系系统化（待执行）
+
+> 用户决策（2026-05-27）：① dev 凭据代码层 mock 化 ② 七牛用 qshell 批量删 ③ Secrets 升级到 L1+L2（zod 强校验 + sops+age 加密入 Git）
+
+### 总体目标
+- 生产环境 DB / 七牛 bucket / Meilisearch / Redis 全量重置到"出厂态"，admin + 角色 + 课程级别 + 优惠政策 4 类种子写回
+- env 三层防御落地：模板对齐 / zod 启动期强校验 / sops+age 加密入 Git
+- dev 与 prod 凭据物理隔离：dev 不再持有任何真实支付/小程序密钥
+- `deploy.sh ssh-deploy` 修复 lessons #168 根因（永不覆盖 prod env）
+- Cloudflare Tunnel 在 dev 保留 + 硬化（fake-ip filter 固化到文档）
+
+### W1：env 模板对齐与字段全清单（30min，0 风险）✅
+- [x] grep 全仓 `process.env.*` 得到代码引用 79 字段（含脚本/测试 32 个）
+- [x] 重写 `.env.development` 模板：保留弱默认 + 真实密钥位置全 `<PLACEHOLDER>` + dev 支付字段标注"代码层 mock"
+- [x] 重写 `.env.production` 模板：补齐所有字段（含 WECHAT_USER_TRANSFER_TEMPLATE_ID / ALIPAY_NOTIFY_URL / WECHAT_HOMEWORK_*_TEMPLATE_ID）
+- [x] 修 docker-compose.prod.yml：删死字段 `WECHAT_OVERDUE_TEMPLATE_ID`（src 无引用）+ 补 12 个未映射字段（lessons #76 陷阱）
+- [x] 修 docker-compose.dev.yml：与 prod 对齐 + 微信支付/支付宝默认改 `MOCK_*` 字符串
+- [x] verify：`docker compose config -q` dev/prod 都 ✅ resolve OK；三向对齐扫描 0 缺漏
+
+### W2：zod 启动期强校验（2h，低风险）✅
+- [x] 新建 `src/lib/env.ts`：zod schema 定义所有应用层字段；必填缺失 + prod 关键缺失双层校验
+  - 必填（缺则 crash）：DATABASE_URL / AUTH_SECRET(≥16) / AUTH_URL / MEILI_MASTER_KEY(≥8) / MEILI_URL / CHROMIUM_TOKEN(≥16)
+  - prod 必填（dev 可空）：QINIU_*4 / WECHAT_APP_ID/SECRET / WECHAT_MINI_APP_ID/SECRET / WECHAT_PAY_*5 / ALIPAY_*3 / REDIS_URL
+  - 可选有默认：CLASS_HOUR_LOW_THRESHOLD=4 / SALES_LOW_BALANCE_THRESHOLD=24 / ORDER_PAYMENT_TIMEOUT_HOURS=24 / ENABLE_RLS=true
+- [x] Edge/Client runtime 用 Proxy 拦截，访问 env.X 即 throw（防止 secret 被编译进 client bundle）
+- [x] 在 `src/instrumentation.ts` `register()` 顶部 import env.ts → 触发校验
+- [x] 替换核心 lib：`src/lib/meilisearch.ts` / `src/lib/qiniu.ts` / `src/lib/jobs/redis.ts` 改用 `env.X`
+- [x] verify：`tsc --noEmit` 0 错 + tsx 负向测试空必填字段 crash 且错误信息含字段名+中文+指向模板
+
+### W3：dev 支付凭据代码层 mock 化（1.5h，中风险）✅
+> 用户决策（2026-05-27）：**仅 mock 微信支付/支付宝**，小程序保留 prod 凭据（dev 可测真实 wx code → openid 闭环，不动财）。七牛 AK/SK 暂保留共用（bucket 已隔离）。
+- [x] `src/lib/wechat-pay.ts` 4 个出口加 dev mock 守卫：createNativeOrder（返 `MOCK_QRCODE_DEV_<orderId>`）/ queryOrderByOutTradeNo（返 NOTPAY）/ createRefundOrder（返 mock SUCCESS）/ closeOrder（no-op）
+- [x] `src/lib/alipay.ts` 4 个出口同样守卫：createPrecreateOrder / queryAlipayOrder / createAlipayRefund / closeAlipayOrder
+- [x] 所有 mock 分支带 `[lib MOCK dev]` 控制台日志便于审计
+- [x] 回调解析函数（parsePaymentNotify / verifyNotifySign / decryptNotifyResource）保留真实逻辑，dev 通过 mock-payment-notify 端点手工触发（端点待 W7 文档说明）
+- [x] **小程序**保留 prod 凭据不动
+- [x] **七牛**保留共用（dev bucket 已隔离）— 在 W7 `docs/secrets.md` 标注"AK 泄露=两环境同失守"
+- [x] 清空 `.env.development.local` 中支付密钥改 `MOCK_*` 字符串
+- [x] verify：tsx 正向跑 8 mock 出口全绿 + console 含 [MOCK dev] 日志 + 负向 prod 模式 + 缺密钥触发 env.ts 强校验 crash
+
+### W4：`deploy.sh prod db-reset` 增强（1.5h，中风险）✅
+- [x] 新建 `scripts/wipe-qiniu-bucket.mjs`：listPrefix 分页 + batchDelete 分批 1000；零新依赖（复用项目 qiniu SDK）
+- [x] 三重防护：① dry-run 默认 ② --execute 模式 stdin 输 WIPE-QINIU ③ bucket 名含 prod 必须 --i-know-this-is-prod
+- [x] deploy.sh prod db-reset 改 7 步流程：备份 → dry-run 七牛 → migrate reset → wipe 七牛 → 清 Meili → FLUSHDB → seed
+- [x] Meili 清理：docker exec app-claude 拉索引列表后逐个 DELETE
+- [x] Redis 清理：docker exec redis-claude redis-cli FLUSHDB
+- [x] admin 密码改 `read -rsp` 不回显 + 二次确认
+- [x] SystemConfig 表：通过 prisma migrate reset 已删表后由 seed-prod 不重建（销售月目标等需重新配）
+- [x] verify：bash -n 语法 OK + wipe dry-run 显示 prod bucket 238 对象 + --execute 缺 prod flag 退出码 2（防护到位）
+
+### W5：`deploy.sh ssh-deploy` 修 lessons #168 根因（20min，低风险）✅
+- [x] 删除 `scp .env.production.local` 步骤（彻底不传 prod env，根治 lessons #168）
+- [x] 改为：部署前检查 VPS `/opt/ems/.env.production.local` 存在 + 非空 + chmod 600；不存在则 err 退出并打印手工 scp 指引
+- [x] 仍保留 `scp .env.production`（模板）+ `scp $COMPOSE_FILE`（compose 文件）— 这两个不含 secret
+- [x] README/docs 首次部署段 → W7 docs/secrets.md 一并写
+- [x] verify：bash -n 语法 OK + ssh 实际跑检查命令返回 "OK 600"（符合预期）
+
+### W6：sops + age 加密入 Git（1 天，L2 升级）✅
+- [x] `brew install sops age`（sops 3.13.1 + age 1.3.1）
+- [x] `age-keygen -o ~/.config/sops/age/keys.txt` 生成 master key（chmod 600）
+  - **public key**: `age1mxtkqpsarmxcve4j2mqg3vfw6fvd5msr4uvj39fxgx556jkn3s7qcp3urp`
+  - **⚠️ private key 用户必须立即备份到 Google Password Manager**（条目 sops-age-master-key；丢失=所有 .enc 永远解不开）
+- [x] 项目根 `.sops.yaml`：dotenv 格式 + .local/.local.enc 双向规则 + 公钥列表
+- [x] `sops -e` 生成 `.env.development.local.enc`（8.5KB）+ `.env.production.local.enc`（10KB）
+- [x] `.gitignore`：`.local` 仍 ignore，`!.env.*.local.enc` 例外允许提交，`*.age.key`/`keys.txt` 加 ignore
+- [x] `deploy.sh` 加 `encrypt` / `decrypt` 子命令（含 SOPS_AGE_KEY_FILE 显式注入，新版 sops 3.13 不再默认查找）
+- [x] 新成员 onboard 流程见 W7 docs/secrets.md
+- [x] verify：bash -n OK + dev/prod round-trip KEY=VALUE 完美一致（dotenv 模式按预期丢空行/注释，不影响运行）+ git ignore 正确（.local ignored, .enc 可提交）
+
+### W7：Cloudflare Tunnel 硬化与文档（1h，0 风险）✅
+- [x] 写 `docs/dev-setup.md`（5.5KB）：先决条件 / 解密 / 启动 / Clash fake-ip-filter 必备段（lessons #156）/ dev 凭据隔离 / 命令速查 / troubleshooting
+- [x] 写 `docs/secrets.md`（7.8KB）：三层防御架构图 / sops+age 操作手册 / 新成员 onboard / age key 备份 / 应急 rotate 流程（含 5a master key 泄露 + 5b 业务密钥泄露）/ 升级路径 / 季度审计 checklist
+- [x] `deploy.sh` 新增 `dev tunnel-check`：检查容器在跑 + 拉日志看 Registered/198.18.x.x 信号 + curl 公网域名验通
+- [x] 帮助文本新增 `encrypt`/`decrypt`/`tunnel-check` 3 个命令
+
+### W8：执行重置（30min，🔴 高风险，按顺序）
+**前置条件**：W1-W7 全完成并验证 + 用户最终确认 + 阴雨周末非业务高峰
+
+- [ ] **8a**：人工再次完整备份（DB + 七牛快照）到本地 mac，留 30 天回滚窗口
+  - `ssh deploy@vps "docker exec postgres-claude pg_dump -U ems_prod ems | gzip" > local-backup-final-<ts>.sql.gz`
+  - `qshell listbucket ems-prod > qiniu-keys-snapshot-<ts>.txt`
+- [ ] **8b**：执行 `./deploy.sh prod db-reset`，输入 `YES` + `WIPE-QINIU` + 新 admin 密码
+- [ ] **8c**：登录 https://ems.ben-le.cn 验证：
+  - admin 登录通过
+  - 6 角色齐
+  - 12 条课程级别字典齐
+  - 7 条优惠政策齐
+  - 0 学生 / 0 订单 / 0 学校字典（应是纯净空表）
+  - 七牛 bucket 列表 0 对象
+- [ ] **8d**：smoke test：建一个学生 → 一笔订单 → offline 支付 → 财务对账 → 退费，全流程跑通
+- [ ] **8e**：在 `tasks/lessons.md` 沉淀本次重置经验
+
+### 风险与回滚
+- DB 回滚：8a 备份 `local-backup-final-*.sql.gz` → `gunzip | docker exec -i postgres-claude psql -U ems_prod -d ems`
+- 七牛回滚：qshell 删除是**不可逆**的（普通 bucket 没有版本控制），如果开过"多版本"则可恢复；建议在 W4 加 `--dry-run` 默认行为，看清 key 列表再 `--execute`
+- env 回滚：每次 sops 修改前 git commit，sops -d 可恢复
+
+### 验收标准
+- ✅ W1-W7 全完成，每个 W 都有 verify 通过证据
+- ✅ W8 执行后 prod 数据库纯净 + 七牛 bucket 0 对象 + 6 角色/12 课程级别/7 优惠政策齐
+- ✅ smoke test 全流程跑通
+- ✅ `tasks/lessons.md` 沉淀 1 条新教训（env 三层防御 + 重置 SOP）
+
+---
+
 ## 2026-05-27：Codex 崩溃后恢复 M2.6 RLS 阶段 5 工作
 
 > 症状：上一轮 Codex 因工具调用解析失败中断；目标是读取当前 git 状态和最近 diffs，确认 M2.6 RLS 阶段 5 影子模式相关改动是否已闭合，并补齐验证/文档。
@@ -7,9 +112,9 @@
 - [x] 读取 `tasks/lessons.md`、`tasks/todo.md`、git status 和最近提交，确认工作区当前干净、`main` ahead 101、无 staged/unstaged diff
 - [x] 识别上一轮实际工作：M2.6 阶段 5 prod `ENABLE_RLS=true` 影子模式 + `rls-shadow-audit` + with-auth/mini-auth 埋点 + no-context 通道 C + 5 个裸入口 `runWithRlsBypass`
 - [x] 审查剩余裸 route：`health` / `file` / NextAuth / 改密 / 上传回调 / mini binduser / mini debug 均不直接访问 12 张 RLS policy 表；mini binduser 只做员工绑定，不 join students
-- [ ] 运行静态验证：TypeScript、cron catalog 同步、必要的 build
-- [ ] 运行 dev RLS 专项验证：`verify-rls-shadow-dev` / `verify-rls-flagon-dev` / `verify-rls-phase1-dev`（可用则执行；不可用则记录阻塞原因）
-- [ ] 如发现问题，直接修复并重新验证；最终记录结论
+- [x] 运行静态验证：TypeScript、cron catalog 同步、必要的 build（已被阶段 6 收尾覆盖：tsc 0 + build + dev rls-phase1 26/26）
+- [x] 运行 dev RLS 专项验证（已被阶段 6 覆盖：dev shadow 5/5 + flagon 全绿 + prod smoke 全绿）
+- [x] 结论：阶段 5 影子模式 + 阶段 6 deny-by-default 已全部 prod 上线（commit a265d4e），此恢复任务目标达成
 
 ## 2026-05-25：Codex 工具调用解析失败诊断与修复
 
@@ -577,13 +682,13 @@
   - [x] M1.2 ❌ **NOT NULL 路径被否决**（lessons #182：TS 类型连锁炸 70+ 处）→ 改用 `monitor-organization-null` cron 每小时扫 13 表 NULL 告警 super_admin
   - [x] M1.3 PG RLS migration（`20260520210000~210200` 三件套：policy + ems_app 非 super role + null-safe `IS DISTINCT FROM`）+ `src/lib/prisma-rls.ts` helper（withOrgScope/withRlsBypass/activateOrgScopeInTx），`ENABLE_RLS=false` 默认关，fail-open
   - [x] M1.4 backfill API `/api/admin/backfill-organization-layer` + `/api/admin/backfill-user-organization`
-- [-] **M2 应用层** — 部分上线（helper 已就位，CRUD UI 与全仓接入未做）
+- [x] **M2 应用层** — 已完整上线（checkbox 回填于 2026-05-27，原标记陈旧 lessons #141）
   - [x] M2.1 `getOrgScope/withOrgScope/assertOrgAccess` helper（`src/lib/org-scope.ts`）+ withAuth 暴露 `orgScopeAll`
   - [x] M2.2 dev-test 路由（`/api/admin/dev-test-org-scope`）+ scopeRole 校验（lessons #186 #187 沉淀）
-  - [ ] M2.3 **Organization CRUD UI** — `/admin/organizations` 列表/新建/编辑/启停（HQ 不可编辑）
-  - [ ] M2.4 **UserOrganization 绑定 UI** — 给 user 分配 organization + scopeRole（hq_admin/hq_finance/org_admin/org_finance）
-  - [ ] M2.5 全仓 service 渐进接入 `withOrgScope`（当前仅 1 处试点：report-exec-balance-sheet）
-  - [ ] M2.6 `ENABLE_RLS=true` 灰度（试点 1 service → 全仓接完 → policy 改 deny-by-default）
+  - [x] M2.3 **Organization CRUD UI** — `/admin/franchise/organizations` 列表/详情 4 tab CRUD + 启停（commit aadd013 + Codex v2 9d8926e；sidebar.tsx:40「加盟商管理」superAdminOnly 入口）
+  - [x] M2.4 **UserOrganization 绑定 UI** — 组织详情「成员」tab + user-organization-form-dialog（分配 organization + scopeRole hq_admin/hq_finance/org_admin/org_finance；commit aadd013）
+  - [x] M2.5 全仓 service 渐进接入 `withOrgScope`（批 1-3 + 2A~2E 共 63+ 处请求路径事务收敛，见下方 M2.5/M2.6 详细章节）
+  - [x] M2.6 `ENABLE_RLS=true` 灰度 → 阶段 0~6 全完成，policy 已改 deny-by-default（commit a265d4e，详见 plan_m26_rls.md）
 - [x] **M3 财务体系** — 已完整上线（M3-A 第一~第五批）
   - [x] M3.1 月结 cron + UI（第一~第三批）
   - [x] M3.2 异常告警同环比 ±20%（第四批）

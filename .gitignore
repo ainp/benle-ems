@@ -13,6 +13,12 @@ out/
 .env.production.local.*
 .env.*.bak
 .env.*.bak.*
+# 例外：sops + age 加密版本可提交 Git（W6）
+!.env.development.local.enc
+!.env.production.local.enc
+# age master key（绝不提交，用户级 ~/.config/sops/age/keys.txt 已在仓库外）
+*.age.key
+keys.txt
 
 # 系统文件
 .DS_Store

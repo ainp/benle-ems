@@ -1,0 +1,25 @@
+# SOPS + age 加密规则
+#
+# 受加密保护的文件：.env.*.local（dotenv 格式按行加密）
+# 加密接收人：下列 age public key 持有者均可解密
+#
+# 新增团队成员：
+#   1. 对方执行 `age-keygen -o ~/.config/sops/age/keys.txt`
+#   2. 把对方的 public key 加到 keys 列表
+#   3. 你执行 `sops updatekeys .env.production.local.enc`
+#   4. 提交修改后的 .sops.yaml + .enc 文件
+#
+# 解密：sops -d .env.production.local.enc > .env.production.local
+# 加密：sops -e .env.production.local > .env.production.local.enc
+# 编辑：sops .env.production.local.enc  （透明解密 + vi + 保存自动重加密）
+
+creation_rules:
+  - path_regex: \.env\.(development|production|test)\.local$
+    encrypted_regex: ".*"  # dotenv 格式：所有 KEY=VALUE 的 VALUE 都加密
+    age:
+      - age1mxtkqpsarmxcve4j2mqg3vfw6fvd5msr4uvj39fxgx556jkn3s7qcp3urp  # lvjinjian@gmail.com (master key)
+
+  - path_regex: \.env\.(development|production|test)\.local\.enc$
+    encrypted_regex: ".*"
+    age:
+      - age1mxtkqpsarmxcve4j2mqg3vfw6fvd5msr4uvj39fxgx556jkn3s7qcp3urp
