@@ -27,7 +27,7 @@
 //   - campusId → orgId 进程缓存 60s（campus 增删极少；多副本部署也最多滞后 60s）
 //   - order/payment/schedule/class 不缓存：实例数大，查一次的成本可接受
 
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, Prisma } from "@prisma/client";
 
 const HQ_CACHE_TTL_MS = 5 * 60_000;
 const CAMPUS_CACHE_TTL_MS = 60_000;
@@ -83,30 +83,58 @@ async function getOrgIdByCampus(client: PrismaClient, campusId: string): Promise
   return orgId;
 }
 
+// M2.6 阶段 7：派生 helper 查 RLS 表必须经 bypass tx（lessons #211）
+// 切到 ems_app 后默认连接非 superuser，无上下文查 RLS 表 = deny 0 行 → 派生失败 → INSERT NULL → WITH CHECK 拦
+// 用 array tx 同 batch 注入 SET LOCAL ROLE + set_config(bypass=true) + 真实 query，set_config(local=true) 对同 batch 后续语句生效
+// 注意：client 是裸 PrismaClient（withOrgDerivation 套之前），不经过任何 hook，必须显式 bypass
+// query 参数类型用 PrismaPromise（findUnique 等返回值）以满足 $transaction([]) 重载约束
+async function pickOrgIdRow(
+  client: PrismaClient,
+  query: Prisma.PrismaPromise<{ organizationId: string | null } | null>,
+): Promise<string | null> {
+  const r = await client.$transaction([
+    client.$executeRawUnsafe(`SET LOCAL ROLE ems_app`),
+    client.$executeRawUnsafe(
+      `SELECT set_config('app.enforce_rls','true',true), set_config('app.bypass_rls','true',true)`,
+    ),
+    query,
+  ]);
+  return (r[2] as { organizationId: string | null } | null)?.organizationId ?? null;
+}
+
 async function getOrgIdByOrder(client: PrismaClient, orderId: string): Promise<string | null> {
-  const o = await client.order.findUnique({ where: { id: orderId }, select: { organizationId: true } });
-  return o?.organizationId ?? null;
+  return pickOrgIdRow(
+    client,
+    client.order.findUnique({ where: { id: orderId }, select: { organizationId: true } }),
+  );
 }
 
 async function getOrgIdByDeposit(client: PrismaClient, depositId: string): Promise<string | null> {
+  // Deposit 不在 12 张 RLS 表，campus 也不在 → 不需要 bypass tx
   const d = await client.deposit.findUnique({ where: { id: depositId }, select: { campusId: true } });
   if (!d?.campusId) return null;
   return getOrgIdByCampus(client, d.campusId);
 }
 
 async function getOrgIdByPayment(client: PrismaClient, paymentId: string): Promise<string | null> {
-  const p = await client.payment.findUnique({ where: { id: paymentId }, select: { organizationId: true } });
-  return p?.organizationId ?? null;
+  return pickOrgIdRow(
+    client,
+    client.payment.findUnique({ where: { id: paymentId }, select: { organizationId: true } }),
+  );
 }
 
 async function getOrgIdBySchedule(client: PrismaClient, scheduleId: string): Promise<string | null> {
-  const s = await client.schedule.findUnique({ where: { id: scheduleId }, select: { organizationId: true } });
-  return s?.organizationId ?? null;
+  return pickOrgIdRow(
+    client,
+    client.schedule.findUnique({ where: { id: scheduleId }, select: { organizationId: true } }),
+  );
 }
 
 async function getOrgIdByClass(client: PrismaClient, classId: string): Promise<string | null> {
-  const c = await client.class.findUnique({ where: { id: classId }, select: { organizationId: true } });
-  return c?.organizationId ?? null;
+  return pickOrgIdRow(
+    client,
+    client.class.findUnique({ where: { id: classId }, select: { organizationId: true } }),
+  );
 }
 
 // ===== 事务内显式派生 helper（M1 fix Codex H1）=====

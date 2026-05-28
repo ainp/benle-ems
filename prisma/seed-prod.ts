@@ -11,7 +11,10 @@
 import { PrismaClient } from "@prisma/client";
 import { hash } from "bcryptjs";
 
-const prisma = new PrismaClient();
+// M2.6 阶段 7（lessons #209 根治）：seed 走 superuser DIRECT_URL，fallback DATABASE_URL
+const prisma = new PrismaClient({
+  datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL,
+});
 
 async function main() {
   const adminPassword = process.env.ADMIN_INITIAL_PASSWORD;

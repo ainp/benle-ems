@@ -29,7 +29,7 @@ function ssh(cmd) {
 function prodPrismaExec(script) {
   const wrapped = `
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => { ${script} await p.$disconnect(); })().catch(e => { console.log('THROWN:' + (e.message || e)); process.exit(0); });`;
   const b64 = Buffer.from(wrapped).toString("base64");
   return ssh(`docker exec app-claude node -e "eval(Buffer.from('${b64}','base64').toString())"`);

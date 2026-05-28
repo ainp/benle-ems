@@ -26,7 +26,7 @@ const note = (m) => console.log(`ℹ️  ${m}`);
 function prismaExec(script) {
   const wrapped = `
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => { ${script} await p.$disconnect(); })().catch(e => { console.error(e); process.exit(1); });`;
   const b64 = Buffer.from(wrapped).toString("base64");
   // ssh 转义：单引号包裹外层，docker exec 内部用双引号

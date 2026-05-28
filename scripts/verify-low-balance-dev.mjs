@@ -19,7 +19,7 @@ import fs from "fs/promises";
 config({ path: ".env.development.local" });
 config({ path: ".env.development" });
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 const info = (m) => console.log(`ℹ️  ${m}`);

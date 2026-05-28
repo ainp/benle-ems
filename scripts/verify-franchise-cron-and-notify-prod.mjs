@@ -102,7 +102,7 @@ function ssh(cmd) {
 
 function remotePrismaExec(script) {
   const wrapped = `const { PrismaClient } = require('@prisma/client');
-  const p = new PrismaClient();
+  const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
   (async () => { ${script} await p.$disconnect(); })().catch(e => { console.error('ERR:'+e.message+'\\n'+e.stack); process.exit(1); });`;
   const b64 = Buffer.from(wrapped).toString("base64");
   return ssh(`docker exec ${APP_CONTAINER} node -e "eval(Buffer.from('${b64}','base64').toString())"`);

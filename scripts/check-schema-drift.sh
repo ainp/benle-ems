@@ -11,8 +11,10 @@ set -euo pipefail
 DB_CONTAINER="${DB_CONTAINER:-postgres-claude}"
 DB_USER="${DB_USER:-ems}"
 SHADOW_DB="ems_drift_check_$$"
+# M2.6 阶段 7：shadow DB 创建与 drift diff 需 DDL，强制走 superuser 连接（DIRECT_URL > DATABASE_URL）
+# 因 DATABASE_URL 可能已切到非 superuser ems_app（无 CREATE DATABASE 权限）
 SHADOW_URL="postgresql://${DB_USER}:${POSTGRES_PASSWORD:-ems_dev_2026}@localhost:20432/${SHADOW_DB}?schema=public"
-DEV_URL="${DATABASE_URL:-postgresql://${DB_USER}:${POSTGRES_PASSWORD:-ems_dev_2026}@localhost:20432/ems?schema=public}"
+DEV_URL="${DIRECT_URL:-${DATABASE_URL:-postgresql://${DB_USER}:${POSTGRES_PASSWORD:-ems_dev_2026}@localhost:20432/ems?schema=public}}"
 
 # 颜色
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'

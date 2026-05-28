@@ -9,8 +9,13 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  // 业务运行时连接：ems_app（NOSUPERUSER NOBYPASSRLS，RLS policy 对其真正生效）
+  url       = env("DATABASE_URL")
+  // DDL/migration/reset/shadow/diff 连接：ems(_prod) superuser
+  // 用途：prisma migrate deploy|reset|diff、shadow DB（drift check）、seed 显式 datasourceUrl 覆盖
+  // Prisma 6 行为：若 directUrl 未设 → migrate 等命令 fallback 到 url；本项目 env 校验确保 prod 必填
+  directUrl = env("DIRECT_URL")
 }
 
 // ============================================================================

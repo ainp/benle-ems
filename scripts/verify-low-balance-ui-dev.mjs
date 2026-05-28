@@ -22,7 +22,7 @@ const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
 const ADMIN_PASS = "abc123";
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 const info = (m) => console.log(`ℹ️  ${m}`);

@@ -224,3 +224,42 @@ docker exec -i postgres-claude psql -U ems_prod -d ems \
 ```
 
 执行后 12 policy 恢复第①段 fail-open，无上下文连接重新全可见（有上下文请求行为不变）。然后排查 deny 触发的问题（多为某 service orgId 派生错，或新增了无上下文却查 RLS 表的路径）。修复后重新 `prisma migrate deploy` 应用 `rls_deny_by_default` 即可再次进入 deny。
+
+---
+
+## 阶段 7（2026-05-28）：Prisma 连接改非 superuser ems_app，根治 #209 限制 ✅
+
+**起点**：阶段 6 deny 上线后留下一个【重大限制】（lessons #209）—— dev `ems` / prod `ems_prod` 都是 SUPERUSER+BYPASSRLS，PG 自动绕过所有 policy。deny 对「无上下文裸 superuser 路径」零兜底，靠 commit `e57e357` 主动审计 + 通道 C 应用层告警软兜底。
+
+**核心动作**（用户拍板：方案 A 双 URL 拆分 / 一次性完成 / dev 明文 + prod sops）：
+1. migration `20260528120000_ems_app_enable_login`：幂等 `ALTER ROLE ems_app WITH LOGIN` + REVOKE 残留 DDL（**密码不进 Git**）
+2. `schema.prisma` 加 `directUrl = env("DIRECT_URL")` — Prisma 6 标准做法
+3. `docker-compose.{dev,prod}.yml`：DATABASE_URL 切到 `ems_app:${EMS_APP_DB_PASSWORD}@`，DIRECT_URL 走 superuser
+4. `.env` 模板 + `.local` 注入 `EMS_APP_DB_PASSWORD`（dev 明文 ems_app_dev_2026 / prod openssl rand 32 → sops 加密入 Git）
+5. `deploy.sh set-ems-app-password` 子命令幂等 `ALTER ROLE ems_app PASSWORD`，密码远端处理不经本地 shell；串入 cmd_migrate / cmd_ssh_deploy（后含 restart app-claude）/ cmd_db_reset
+6. 4 个 seed 脚本（seed.ts/seed-prod.ts/seed-prod.cjs/seed-class-levels.ts）+ 53 个 verify 脚本批改 `datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL`
+7. dev-test-rls-phase1 + dev-test-rls-mechanism 端点 raw 客户端走 DIRECT_URL（保留"裸 superuser 建测试 fixture"语义）
+8. `scripts/check-schema-drift.sh` 优先取 DIRECT_URL（shadow DB 需 superuser）
+9. **派生 hook 修复**：`prisma-org-extension.ts` 的 `getOrgIdByOrder/Payment/Schedule/Class` 4 个查 RLS 表的 helper，新增 `pickOrgIdRow` 用 array tx（SET LOCAL ROLE + set_config bypass + 真实 query 同 batch）显式绕过 deny；之前 superuser 时代 hook 用闭包 base client 查 RLS 表能直接看到，切 ems_app 后必须 bypass tx
+10. hook 4 处 `SET LOCAL ROLE ems_app` 保留作 defense in depth（回滚路径 + 漂移防御）
+11. C1/D1 测试用例预期反转：`__runOutsideRlsContextForTest + factory/prisma.x.count` 之前 superuser 直通见全部 2 → 阶段 7 后 deny 见 0（用例本身是 fail-open 时代写的）
+
+**dev 验证全绿（33/33）**：
+- `verify-rls-phase1-dev.mjs` 26/26（含 B10/B11 hook bypass 修复 + C1/D1 预期反转）
+- `verify-prisma-connection-role-dev.mjs` 7/7
+- 核心证据：`docker exec -e PGPASSWORD=ems_app_dev_2026 postgres-claude psql -h 127.0.0.1 -U ems_app -d ems -c "SELECT count(*) FROM students"` → **0 行**；superuser ems 同查 → 589 行
+- `npm run db:check-drift` ✅ 完全一致
+- 业务通路 `/api/classes?simple=true` 200 + 65 班级
+
+**prod 部署完成（2026-05-28 15:22）**：
+- migration deploy ✅；set-ems-app-password ✅（"ALTER ROLE" 输出）
+- prod 核心断言：ems_app role `t|f|f`，密码直连 ✅，**11 张 RLS 表无上下文裸查全 0**
+- `[rls-shadow-audit] ✅ 四项巡检全绿（policy/role + 注入冒烟 + null-org + deny 生效）`
+- `/api/health` 200 / `/login` 200 / 60s 内 0 个 Authentication failed
+- **修过一个流程 bug**：app-claude 在 compose up 阶段已用 prisma 连 ems_app（密码还没设/旧）→ BullMQ jobs 持续 Authentication failed。set-ems-app-password 后必须 `docker compose restart app-claude` 让 prisma 用新密码重连。已加入 ssh-deploy 流程
+
+**回滚（秒级）**：`.env.{development,production}.local` 把 DATABASE_URL 切回 DIRECT_URL 同值（superuser）→ `docker compose restart app-claude`。migration 本身幂等无需回滚（ALTER ROLE WITH LOGIN 启用 ems_app 登录对系统无害）。
+
+**与阶段 6 的差异**：阶段 6 deny 切换需要灌 fail-open SQL 回滚（DB DDL 级）；阶段 7 切 role 回滚只需改 env + restart（应用层级）。**设计原则：把回滚开关放在最容易访问的层**。
+
+详细沉淀见 lessons #211（8 条要点）：directUrl 路由 / 密码协议 / 本地构建期 dotenv 注入（Codex stop-time 拦截） / down vs restart / hook defense in depth / 派生 helper bypass tx / 裸入口审计判据升级 / 部署期顺序 bug。

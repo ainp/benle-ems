@@ -131,7 +131,11 @@ services:
       # 仅环回；公网通过 Caddy 反代访问 https://ems.ben-le.cn
       - "127.0.0.1:21300:3000"
     environment:
-      DATABASE_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres-claude:5432/${POSTGRES_DB}?schema=public&connection_limit=10"
+      # M2.6 阶段 7：业务运行时连接走非 superuser ems_app，让 RLS policy 真正生效（lessons #209）
+      DATABASE_URL: "postgresql://ems_app:${EMS_APP_DB_PASSWORD}@postgres-claude:5432/${POSTGRES_DB}?schema=public&connection_limit=10"
+      # DDL/migration/seed/shadow DB drift 走 superuser ${POSTGRES_USER}（即 ems_prod）
+      DIRECT_URL: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres-claude:5432/${POSTGRES_DB}?schema=public&connection_limit=10"
+      EMS_APP_DB_PASSWORD: ${EMS_APP_DB_PASSWORD}
       AUTH_SECRET: ${AUTH_SECRET}
       AUTH_URL: ${AUTH_URL}
       MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}

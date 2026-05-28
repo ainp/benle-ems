@@ -10,7 +10,7 @@ import mysql from "mysql2/promise";
 
 // ========== 连接配置 ==========
 
-export const prisma = new PrismaClient();
+export const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 
 export async function createLegacyPool() {
   return mysql.createPool({

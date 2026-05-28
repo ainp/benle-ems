@@ -40,7 +40,8 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
 
   const TAG = "__M26RLS_";
   const ts = Date.now();
-  const raw = new PrismaClient();
+  // M2.6 阶段 7：raw 走 DIRECT_URL（superuser），保留"裸 superuser 建测试数据 / 测旁路"语义
+  const raw = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
   const cases: CaseResult[] = [];
   let orgA: { id: string } | null = null;
   let orgB: { id: string } | null = null;

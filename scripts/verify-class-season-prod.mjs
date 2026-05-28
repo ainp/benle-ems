@@ -206,7 +206,7 @@ function ssh(sql) {
     `;
     const b64 = Buffer.from(`
       const { PrismaClient } = require('@prisma/client');
-      const p = new PrismaClient();
+      const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
       (async () => { ${script} await p.$disconnect(); })().catch(e => { console.error(e); process.exit(1); });
     `).toString("base64");
     try {

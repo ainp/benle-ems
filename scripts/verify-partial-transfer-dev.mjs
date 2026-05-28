@@ -46,7 +46,7 @@ function runPrisma(jsCode) {
   // ============ 准备测试数据：clone 一个 status=10 订单 + 4 季完整期 ============
   const prep = runPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         // 找一个 status=10 + 有 course + 有 student + 有 sellerId 的源订单
@@ -206,7 +206,7 @@ function runPrisma(jsCode) {
   // ============ ③ 验证 PeriodTransfer + 未激活前的状态 ============
   const v1 = runPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         const transfer = await p.periodTransfer.findFirst({
@@ -249,7 +249,7 @@ function runPrisma(jsCode) {
   // ============ ⑤ 清理测试数据 ============
   const cleanup = runPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         await p.periodTransfer.deleteMany({ where: { fromPeriodId: '${data.p2.id}' } });

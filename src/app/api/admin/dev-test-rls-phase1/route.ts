@@ -55,7 +55,9 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
 
   const TAG = "__M26P1_";
   const ts = Date.now();
-  const raw = new PrismaClient();
+  // M2.6 阶段 7：raw 用 DIRECT_URL（superuser），保留「裸 superuser，RLS policy 自动绕过」语义
+  // 这是测试端点专用，用于建跨 org fixture / 测旁路场景；业务流走 ems_app 经 factory + hook
+  const raw = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
   const factory = withRlsInjection(new PrismaClient());
   const cases: CaseResult[] = [];
   let orgA: { id: string } | null = null;
@@ -380,17 +382,20 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
 
     // ===== C. withRlsInjection 工厂（flag-on，挂独立 client，经真实 ALS 驱动）=====
 
-    // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通（cron/脚本 等价态，superuser 见全部 2）
+    // C1：真正脱离 ALS（storage.exit）→ 工厂 !c 直通
+    // M2.6 阶段 7 起预期反转：DATABASE_URL 切非 superuser ems_app 后，直通 query(args) 走默认连接（无 set_config）
+    //   → policy ②③ 段全 false → deny 0 行。这是 lessons #209 根治的目标行为（不是 bug）。
+    //   阶段 7 前（superuser）此处 cnt=2 / 阶段 7 后此处 cnt=0。
     const c1 = await __runOutsideRlsContextForTest(async () => {
       const seen = getRlsContext();
       const cnt = await factory.student.count({ where: tagWhere });
       return { seenUndefined: seen === undefined, cnt };
     });
     cases.push({
-      name: "C1 工厂无上下文（storage.exit）直通见全部 2",
-      expected: "seenUndefined=true & 2",
+      name: "C1 工厂无上下文（storage.exit）直通见 0（阶段7 ems_app 硬隔离生效，#209 根治）",
+      expected: "seenUndefined=true & 0",
       actual: `seenUndefined=${c1.seenUndefined} & ${c1.cnt}`,
-      ok: c1.seenUndefined === true && c1.cnt === 2,
+      ok: c1.seenUndefined === true && c1.cnt === 0,
     });
 
     // C2：scope=orgA → 自动注入只见 1
@@ -430,11 +435,12 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     // 阶段 2.5 把 prisma.ts 改为 withRlsInjection(prismaTxBase) 后，全仓 service import 的【同一】
     // 业务查询单例对【非事务 query】按 ALS 上下文自动注入隔离。以下用真实 prisma（非独立 factory）验证。
 
-    // D1：真正脱离 ALS（storage.exit）→ 真实 prisma !c 直通见全部 2（cron/脚本 fail-open 等价态，superuser 连接）
+    // D1：真正脱离 ALS（storage.exit）→ 真实 prisma !c 直通
+    // M2.6 阶段 7：同 C1，DATABASE_URL 切 ems_app 后预期反转 cnt=0（lessons #209 根治）
     const d1 = await __runOutsideRlsContextForTest(async () =>
       prisma.student.count({ where: tagWhere }),
     );
-    cases.push({ name: "D1 真实 prisma 无上下文(storage.exit)直通见全部 2", expected: "2", actual: String(d1), ok: d1 === 2 });
+    cases.push({ name: "D1 真实 prisma 无上下文(storage.exit) 见 0（阶段7 ems_app 硬隔离，#209 根治）", expected: "0", actual: String(d1), ok: d1 === 0 });
 
     // D2：scope=orgA → 真实 prisma 自动注入只见 1（阶段 2.5 与阶段 1 的行为分水岭：阶段 1 此处 == 2）
     const d2 = await runWithRlsContext({ orgId: orgA.id, bypass: false }, async () =>

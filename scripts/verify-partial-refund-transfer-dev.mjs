@@ -57,7 +57,7 @@ function runPrisma(jsCode) {
   // 找一个 status=10 + 4 期 multi-seasonal 订单
   const prep = runPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         // 先取 200 个 status=10 订单，JS 过滤"任一 item 有 2+ 期且全 consumedHours=0/refundedAt=null"
@@ -223,7 +223,7 @@ function runPrisma(jsCode) {
   // ============ ④ 验证副作用 ============
   const verify = runPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         const p1 = await p.orderItemPeriod.findUnique({ where: { id: '${data.p1.id}' } });

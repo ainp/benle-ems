@@ -1,7 +1,11 @@
 import { PrismaClient, AdjustType, LedgerEntryType } from "@prisma/client";
 import { hash } from "bcryptjs";
 
-const prisma = new PrismaClient();
+// M2.6 阶段 7（lessons #209 根治）：seed 走 superuser DIRECT_URL，避免 ems_app 非 superuser 连接
+// 在 deny-by-default 下被 RLS policy 0 行阻断；fallback DATABASE_URL 保持向后兼容
+const prisma = new PrismaClient({
+  datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL,
+});
 
 // ============================================
 // 工具函数

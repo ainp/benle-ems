@@ -33,7 +33,7 @@ const require = createRequire(import.meta.url);
 const { PrismaClient } = require("@prisma/client");
 const { hash } = require("bcryptjs");
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";

@@ -39,7 +39,7 @@ for arg in "$@"; do
 done
 
 if [[ -z "$ENV" || -z "$CMD" ]]; then
-  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|logs|status|deploy|ssh-deploy|db-reset|encrypt|decrypt} [--skip-seed]"
+  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|set-ems-app-password|logs|status|deploy|ssh-deploy|db-reset|encrypt|decrypt|tunnel-check} [--skip-seed]"
   echo ""
   echo "  环境:"
   echo "    dev   - 本地开发环境（app + postgres + meilisearch + tunnel）"
@@ -52,6 +52,7 @@ if [[ -z "$ENV" || -z "$CMD" ]]; then
   echo "    build      - 构建 Docker 镜像（仅 prod）"
   echo "    migrate    - 运行 Prisma 数据库迁移"
   echo "    seed       - 执行数据库种子数据"
+  echo "    set-ems-app-password - 同步 ems_app role LOGIN 密码（幂等；migrate/reset 后自动调用）"
   echo "    logs       - 查看服务日志"
   echo "    status     - 查看服务状态"
   echo "    deploy     - 完整部署（构建+启动+迁移）"
@@ -99,6 +100,47 @@ check_env() {
   fi
 }
 
+# 在 host 上 source env 文件到 shell（给本地 npx prisma generate / npm run build 用）
+# 必要性：prisma CLI 不会自动加载 dotenv；next build 会但只读 .env.{NODE_ENV}{,.local}，
+#   M2.6 阶段 7 起 schema.prisma 的 directUrl = env("DIRECT_URL") 必须有值才能解析，
+#   否则本地构建/prisma generate 在缺 DIRECT_URL 时 throw。
+load_env_for_local_build() {
+  if [ -f "$ENV_FILE" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+    set +a
+  fi
+  if [ -f "$ENV_LOCAL" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$ENV_LOCAL"
+    set +a
+  fi
+  # 兜底：本地 build 时若 .env 文件缺某字段（runtime 由 compose 注入），用占位让 zod 启动期校验通过
+  # 占位 URL 通过 zod url() 校验但不连真实 DB；build/generate 都不需要连接，runtime 由 compose 覆盖
+  export DATABASE_URL="${DATABASE_URL:-postgresql://placeholder:placeholder@localhost:5432/placeholder?schema=public}"
+  export DIRECT_URL="${DIRECT_URL:-postgresql://placeholder:placeholder@localhost:5432/placeholder?schema=public}"
+  export EMS_APP_DB_PASSWORD="${EMS_APP_DB_PASSWORD:-build_time_placeholder}"
+  # env.ts PROD_REQUIRED_KEYS：host build 时 NODE_ENV=production 触发强校验，runtime 这些值由 compose 注入
+  export REDIS_URL="${REDIS_URL:-redis://placeholder@localhost:6379}"
+  export QINIU_ACCESS_KEY="${QINIU_ACCESS_KEY:-build_placeholder}"
+  export QINIU_SECRET_KEY="${QINIU_SECRET_KEY:-build_placeholder}"
+  export QINIU_BUCKET="${QINIU_BUCKET:-build_placeholder}"
+  export QINIU_CDN_URL="${QINIU_CDN_URL:-https://placeholder.example.com}"
+  export WECHAT_PAY_MCH_ID="${WECHAT_PAY_MCH_ID:-build_placeholder}"
+  export WECHAT_PAY_API_KEY_V3="${WECHAT_PAY_API_KEY_V3:-build_placeholder}"
+  export WECHAT_PAY_SERIAL_NO="${WECHAT_PAY_SERIAL_NO:-build_placeholder}"
+  export WECHAT_PAY_NOTIFY_URL="${WECHAT_PAY_NOTIFY_URL:-https://placeholder.example.com/notify}"
+  export ALIPAY_APP_ID="${ALIPAY_APP_ID:-build_placeholder}"
+  export ALIPAY_PRIVATE_KEY="${ALIPAY_PRIVATE_KEY:-build_placeholder}"
+  export ALIPAY_PUBLIC_KEY="${ALIPAY_PUBLIC_KEY:-build_placeholder}"
+  export WECHAT_APP_ID="${WECHAT_APP_ID:-build_placeholder}"
+  export WECHAT_APP_SECRET="${WECHAT_APP_SECRET:-build_placeholder}"
+  export WECHAT_MINI_APP_ID="${WECHAT_MINI_APP_ID:-build_placeholder}"
+  export WECHAT_MINI_APP_SECRET="${WECHAT_MINI_APP_SECRET:-build_placeholder}"
+}
+
 # 构建 docker compose 命令（使用数组避免 eval 注入风险）
 compose() {
   local -a cmd=(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE")
@@ -135,6 +177,7 @@ cmd_build() {
     return
   fi
   log "[prod] 本地 native build..."
+  load_env_for_local_build
   npx prisma generate
   npm run build
   log "[prod] 打包 Docker 镜像 (linux/amd64)..."
@@ -149,6 +192,45 @@ cmd_migrate() {
   log "[$ENV] 运行数据库迁移..."
   compose exec app-claude node /app/node_modules/prisma/build/index.js migrate deploy
   log "迁移完成"
+  # M2.6 阶段 7：migration 完成后幂等同步 ems_app role 的 LOGIN 密码（密码不进 Git）
+  cmd_set_ems_app_password
+}
+
+# M2.6 阶段 7（lessons #209 根治）：幂等设置 ems_app role 的 LOGIN 密码
+# 密码独立于 migration 文件（避免 Git 泄露），由 EMS_APP_DB_PASSWORD env 驱动 psql ALTER ROLE PASSWORD
+# 调用点：cmd_migrate（dev+prod 部署后）、cmd_ssh_deploy（prod 远程 migrate 后）、cmd_db_reset（dev+prod reset 后）
+cmd_set_ems_app_password() {
+  # 加载 env（.env.$ENV.local 覆盖模板）以拿到 EMS_APP_DB_PASSWORD + POSTGRES_USER/DB
+  # shellcheck disable=SC1090
+  set -a
+  [ -f "$ENV_FILE" ] && . "$ENV_FILE"
+  [ -f "$ENV_LOCAL" ] && . "$ENV_LOCAL"
+  set +a
+
+  if [ -z "${EMS_APP_DB_PASSWORD:-}" ]; then
+    err "EMS_APP_DB_PASSWORD 未设置（应在 $ENV_LOCAL 或 $ENV_FILE 配置）"
+  fi
+  if [ -z "${POSTGRES_USER:-}" ] || [ -z "${POSTGRES_DB:-}" ]; then
+    err "POSTGRES_USER/POSTGRES_DB 未设置"
+  fi
+
+  log "[$ENV] 同步 ems_app role LOGIN 密码（幂等）..."
+  if [ "$ENV" = "prod" ]; then
+    # 远端在 VPS 上加载 .env.production.local 拿真值，密码不经本地 shell（不进 ps/历史）
+    # 注意：ALTER ROLE...PASSWORD 默认不记录到 PG log（除非 log_statement=all/mod）
+    ssh_cmd "cd ${VPS_EMS_DIR} && set -a && . .env.production.local && set +a && \
+      docker exec -i -e PGPASSWORD=\"\$POSTGRES_PASSWORD\" postgres-claude \
+        psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1 \
+        -c \"ALTER ROLE ems_app PASSWORD '\$EMS_APP_DB_PASSWORD'\"" \
+      || err "ems_app 密码设置失败"
+  else
+    # dev 本地容器
+    compose exec -T -e PGPASSWORD="$POSTGRES_PASSWORD" postgres-claude \
+      psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 \
+      -c "ALTER ROLE ems_app PASSWORD '$EMS_APP_DB_PASSWORD'" \
+      || err "ems_app 密码设置失败"
+  fi
+  log "✅ ems_app 密码已同步"
 }
 
 cmd_seed() {
@@ -235,6 +317,7 @@ cmd_ssh_deploy() {
   # build-effectivity 兜底：Next.js 每次 build 应生成新 BUILD_ID，对比变化确认 build 真跑了
   # （历史 bug：deploy 在 background bash 跑 + grep 过滤 stdout 时 build 步骤的异常被遮蔽，docker 打包旧产物上线）
   log "[ssh-deploy] 步骤 1/6: 本地 native build..."
+  load_env_for_local_build  # M2.6 阶段 7：给 prisma generate / next build 注入 DIRECT_URL 等 env
   local before_build_id
   before_build_id=$(cat .next/BUILD_ID 2>/dev/null || echo "none")
   npx prisma generate
@@ -327,6 +410,24 @@ cmd_ssh_deploy() {
   ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml exec app-claude node /app/node_modules/prisma/build/index.js migrate deploy"
   log "迁移完成"
 
+  # M2.6 阶段 7：migration 后幂等同步 ems_app 密码（lessons #209 根治）
+  # 顺序陷阱：app-claude 在 compose up 阶段已经启动，那时 ems_app 还没 LOGIN/没密码 → prisma 用旧/坏 credentials
+  #   缓存连接 → BullMQ jobs 持续 Authentication failed。set-ems-app-password 后必须 restart app-claude
+  #   让 prisma 用新密码重连。
+  cmd_set_ems_app_password
+  log "重启 app-claude 让 prisma 用新 ems_app 密码重连（避免旧 credentials 缓存）..."
+  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml restart app-claude"
+  log "等待 app 就绪..."
+  local r=0
+  while [ $r -lt 60 ]; do
+    if ssh_cmd "wget -q --spider http://127.0.0.1:21300/api/health" 2>/dev/null; then
+      log "app 重启完成，业务连接 ems_app ✅"
+      break
+    fi
+    r=$((r + 1))
+    sleep 2
+  done
+
   # 幂等同步种子数据（角色 + admin 已存在则跳过 + 课程级别字典 + 优惠政策）
   if [ "$SKIP_SEED" -eq 1 ]; then
     info "跳过种子同步（--skip-seed）"
@@ -397,6 +498,8 @@ cmd_db_reset() {
     log "[3/7] 重置数据库（migrate reset --skip-seed）..."
     remote_compose "exec app-claude node /app/node_modules/prisma/build/index.js migrate reset --force --skip-seed"
     log "数据库已重置（全部迁移已重新执行）"
+    # M2.6 阶段 7：reset 后 ems_app role 重建，需重设 LOGIN 密码（幂等）
+    cmd_set_ems_app_password
 
     # ===== 步骤 4/7: 七牛 wipe =====
     log "[4/7] 清空七牛 bucket ${QINIU_BUCKET}..."
@@ -446,6 +549,8 @@ cmd_db_reset() {
     # 开发环境：直接 reset + seed（dev 七牛 bucket 不动，避免误删 dev 测试数据）
     log "[dev] 重置数据库..."
     compose exec app-claude npx prisma migrate reset --force
+    # M2.6 阶段 7：reset 后重设 ems_app 密码
+    cmd_set_ems_app_password
     log "重新导入种子数据..."
     compose exec app-claude npx prisma db seed
     log "开发环境数据库重置完成（dev 七牛/Meili/Redis 未清理；如需手动跑：)"
@@ -530,6 +635,7 @@ case "$CMD" in
   build)   cmd_build ;;
   migrate) cmd_migrate ;;
   seed)    cmd_seed ;;
+  set-ems-app-password) cmd_set_ems_app_password ;;
   logs)    cmd_logs ;;
   status)  cmd_status ;;
   deploy)     cmd_deploy ;;

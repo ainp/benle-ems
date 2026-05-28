@@ -16,7 +16,7 @@
 import { PrismaClient } from "@prisma/client";
 import * as Balance from "../src/services/class-hour-balance.service";
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 
 async function main() {
   console.log("[fix] 扫描考勤扣课时不足的记录...");

@@ -15,7 +15,7 @@
 
 import { PrismaClient } from "@prisma/client";
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 const APPLY = process.env.APPLY === "1";
 
 function genRefundNo() {

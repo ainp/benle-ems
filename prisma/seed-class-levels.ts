@@ -7,7 +7,10 @@
  */
 import { PrismaClient } from "@prisma/client";
 
-const prisma = new PrismaClient();
+// M2.6 阶段 7（lessons #209 根治）：seed 走 superuser DIRECT_URL，fallback DATABASE_URL
+const prisma = new PrismaClient({
+  datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL,
+});
 
 const LEVELS = [
   { label: "KP1", value: "KP1", sort: 1 },

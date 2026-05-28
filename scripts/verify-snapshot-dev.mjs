@@ -17,7 +17,7 @@ const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 function prismaExec(script) {
   const wrapped = `
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => { ${script} await p.$disconnect(); })().catch(e => { console.error(e); process.exit(1); });`;
   const b64 = Buffer.from(wrapped).toString("base64");
   return execSync(

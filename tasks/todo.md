@@ -1,5 +1,47 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-05-28：Prisma 连接改非 superuser ems_app（根治 lessons #209 RLS 限制）
+
+> 用户决策：① 方案 A 双 URL 拆分（Prisma 官方 directUrl）② 一次性完成 ③ dev 明文 + prod sops 加密入 Git
+> Plan 文件：`/Users/lvjinjian/.claude/plans/silly-discovering-orbit.md`
+
+### 目标
+M2.6 阶段 6 deny-by-default 已上线但留下软兜底（lessons #209）：业务 Prisma 用 superuser/bypassrls 连接，"无上下文"分支保持 superuser → DB policy 仍被绕过，靠应用层主动审计清零兜底。本次切到非 superuser `ems_app`，让 DB deny 对任何漏包装入口硬兜底 0 行。
+
+### 14 个子任务（TaskList 跟踪）✅ 全部完成 2026-05-28
+- [x] T1：migration `20260528120000_ems_app_enable_login`（ALTER ROLE ems_app WITH LOGIN 幂等，无密码）
+- [x] T2：`prisma/schema.prisma` 加 `directUrl = env("DIRECT_URL")`
+- [x] T3：`src/lib/env.ts` zod 加 `DIRECT_URL` + `EMS_APP_DB_PASSWORD` 必填
+- [x] T4：`docker-compose.{dev,prod}.yml` DATABASE_URL 切 ems_app，新增 DIRECT_URL 走 ems(_prod)
+- [x] T5：`.env` 模板加新字段；`.env.development.local` dev 明文 ems_app_dev_2026；`.env.production.local` openssl rand-base64 32 + sops 加密入 Git
+- [x] T6：`deploy.sh` 新 `set-ems-app-password` + `load_env_for_local_build` helper（含 PROD_REQUIRED_KEYS 全字段占位）+ ssh-deploy 末尾 restart app-claude
+- [x] T7：`scripts/check-schema-drift.sh` 优先取 DIRECT_URL
+- [x] T8：4 个 seed 脚本（seed.ts/seed-prod.ts/seed-prod.cjs/seed-class-levels.ts）datasourceUrl 走 DIRECT_URL
+- [x] T9：53 个 `scripts/verify-*.mjs` 批改 PrismaClient 实例化（perl 一次性替换）
+- [x] T10：新建 `verify-prisma-connection-role-{dev,prod}.mjs`
+- [x] T11：**dev 33/33 全绿** — verify-rls-phase1 26/26 + verify-prisma-connection-role 7/7。额外修复 4 处 RLS 表派生 helper bypass tx（pickOrgIdRow）+ C1/D1 用例预期反转 + 2 个 dev-test-rls 端点 raw 改 DIRECT_URL
+- [x] T12：prod sops 加密 .enc + VPS 同步 + chmod 600
+- [x] T13：**prod 部署成功** — migration ✅、set-ems-app-password ✅、ems_app role `t|f|f`、11 张 RLS 表无上下文裸查全 0、`[rls-shadow-audit] ✅ 四项巡检全绿`、/api/health 200、Authentication failed 0。修过部署期顺序 bug（ssh-deploy 后必须 restart app-claude）
+- [x] T14：文档收尾（lessons #211 含 8+2 条要点 / plan_m26_rls 阶段 7 / MEMORY 索引）
+
+### 待用户后续做
+- 24h 观察 prod `console.warn '[rls-shadow][no-context]'` 计数（应不增；通道 C 仍保留作"新增漏包装入口"告警）
+- 浏览器 smoke：admin 登录 + 财务对账页 + 销售线索看板（W8 重置后 prod 业务数据空，主要看 UI 渲染/数据 fetch 通路无 500）
+- commit 提交本次改动到 Git（含 .env.production.local.enc 加密版本）
+
+### 关键文件
+- migration: `prisma/migrations/20260528120000_ems_app_enable_login/migration.sql`
+- 配置: `prisma/schema.prisma`、`src/lib/env.ts`、`docker-compose.{dev,prod}.yml`、`.env.{development,production}{,.local}`
+- 部署: `deploy.sh`、`scripts/check-schema-drift.sh`
+- 数据: `prisma/seed.ts`、`prisma/seed-prod.cjs`、`scripts/verify-*.mjs`（批改）
+- 文档: `tasks/lessons.md` #211、`tasks/plan_m26_rls.md`、`MEMORY.md`
+
+### 验证与回滚（详见 plan 文件）
+- 回滚秒级：`.env.{development,production}.local` 把 DATABASE_URL 切回与 DIRECT_URL 同值，重启 app-claude
+- migration 幂等无需回滚
+
+---
+
 ## 2026-05-27：生产数据库与七牛 bucket 全量重置 + env 体系系统化（待执行）
 
 > 用户决策（2026-05-27）：① dev 凭据代码层 mock 化 ② 七牛用 qshell 批量删 ③ Secrets 升级到 L1+L2（zod 强校验 + sops+age 加密入 Git）

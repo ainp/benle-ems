@@ -51,7 +51,7 @@ if (CLEANUP_MODE) {
   sec("CLEANUP MODE — 删除所有 __E2E_PHASE7 数据");
   const cleanup = runProdPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         // 找所有 __E2E_PHASE7 标识订单
@@ -133,7 +133,7 @@ if (CLEANUP_MODE) {
   sec("STEP 1: prep prod 隔离测试订单");
   const prep = runProdPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         const TAG = '${TAG}';
@@ -342,7 +342,7 @@ if (CLEANUP_MODE) {
   sec("STEP 3: 验证 prod DB 副作用");
   const verify = runProdPrisma(`
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       try {
         const p1 = await p.orderItemPeriod.findUnique({ where: { id: '${ctx.p1Id}' } });

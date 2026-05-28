@@ -23,7 +23,17 @@ const schema = z.object({
   NEXT_RUNTIME: z.string().optional(),
 
   // ---- 数据库 / Auth / 搜索 / 队列（必填，缺则 crash）----
-  DATABASE_URL: z.string().url("DATABASE_URL 必须是有效 URL"),
+  // DATABASE_URL：业务运行时连接，走非 superuser ems_app（NOSUPERUSER NOBYPASSRLS）
+  //   RLS policy 对其真正生效，是 M2.6 阶段 7 根治 lessons #209 的核心
+  DATABASE_URL: z.string().url("DATABASE_URL 必须是有效 URL（业务运行时连接，应走 ems_app 非 superuser）"),
+  // DIRECT_URL：DDL/migration/reset/shadow/seed 连接，走 superuser ems(_prod)
+  //   prisma migrate deploy|reset|diff、shadow DB drift check、seed 显式 datasourceUrl 覆盖
+  //   缺失会被 schema.prisma 的 directUrl 引用 throw（启动期 + 部署期双层校验）
+  DIRECT_URL: z.string().url("DIRECT_URL 必须是有效 URL（DDL 连接，应走 ems/ems_prod superuser）"),
+  // EMS_APP_DB_PASSWORD：ems_app role 的 LOGIN 密码（dev 明文 / prod sops 加密）
+  //   由 deploy.sh `set-ems-app-password` 子命令幂等注入到 PG（ALTER ROLE PASSWORD）
+  //   不进 migration 文件避免 Git 泄露
+  EMS_APP_DB_PASSWORD: z.string().min(8, "EMS_APP_DB_PASSWORD 至少 8 字符（dev 用 ems_app_dev_2026；prod openssl rand -base64 32）"),
   AUTH_SECRET: z.string().min(16, "AUTH_SECRET 至少 16 字符（openssl rand -base64 32）"),
   AUTH_URL: z.string().url(),
   MEILI_MASTER_KEY: z.string().min(8),

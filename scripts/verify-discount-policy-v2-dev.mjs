@@ -20,7 +20,7 @@ const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 function prismaExec(script) {
   const wrapped = `
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       ${script}
       await p.$disconnect();

@@ -14,7 +14,7 @@ const GRADE_UPGRADE_ORDER = [
 ];
 
 async function main() {
-  const prisma = new PrismaClient();
+  const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 
   try {
     // 查询所有有年级且未毕业的学生详情

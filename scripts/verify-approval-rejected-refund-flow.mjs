@@ -12,7 +12,7 @@ import { PrismaClient } from "@prisma/client";
 
 // 通过动态 import 直接加载编译后的 service（dev 用 ts-node/swc 即可）
 // 注：dev 容器跑的是 `next dev`，所以走 .next 的 server build；这里改成纯 prisma 复现，避免 webpack 编译解析
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 
 const TAG = `VERIFY_APPROVAL_REJECTED_${Date.now().toString(36)}`;
 const ok = (m) => console.log(`✅ ${m}`);

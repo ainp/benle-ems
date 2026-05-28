@@ -107,7 +107,11 @@ services:
       - app_next_cache:/app/.next/cache
       - ./certs:/app/certs:ro
     environment:
-      - DATABASE_URL=postgresql://ems:ems_dev_2026@postgres-claude:5432/ems?schema=public
+      # M2.6 阶段 7：业务运行时连接走非 superuser ems_app，让 RLS policy 真正生效（lessons #209）
+      - DATABASE_URL=postgresql://ems_app:${EMS_APP_DB_PASSWORD:-ems_app_dev_2026}@postgres-claude:5432/ems?schema=public
+      # DDL/migration/seed/shadow DB drift 走 superuser ems
+      - DIRECT_URL=postgresql://ems:${POSTGRES_PASSWORD:-ems_dev_2026}@postgres-claude:5432/ems?schema=public
+      - EMS_APP_DB_PASSWORD=${EMS_APP_DB_PASSWORD:-ems_app_dev_2026}
       - MEILI_URL=http://meilisearch-claude:7700
       - MEILI_MASTER_KEY=${MEILI_MASTER_KEY:-ems_meili_dev_key}
       # PDF 渲染（plan_reports.md §8 + W1 #11）

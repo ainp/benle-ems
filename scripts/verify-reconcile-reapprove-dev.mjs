@@ -47,7 +47,7 @@ const note = (m) => console.log(`ℹ️  ${m}`);
   const { execSync } = await import("node:child_process");
   const prepScript = `
     const { PrismaClient } = require('@prisma/client');
-    const p = new PrismaClient();
+    const p = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
     (async () => {
       await p.payment.update({
         where: { id: '${target.payment.id}' },
