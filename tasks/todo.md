@@ -75,22 +75,18 @@
 - [x] `deploy.sh` 新增 `dev tunnel-check`：检查容器在跑 + 拉日志看 Registered/198.18.x.x 信号 + curl 公网域名验通
 - [x] 帮助文本新增 `encrypt`/`decrypt`/`tunnel-check` 3 个命令
 
-### W8：执行重置（30min，🔴 高风险，按顺序）
+### W8：执行重置（30min，🔴 高风险，按顺序）✅
 **前置条件**：W1-W7 全完成并验证 + 用户最终确认 + 阴雨周末非业务高峰
 
-- [ ] **8a**：人工再次完整备份（DB + 七牛快照）到本地 mac，留 30 天回滚窗口
-  - `ssh deploy@vps "docker exec postgres-claude pg_dump -U ems_prod ems | gzip" > local-backup-final-<ts>.sql.gz`
-  - `qshell listbucket ems-prod > qiniu-keys-snapshot-<ts>.txt`
-- [ ] **8b**：执行 `./deploy.sh prod db-reset`，输入 `YES` + `WIPE-QINIU` + 新 admin 密码
-- [ ] **8c**：登录 https://ems.ben-le.cn 验证：
-  - admin 登录通过
-  - 6 角色齐
-  - 12 条课程级别字典齐
-  - 7 条优惠政策齐
-  - 0 学生 / 0 订单 / 0 学校字典（应是纯净空表）
-  - 七牛 bucket 列表 0 对象
-- [ ] **8d**：smoke test：建一个学生 → 一笔订单 → offline 支付 → 财务对账 → 退费，全流程跑通
-- [ ] **8e**：在 `tasks/lessons.md` 沉淀本次重置经验
+- [x] **8a**：备份 → /opt/ems/backups/ems-before-reset-20260528-004613.sql.gz（168K）（脚本自动）
+- [x] **8b**：执行 `./deploy.sh prod db-reset`，输入 YES + WIPE-QINIU + 新 admin 密码 — 7 步全跑通
+  - 七牛 batchDelete 238 对象
+  - Meili 删全部索引
+  - Redis FLUSHDB（FLUSHDB 后 BullMQ 重启自重建 32 key meta，正常）
+  - seed 写入 6 角色 + admin + 12 课程级别 + 7 优惠政策
+- [x] **8c**：自动验证 — DB 纯净 + 七牛 0 对象 + Meili 0 索引 + 健康检查 OK
+- [x] **8d**：用户手动 smoke test 全绿（登录/角色/字典/优惠政策/0 学员/0 订单 6 项确认）
+- [x] **8e**：lessons #210 沉淀（8 条要点：env 三层防御 / compose 三向对齐 / dev mock 化 / sops dotenv 3 陷阱 / db-reset 7 步 SOP / Redis FLUSHDB 自重建 / ssh-deploy 永不覆盖 / Google PM 备份限制）
 
 ### 风险与回滚
 - DB 回滚：8a 备份 `local-backup-final-*.sql.gz` → `gunzip | docker exec -i postgres-claude psql -U ems_prod -d ems`

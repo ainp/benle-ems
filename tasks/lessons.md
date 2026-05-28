@@ -2326,3 +2326,25 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 - **已知限制 + 后续工作项（选项 A 收尾，用户拍板）**：deny 不能 DB 层兜底「无上下文 superuser 裸路径」——这层防御目前完全靠 commit e57e357 主动审计清零 + 通道 C 告警（应用层）。**根治需把 prisma 连接从 superuser（ems/ems_prod）改用非 superuser、非 bypassrls 的专用 app role**（grant 全表权限 + migration DDL 权限归属 + 连接池 + hook SET ROLE 调整），工作量大风险高，独立立项。当前 prod 单租户（org_count=1）风险面极小，故接受现状记录限制。
 
 - **回滚 SQL 备查**：恢复 fail-open = 灌 `20260520210200_fix_rls_null_safe` 的 12 条 `CREATE POLICY` 原文（plan_m26_rls 阶段 6 留全文）。`docker exec -i postgres-claude psql -U ems_prod -d ems -f -` 秒级恢复全可见。**切勿用 ENABLE_RLS=false**（裸跑+deny=全挂）。
+
+---
+
+### #210 — Prod 全量重置 + env 三层防御 + sops+age 加密入 Git：业界通用 dev/prod/secrets 管理体系系统化（W1-W8）
+
+2026-05-28 完成。整改起因：用户要求把 prod DB+七牛全清重启 + 顺手系统化 env/secrets/dev/prod 管理（"业界通用"标准）。8 个工作包按 W1→W7 串行落地后 W8 一次性执行重置；commit `ec8da0d`（W1-W7 1422+/150- 20 文件）。八点沉淀：
+
+- **业界通用 env 三层防御 = 模板（提交 Git）+ 实例（chmod 600 不提交）+ zod 启动校验（缺即崩）**：① `.env.<env>` 模板列全代码引用字段 + 真值用 `<PLACEHOLDER>`（lessons #46-48 规范化）② `.env.<env>.local` 含真实值，gitignore 拦截 + chmod 600 ③ `src/lib/env.ts` zod schema 在 instrumentation 启动钩子里 parse，必填缺失 + prod 关键缺失双层校验，缺则 throw 容器 crash。**Edge/Client runtime 必须 Proxy 拦截** `env.X` 访问 throw，否则 secret 被 Next.js 编译进 client bundle 公网泄露——这是绕过"server only"的最大隐患。
+
+- **compose `${VAR}` 引用 vs 模板字段必须三向对齐（lessons #76 升级版）**：单方向漂移会产生两类陷阱：① compose 引用了模板没定义的字段 → 部署默认空字符串，运行时 silently 失败（如生产 compose 引 `WECHAT_OVERDUE_TEMPLATE_ID` 但代码全无引用，纯死字段）② 模板定义但 compose 没映射 → 容器 `printenv` 看不到，应用读 `undefined`（lessons #76）。**SOP**：`grep -oE '\$\{[A-Z_]+' compose | sort -u` vs `grep -oE '^[A-Z_]+=' .env.* | sort -u` 双向 diff；`docker compose config -q` 兜底验 YAML 解析。本次发现 prod compose 缺映射 12 字段（CLASS_HOUR_LOW_THRESHOLD / WECHAT_USER_TRANSFER_TEMPLATE_ID 等）+ 1 死字段。
+
+- **dev 凭据代码层 mock 化 = 控制爆炸半径的最务实方案（用户决策）**：拒绝"申请微信支付商户测试号 / 小程序测试号"路径（1-3 天 + 多套凭据管理负担），改在 `src/lib/wechat-pay.ts` / `alipay.ts` 每个外向 HTTP 出口顶部 `if (isDev) return mockResponse`。8 个出口（createNative/queryOrder/createRefund/closeOrder × 2）短路返回固定 `MOCK_QRCODE_DEV_<orderId>` / `mock_prepay_<ts>` 字符串，console 带 `[lib MOCK dev]` 前缀便审计。**保留分支**：① 回调解析（parsePaymentNotify / verifyNotifySign / decryptNotifyResource）真实逻辑保留，dev 通过 mock-payment-notify 端点手工触发推进状态机 ② 小程序+服务号+七牛保留 prod 凭据（仅读 openid/读 bucket，不动财）。**七牛 AK/SK 共用是中期风险**：dev/prod 仅 bucket 隔离（`ems-dev` vs `ems-prod`），AK 一旦泄露两环境同失守；roadmap 申请 IAM 子账号 dev 独立 AK。
+
+- **sops+age dotenv 模式三个非显然陷阱**：① **新版 sops 3.13 不再默认查找 `~/.config/sops/age/keys.txt`**——必须 export `SOPS_AGE_KEY_FILE` 才认（与 sops 文档不符，sops 实测查 SOPS_AGE_SSH_PRIVATE_KEY_FILE / id_rsa / SOPS_AGE_KEY / SOPS_AGE_KEY_FILE / SOPS_AGE_KEY_CMD 五处但**不查** ~/.config/sops/age/keys.txt）。deploy.sh `encrypt/decrypt` 子命令必须显式 `SOPS_AGE_KEY_FILE="$AGE_KEY_FILE" sops ...`。② **`sops -d` 默认按 JSON 解析**，dotenv 必须显式 `--input-type dotenv --output-type dotenv`，否则 `invalid character '#'` 错误（因 .env 头有注释 `#`）。③ **dotenv 模式 round-trip 会丢空行和 # 注释**——只保 `KEY=VALUE`。verify 时不能直接 diff 文件，要 `grep -v -E '^#|^$'` 过滤后比对。不影响运行（KEY=VALUE 严格保留）但首次 round-trip diff 会"假报错"误导。
+
+- **db-reset 业界通用 7 步 SOP**：用户原始 deploy.sh 只清 DB 不清七牛/Meili/Redis → 重置后残留垃圾对账困难。完整方案：① pg_dump 备份 → ② 七牛 dry-run 列对象数（让用户看清规模）→ ③ prisma migrate reset --force --skip-seed → ④ 七牛 batchDelete（**WIPE-QINIU 二次确认 + bucket 名含 prod 必须 --i-know-this-is-prod 三重防护**）→ ⑤ Meili DELETE 所有索引 → ⑥ Redis FLUSHDB → ⑦ seed-prod.cjs 写种子。**admin 密码用 `read -rsp` 不回显 + 二次输入确认**（旧版 `read -rp` 历史可窥见）。**复用项目已有 SDK 写一次性脚本** > 引入新 CLI（避免 qshell 依赖；`scripts/wipe-qiniu-bucket.mjs` 复用 `lib/qiniu.ts` 的 BucketManager 零新增依赖）。
+
+- **Redis FLUSHDB 后 DBSIZE!=0 是 BullMQ 重启自重建元数据，不是清理失败**：W8 重置后 Redis DBSIZE=32 看起来异常，实际是 instrumentation 启动钩子 `startJobSystem()` 触发 BullMQ 给 8 个 cron job 各自写入 repeat scheduler 元数据（约 4 key/job）。**判别方式**：`redis-cli KEYS 'bull:*'` 看 key 前缀全是 `bull:*` 且 job name 与 `docs/cron-catalog.md` 一致 → 正常重建；若有非 bull 前缀业务 key（session 等）才是漏清。db-reset 顺序刻意把 FLUSHDB 放 seed 之前 + 让 app 在 instrument 时自重建，确保零残留 + 队列健康。
+
+- **ssh-deploy 永不覆盖 prod env，根治 lessons #168**：lessons #168 的根因是 `scp .env.production.local` 用本地版本覆盖 VPS 真值（本地若只含部分 key 会清空其余）。W5 删除该 scp 步骤，改为"部署前 ssh 校验 VPS 存在 + 非空 + chmod 600；缺则 err 退出 + 打印手工 scp 指引"。**操作模型转变**：本地 .local 仅作"开发参考"，prod 真值生命周期完全在 VPS；本地修改后想同步到 VPS 必须**人工** `scp + chmod 600`，deploy.sh 不再自动同步。配合 W6 sops+age 加密入 Git——真正"协作 + 版本审计"的版本在 Git 加密版，VPS .local 是运行时实例，本地 .local 是工作副本。
+
+- **Google Password Manager 备份 age master key 的限制 + 务实方案**：用户未装 1Password，用 Google PM。Google PM **不支持加密附件**（与 1Password 区别），多行内容只能 split 到字段+备注。**操作 SOP**：① 本地 terminal `cat ~/.config/sops/age/keys.txt`（不要在共享屏幕跑） ② passwords.google.com 新建条目：网站 `ems.ben-le.cn` / 用户名 `sops-age-master-key` / 密码字段放第 3 行 `AGE-SECRET-KEY-1XXX...`（单行） / 备注存生成日期+public key+丢失警示 ③ iPhone 验证走浏览器 https://passwords.google.com 而非"iPhone 设置→密码"（那是 iCloud Keychain，不是 Google PM；新人易混淆）。中期团队 ≥5 人时升级到 Doppler / Bitwarden CLI / 1Password CLI（写到 docs/secrets.md roadmap）。
