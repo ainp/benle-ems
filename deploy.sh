@@ -434,23 +434,41 @@ cmd_ssh_deploy() {
     err "app HTTP 启动超时（120s）"
   fi
 
+  # 容器内 prisma probe 函数（同步用法：调用 + 判定 PROBE_OK 标记）
+  local probe_cmd='docker exec app-claude node -e "const{PrismaClient}=require(\"@prisma/client\");const p=new PrismaClient();p.\$queryRaw\`SELECT 1 AS ok\`.then(r=>{console.log(\"PROBE_OK:\"+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(\"PROBE_FAIL:\"+e.message.split(\"\\n\")[0]);process.exit(1)})"'
+
   log "门禁 1/2：容器内 prisma 真实查 DB（证明 ems_app 业务连接生效）..."
   local probe_out
-  probe_out=$(ssh_cmd "docker exec app-claude node -e 'const{PrismaClient}=require(\"@prisma/client\");const p=new PrismaClient();p.\$queryRaw\`SELECT 1 AS ok\`.then(r=>{console.log(\"PROBE_OK:\"+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(\"PROBE_FAIL:\"+e.message.split(\"\\n\")[0]);process.exit(1)})'" 2>&1)
+  probe_out=$(ssh_cmd "$probe_cmd" 2>&1)
   if echo "$probe_out" | grep -q "^PROBE_OK:"; then
-    log "  ✅ prisma raw query 成功 → ems_app 业务连接已生效"
+    log "  ✅ 首次 prisma raw query 成功 → ems_app 业务连接已生效"
   else
     err "ems_app 业务连接探测失败：$probe_out\n  排查：./deploy.sh prod set-ems-app-password 重设密码后 docker compose restart app-claude"
   fi
 
-  log "门禁 2/2：等 30s 看容器日志无 Authentication failed（兜底，捕获 BullMQ 等异步 job 的连接错）..."
+  # M2.6 阶段 7 — 门禁 2 设计要点（Codex stop-time 第四轮拦截）：
+  # ① 首次 PROBE_OK 后立刻在 VPS 本机抓 RFC3339 时间戳，作为日志窗口起点
+  #   ——避免 `--since 35s` 这种相对时间窗在健康路径上回溯到 restart 完到首次 PROBE 之间
+  #   的瞬时 BullMQ 冷启动连接错（如 prisma 连接池首次初始化 race），false positive 误 fail 部署
+  # ② sleep 30s 让 BullMQ outbox-worker(every 5s) 至少跑 6 次 tick，覆盖异步路径
+  # ③ 双兜底：日志窗口必须 0 Authentication failed + 第二次 PROBE 仍 PROBE_OK
+  #   日志门禁防 BullMQ 异步路径失败（HTTP/PROBE 看不到）；二次 PROBE 防连接池失稳
+  local probe_done_at
+  probe_done_at=$(ssh_cmd "date -u -Iseconds")
+  log "门禁 2/2：等 30s 后二次探测 + 检查 BullMQ 异步路径日志（窗口起点 ${probe_done_at}）..."
   sleep 30
-  local auth_fail_cnt
-  auth_fail_cnt=$(ssh_cmd "docker logs app-claude --since 35s 2>&1 | grep -c 'Authentication failed against database'")
-  if [ "$auth_fail_cnt" -gt 0 ]; then
-    err "重启后 30s 内仍有 ${auth_fail_cnt} 次 Authentication failed → ems_app 密码与 prisma env 不匹配\n  诊断：ssh deploy@${VPS_HOST} 'docker exec app-claude printenv EMS_APP_DB_PASSWORD | md5sum | cut -c1-12' 与 .env.production.local 对比"
+  # 二次 PROBE：直接证连接池稳定（不依赖日志 grep）
+  probe_out=$(ssh_cmd "$probe_cmd" 2>&1)
+  if ! echo "$probe_out" | grep -q "^PROBE_OK:"; then
+    err "二次 prisma 探测失败（30s 后连接池失稳）：$probe_out"
   fi
-  log "  ✅ 30s 日志清白（0 个 Authentication failed）→ ems_app 连接稳定"
+  # 日志窗口：捕获 PROBE 看不见的 BullMQ outbox-worker/release-pending 等异步 job 的连接错
+  local auth_fail_cnt
+  auth_fail_cnt=$(ssh_cmd "docker logs app-claude --since '$probe_done_at' 2>&1 | grep -c 'Authentication failed against database'")
+  if [ "${auth_fail_cnt:-0}" -gt 0 ]; then
+    err "PROBE 通过后 30s 内仍有 ${auth_fail_cnt} 次 Authentication failed → ems_app 异步连接不稳\n  诊断：ssh deploy@${VPS_HOST} 'docker exec app-claude printenv EMS_APP_DB_PASSWORD | md5sum | cut -c1-12' 与 .env.production.local 对比"
+  fi
+  log "  ✅ 二次 PROBE + 30s 日志窗口（since=${probe_done_at}）全清白 → ems_app 业务连接稳定"
 
   # 幂等同步种子数据（角色 + admin 已存在则跳过 + 课程级别字典 + 优惠政策）
   if [ "$SKIP_SEED" -eq 1 ]; then
