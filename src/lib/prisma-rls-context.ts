@@ -240,10 +240,10 @@ function rawSqlHint(args: unknown): string {
 }
 
 /**
- * 阶段 5 影子期第三通道：无 ALS 上下文 + flag-on 的 prisma 调用走 policy fail-open 裸跑（跨 org 全可见）。
- * 这正是**绕过 withAuth/withMiniAuth 的请求路径**（微信支付/消息回调、webhook、遗漏包装的 route），
- * 阶段 6 deny-by-default 后会返回 0 行挂掉——埋点 A（ctx-missing）只覆盖「经过 withAuth 但无 org」，
- * 探测不到这类完全无上下文的路径，cron 巡检也看不到瞬时请求态，故需此第三通道在 hook 中心点捕获。
+ * 通道 C：无 ALS 上下文的 prisma 调用——**绕过 withAuth/withMiniAuth 的请求路径**
+ * （微信支付/消息回调、webhook、遗漏包装的 route）。阶段 6 deny-by-default 已生效，
+ * 这类路径 DB policy 强制返回 0 行——埋点 A（ctx-missing）只覆盖「经过 withAuth 但无 org」，
+ * 探测不到这类完全无上下文的路径，cron 巡检也看不到瞬时请求态，故需此通道在 hook 中心点捕获并告警。
  *
  * 覆盖判据（Codex stop-time review v2 修正 raw 漏报）：
  *   - model op：仅 12 张 RLS 表 model 告警；非 RLS 表无 policy、裸跑不泄露 → 跳过。
@@ -267,8 +267,8 @@ export function reportNoContextQuery(model: string | undefined, operation: strin
   _noCtxLastWarn.set(key, now);
   const hint = model === undefined ? ` sql="${rawSqlHint(args)}"` : "";
   console.warn(
-    `[rls-shadow][no-context] model=${label} op=${operation}${hint} —— 无 ALS 上下文裸跑（flag-on policy fail-open、跨 org 可见）；` +
-      `该路径阶段 6 deny 后将返回 0 行，需在入口包 runWithRlsContext（业务）或 runWithRlsBypass（系统/回调）`,
+    `[rls-shadow][no-context] model=${label} op=${operation}${hint} —— 无 ALS 上下文裸跑；` +
+      `阶段 6 deny-by-default 已生效，该路径 DB policy 强制返回 0 行，必须在入口包 runWithRlsContext（业务）或 runWithRlsBypass（系统/回调）`,
   );
   return true;
 }
@@ -304,11 +304,13 @@ export function withRlsInjection<T extends PrismaClient>(base: T): T {
         if (!rlsEnabled()) return query(args);
         const c = storage.getStore();
         if (!c) {
-          // 阶段 5 影子期第三通道：无 ALS 上下文裸跑 → policy fail-open（跨 org 可见）。
-          // 捕获绕过 withAuth 的请求路径（回调/webhook/遗漏包装），阶段 6 deny 后会 0 行。
-          // 传 args 供 raw op 提取 SQL hint（raw 一律告警，含 SQL 片段供人工判表）。
+          // 通道 C：无 ALS 上下文的 prisma 调用（绕过 withAuth/withMiniAuth 的回调/webhook/遗漏包装）。
+          // 阶段 6 已 deny-by-default：DB policy 对无上下文连接强制 0 行（②org 匹配 + ③bypass 段全 false），
+          //   这是 DB 层硬隔离兜底。此处保留 console.warn 告警【新增的】裸路径便于排查，
+          //   应用层【不抛错、不改行为】（A1 决策：DB deny 已兜底，raw op 无法判表、抛错会误伤）。
+          // 传 args 供 raw op 提取 SQL hint。
           reportNoContextQuery(model, operation, args);
-          return query(args); // 仍裸跑（fail-open 兜底；阶段 6 deny 前不改行为）
+          return query(args); // DB policy 已 deny 兜底；应用层仅告警，不改行为
         }
 
         // 数组事务：SET LOCAL ROLE + set_config + 真实 query 进同一 batch/连接，SET LOCAL 事务级生效

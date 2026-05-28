@@ -2310,3 +2310,19 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 - **修复语义：公开/系统级、无登录 org 主体的路径 → `runWithRlsBypass`（同 cron worker），不是注入 org**：公开签约（客户凭不可猜 id 访问）、微信服务器回调、JWT 签发前的家长登录，本就没有「当前登录用户的 org」。bypass 维持其既有公开语义（安全靠 id 不可猜 + 微信签名 + openid），而非 RLS 隔离。fire-and-forget（`void generateAgreementPdf().catch()`）只要在 bypass 内**发起**，ALS 上下文沿 promise 链传播，不随外层 run 同步返回而清除 → 包整个 handler 体即覆盖。
 - **`updateMany` 在 deny 后静默更新 0 条最危险**：mp/callback 的 `handleScanBind` 用 `student.updateMany`，阶段 6 后 RLS 让 WHERE 命中 0 行 → **不报错但绑定无声失效**。比 findUnique 返回 null（至少能 notFound）更隐蔽，审计时要特别标记写操作。
 - **验证用同构证明覆盖无法端到端的路径**：login/parent/mp 依赖微信 `code2Session`/服务器签名，dev 无法真实触发。但 `sign/[id]` 端到端返回了 `studentName`（agreement→order→student 关联链）——证明 **bypass 下关联 join 到 RLS 表能拿到数据**，与 login 的 `memberUser→students` 是同构场景。配合「bypass 模式与已验证的 cron worker 一致 + tsc + 三端点 0 no-context 日志」构成充分证据链，不必为每条微信路径搭 mock。
+
+### #209 — M2.6 阶段 6 deny-by-default 终态：去 fail-open 第①段 + flag 依赖反转 + 巡检语义反转 +【重大发现】superuser 连接削弱 deny 兜底
+
+阶段 6 `DROP+CREATE` 12 policy 去掉第①段 `enforce_rls IS DISTINCT FROM 'true'`（fail-open），无上下文连接由全可见翻转为 deny。dev+prod 验证全绿（failopen_policies=0 / nocontext=0 / bypass=全量 / scoped 真实 org / 不存在 org=0）。六点沉淀：
+
+- **flag 依赖反转——回滚靠 migration 不靠 flag**：hook `if(!rlsEnabled()) return query(args)` 在 flag-off 时所有连接裸跑不设 config，deny policy 下 ②③ 段全 false → 全表 0 行全站挂。故 deny 后 `ENABLE_RLS` 必须**恒 true**；阶段 5 的「ENABLE_RLS=false 秒级回滚」在阶段 6 **失效且致命**，回滚只能灌 fail-open SQL（见 plan_m26_rls 阶段 6）。compose 默认 `${ENABLE_RLS:-false}` 改 `:-true`（漏带 flag 不再全挂）+ `.env.development.local` 恒 true。prod 实证：部署时 deploy 的 compose 子命令报一堆 `variable is not set` warning，但因默认 `:-true`，app-claude `printenv ENABLE_RLS=true`——默认值兜底生效。
+
+- **巡检语义随 deny 反转 + 基准必须 bypass 化**：rls-shadow-audit 巡检④ 从「fail-open 兜底仍在」反转为「deny 生效（无上下文裸连接 0 行）」。**更隐蔽的坑**：巡检②（注入冒烟基准）③（null-org 扫描）原用 `prismaTxBase` 裸查拿全量——但 prismaTxBase 连的是 DB owner/superuser 身份，deny 后裸查 RLS 表也 0 行（见下条）→ ② 基准变 0 自动跳过、③ null-org 恒 0 **假绿**。监控工具自身必须经 bypass 事务（`SET ROLE ems_app` + `set_config bypass=true`）才能在 deny 时代看到真实全量。**改隔离语义时，所有依赖裸查做基准/扫描的旁路工具都要同步 bypass 化，否则被自己造的 deny 蒙蔽。**
+
+- **【重大发现】prisma 用 superuser 连接 → deny 对「无上下文裸路径」不生效**：dev `ems` / prod `ems_prod` 都是 `rolsuper=true rolbypassrls=true`（docker `POSTGRES_USER` 创建即 superuser）。superuser 靠 `rolbypassrls` **绕过所有 RLS policy**（FORCE 也压不住——FORCE 只管 owner 非 superuser）。隔离的**真正执行点是 hook 的 `SET LOCAL ROLE ems_app`**（切到非 superuser 受 FORCE policy）。hook `!c` 无上下文分支不 SET ROLE → 保持 superuser → 绕过 policy → 阶段 6 deny 后**仍跨 org 全可见，不是 0 行**。即 enable_rls migration 注释「prisma 用 db owner 连接，FORCE 让 policy 对 owner 生效」的前提有误（ems 是 superuser 非普通 owner，rolbypassrls 直接绕过）。验证手段：`SET LOCAL ROLE ems_app` 切非 superuser 后才能测出 deny；用 `-U ems` 直接查会被 superuser 绕过误导。
+
+- **但 deny 对「有上下文请求」零行为变化——fail-open 与 deny 对它们恒等**：hook 有上下文时**总设 `enforce_rls=true`**，而 fail-open 第①段 `enforce_rls IS DISTINCT FROM 'true'` 对 `enforce_rls=true` 连接**本就不通过** → 阶段 5 起所有正常业务请求早走 ②③ org 过滤，与 deny 完全相同。这就是 dev/prod 多角色业务流 deny 后全绿、零退化的原因。**deny 的增量价值 = 消除 policy 形式漏洞**（以 ems_app role 运行却漏设 enforce_rls 的连接从全可见变 0 行），纵深防御形式完备；一旦未来 prisma 改非 superuser，deny 立即对无上下文兜底。
+
+- **已知限制 + 后续工作项（选项 A 收尾，用户拍板）**：deny 不能 DB 层兜底「无上下文 superuser 裸路径」——这层防御目前完全靠 commit e57e357 主动审计清零 + 通道 C 告警（应用层）。**根治需把 prisma 连接从 superuser（ems/ems_prod）改用非 superuser、非 bypassrls 的专用 app role**（grant 全表权限 + migration DDL 权限归属 + 连接池 + hook SET ROLE 调整），工作量大风险高，独立立项。当前 prod 单租户（org_count=1）风险面极小，故接受现状记录限制。
+
+- **回滚 SQL 备查**：恢复 fail-open = 灌 `20260520210200_fix_rls_null_safe` 的 12 条 `CREATE POLICY` 原文（plan_m26_rls 阶段 6 留全文）。`docker exec -i postgres-claude psql -U ems_prod -d ems -f -` 秒级恢复全可见。**切勿用 ENABLE_RLS=false**（裸跑+deny=全挂）。

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// M2.6 阶段 5 — rls-shadow-audit 四项 DB 侧巡检验证（dev）
+// M2.6 阶段 6 — rls-shadow-audit 四项 DB 侧巡检验证（dev）
 //
 // 跑法：node scripts/verify-rls-shadow-dev.mjs
-// 前置：docker restart app-claude + /login 200（dev 容器 NODE_ENV=production 需重新 build）
+// 前置：deny migration 已应用 + app 容器 ENABLE_RLS=true 重建 + /login 200
 //
 // 验证 collectRlsShadowFailures 四项巡检在 dev 真实 DB 上全绿：
 //   ① policy/role 健康（12 表 org_isolation + ENABLE+FORCE + ems_app 非 super/非 bypassrls）
-//   ② 注入链路端到端冒烟（设 org→只见该 org / 不存在 org→0 / bypass→全量）
-//   ③ null-org 黑洞扫描 ④ fail-open 兜底仍在
-// 与 ENABLE_RLS flag 无关（巡检直接操作 DB 层），flag-off 默认即可验证。
+//   ② 注入链路端到端冒烟（设 org→只见该 org / 不存在 org→0 / bypass→全量；基准经 bypass 事务）
+//   ③ null-org 黑洞扫描（经 bypass 事务）④ deny-by-default 生效（无上下文裸连接 0 行）
+// 巡检结果只取决于 DB policy（与 ENABLE_RLS flag 无关），deny migration 应用后即可验证。
 
 import { chromium } from "playwright";
 

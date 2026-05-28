@@ -8,11 +8,11 @@ import { reportNoContextQuery, __clearNoCtxThrottleForTest } from "@/lib/prisma-
 /**
  * POST /api/admin/dev-test-rls-shadow
  *
- * M2.6 阶段 5 — rls-shadow-audit 四项 DB 侧巡检验证（dev-only + super_admin）。
- *   ① policy/role 健康 ② 注入链路端到端冒烟 ③ null-org 黑洞 ④ fail-open 兜底仍在。
+ * M2.6 阶段 6 — rls-shadow-audit 四项 DB 侧巡检验证（dev-only + super_admin）。
+ *   ① policy/role 健康 ② 注入链路端到端冒烟 ③ null-org 黑洞 ④ deny-by-default 生效（无上下文裸连接 0 行）。
  *
- * collectRlsShadowFailures 全程 prismaTxBase 直接操作 DB 层，与 ENABLE_RLS flag 无关，
- * 故 dev（flag-off 默认）即可完整验证巡检逻辑；空 failures = 四项全绿。
+ * collectRlsShadowFailures 全程 prismaTxBase 直接操作 DB 层，巡检结果只取决于 DB policy（与 ENABLE_RLS
+ * flag 无关）；deny migration 应用后即可验证巡检④。空 failures = 四项全绿。
  * 仅 dev + super_admin 可调（对齐 dev-test-rls-phase1 守卫）。
  */
 
@@ -36,7 +36,7 @@ async function handlePost(_req: NextRequest, ctx: AuthContext) {
     const failures = await collectRlsShadowFailures();
     const cases: CaseResult[] = [
       {
-        name: "rls-shadow-audit 四项巡检全绿（policy/role + 注入冒烟 + null-org + fail-open）",
+        name: "rls-shadow-audit 四项巡检全绿（policy/role + 注入冒烟 + null-org + deny 生效）",
         expected: "0",
         actual: String(failures.length),
         ok: failures.length === 0,

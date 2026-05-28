@@ -181,9 +181,10 @@ services:
       # BullMQ 任务调度（cron 治理，docs/cron-catalog.md）
       REDIS_URL: "redis://:${REDIS_PASSWORD}@redis-claude:6379"
       NODE_ENV: production
-      # M2.6 RLS 隔离开关（阶段 5 影子模式起）：默认 false（withRlsInjection 守卫后即直通，
-      # 与纯守卫字节级等价）；prod 开影子模式时在 .env.production.local 设 ENABLE_RLS=true
-      ENABLE_RLS: ${ENABLE_RLS:-false}
+      # M2.6 RLS 隔离开关：阶段 6 deny-by-default 已上线，默认【true】（终态）。
+      # ⚠️ deny 后 ENABLE_RLS=false 会让 hook 全裸跑 → policy 拒所有连接 → 全站 0 行；
+      # 故默认 true 杜绝「漏带 flag 全挂」。回滚只能灌 fail-open SQL，绝不能关 flag。
+      ENABLE_RLS: ${ENABLE_RLS:-true}
     volumes:
       - /opt/ems/certs:/app/certs:ro
     depends_on:

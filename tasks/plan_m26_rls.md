@@ -189,7 +189,7 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
   - **验证**：dev shadow 四项全绿 + phase1 **26/26** + flag-on 全链路全绿（admin bypass 四表 200 + 受限注入 org 隔离 28≥8≥0 + home 跨校区不腰斩；受限用户 org 来自 `userOrgIds ∪ campusOrgIds`，campus 映射兜底，全角色 100% 有 effective org）；prod 部署后 6 容器健康**无 #168 env-wipe**（先拉 VPS env 到本地再加 flag 根治）+ smoke（students?simple 82）+ prod DB 四项巡检全绿（policy **12/12/f** + null-org **0** + fail-open **null** + 注入冒烟真实 org **94=94 match / none=0**）+ cron 注册 redis repeat job。详见 lessons #207。
   - **出口（三通道连续 14 天 0 漏报 → 报告用户批准进阶段 6）**：通道 A `grep '[rls-shadow][ctx-missing]'` 为空；通道 C `grep '[rls-shadow][no-context]'` 为空（命中即有绕过 withAuth 的路径，须逐个包 runWithRlsContext/runWithRlsBypass 后再进阶段 6）；通道 B 无 `rls_shadow_alert` Notification（cron 每 6h 自检 0 异常）。即时回滚：`ENABLE_RLS=false` + 重建 app-claude 秒级关停。
   - **【阶段6前主动审计修复（2026-05-27，commit e57e357，prod 已上线）】**：响应「必须死等 14 天吗」——no-context 风险面有限可枚举（route 入口是有限集合），主动审计 251 个 route：239 经 withAuth/withMiniAuth，12 裸入口中 7 不碰 RLS 表、**5 个碰 RLS 表无上下文** → 阶段6 deny 后会 0 行：`sign/[id]`/`sign/order`（agreement/order/student）、`wechat/mp/callback`（student `updateMany` 静默 0 条）、`wechat/mini/login`/`parent-binduser`（memberUser 关联 join students）。后两者顶层 model 非 RLS → **通道 C + 被动观察双盲**（关联 join 受 RLS 约束，但 hook 只看顶层 model），是「纯被动观察进阶段 6 不安全」的实证。5 处统一包 `runWithRlsBypass`（语义同 cron worker）。dev flag-on：sign 三端点返回数据 + 0 no-context + 巡检/埋点全绿；prod 部署后 5 容器 healthy + curl sign `success` + 0 no-context。**审计 + 修复后阶段 6 的 no-context 风险面被主动清零，不再依赖「等触发」**。无 server actions、middleware 不碰 prisma（额外入口已排查）。详见 lessons #208。
-- **阶段 6 — deny-by-default 切换**：migration DROP+CREATE 12 policy 去掉 fail-open 第一段（`enforce_rls != 'true'` 直通段），改为「未设上下文即拒」。prod 灰度 + 即时回滚 migration 备好。verify prod。
+- **阶段 6 — deny-by-default 切换（✅ 2026-05-28 完成，prod 已上线）**：migration `20260527120000_rls_deny_by_default` 去掉 policy 第①段 fail-open（`enforce_rls IS DISTINCT FROM 'true'`），保留「②org 匹配 OR ③bypass」，无上下文连接由全可见翻转为 deny。**三处连带处理**：① flag 依赖反转——deny 后 `ENABLE_RLS` 恒 true（关闭=hook 全裸跑=全挂），回滚靠灌 fail-open SQL（见文末）不靠 flag，compose 默认 `${ENABLE_RLS:-false}`→`:-true` + `.env.development.local` 恒 true；② rls-shadow-audit 巡检④ fail-open→deny 确认 + 巡检②③基准/扫描 bypass 化（deny 后裸查 RLS 表 0 行假绿）；③ hook `!c` 分支保留裸跑+告警（A1 决策，仅注释更新）。**【重大发现】prisma 用 superuser（dev `ems` / prod `ems_prod`，`rolbypassrls=true`）连接 → deny 对「无上下文裸路径」不生效（superuser 绕过 policy）**；隔离真正执行点是 hook 的 `SET LOCAL ROLE ems_app`；deny 对有上下文请求**零行为变化**（hook 总设 `enforce_rls=true`，fail-open 第①段对其本就不通过 → fail-open 与 deny 对有上下文恒等）。**选项 A 收尾（用户拍板）**：接受现状 + 记录限制，无上下文路径靠主动审计清零（commit e57e357）+ 通道 C 告警；根治需 prisma 改非 superuser 连接（独立工作项，prod 单租户 org_count=1 风险面极小）。验证：dev migrate+check-drift 无漂移+tsc 0 错+DB 四断言（failopen 0/nocontext 0/bypass 589/scoped 587）+shadow 5/5+phase1 26/26+flagon 全绿；prod 5 容器 healthy+ENABLE_RLS=true（无 #168）+DB 断言（failopen 0/nocontext 0/bypass 94/scoped 94/不存在 org 0/null-org 0）+phase1-prod smoke 全绿。详见 lessons #209。
 
 ---
 
@@ -210,3 +210,17 @@ $extends({ query: { $allOperations: async ({ args, query }) => {
 ## 4. 预估
 阶段 0~1：~2 天 ｜ 阶段 2：~3 天 ｜ 阶段 3~4：~1.5 天 ｜ 阶段 5：挂机 1~2 周（仅监控）｜ 阶段 6：~0.5 天。
 **纯开发 ~7 天 + 影子观察期 1~2 周**。分多次交付，每阶段一个 commit + Codex stop-time review。
+
+---
+
+## 5. 阶段 6 回滚预案（deny → fail-open，秒级恢复全可见）
+⚠️ **切勿用 `ENABLE_RLS=false` 回滚**——deny policy 下 hook 全裸跑会让所有连接被拒 → 全站 0 行。
+回滚 = 恢复 fail-open policy = 重灌 `fix_rls_null_safe` 的 12 条 `DROP+CREATE`（VPS 仓库已有该文件，无需手抄 SQL）：
+
+```bash
+# 在 VPS 执行（deploy 已 scp 仓库到 /opt/ems）
+docker exec -i postgres-claude psql -U ems_prod -d ems \
+  < /opt/ems/prisma/migrations/20260520210200_fix_rls_null_safe/migration.sql
+```
+
+执行后 12 policy 恢复第①段 fail-open，无上下文连接重新全可见（有上下文请求行为不变）。然后排查 deny 触发的问题（多为某 service orgId 派生错，或新增了无上下文却查 RLS 表的路径）。修复后重新 `prisma migrate deploy` 应用 `rls_deny_by_default` 即可再次进入 deny。

@@ -158,9 +158,9 @@ services:
       # dev Docker 容器内存小（Docker Desktop 默认 3.8G），跳过 tsc 子进程；
       # 主机 npx tsc --noEmit 单独跑校验类型；prod 不设此变量
       - SKIP_TYPECHECK=true
-      # M2.6 RLS 隔离开关（阶段 5 影子模式起）：默认 false（字节级等价纯守卫），
-      # 验证时在 .env.development.local 设 ENABLE_RLS=true，up -d 重建生效
-      - ENABLE_RLS=${ENABLE_RLS:-false}
+      # M2.6 RLS 隔离开关：阶段 6 deny-by-default 已上线，默认【true】（终态）。
+      # ⚠️ deny 后 ENABLE_RLS=false 会让 hook 全裸跑 → policy 拒所有连接 → dev 全挂。
+      - ENABLE_RLS=${ENABLE_RLS:-true}
     command: sh -c "npm install --include=dev && npx prisma generate && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && node .next/standalone/server.js"
     depends_on:
       postgres-claude:
