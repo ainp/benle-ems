@@ -438,8 +438,11 @@ cmd_ssh_deploy() {
   local probe_cmd='docker exec app-claude node -e "const{PrismaClient}=require(\"@prisma/client\");const p=new PrismaClient();p.\$queryRaw\`SELECT 1 AS ok\`.then(r=>{console.log(\"PROBE_OK:\"+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(\"PROBE_FAIL:\"+e.message.split(\"\\n\")[0]);process.exit(1)})"'
 
   log "门禁 1/2：容器内 prisma 真实查 DB（证明 ems_app 业务连接生效）..."
+  # ⚠️ bash set -e 坑：`local x; x=$(cmd)` 两行写法，第二行赋值语句的退出码 = cmd 退出码
+  #   PROBE_FAIL 时 cmd 退出码 1 → 触发 set -e 让脚本提前 exit，丢失下方 err 分支的详细消息
+  #   修复：`|| true` 兜底让赋值始终成功，由 grep 判定决定走 err 分支
   local probe_out
-  probe_out=$(ssh_cmd "$probe_cmd" 2>&1)
+  probe_out=$(ssh_cmd "$probe_cmd" 2>&1 || true)
   if echo "$probe_out" | grep -q "^PROBE_OK:"; then
     log "  ✅ 首次 prisma raw query 成功 → ems_app 业务连接已生效"
   else
@@ -457,14 +460,18 @@ cmd_ssh_deploy() {
   probe_done_at=$(ssh_cmd "date -u -Iseconds")
   log "门禁 2/2：等 30s 后二次探测 + 检查 BullMQ 异步路径日志（窗口起点 ${probe_done_at}）..."
   sleep 30
-  # 二次 PROBE：直接证连接池稳定（不依赖日志 grep）
-  probe_out=$(ssh_cmd "$probe_cmd" 2>&1)
+  # 二次 PROBE：直接证连接池稳定（不依赖日志 grep）— `|| true` 防 set -e 提前退出
+  probe_out=$(ssh_cmd "$probe_cmd" 2>&1 || true)
   if ! echo "$probe_out" | grep -q "^PROBE_OK:"; then
     err "二次 prisma 探测失败（30s 后连接池失稳）：$probe_out"
   fi
-  # 日志窗口：捕获 PROBE 看不见的 BullMQ outbox-worker/release-pending 等异步 job 的连接错
+  # ⚠️ bash set -e 坑（Codex 第五轮拦截）：
+  #   `grep -c pattern` 在 0 匹配（健康路径）时退出码 1 → 远端 pipeline 退出码 1 → ssh 退出码 1
+  #   `local x; x=$(...)` 两行写法，赋值语句继承命令退出码 → set -e 触发让脚本提前 exit，
+  #   根本走不到 if [ "$x" -gt 0 ] 判定，"0 个 Authentication failed" 的成功路径被误终止
+  #   修复：`|| true` 兜底，让赋值始终成功；by 判定 $auth_fail_cnt 数值决定走 err 分支
   local auth_fail_cnt
-  auth_fail_cnt=$(ssh_cmd "docker logs app-claude --since '$probe_done_at' 2>&1 | grep -c 'Authentication failed against database'")
+  auth_fail_cnt=$(ssh_cmd "docker logs app-claude --since '$probe_done_at' 2>&1 | grep -c 'Authentication failed against database' || true")
   if [ "${auth_fail_cnt:-0}" -gt 0 ]; then
     err "PROBE 通过后 30s 内仍有 ${auth_fail_cnt} 次 Authentication failed → ems_app 异步连接不稳\n  诊断：ssh deploy@${VPS_HOST} 'docker exec app-claude printenv EMS_APP_DB_PASSWORD | md5sum | cut -c1-12' 与 .env.production.local 对比"
   fi
