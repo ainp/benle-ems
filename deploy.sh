@@ -235,8 +235,34 @@ cmd_set_ems_app_password() {
 
 cmd_seed() {
   check_env
-  log "[$ENV] 执行种子数据..."
-  compose exec app-claude npx prisma db seed
+  # ⚠️ package.json 的 prisma.seed 指向 tsx prisma/seed.ts（dev seed，含 60+ 学生/100+ 订单等测试数据），
+  #   所以 npx prisma db seed 在 prod 跑会灌测试数据进 prod（lessons #212）。
+  #   修复：按 ENV 分叉——prod 直接 node /app/prisma/seed-prod.cjs（HQ/role/admin/字典/优惠政策，幂等）。
+  #   prod 分支顺手 docker cp 本地最新 seed-prod.cjs 进容器，避免「seed 改动没生效」的同款陷阱。
+  if [ "$ENV" = "prod" ]; then
+    log "[$ENV] 同步本地最新 seed-prod.cjs 到容器（/tmp 中转避开 /opt/ems/prisma 不存在的目录依赖）..."
+    scp -P "$VPS_PORT" prisma/seed-prod.cjs "${VPS_USER}@${VPS_HOST}:/tmp/seed-prod.cjs" >/dev/null
+    ssh_cmd "docker cp /tmp/seed-prod.cjs app-claude:/app/prisma/seed-prod.cjs && rm -f /tmp/seed-prod.cjs" >/dev/null
+    # seed-prod.cjs 现在 require('./seed-data/index.cjs')，依赖整个目录必须随附（Codex stop-time review）。
+    # 否则热同步只推了新版 cjs，旧/缺失的 seed-data 会让 require 报 MODULE_NOT_FOUND 或拿到陈旧数据。
+    # rm -rf 再 cp：避免 docker cp 目录合并/嵌套（/app/prisma/seed-data/seed-data）的歧义，始终覆盖为本地最新。
+    # scp 前先清 /tmp/seed-data：上一轮失败可能残留它，scp -r 进已存在目录会嵌套 /tmp/seed-data/seed-data
+    #   并保留旧文件 → docker cp 推回陈旧 index.cjs（Codex stop-time review：重试用旧目录风险）。
+    if [ -d "prisma/seed-data" ]; then
+      log "[$ENV] 同步 seed-data/ 目录到容器（seed-prod.cjs 依赖）..."
+      ssh_cmd "rm -rf /tmp/seed-data" >/dev/null
+      scp -P "$VPS_PORT" -r prisma/seed-data "${VPS_USER}@${VPS_HOST}:/tmp/seed-data" >/dev/null
+      # cp 与清理拆两次 ssh：cp 那条独立承载退出码，docker cp 失败 → set -e 中止部署，不被尾部
+      #   `; rm -rf` 的成功码吞掉（Codex 第四轮：同步失败被清理命令吞掉）。
+      ssh_cmd "docker exec app-claude rm -rf /app/prisma/seed-data && docker cp /tmp/seed-data app-claude:/app/prisma/seed-data" >/dev/null
+      ssh_cmd "rm -rf /tmp/seed-data" >/dev/null || true   # /tmp 清理仅卫生，失败不阻断；下轮 scp 前预清亦兜底
+    fi
+    log "[$ENV] 执行种子数据（node seed-prod.cjs，绕开 prisma db seed dev 入口）..."
+    remote_compose "exec app-claude node /app/prisma/seed-prod.cjs"
+  else
+    log "[$ENV] 执行种子数据（npx prisma db seed → tsx prisma/seed.ts）..."
+    compose exec app-claude npx prisma db seed
+  fi
   log "种子数据执行完成"
 }
 
@@ -514,7 +540,7 @@ cmd_db_reset() {
     warn "  4/7 qiniu wipe（输入 WIPE-QINIU 二次确认）"
     warn "  5/7 Meili 删全部索引"
     warn "  6/7 Redis FLUSHDB（清 BullMQ 队列+repeat scheduler）"
-    warn "  7/7 写入种子（角色/admin/课程级别/优惠政策）"
+    warn "  7/7 同步本地最新 seed 到容器 + 写入种子（HQ/角色/admin/课程级别/优惠政策）"
     echo ""
     read -rp "确认重置生产？输入 YES 继续: " confirm
     if [ "$confirm" != "YES" ]; then
@@ -569,6 +595,42 @@ cmd_db_reset() {
     # ===== 步骤 6/7: Redis FLUSHDB =====
     log "[6/7] 清空 Redis（BullMQ 队列 + repeat scheduler）..."
     ssh_cmd "docker exec redis-claude sh -c 'redis-cli -a \$REDIS_PASSWORD FLUSHDB' 2>&1 | grep -v Warning" || warn "Redis 清理失败（可手动 ssh 后 redis-cli FLUSHDB）"
+
+    # ===== 步骤 6.5/7: 同步本地最新 seed 到容器 =====
+    # Why: cmd_db_reset 步骤 7/7 跑的是容器内的 seed-prod.cjs，但容器是上次 ssh-deploy 时的镜像快照；
+    #   本地 seed 改动如果还没 ssh-deploy 就跑 db-reset，用的是旧版 seed → 改动不生效（lessons #212 踩坑）。
+    #   docker cp 秒级覆盖镜像里的旧版，保证 db-reset 始终用本地最新 seed。
+    # 风险：本地 schema 改了但镜像里 prisma client 没更新 → seed 跑时报字段错误。
+    #   兜底：错误信息会直接展示，提示用户先跑 ssh-deploy 把 schema/client 一并部署。
+    log "🔄 同步本地最新 seed 到容器（[7/7] 前置子步骤，覆盖镜像内旧版避免 lessons #212 踩坑）..."
+    # /tmp 中转：VPS /opt/ems/prisma/ 目录不存在（ssh-deploy 历史只 scp compose+env 到顶层），
+    #   走 /opt/ems 子目录会因目标父目录不存在而 scp 失败（Codex stop-time review 拦截）
+    local seed_files=(
+      "prisma/seed-prod.cjs"
+      "prisma/seed-prod.ts"
+      "prisma/seed.ts"
+      "prisma/seed-class-levels.ts"
+    )
+    for f in "${seed_files[@]}"; do
+      if [ -f "$f" ]; then
+        local bn
+        bn=$(basename "$f")
+        scp -P "$VPS_PORT" "$f" "${VPS_USER}@${VPS_HOST}:/tmp/${bn}" >/dev/null
+        ssh_cmd "docker cp /tmp/${bn} app-claude:/app/${f} && rm -f /tmp/${bn}" >/dev/null
+        log "  ✅ 同步 $f"
+      fi
+    done
+    # seed-data/ 目录：seed-prod.cjs 的 require('./seed-data/index.cjs') 依赖，必须整目录随附，
+    #   否则热同步推了新 seed-prod.cjs 却用旧/缺失 seed-data（Codex stop-time review 拦截）。
+    # scp 前先清 /tmp/seed-data，防上一轮残留致 scp -r 嵌套 + docker cp 推回旧目录（Codex stop-time review）。
+    if [ -d "prisma/seed-data" ]; then
+      ssh_cmd "rm -rf /tmp/seed-data" >/dev/null
+      scp -P "$VPS_PORT" -r prisma/seed-data "${VPS_USER}@${VPS_HOST}:/tmp/seed-data" >/dev/null
+      # cp 与清理拆两次 ssh：cp 失败的退出码独立传播触发 set -e，不被尾部 rm 的成功码吞掉（Codex 第四轮）。
+      ssh_cmd "docker exec app-claude rm -rf /app/prisma/seed-data && docker cp /tmp/seed-data app-claude:/app/prisma/seed-data" >/dev/null
+      ssh_cmd "rm -rf /tmp/seed-data" >/dev/null || true
+      log "  ✅ 同步 prisma/seed-data/（目录）"
+    fi
 
     # ===== 步骤 7/7: 写入种子 =====
     echo ""

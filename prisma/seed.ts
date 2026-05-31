@@ -1,5 +1,13 @@
 import { PrismaClient, AdjustType, LedgerEntryType } from "@prisma/client";
 import { hash } from "bcryptjs";
+import { createRequire } from "node:module";
+
+// 课程目录种子（优惠政策 + 课程/SKU/期模板 + 系统配置）：单一真相源 prisma/seed-data/*.cjs，
+// 与 prod seed-prod.cjs 共享同一批 .cjs。createRequire 在 ESM(tsx) 下加载 CommonJS 模块。
+const requireCjs = createRequire(import.meta.url);
+const { seedCatalog } = requireCjs("./seed-data/index.cjs") as {
+  seedCatalog: (prisma: PrismaClient) => Promise<void>;
+};
 
 // M2.6 阶段 7（lessons #209 根治）：seed 走 superuser DIRECT_URL，避免 ems_app 非 superuser 连接
 // 在 deny-by-default 下被 RLS policy 0 行阻断；fallback DATABASE_URL 保持向后兼容
@@ -71,6 +79,25 @@ const SEASON_TAGS = ["2025_fall", "2026_spring", "2026_summer", "2026_fall"];
 
 async function main() {
   console.log("开始导入种子数据（含 50+ 测试数据）...\n");
+
+  // ========================================
+  // 0. HQ 总部 Organization（M2.6 多租户最顶层）
+  // Why: 重置后必须先有 HQ，下游 13 张 RLS 业务表 organizationId 才能挂载；
+  //   service 层禁止 UI 创建 code='HQ'，所以由 seed 兜底保证可用
+  // ========================================
+  const hqOrg = await prisma.organization.upsert({
+    where: { code: "HQ" },
+    update: {},
+    create: {
+      code: "HQ",
+      name: "本乐戏剧教育总部",
+      shortName: "总部",
+      type: "direct",
+      status: 1,
+      dataOwnership: "hq_only",
+    },
+  });
+  console.log(`✓ HQ 总部已就绪 (id=${hqOrg.id})`);
 
   // ========================================
   // 1. 角色定义
@@ -162,6 +189,7 @@ async function main() {
         contactName: campusData[i].contactName,
         contactMobile: campusData[i].contactMobile,
         sort: i,
+        organizationId: hqOrg.id,
       },
     });
     campuses.push(campus);
@@ -380,7 +408,14 @@ async function main() {
       }
     }
   }
-  console.log(`✓ 已导入 ${categories.length} 分类 + ${allCourses.length} 课程 + ${allSkus.length} SKU`);
+  console.log(`✓ 已导入 ${categories.length} 分类 + ${allCourses.length} 课程 + ${allSkus.length} SKU（通用占位）`);
+
+  // ========================================
+  // 4.1 课程目录种子（真实业务课程，独立于上面的通用占位课程）
+  // rolling/multi-seasonal 双课程体系 + 招新/续费优惠政策 + 续费门槛/月目标
+  // 单一真相源 prisma/seed-data/*.cjs，与 prod seed-prod.cjs 共享；语义固定 id 幂等
+  // ========================================
+  await seedCatalog(prisma);
 
   // ========================================
   // 5. 字典数据
@@ -482,6 +517,7 @@ async function main() {
         gender,
         birthday: new Date(randInt(2014, 2021), randInt(0, 11), randInt(1, 28)),
         campusId: campus.id,
+        organizationId: hqOrg.id,
       },
     });
     studentIds.push(student.id);
@@ -506,6 +542,7 @@ async function main() {
         intention: randInt(1, 5),
         salesUserId: sales.id,
         createdAt: randomPastDate(180),
+        organizationId: hqOrg.id,
       },
     });
     leadIds.push(lead.id);
@@ -561,6 +598,7 @@ async function main() {
         remark: pick(["体验课后很满意", "需要再考虑", "已确认报名意向", "对价格有疑虑", "孩子很喜欢"]),
         createdById: pick(salesUsers).id,
         createdAt: randomPastDate(90),
+        organizationId: hqOrg.id,
       },
     });
   }
@@ -624,6 +662,7 @@ async function main() {
         deduct: 1,
         maxStudent: randInt(10, 25),
         status: 1,
+        organizationId: hqOrg.id,
       },
     });
 
@@ -667,6 +706,7 @@ async function main() {
         payPrice: sku.price - randInt(0, 5000),
         payTime: status >= 10 ? randomPastDate(60) : null,
         createdAt: randomPastDate(90),
+        organizationId: hqOrg.id,
         items: {
           create: {
             courseId: course.id,
@@ -700,6 +740,7 @@ async function main() {
           tuition: sku.price,
           tuitionRemains: sku.price - randInt(0, 50000),
           unitPrice: Math.floor(sku.price / sku.period),
+          organizationId: hqOrg.id,
         },
       });
 
@@ -747,6 +788,7 @@ async function main() {
         classroomId: classroom.id,
         deduct: 1,
         status: date < new Date() ? 1 : 0, // 过去的已完成
+        organizationId: hqOrg.id,
       },
     });
     allSchedules.push(schedule);
@@ -897,6 +939,7 @@ async function main() {
         status: 10,
         channelCode: pick(["wechat", "alipay", "cash", "supervise"]),
         successTime: randomPastDate(60),
+        organizationId: hqOrg.id,
       },
     });
     paymentCount++;
@@ -927,6 +970,7 @@ async function main() {
         totalPeriod: orderData.items[0]?.period || 16,
         totalAmount: orderData.payPrice,
         createdAt: randomPastDate(60),
+        organizationId: hqOrg.id,
       },
     });
     agreementCount++;
@@ -950,6 +994,7 @@ async function main() {
         status: pick([0, 10, 10, 10, 20]), // 60% 已退款
         successTime: Math.random() > 0.4 ? randomPastDate(30) : null,
         createdAt: randomPastDate(60),
+        organizationId: hqOrg.id,
       },
     });
     refundCount++;
@@ -1034,6 +1079,7 @@ async function main() {
         snapTuitionRemains: randInt(50000, 500000),
         remark: pick([null, "正常上课", "迟到 5 分钟", "家长请假", "未到未请假"]),
         createdAt: randomPastDate(60),
+        organizationId: hqOrg.id,
       },
     });
     attendCount++;
@@ -1109,6 +1155,7 @@ async function main() {
         expiryDate: randomFutureDate(14),
         status: pick([0, 1, 1]), // 67% 已发布
         createdAt: randomPastDate(30),
+        organizationId: hqOrg.id,
       },
     });
 

@@ -2,12 +2,17 @@
  * 生产环境种子（CommonJS，无需 tsx，纯 node 可跑）
  *
  * 内容：
- * 1) 6 个角色（幂等 upsert）
- * 2) admin 用户：
+ * 1) HQ 总部 Organization（M2.6 多租户最顶层，code='HQ'，幂等 upsert）
+ * 2) 6 个角色（幂等 upsert）
+ * 3) admin 用户：
  *    - 不存在时：必须传 ADMIN_INITIAL_PASSWORD（>=8位）才创建
  *    - 已存在时：跳过密码逻辑，不强制要求环境变量
- * 3) 课程级别字典（class_level，KP1~TL3 共 12 条，幂等）
- * 4) 优惠政策（DiscountPolicy，7 条预设，按 name 去重，已存在跳过）
+ * 4) 课程级别字典（class_level，KP1~TL3 共 12 条，幂等）
+ * 5) 课程目录种子（seed-data 共享模块）：优惠政策（招新7+续费4）+ 课程/SKU/期模板 + 系统配置
+ *    —— 与 dev seed.ts 同源（prisma/seed-data/*.cjs），语义固定 id 幂等
+ *
+ * 业务表（Campus / Order / Student / ...）不由本脚本预填——prod 业务数据由真实运营产生。
+ * 历史存量行 organizationId IS NULL 的修复入口：POST /api/admin/backfill-organization-layer
  *
  * 用法（首次重置）：
  *   ADMIN_INITIAL_PASSWORD=xxx node prisma/seed-prod.cjs
@@ -16,6 +21,8 @@
  */
 const { PrismaClient } = require("@prisma/client");
 const { hash } = require("bcryptjs");
+// 课程目录种子（单一真相源，与 dev seed.ts 共享）：优惠政策 + 课程/SKU/期模板 + 系统配置
+const { seedCatalog } = require("./seed-data/index.cjs");
 
 // M2.6 阶段 7（lessons #209 根治）：seed 走 superuser DIRECT_URL，避免 ems_app 非 superuser 连接
 // 在 deny-by-default 下被 RLS policy 0 行阻断；fallback DATABASE_URL 保持向后兼容
@@ -39,16 +46,27 @@ const CLASS_LEVELS = [
   { label: "TL3", value: "TL3", sort: 12 },
 ];
 
-// 预设优惠政策
-const DISCOUNT_POLICIES = [
-  { name: "总经理优惠", type: 1, value: 0, scope: 1, needApproval: true, approverType: 1, description: "总经理特批优惠，由校长审批", sort: 1, status: 1 },
-  { name: "教师子女", type: 1, value: 0, scope: 1, needApproval: true, approverType: 1, description: "教师子女优惠", sort: 2, status: 1 },
-  { name: "大客户/企业优惠", type: 1, value: 0, scope: 1, needApproval: true, approverType: 1, description: "大客户或企业合作优惠", sort: 3, status: 1 },
-  { name: "公关优惠", type: 1, value: 0, scope: 1, needApproval: true, approverType: 1, description: "公关关系优惠", sort: 4, status: 1 },
-  { name: "员工子女", type: 2, value: 80000, scope: 1, needApproval: true, approverType: 1, description: "员工子女特殊定价：800元/季度（年报3200元）", sort: 5, status: 1 },
-  { name: "二胎子女", type: 1, value: 0, scope: 1, needApproval: true, approverType: 1, description: "二胎子女优惠", sort: 6, status: 1 },
-  { name: "特殊类别", type: 1, value: 0, scope: 0, needApproval: true, approverType: 2, description: "特殊类别优惠，需由销售总监审批", sort: 7, status: 1 },
-];
+async function seedHqOrganization() {
+  // M2.6 多租户最顶层：HQ 总部必须存在，否则下游业务表 organizationId 无法挂载，
+  // RLS deny-by-default 下应用层写入会全部阻断。service 层禁止 UI 创建 code='HQ'，
+  // 由 seed 兜底保证可用；已存在则跳过不动用户在系统设置里改过的法人/联系人/品牌等字段。
+  const existing = await prisma.organization.findUnique({ where: { code: "HQ" } });
+  if (existing) {
+    console.log(`✅ HQ 总部: 已存在跳过 (id=${existing.id})`);
+    return;
+  }
+  const hq = await prisma.organization.create({
+    data: {
+      code: "HQ",
+      name: "本乐戏剧教育总部",
+      shortName: "总部",
+      type: "direct",
+      status: 1,
+      dataOwnership: "hq_only",
+    },
+  });
+  console.log(`✅ HQ 总部: 已创建 (id=${hq.id})`);
+}
 
 async function seedRoles() {
   // 角色默认值：仅在角色不存在时使用。已有角色不动 name/description/sort，保护用户在系统设置里的修改。
@@ -146,29 +164,14 @@ async function seedClassLevels() {
   console.log(`✅ 课程级别字典: 新增 ${created}，已存在保留 ${kept}（共 ${CLASS_LEVELS.length} 条）`);
 }
 
-async function seedDiscountPolicies() {
-  let created = 0;
-  let skipped = 0;
-  for (const policy of DISCOUNT_POLICIES) {
-    const existing = await prisma.discountPolicy.findFirst({
-      where: { name: policy.name },
-    });
-    if (existing) {
-      skipped++;
-      continue;
-    }
-    await prisma.discountPolicy.create({ data: policy });
-    created++;
-  }
-  console.log(`✅ 优惠政策: 新增 ${created}，已存在跳过 ${skipped}（共 ${DISCOUNT_POLICIES.length} 条）`);
-}
-
 async function main() {
   console.log("🚀 生产环境种子（幂等同步）...\n");
+  await seedHqOrganization();
   await seedRoles();
   await seedAdmin();
   await seedClassLevels();
-  await seedDiscountPolicies();
+  // 课程目录种子（优惠政策 + 课程/SKU/期模板 + 系统配置）—— 语义固定 id，幂等
+  await seedCatalog(prisma);
   console.log("\n🎉 生产种子数据完成！");
 }
 
