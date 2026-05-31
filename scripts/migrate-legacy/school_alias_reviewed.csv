@@ -1,0 +1,57 @@
+dirty,matched_name,matched_level,note
+# 学校脏名→SchoolDict 人工复核别名表（Codex 要求：低置信匹配须复核后采用，不自动入库）
+# 复核人：Claude（staff engineer），建议用户终审。仅含已确认映射；误配/字典缺失的脏名不列入→迁移时 campusSchoolId=null
+# 列：dirty(脏名,与脚本norm一致) | matched_name(SchoolDict规范名) | matched_level | note
+# ===== 幼儿园 =====
+ZHSDMQDEYEY06152,珠海市斗门区第二幼儿园,幼儿园,exact
+ZHSDMQCHYEY0615,珠海市斗门区春晖幼儿园,幼儿园,exact
+ZHSJWQHSYEY,珠海市金湾区弘山幼儿园,幼儿园,exact
+ZHSDMQMGYEY,珠海市斗门区美谷幼儿园,幼儿园,exact
+ZHSXZQFHYEY,珠海市香洲区富华幼儿园,幼儿园,exact
+ZHSDMQBTJDDYYEY,珠海市斗门区白藤街道第一幼儿园,幼儿园,exact
+ZHSDMQBTHYEY0623,珠海市斗门区白藤湖幼儿园,幼儿园,exact
+zhuhaishidoumenqucuihuyoueryuan,珠海市斗门区翠湖幼儿园,幼儿园,fullpy
+dongfangweicaiyoueryuan,珠海市斗门区东方伟才幼儿园,幼儿园,fullpy
+doumenquronghongyoueryuan,珠海市斗门区容闳幼儿园,幼儿园,fullpy
+jinganzhenzhongxinyoueryuan,珠海市斗门区井岸镇中心幼儿园,幼儿园,fullpy
+xiangshananqieryoueryuan,珠海市斗门区香山安琪儿幼儿园,幼儿园,fullpy
+aimeileyoueryuan,珠海市斗门区白蕉镇爱美乐幼儿园,幼儿园,fullpy
+shidaiqingchengyoueryuan,珠海市斗门区时代倾城幼儿园,幼儿园,fullpy
+jinfanyoueryuan,珠海市金湾区金帆幼儿园,幼儿园,fullpy
+doumenquhongyayoueryuan,珠海市斗门区弘雅幼儿园,幼儿园,fullpy
+xiaobaiheyoueryuan,珠海市斗门区小百合幼儿园,幼儿园,fullpy
+hongshanyoueryuan,珠海市斗门区弘山幼儿园,幼儿园,fullpy
+qianwuzhenwushanzhongxin,珠海市斗门区乾务镇五山中心幼儿园,幼儿园,fullpy
+qiyuanyoueryuan,珠海市启源幼儿园,幼儿园,fullpy
+斗门容闳幼儿园,珠海市斗门区容闳幼儿园,幼儿园,cn
+珠海市金湾金瀚幼儿园,珠海市金湾区金瀚幼儿园,幼儿园,cn
+翠湖,珠海市斗门区翠湖幼儿园,幼儿园,cn
+珠海市斗门区白藤湖幼儿园,珠海市斗门区白藤湖幼儿园,幼儿园,cn
+苹果树,珠海市斗门区苹果树幼儿园,幼儿园,cn
+DOUMENPINGGUOSHUYOUERYUAN,珠海市斗门区苹果树幼儿园,幼儿园,manual-高频65
+ZHUHAIDONGFANGWEICAI,珠海市斗门区东方伟才幼儿园,幼儿园,manual-高频11
+# ===== 小学 =====
+ZHZFSYXX,珠海市斗门区珠峰实验学校,小学,subseq-confirm-高频253
+ZHBTHZXXX,珠海市斗门区白藤湖中心小学,小学,subseq-confirm-高频82
+ZHQWZXXX,珠海市斗门区乾务镇中心小学,小学,subseq-confirm
+ZHDFXX,珠海市斗门区井岸镇东风小学,小学,subseq-confirm
+ZHSDMQXTXX,珠海市斗门区井岸镇新堂小学,小学,subseq-confirm
+ZHSDMQJAZDYXX,珠海市斗门区井岸镇第一小学,小学,exact
+ZHSDMQJAZDEXX,珠海市斗门区井岸镇第二小学,小学,exact
+ZHBJZXXX,珠海市斗门区白蕉镇中心小学,小学,subseq-confirm
+ZHDMQSYXX,珠海市斗门区实验小学,小学,subseq-confirm
+ZHJWQDEXX,珠海市金湾区第二小学,小学,subseq-confirm
+ZHDHXX,珠海市斗门区白蕉镇东和小学,小学,subseq-confirm
+ZHDHXX111,珠海市斗门区白蕉镇东和小学,小学,subseq-confirm
+ZHCYXX,珠海市斗门区白蕉镇成裕小学,小学,subseq-confirm
+ZHDMZBJJSXX,珠海市斗门区斗门镇八甲景胜学校,小学,subseq-confirm
+ZHSXZQCLXX,珠海市香洲区潮联学校,小学,exact
+ZHSXZQYFXX,珠海市香洲区云峰小学,小学,exact
+zhuhaishijinwanqulinghangxiaoxue,珠海市金湾区领航小学,小学,fullpy
+zhuhaishixiangzhouquwenyuanxiaoxue,珠海市香洲区文园小学,小学,fullpy
+doumenquhongyaxuexiao,珠海市斗门区弘雅学校,小学,fullpy
+实验二小,珠海市斗门区第二实验小学,小学,cn-改正
+珠峰,珠海市斗门区珠峰实验学校,小学,cn
+莲洲镇横山中心小学,珠海市斗门区莲洲镇横山中心小学,小学,cn
+ZHDMQSYDEXX,珠海市斗门区第二实验小学,小学,manual-高频181
+ZFSYZX,珠海市斗门区珠峰实验学校,小学,manual-初中字段填珠峰实验

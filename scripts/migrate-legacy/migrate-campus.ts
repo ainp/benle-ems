@@ -1,0 +1,198 @@
+/**
+ * migrate-campus.ts — 校区迁移编排器（P2）
+ *
+ * 把 10 个写库阶段按 DAG 顺序「一键」串起来：统一 dry-run→apply 门禁、
+ * 一次 pg_dump 兜底、阶段间 idmap 自动衔接、对账汇总、断点续跑。
+ *
+ *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122                  # 全链 dry-run（dev）
+ *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --apply          # 全链 apply（dev）
+ *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --prod --apply   # 全链 apply（prod，自动 pg_dump）
+ *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --apply --from=05_orders  # 断点续跑
+ *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --list           # 只打印计划，不执行
+ *
+ * 设计要点：
+ *  - 子进程模式：各阶段脚本自包含（自解析 --apply/--prod/--dept、自带对账/RLS 门禁、失败 exit 1），
+ *    编排器 spawn `npx tsx <script> --dept=N ...` 并继承 stdio，逐阶段检查退出码，首个失败即停。
+ *  - 一次 pg_dump：prod+apply 时只让「首个实际执行的阶段」做整库快照，其余传 --skip-backup。
+ *    （pg_dump 是整库，任一阶段的快照都是有效回滚点；--from 续跑也由其首阶段补一次快照。）
+ *  - dry-run 链限制：各脚本仅 --apply 才落 idmap。故 dry-run 下「上游 idmap 未落库」的阶段无法跑，
+ *    编排器据 DAG 预检 idmap 文件存在性，对这类阶段标记「⏭ 待上游 apply」跳过（而非误报失败）。
+ *  - apply 预检：若 --from 跳过了某个尚未落库的上游依赖，启动前直接拒绝（避免 pg_dump 后半途失败）。
+ */
+import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { getCampusConfig, isDirect } from "./campus-config";
+import { PLATFORM_PHASES } from "./lib/etl";
+
+interface PhaseDef {
+  id: string;        // 脚本名（不含 .ts），同时是 idmap phase 标识
+  desc: string;      // 中文说明
+  deps: string[];    // 上游 phase（来自 loadFrom 反推）
+  classB?: boolean;  // B 类：校区特定业务数据，需一次性人工准备
+  prep?: string;     // B 类准备项说明
+}
+
+/** DAG 顺序（已据各脚本 loadFrom 反推；下游严格在上游之后）。 */
+const PHASES: PhaseDef[] = [
+  { id: "01_org_campus",   desc: "组织/校区（直营挂HQ / 加盟建独立org）", deps: [] },
+  { id: "02_users",        desc: "员工用户",               deps: ["01_org_campus"] },
+  { id: "03_students",     desc: "学生/家长/线索",          deps: ["01_org_campus"], classB: true,
+    prep: "① 导入该城市 SchoolDict ② 03b --dept=N 生成别名草稿 → 人工复核成 school_alias_reviewed.d<N>.csv ③ 按 dry-run 实测命中回填 campus-config.minSchoolHits" },
+  { id: "04_marketing",    desc: "营销活动/优惠领用",        deps: ["01_org_campus", "03_students", "02_users"] },
+  { id: "05_referrals",    desc: "转介绍记录",              deps: ["01_org_campus", "03_students"] },
+  { id: "06_products",     desc: "商品/课程/SKU（平台级）",  deps: [], classB: true,
+    prep: "旧库产品无 dept 字段=平台全局，06_products 迁全量目录；新校区默认复用（organizationId=null 共享），仅加盟需独立 SKU 时才设 organizationId" },
+  { id: "06c_classrooms",  desc: "教室",                   deps: ["01_org_campus"] },
+  { id: "05_orders",       desc: "订单/订单项/期",          deps: ["01_org_campus", "02_users", "03_students", "04_marketing", "06_products"] },
+  { id: "06_payments",     desc: "支付/定金",              deps: ["01_org_campus", "03_students", "05_orders"] },
+  { id: "06m_class_hours", desc: "课时账户（解学生余额）",    deps: ["01_org_campus", "03_students", "05_orders"] },
+];
+
+// ========== 参数 ==========
+const argv = process.argv.slice(2);
+const apply = argv.includes("--apply");
+const prod = argv.includes("--prod");
+const list = argv.includes("--list");
+const target: "dev" | "prod" = prod ? "prod" : "dev";
+const deptArg = argv.find((a) => a.startsWith("--dept="));
+const deptId = deptArg ? parseInt(deptArg.split("=")[1], 10) : NaN;
+const fromArg = argv.find((a) => a.startsWith("--from="));
+const fromPhase = fromArg ? fromArg.split("=")[1] : null;
+
+if (Number.isNaN(deptId)) {
+  console.error("❌ 必须指定 --dept=<旧库 dept_id>（如 --dept=122）");
+  process.exit(1);
+}
+// 校验校区已在 config 登记（未登记会 throw，提示先补 campus-config.ts）
+const cfg = getCampusConfig(deptId);
+
+if (fromPhase && !PHASES.some((p) => p.id === fromPhase)) {
+  console.error(`❌ --from=${fromPhase} 不是合法阶段。可选：${PHASES.map((p) => p.id).join(", ")}`);
+  process.exit(1);
+}
+
+// ========== idmap 文件存在性（与 etl.ts IdMapStore 命名一致）==========
+const IDMAP_DIR = join(process.cwd(), "scripts", "migrate-legacy", "_idmap");
+const deptSuffix = deptId === 114 ? "" : `.d${deptId}`;
+const idmapExists = (phaseId: string) => {
+  // 平台级阶段（06_products）idmap 无 dept 后缀，与 etl.ts loadFrom 保持一致
+  const suffix = PLATFORM_PHASES.has(phaseId) ? "" : deptSuffix;
+  return existsSync(join(IDMAP_DIR, `${phaseId}.${target}${suffix}.json`));
+};
+
+// ========== 执行计划 ==========
+const startIdx = fromPhase ? PHASES.findIndex((p) => p.id === fromPhase) : 0;
+const toRun = PHASES.slice(startIdx);
+const willRunIds = new Set(toRun.map((p) => p.id)); // 本次会执行的阶段
+
+console.log("═".repeat(72));
+console.log(`  校区迁移编排器  dept=${deptId}（${cfg.orgName} / ${isDirect(cfg) ? "直营·HQ" : `加盟·${cfg.orgCode}`}）`);
+console.log(`  目标库=${target.toUpperCase()}  模式=${apply ? "🔴 APPLY" : "🟢 DRY-RUN"}` +
+  `${fromPhase ? `  断点续跑 from=${fromPhase}` : ""}`);
+console.log("═".repeat(72));
+
+// B 类准备项提醒（非 114 即新校区，强提醒）
+if (deptId !== 114) {
+  const bClass = toRun.filter((p) => p.classB);
+  if (bClass.length) {
+    console.log(`\n⚠️  B 类业务数据准备项（每新校区一次性人工准备，工具无法自动生成）：`);
+    for (const p of bClass) console.log(`   · ${p.id}：${p.prep}`);
+    console.log(``);
+  }
+}
+
+// ========== 预检：每阶段依赖是否就绪 ==========
+type PlanRow = { p: PhaseDef; action: "run" | "skip-dryrun" | "blocked"; reason?: string };
+const plan: PlanRow[] = [];
+const satisfiedAfterApply = new Set<string>(); // apply 模式下：已落库 ∪ 本次更早阶段
+for (const id of PHASES.map((x) => x.id)) if (idmapExists(id)) satisfiedAfterApply.add(id);
+
+for (const p of toRun) {
+  if (apply) {
+    // apply：依赖必须「已落库」或「本次更早阶段会产出」
+    const missing = p.deps.filter((d) => !satisfiedAfterApply.has(d) && !willRunIds.has(d));
+    if (missing.length) {
+      plan.push({ p, action: "blocked", reason: `依赖未就绪：${missing.join(", ")}（--from 跳过了未落库的上游）` });
+    } else {
+      plan.push({ p, action: "run" });
+      satisfiedAfterApply.add(p.id); // 本阶段 apply 后将产出 idmap，供下游
+    }
+  } else {
+    // dry-run：不落 idmap，依赖必须「已在磁盘」
+    const missing = p.deps.filter((d) => !idmapExists(d));
+    if (missing.length) {
+      plan.push({ p, action: "skip-dryrun", reason: `上游 idmap 未落库：${missing.join(", ")}` });
+    } else {
+      plan.push({ p, action: "run" });
+    }
+  }
+}
+
+// 打印计划
+console.log(`📋 执行计划（共 ${toRun.length} 阶段）：`);
+for (const { p, action, reason } of plan) {
+  const mark = action === "run" ? "▶ 执行" : action === "skip-dryrun" ? "⏭ 跳过（待上游 apply）" : "⛔ 阻断";
+  console.log(`   ${mark}  ${p.id.padEnd(16)} ${p.desc}${reason ? `  — ${reason}` : ""}`);
+}
+
+// apply 模式下若有 blocked，拒绝启动（避免 pg_dump 后半途失败）
+const blocked = plan.filter((r) => r.action === "blocked");
+if (blocked.length) {
+  console.error(`\n❌ ${blocked.length} 个阶段依赖未就绪，已拒绝启动。请去掉 --from 或先 apply 缺失的上游阶段。`);
+  process.exit(1);
+}
+
+if (list) {
+  console.log(`\n（--list 仅打印计划，未执行）`);
+  process.exit(0);
+}
+
+// ========== 逐阶段 spawn ==========
+const SCRIPT_DIR = "scripts/migrate-legacy";
+type Result = { id: string; status: "ok" | "fail" | "skipped"; ms: number };
+const results: Result[] = [];
+let firstApplyRun = true; // prod+apply：首个执行阶段做整库快照，其余 --skip-backup
+
+const runnable = plan.filter((r) => r.action === "run").map((r) => r.p);
+const skipped = plan.filter((r) => r.action === "skip-dryrun").map((r) => r.p);
+for (const p of skipped) results.push({ id: p.id, status: "skipped", ms: 0 });
+
+for (const p of runnable) {
+  const args = ["tsx", `${SCRIPT_DIR}/${p.id}.ts`, `--dept=${deptId}`];
+  if (apply) args.push("--apply");
+  if (prod) args.push("--prod");
+  // prod+apply：首阶段统一备份，其余跳过（pg_dump 整库，一次足够）
+  if (prod && apply) {
+    if (firstApplyRun) firstApplyRun = false;
+    else args.push("--skip-backup");
+  }
+
+  console.log(`\n${"━".repeat(72)}\n▶▶ 阶段 ${p.id}  ${p.desc}\n${"━".repeat(72)}`);
+  const t0 = Date.now();
+  const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
+  const ms = Date.now() - t0;
+
+  if (r.status !== 0) {
+    results.push({ id: p.id, status: "fail", ms });
+    console.error(`\n❌ 阶段 ${p.id} 失败（退出码 ${r.status}），编排中止。`);
+    console.error(`   修复后可断点续跑：--from=${p.id}${apply ? " --apply" : ""}${prod ? " --prod" : ""}`);
+    printSummary(results);
+    process.exit(1);
+  }
+  results.push({ id: p.id, status: "ok", ms });
+}
+
+printSummary(results);
+console.log(`\n✅ 编排完成：${results.filter((r) => r.status === "ok").length} 阶段执行` +
+  `${skipped.length ? ` / ${skipped.length} 待上游 apply` : ""}。` +
+  `${apply ? "" : "（dry-run 未落库；fresh 校区下游需 --apply 逐阶段衔接）"}`);
+
+function printSummary(rs: Result[]) {
+  console.log(`\n${"═".repeat(72)}\n  迁移汇总  dept=${deptId}  ${target.toUpperCase()}  ${apply ? "APPLY" : "DRY-RUN"}\n${"═".repeat(72)}`);
+  for (const r of rs) {
+    const icon = r.status === "ok" ? "✅" : r.status === "fail" ? "❌" : "⏭";
+    const t = r.ms ? `${(r.ms / 1000).toFixed(1)}s` : "—";
+    console.log(`   ${icon} ${r.id.padEnd(16)} ${r.status.padEnd(8)} ${t}`);
+  }
+}

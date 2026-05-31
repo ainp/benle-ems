@@ -1,0 +1,269 @@
+/**
+ * ETL 迁移框架（Phase 0 地基）
+ *
+ * 提供所有迁移脚本共用的：
+ *  - dry-run 默认 / --apply 才写库（§4.2）
+ *  - 目标库 dev/prod 切换（prod 走 SSH 隧道，§4.7）
+ *  - ID 映射持久化 _idmap/<phase>.json（断点续跑 + 幂等，§4.5）
+ *  - 写 prod 前强制 pg_dump 备份门禁（§4.1）
+ *  - RLS 绕过写入后可见性校验（§4.3）
+ *  - 单事务原子写入（§4.2）
+ *
+ * 用法约定：
+ *   npx tsx scripts/migrate-legacy/01_org_campus.ts              # dry-run + dev（默认）
+ *   npx tsx scripts/migrate-legacy/01_org_campus.ts --apply      # 写 dev
+ *   npx tsx scripts/migrate-legacy/01_org_campus.ts --prod --apply  # 写 prod（需先开隧道 + 设 PROD_DIRECT_URL）
+ */
+import "dotenv/config";
+import { config } from "dotenv";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { PrismaClient, Prisma } from "@prisma/client";
+import mysql from "mysql2/promise";
+
+config({ path: ".env.development.local" });
+
+const ROOT = join(process.cwd(), "scripts", "migrate-legacy");
+const IDMAP_DIR = join(ROOT, "_idmap");
+
+// ========== 命令行参数 ==========
+
+export interface EtlOptions {
+  apply: boolean; // true=真写库；false=dry-run 只打印
+  target: "dev" | "prod"; // 目标库
+  phase: string; // 阶段标识（用于 idmap 文件名 + 备份标记）
+  deptId: number; // 迁移目标校区（旧库 system_dept.id）；默认 114（斗门珠峰，向后兼容）
+  skipBackup: boolean; // true=跳过本阶段 pg_dump（编排器已统一备份时用，见 migrate-campus.ts）
+}
+
+export function parseEtlOptions(phase: string): EtlOptions {
+  const argv = process.argv.slice(2);
+  const apply = argv.includes("--apply");
+  const target: "dev" | "prod" = argv.includes("--prod") ? "prod" : "dev";
+  const deptArg = argv.find((a) => a.startsWith("--dept="));
+  const deptId = deptArg ? parseInt(deptArg.split("=")[1], 10) : 114;
+  if (Number.isNaN(deptId)) throw new Error(`--dept 参数非法：${deptArg}`);
+  const skipBackup = argv.includes("--skip-backup");
+  return { apply, target, phase, deptId, skipBackup };
+}
+
+export function banner(opts: EtlOptions) {
+  const mode = opts.apply ? "🔴 APPLY（真写库）" : "🟢 DRY-RUN（只打印，不写库）";
+  console.log("═".repeat(64));
+  console.log(`  Phase: ${opts.phase}   校区 dept=${opts.deptId}   目标库: ${opts.target.toUpperCase()}   模式: ${mode}`);
+  console.log("═".repeat(64));
+}
+
+// ========== Prisma 连接（按目标库切换）==========
+
+export function getPrisma(opts: EtlOptions): PrismaClient {
+  let url: string | undefined;
+  if (opts.target === "prod") {
+    // prod：本地经 SSH 隧道连 prod PG。隧道 URL 从 PROD_DIRECT_URL 读（不落 git/history）
+    url = process.env.PROD_DIRECT_URL;
+    if (!url) {
+      throw new Error(
+        "缺少 PROD_DIRECT_URL。请先开隧道：\n" +
+          "  ssh -N -L 15432:127.0.0.1:21432 deploy@ems.ben-le.cn\n" +
+          "再用解密的 prod superuser 凭证导出（勿写 shell history，用 read -s）：\n" +
+          "  export PROD_DIRECT_URL='postgresql://<user>:<pwd>@127.0.0.1:15432/<db>?schema=public'"
+      );
+    }
+  } else {
+    // dev：用 superuser DIRECT_URL（绕 RLS，确保迁移可写所有表）
+    url = process.env.DIRECT_URL ?? process.env.DATABASE_URL;
+    if (!url) throw new Error("缺少 DIRECT_URL/DATABASE_URL（.env.development.local）");
+  }
+  return new PrismaClient({ datasourceUrl: url });
+}
+
+// ========== 旧库连接（只读阿里云 RDS）==========
+
+export async function getLegacyConn() {
+  return mysql.createConnection({
+    host: process.env.LEGACY_DB_HOST,
+    port: parseInt(process.env.LEGACY_DB_PORT || "3306"),
+    user: process.env.LEGACY_DB_USER,
+    password: process.env.LEGACY_DB_PASSWORD,
+    database: process.env.LEGACY_DB_NAME,
+    charset: "utf8mb4",
+    connectTimeout: 15000,
+  });
+}
+
+// ========== ID 映射持久化（_idmap/<phase>.json）==========
+
+type IdMapData = Record<string, Record<string, string>>; // { table: { oldId: newId } }
+
+/**
+ * 平台级阶段：idmap 全平台单份、无 dept 后缀（产品目录 organizationId=null 全平台共享）。
+ * 下游 loadFrom 这些阶段时强制无后缀，避免按校区后缀找不到（各校区共用同一套 spu/sku 映射）。
+ * 编排器 migrate-campus.ts 的 idmapExists 预检亦复用此集合，保持一致。
+ */
+export const PLATFORM_PHASES = new Set<string>(["06_products"]);
+
+export class IdMapStore {
+  private data: IdMapData = {};
+  // target 隔离：dev/prod 的新 id 不同，必须分文件，否则跨环境串库
+  // dept 隔离：多校区迁移各自独立 idmap，否则 114/122 互相覆盖。
+  //   dept=114（珠峰，首迁模板）无后缀 → 向后兼容现有 idmap + 53 个 verify 脚本；
+  //   其它校区加 .d<dept> 后缀。
+  constructor(private phase: string, private target: "dev" | "prod", private deptId: number = 114) {}
+
+  /** dept 后缀：114 空（兼容旧文件名），其它 .d<dept> */
+  private deptSuffix(): string {
+    return this.deptId === 114 ? "" : `.d${this.deptId}`;
+  }
+
+  private file() {
+    return join(IDMAP_DIR, `${this.phase}.${this.target}${this.deptSuffix()}.json`);
+  }
+
+  load(): this {
+    if (existsSync(this.file())) {
+      this.data = JSON.parse(readFileSync(this.file(), "utf8"));
+    }
+    return this;
+  }
+
+  save() {
+    if (!existsSync(IDMAP_DIR)) mkdirSync(IDMAP_DIR, { recursive: true });
+    writeFileSync(this.file(), JSON.stringify(this.data, null, 2), "utf8");
+  }
+
+  /** 读取其它 phase 的 idmap（跨阶段引用，如订单引用 campus）——同 target + 同 dept */
+  loadFrom(otherPhase: string): IdMapData {
+    // 平台级上游（如 06_products 全局产品）无 dept 后缀；其余按本阶段 dept 后缀
+    const suffix = PLATFORM_PHASES.has(otherPhase) ? "" : this.deptSuffix();
+    const f = join(IDMAP_DIR, `${otherPhase}.${this.target}${suffix}.json`);
+    return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {};
+  }
+
+  set(table: string, oldId: string | number, newId: string) {
+    (this.data[table] ??= {})[String(oldId)] = newId;
+  }
+  get(table: string, oldId: string | number): string | undefined {
+    return this.data[table]?.[String(oldId)];
+  }
+  require(table: string, oldId: string | number): string {
+    const v = this.get(table, oldId);
+    if (!v) throw new Error(`[idmap] 未找到 ${table} 旧ID=${oldId}（请先跑前置 phase）`);
+    return v;
+  }
+  all(table: string): Record<string, string> {
+    return this.data[table] ?? {};
+  }
+}
+
+// ========== 写 prod 前强制 pg_dump 备份门禁（§4.1）==========
+
+const VPS = {
+  host: process.env.VPS_HOST || "ems.ben-le.cn",
+  user: process.env.VPS_USER || "deploy",
+  port: process.env.VPS_PORT || "22",
+};
+
+/**
+ * apply + prod 时强制：检查 VPS 上当日是否已有本 phase 的 pg_dump 快照，无则触发一次。
+ * 在 VPS 上 docker exec pg_dump（落 VPS 本地 /opt/ems/backups，免传输）。
+ */
+export function ensureProdBackup(opts: EtlOptions) {
+  if (!(opts.apply && opts.target === "prod")) return; // 仅 prod+apply 强制
+  if (opts.skipBackup) {
+    console.log(`\n🛡  [备份门禁] 跳过：编排器已统一 pg_dump（--skip-backup）`);
+    return;
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const remoteDir = "/opt/ems/backups";
+  const tag = `premig_${opts.phase}_d${opts.deptId}_${day}`;
+  console.log(`\n🛡  [备份门禁] 检查/创建 prod 整库快照 ${tag} ...`);
+  const script = `set -e
+mkdir -p ${remoteDir}
+cd /opt/ems && set -a && . .env.production.local && set +a
+if ls ${remoteDir}/${tag}*.sql.gz >/dev/null 2>&1; then
+  echo "已存在当日快照，跳过"; exit 0
+fi
+docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" postgres-claude \
+  pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner | gzip > ${remoteDir}/${tag}_$(date +%H%M%S).sql.gz
+echo "✅ 快照已生成"
+ls -lh ${remoteDir}/${tag}*.sql.gz`;
+  const out = execFileSync(
+    "ssh",
+    ["-p", VPS.port, `${VPS.user}@${VPS.host}`, script],
+    { encoding: "utf8" }
+  );
+  console.log(out.trim());
+}
+
+// ========== RLS 可见性校验（§4.3）==========
+
+export interface VisibilityProbe {
+  actual: number;
+  expected: number;
+  label: string;
+}
+
+/**
+ * 在【已有事务内】切到 ems_app 视角 + 设 org 上下文，断言 runtime 可见行数 == 期望。
+ * 因迁移用 superuser 绕 RLS，orgId/campusId 填错也不报错 → 必须在 commit 前内联校验：
+ * 校验失败 throw → 整个事务回滚（apply 时写错的脏数据当场撤销，不会落 prod）。
+ *
+ * ⚠️⚠️ 只对【真正受 RLS 约束的业务表】有效（Phase 3+ 学生/订单/课时等 11 张表）。
+ *    organizations / campuses 是租户根/骨架表，**不受 RLS**（错误 org 上下文也可见）→
+ *    对它们调用本函数是空校验，挡不住写错。骨架表请改用「唯一性 + 归属」断言（见 01_org_campus.ts）。
+ *
+ * ⚠️ 必须放在事务 fn 的【最后一步】：SET LOCAL ROLE ems_app 后本事务不能再做 superuser 写操作。
+ *    SET LOCAL 随事务结束自动失效，不影响 commit 与后续连接。
+ */
+export async function assertVisibleInTx(
+  tx: Prisma.TransactionClient,
+  orgId: string,
+  probe: (tx: Prisma.TransactionClient) => Promise<VisibilityProbe[]>
+) {
+  await tx.$executeRawUnsafe(`SET LOCAL ROLE ems_app`);
+  await tx.$executeRawUnsafe(`SELECT set_config('app.current_org_id', $1, true)`, orgId);
+  await tx.$executeRawUnsafe(`SELECT set_config('app.enforce_rls', 'true', true)`);
+  const results = await probe(tx);
+  for (const r of results) {
+    const ok = r.actual === r.expected;
+    console.log(`   ${ok ? "✅" : "❌"} RLS 可见性 [${r.label}]: 实际 ${r.actual} / 期望 ${r.expected}`);
+    if (!ok)
+      throw new Error(
+        `RLS 可见性校验失败 [${r.label}]：实际 ${r.actual} != 期望 ${r.expected}（orgId/campusId 写错？事务已回滚）`
+      );
+  }
+}
+
+// ========== 单事务运行包装（§4.2）==========
+
+/**
+ * dry-run：执行 fn 但最后回滚（看真实写入条数又不留痕）。
+ * apply：执行 fn 并提交。任一异常整体回滚。
+ */
+export async function runInTx<T>(
+  prisma: PrismaClient,
+  opts: EtlOptions,
+  fn: (tx: Prisma.TransactionClient) => Promise<T>
+): Promise<T> {
+  if (opts.apply) {
+    return prisma.$transaction(fn, { timeout: 600_000, maxWait: 30_000 });
+  }
+  // dry-run：在事务里跑完后强制回滚，验证逻辑可执行又不落库
+  let result!: T;
+  try {
+    await prisma.$transaction(async (tx) => {
+      result = await fn(tx);
+      throw new DryRunRollback();
+    }, { timeout: 600_000, maxWait: 30_000 });
+  } catch (e) {
+    if (!(e instanceof DryRunRollback)) throw e;
+  }
+  return result;
+}
+
+class DryRunRollback extends Error {}
+
+export function listIdMaps(): string[] {
+  return existsSync(IDMAP_DIR) ? readdirSync(IDMAP_DIR).filter((f) => f.endsWith(".json")) : [];
+}

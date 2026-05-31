@@ -42,6 +42,8 @@ export async function buildCourseItems(
     const sku = skuMap.get(item.skuId);
     if (!sku) throw new Error(`课时规格 ${item.skuId} 不存在`);
     const skuLabel = sku.name ?? `${sku.period}课时包`;
+    // 0) 上下架校验（后端防御：防绕过前端选课列表直接提交已下架/回收的 skuId）
+    if (sku.status !== 1) throw new Error(`规格「${skuLabel}」已下架，无法下单`);
     // 1) 可售校区白名单校验
     const allowList = Array.isArray(sku.availableCampusIds)
       ? (sku.availableCampusIds as string[])

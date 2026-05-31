@@ -26,6 +26,23 @@ async function main() {
 
   console.log("🚀 生产环境种子数据（最小集）...\n");
 
+  // ── 0. HQ 总部 Organization（M2.6 多租户最顶层） ──
+  // Why: 重置后必须先有 HQ，否则下游业务表 organizationId 无法挂载、RLS 写入全部阻断；
+  //   service 层禁止 UI 创建 code='HQ'，由 seed 兜底
+  const hqOrg = await prisma.organization.upsert({
+    where: { code: "HQ" },
+    update: {},
+    create: {
+      code: "HQ",
+      name: "本乐戏剧教育总部",
+      shortName: "总部",
+      type: "direct",
+      status: 1,
+      dataOwnership: "hq_only",
+    },
+  });
+  console.log(`✅ HQ 总部: id=${hqOrg.id}`);
+
   // ── 1. 角色 ──
   const roles = [
     { name: "超级管理员", code: "super_admin", description: "拥有所有权限", sort: 0 },

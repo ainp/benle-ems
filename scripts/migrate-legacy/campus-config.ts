@@ -1,0 +1,71 @@
+/**
+ * campus-config - 校区迁移参数表（产品化迁移工具的单一配置源）
+ *
+ * 每个旧库 dept 一条配置，消除脚本里硬编码的 TARGET_DEPT=114 / HQ_CODE。
+ * 迁新校区 = 这里加一条 + 跑编排器 `migrate-campus.ts --dept=N`。
+ *
+ * 关键语义：
+ *  - franchise=0 直营 → 共用总部 org（orgCode=HQ，dataOwnership=hq_only）
+ *  - franchise≠0 加盟 → 独立 org（orgCode 唯一，dataOwnership=franchisee_only），触发多租户 RLS 隔离
+ *  - priceTier：1=标准档 / 2=优惠档（影响价格引擎取 price 还是 priceB）
+ */
+
+export interface CampusConfig {
+  deptId: number;
+  /** 1=标准档 2=优惠档 */
+  priceTier: 1 | 2;
+  /** 旧库 system_dept.franchise：0=直营，非 0=加盟 */
+  franchise: number;
+  /** 运营主体（Organization）：直营统一 HQ；加盟各自独立 code */
+  orgCode: string;
+  orgName: string;
+  orgShortName: string;
+  /** Organization.type */
+  orgType: "direct" | "franchise";
+  /** 数据归属：直营 hq_only / 加盟 franchisee_only */
+  dataOwnership: "hq_only" | "franchisee_only" | "shared";
+  /** 校区所在城市（用于 03_students 学校字典 SchoolDict 按城市匹配） */
+  city: string;
+  /**
+   * 03_students 学校命中退化门禁下限：实际命中 < 此值 → 疑似别名表/字典退化，回滚不写库。
+   * 按各校区字典覆盖度设定（珠海全量字典实测 749 → 740；新校区按草稿命中保守取值，
+   * 字典覆盖不全/暂不映射学校时可设 0 关闭门禁）。
+   */
+  minSchoolHits: number;
+}
+
+export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
+  // 斗门珠峰（已迁，模板）：直营、优惠档、挂总部 HQ
+  114: {
+    deptId: 114, priceTier: 2, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部",
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 740,
+  },
+  // 武汉中南（第二校区验证，加盟）：独立 org，验多租户 RLS 隔离
+  // priceTier 待确认（暂按优惠档，验证时核对旧库实际定价档）
+  122: {
+    deptId: 122, priceTier: 2, franchise: 1,
+    orgCode: "WHZN", orgName: "武汉中南校区", orgShortName: "武汉中南",
+    orgType: "franchise", dataOwnership: "franchisee_only", city: "武汉",
+    // 武汉字典已补全量（1875 校，幼812/小724/初339）→ dev dry-run 实测命中 460/823（56%）。
+    // reviewed 别名表 85 条全命中 SchoolDict。门禁取 420（460 减 ~40 余量）：
+    // 防别名表/字典灾难性退化，又容忍后续补录少量缺失校（玉红/军区/瑞景/水果湖一等）带来的小幅波动。
+    minSchoolHits: 420,
+  },
+};
+
+export function getCampusConfig(deptId: number): CampusConfig {
+  const c = CAMPUS_CONFIG[deptId];
+  if (!c) {
+    throw new Error(
+      `campus-config 未配置 dept=${deptId}。请先在 campus-config.ts 添加该校区配置` +
+        `（priceTier/franchise/orgCode 等），再运行迁移。`
+    );
+  }
+  return c;
+}
+
+/** 是否直营（挂总部 HQ）；加盟走独立 org + 多租户隔离 */
+export function isDirect(c: CampusConfig): boolean {
+  return c.franchise === 0;
+}

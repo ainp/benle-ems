@@ -211,7 +211,8 @@ export async function getAllCoursesSimple() {
     select: {
       id: true, name: true, categoryId: true,
       category: { select: { id: true, name: true } },
-      skus: { select: SKU_WITH_TEMPLATES_SELECT, orderBy: SKU_ORDER_BY },
+      // 下单/排课选课入口：仅带出上架 SKU（status=1），下架/回收规格不可被选下单
+      skus: { where: { status: 1 }, select: SKU_WITH_TEMPLATES_SELECT, orderBy: SKU_ORDER_BY },
     },
     orderBy: { sort: "asc" },
   });

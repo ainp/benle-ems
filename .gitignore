@@ -55,5 +55,14 @@ tiny_test.*
 postgres_data/
 meilisearch_data/
 
+# 旧数据迁移：dump 与 ETL 中间产物含 PII（手机号）+ 密码 hash，绝不提交
+# ⚠️ 禁止用全局 *.sql —— 会静默忽略 prisma/migrations/**/migration.sql（迁移命脉，lessons #139/#140）
+scripts/migrate-legacy/_data/
+scripts/migrate-legacy/_idmap/
+scripts/migrate-legacy/**/*.sql
+# .sql.gz / .dump 是 dump 专用后缀（prisma 迁移不产生），可全局忽略
+*.sql.gz
+*.dump
+
 # Claude Code
 .claude/

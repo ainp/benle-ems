@@ -2378,3 +2378,82 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 - **bash `set -e` + `local x; x=$(cmd)` 两行写法陷阱（Codex stop-time 第五轮拦截）**：deploy.sh 用 `set -euo pipefail`。**关键事实**：`grep -c pattern` 在 0 匹配时退出码 1（不是 0）；远端 pipeline `docker logs ... | grep -c '...'` pipefail 时整管道退出码 = grep 的 1；ssh 远端命令传播到本地 ssh 进程也是退出码 1。**陷阱**：`local x; x=$(ssh_cmd "...")` 两行写法里，第二行**纯赋值**的退出码 = 命令替换内命令的退出码 → set -e 触发让脚本提前 exit，**根本走不到下方 `if [ "$x" -gt 0 ]` 判定**。健康路径（0 个 Authentication failed）就这样被误终止。**对比**：`local x=$(cmd)` 一行写法里，local 命令自身永远返回 0，命令替换的失败不传播到 set -e。**修复**：① `... | grep -c '...' || true` 兜底让命令替换永远成功 ② 或一行 `local x=$(...)` 写法 ③ 或 `auth_fail_cnt=$(... || true)`。本次坑出现在两处（PROBE 失败也丢详细错误消息 / 日志门禁误退出），全部加 `|| true`。**教训**：bash set -e 对命令替换的行为是「单行 local 容忍 / 多行赋值触发」这种反直觉的非对称——任何在 set -e 下用命令替换接 grep -c / wc -l 等"无匹配返非 0"工具的代码都必须显式 `|| true`，否则健康路径都会爆炸。
 
 - **复合门禁 = HTTP ready + 真实 DB 探测 + 日志清白窗口（Codex stop-time 第三/四轮拦截）**：第一版修复只加了 `restart app-claude + 等 /api/health 200`——但 /api/health 是纯字面量 `{status:"ok"}` 路由（lessons #79），跟数据库连接零关系。Codex 第三轮指出"ssh-deploy 新门禁不能证明 ems_app 运行时连接可用"——精准切中：HTTP 200 是必要不充分条件。第二版加了 prisma $queryRaw 真实探测，但用 `docker logs --since 35s` 相对时间窗，**5s buffer 会回溯到 restart 完到首次 PROBE 之间的瞬时 BullMQ 冷启动期**——健康路径也可能在那段窗口里捕获到 0-1 次连接初始化的瞬时错误 → false positive 误 fail 部署，Codex 第四轮拦截"日志门禁在健康路径会让部署失败"。**最终复合门禁三件套**：① `/api/health` 200（Next.js HTTP 通路就绪）② `docker exec app-claude node -e "prisma.\$queryRaw\`SELECT 1\`"` 首次 PROBE_OK（ems_app + 连接池 + prisma 全链路通）③ 在 VPS 本机抓 RFC3339 时间戳 `date -u -Iseconds` 作为日志窗口起点 → sleep 30s（让 BullMQ outbox-worker every 5s 跑 6+ tick）→ 二次 PROBE_OK（连接池稳定）+ `docker logs --since '<probe_done_at>'` 必须 0 个 Authentication failed（绝对时间戳精准锁窗口，不回溯 BullMQ 异步路径冷启动期）。任一失败 err 终止部署，附 md5sum 排查指引。**教训三层**：① **状态变更后的"系统已恢复"判定必须包含**该状态的真实使用路径**，不能只看代理指标**——HTTP up ≠ DB ok；缓存 hit ≠ 数据正确；queue 在跑 ≠ message 没丢。② **时间窗口探测必须用绝对时间戳锚定关键事件之后**，相对时间 `--since Ns` 在多步流程里容易意外回溯到健康但有瞬时错误的启动窗口（健康路径也会被误判）。③ Codex 多轮 stop-time review 的拦截价值：每次都更精细——「探测是否覆盖真正会出问题的代码路径」→「健康路径会不会被误判」，对 prod 关键变更必须有此自检；靠人脑一次想全很难，靠 review gate 逐轮收敛是最稳的工程实践。
+
+### #212 — seed 必须预设 HQ 总部 Organization：M2.6 RLS deny-by-default 下重置后的"系统可用前置"
+
+2026-05-28。VPS+七牛云全量重置后，用户问"总部是否应该 seed 预设（好像不让建总部）"——这是一个**"重置后首次初始化"路径上的隐性铁律**，#211 上线后变得致命。
+
+- **症状链**：① `Organization` schema `type` 只允 `direct/franchisee`，**code='HQ' 在 service 层硬拒**（`organization.service.ts:50` `throw new Error("HQ 编号保留给总部，不可手动创建")`）——这是有意设计（HQ 是平台单例，不应被 UI 当成普通加盟商创建/删除） ② seed 跑完后 HQ 不存在 + #211 deny-by-default 已上线 → ems_app 连接所有业务表写入都会被 `WITH CHECK (organizationId = current_org)` policy 阻断 ③ super_admin 登录后看到的是**空系统**且**无任何创建入口**——HQ 的 backfill API（`/api/admin/backfill-organization-layer`）虽然能补，但属于"知道才知道"的隐藏入口，新部署/灾难恢复极易遗漏。
+
+- **根因：HQ 是隔离顶层的『锚点行』，不是业务数据**——所以预设它和"擅自修改测试数据"不冲突。区分依据：**没有它系统根本起不来的最小骨架（角色、HQ、admin、字典）vs 真实运营产物（订单、学生、班级）**。前者由 seed 兜底是工程纪律，后者动它才叫违反铁律。同理：6 个 role / admin / class_level 12 条字典 / 7 条优惠政策都属于"骨架"，seed-prod.cjs 早就预设；HQ 只是漏了一项。
+
+- **修复 = seed.ts + seed-prod.cjs + seed-prod.ts 三处 HQ upsert（幂等 update:{}）**：① dev `seed.ts` 顶部 upsert HQ（code='HQ' / type='direct' / dataOwnership='hq_only' / shortName='总部' / name='本乐戏剧教育总部'）+ **下游 13 张 RLS 业务表 create/upsert 全部显式传 `organizationId: hqOrg.id`**（campuses/leads/visits/students/orders/agreements/payments/refunds/classes/schedules/attendances/homeworks/class_hours，对照 `backfill-organization-layer` 的 13 表清单 1:1） ② prod `seed-prod.cjs/.ts` 只 upsert HQ，业务表不动（prod 业务数据由真实运营产生）。**CourseSku 故意保留 null**——schema 注释明确 `null = 总部标准 SKU，全平台可见可下单`，是 catalog 表的有意设计。
+
+- **service 层硬拒规则不放宽**：考虑过"放宽 service 让 super_admin 也能从 UI 建 HQ"，决策**不放宽**——HQ 是平台单例，UI 暴露建按钮会让人误以为可建多个总部（multi-tenant 多公司型 SaaS 才会这样设计，本项目是单公司多加盟商架构）。service 拒 + seed 兜底是正确的"权力下沉"分工：UI 层避免误用，seed 层保证可用。
+
+- **dev 验证策略：不清库（铁律：现有测试数据绝不擅自修改）+ mini smoke**：① tsc 0 错 ② 22 项断言验证脚本 `scripts/verify-seed-hq-dev.mjs`：A 段源码 grep（HQ upsert + 13 处 organizationId + 三份 seed 都有 HQ 兜底）+ B 段 mini smoke（HQ upsert 跑两次行数不变 + visit 表带 organizationId 写入回读 + 清理）+ C 段 schema 一致性（13 表 organizationId 字段全存在）。**为什么用 visit 不用 lead 做 smoke**：Lead.studentId 是 unique 约束，dev 库 student 已全有 lead → P2002 失败；Visit 无 unique 约束适合做"插一条立刻删"的非破坏性 smoke。
+
+- **回填 API 的角色重新定位**：`/api/admin/backfill-organization-layer` 不再是"首次初始化入口"，而是**存量数据修复入口**——补 organizationId IS NULL 的历史行（M0 升级时未填、第三方导入未填等场景）。新部署完全依赖 seed，回填 API 只在数据修复场景调用。**教训**：admin API 充当"系统初始化入口"是反模式——文档负担重 + 新人不知道 + 灾难恢复易遗漏；任何"系统起来前必须存在的最小骨架"都应该走 seed。
+
+- **类比扩展：所有"隔离顶层锚点"都该 seed 预设**——HQ 是 organization 层的锚点；未来若引入更高层（如多公司控股集团）也该同样处理。**判据**：如果删掉这行系统就起不来（缺它登录后看到空白 + 无创建入口），就 seed 预设。
+
+- **prod 部署后立即踩坑：`cmd_db_reset` 跑的是镜像里的 seed-prod.cjs 旧版**——`./deploy.sh prod db-reset` 步骤 7/7 走的是 `docker exec app-claude node /app/prisma/seed-prod.cjs`，容器是上次 ssh-deploy 时构建的镜像快照。**本地改了 seed 但还没 ssh-deploy 就跑 db-reset → seed 改动不生效 → HQ 不会被建出来**。本次发现路径：用户重置后报"加盟商管理仍然没有总部"，验证 `docker exec app-claude grep HQ /app/prisma/seed-prod.cjs → 0 命中` 确认是镜像快照陈旧。**修复**：`cmd_db_reset` 步骤 7/7 之前加自动 docker cp 子步骤（scp 本地 prisma/seed*.{ts,cjs} 到 **VPS /tmp**（不是 /opt/ems/prisma —— ssh-deploy 历史只在 VPS 顶层放 compose+env，从未建过 prisma/ 子目录，Codex stop-time review 抓到 scp 父目录不存在的 bug）→ docker cp 覆盖容器 /app/prisma/ 里的旧版 → rm /tmp 中转文件），秒级开销，保证 db-reset 始终用本地最新 seed。**风险兜底**：本地 schema 改了但镜像里 prisma client 没更新时 seed 会失败给字段错误，提示用户先 ssh-deploy 一并部署 schema/client；不偷做事。**通用原则**：**容器是镜像快照，不是源码视图**——任何"在容器内跑本地代码"的命令都隐含"代码版本=镜像 build 时刻"的语义；要保证本地改动生效，要么重 build 镜像（重）要么 docker cp 覆盖（轻）。
+
+- **`./deploy.sh prod seed` 误走 dev 入口的隐藏陷阱**：`cmd_seed` 调 `npx prisma db seed` → `package.json` 的 `prisma.seed: "tsx prisma/seed.ts"` → **dev seed（含 60+ 学生 / 100+ 订单 / 60 线索等测试数据生成器）**。在 prod 误跑 `./deploy.sh prod seed` 会把测试数据全部灌进生产库——比 db-reset 之后的 HQ 缺失更危险，且无任何提示。**修复**：`cmd_seed` 按 `$ENV` 分叉，prod 直接 `node /app/prisma/seed-prod.cjs`（顺手 docker cp 最新版），dev 仍走 `npx prisma db seed` 复用 prisma config。**根因**：`package.json prisma.seed` 是 Prisma 单一入口设计，不区分环境；多环境项目应该**避免依赖 `prisma db seed` 单入口配置**，而是 deploy 脚本按 ENV 明确分叉。**通用原则**：**单入口配置在多环境项目里是反模式**——单入口意味着"环境差异隐藏在某处文档里"，遗忘成本是数据灾难；deploy 脚本显式按 ENV 分叉，差异写在执行路径上而不是配置文件上，肉眼可见。
+
+### #213 — 旧库 status/枚举语义【逐表不同】：product 是 mall 模块（spu 1上架/0下架/-1回收），与 system（0正常/1停用）完全相反，严禁跨表复用 mapStatus
+
+2026-05-29。课程聚合改造（84 spu→34 逻辑课程）时 Codex stop-time review 抓到"迁移脚本会把旧系统禁用/回收课程重新上架"。深挖发现是 **Phase 4 第一遍就埋的语义颠倒 bug**：
+
+- **症状**：`06_products.ts` 全程复用 `system_dept` 的 `mapStatus = s===0?1:0`，但 `product_spu` 用的是**芋道 mall 模块**枚举，语义完全相反 → 旧上架（status=1，73 个）被映射成新 0 禁用、旧下架（status=0，22 个）被映射成新 1 启用。课程列表上下架状态整体颠倒。
+- **根因（同系统不同模块枚举相反）**：芋道 `mall.ProductSpuStatus` 自定义枚举 = `-1 回收(RECYCLE) / 0 下架(DISABLE) / 1 上架(ENABLE)`；而 `system_dept/system_user` 用 `0=正常 / 1=停用`。**两套相反**。更坑的是 `product_category` 是第三套（mall `CommonStatusEnum` 0=开启），`product_sku` 干脆**没有 status 列**（只能跟随父 spu）。
+- **实证手段（不靠记忆，找 ground truth）**：query 旧库 `product_spu` status 分布（-1:7 / 0:22 / 1:73）+ 业务对照——`2024春/秋(已过期)=status0`、`2025/2026(在售)=status1`，决定性证明 **1=上架**。`SHOW COLUMNS ... LIKE 'status'` 确认 sku 无该列。
+- **修复**：拆两个映射——`mapStatus`（category 用，0 开启→新1）+ `mapSpuStatus = s===1?1:0`（spu/sku 用，1 上架→新1启用，0/-1→新0禁用）；Goods/Course/SKU 三处 spu 状态全换。合并课 status 用**组内 OR 聚合**（`Math.max`，任一年季上架则课程上架，不复活全回收/下架的归并组）；SKU 跟随父 spu 状态（undefined 兜底 0 禁用，保守不复活）。dev dry-run 验证：修正前 Course 下架 25/34（颠倒），修正后 27 上架/7 下架（对齐旧库 73 个上架 spu）。
+- **通用原则（扩展 MEMORY"金额逐表必核"）**：迁移老生常谈"金额单位逐表不同"同样适用于 **status/枚举/类型字段**——**同一旧系统不同模块（mall vs system vs infra）的枚举语义可能完全相反**。每个 status/type 字段迁移前必须①查源码枚举定义 或 ②用业务 ground truth 实证，**严禁跨表复用映射函数**。Codex review 把"颠倒"表述成"重新上架"，但抓得准——任何"状态被无脑统一成某值"都该警惕。
+- **Codex 第二轮（消费侧闭环）——迁移正确性 = 写入语义对 + 下游真的消费这个字段**：迁移侧把下架 SKU 设对 `status=0` 还不够，必须验证销售链路真的过滤。查实 `getAllCoursesSimple`（下单/排课选课的共同数据源）已过滤 `Course.status=1`，但 **include 的 `skus` 未过滤 status** → 上架课程下的下架 SKU 仍出现在销售规格选择里（英文戏剧课 270 SKU 含 116 个下架旧规格全暴露）。**注意 `SKU_WITH_TEMPLATES_SELECT` 被管理列表/详情/下单三处复用，不能改 select 本身（管理列表要看到下架 SKU），只能在下单入口单独加 SKU where**。两处闭环：① 选课入口 `skus: { where: { status: 1 }, ... }` ② `buildCourseItems`（calc-price + createOrder 共用价格构建）加 `if (sku.status !== 1) throw 规格已下架`（后端防御，防绕过前端直传下架 skuId；转期走独立路径不受影响）。**通用原则**：只改写入侧、不验证消费侧 = 假修复；状态字段的迁移必须追到"谁读它、读了做什么过滤"。
+
+### #214 — Phase 5 订单/支付迁移：金额不变量靠"钳制"而非"丢项"守恒 + 跳过项必须分类归因（边界 vs 异常）
+
+2026-05-29。dev 写正式 `05_orders.ts`/`06_payments.ts`/`06c_classrooms.ts` 并 dry-run 全绿。沉淀几条迁移工程通法：
+
+- **金额不变量用「钳制」守恒，不用「丢项」**：新系统硬约束 `period.tuition + period.textbookPaid == item.payPrice`（订单详情/课时账户/退费全靠它）。旧库 265 条脏单 `pay_price=1分` 但 `material_price=¥xxx`（远大于实付）→ 直接搬会破坏不变量。两种错误处理：① 丢弃违例项（数据损失，且这些单可能真实存在）② **钳制**：`textbookPaid = min(textbookPaidRaw, payPrice)`、`tuitionPaid = payPrice - textbookPaid`。选 ② —— 不变量恒成立、项不丢、痕迹保留，作为**硬门禁** SQL 复查违例必须为 0。**原则**：迁移目标 schema 的不变量是"必须满足的契约"，源库脏数据要么钳制进契约、要么显式过滤，**绝不能让违例项静默落库破坏下游**。
+
+- **跳过项必须逐类归因，区分「正确边界」与「真异常」**：05_orders 跳过 328 项乍看像 10% 数据损失，深挖分两类——① 50 条跨校区/已删学生整单（学生属 dept 113/115，在珠峰下过单）→ **单校区迁移的正确边界**，不是 bug ② 278 条定金/补差/差价/充值虚拟 spu（spu 690/693/694/713）→ **本就该跳过**（定金走 06_payments→Deposit，不进 OrderItem）。判据：`skipItemNoSpu=0`（无"找不到 spu"的真异常）证明跳过全是预期分类。**原则**：迁移脚本任何 skip/continue 分支都要带计数器 + 归因标签，验收时逐类确认"跳得对"，否则"跳过"会掩盖真正的映射缺陷。
+
+- **运行时动态态字段迁移时初始化为静止值，不硬搬旧快照**：`Classroom.status`（1空闲/2使用中）是排课逻辑运行时驱动的动态态。迁移快照时排课/班级尚未迁、无任何班占用 → 从旧库硬搬"使用中"无意义且误导，**统一初始化为空闲(1)**。**原则**：区分"配置态"（迁移要忠实搬运，如 maxStudent/proportion）vs"运行时态"（应初始化为静止值，由迁移后的业务逻辑自然驱动，如 status/库存/在读人数）。
+
+- **非 RLS 表用「唯一性+数量」断言替代 `assertVisibleInTx`**：classrooms/deposits 不受 RLS（骨架/配置表）→ 没有 org 可见性可验。06c 改用 `COUNT(DISTINCT name) == COUNT(*)`（同校区不重名）+ `total >= rows.length`（数量不退化）双断言。**原则**：RLS 表的迁移收尾门禁是"插入后在 org 上下文可见"；非 RLS 表则退化为业务唯一键 + 数量守恒断言——每类表都要有 commit 前的自检，不能裸 commit。
+
+- **支付渠道 supervise 占 80% → offline + national_supervise（决策 A）**：旧库珠峰 `pay_order.channel_code` supervise 1551/wx 82/alipay 13/null 255。supervise=线下全国监管平台 → 映射新系统 `payMethod=offline, subChannel=national_supervise, channelCode=offline_national_supervise`；线下且已支付(status10)→`reviewStatus=2`（历史单视为财务已核，免得重迁后全堆在待对账）。**原则**：迁移历史已完成单据时，审核/对账类中间态字段应直接置终态，否则会在新系统制造一批"假待办"。
+
+- **钱包→定金按学生汇总（决策 D）**：旧库一学生多钱包（671→2 条 / 1112→3 条），`SUM(balance) GROUP BY student_id HAVING >0` 汇总成 1 条 Deposit；freeze_price 全库为 0 不迁（无损）；流水 transaction 不搬（只迁当前余额快照）。dev 21 条 ¥9100。**原则**：源库一对多、目标库一对一时，先确认聚合口径（求和/取最新/取最大）有业务依据，并在验证脚本断言"每学生最多 1 条"。
+
+### #215 — 平台单例/锚点行只能有一个权威定义源：HQ 被 seed 与 01_org_campus 双重定义、值冲突，迁移 apply 会覆盖 seed
+
+2026-05-29。prod 全链重迁跑到 C1（01_org_campus）dry-run 时现场抓到：脚本对 HQ 的 upsert 值（`dataOwnership=shared` + 文案「本乐戏剧教育（总部）/本乐总部」）与 `seed-prod.cjs` 的权威定义（`hq_only` + 「本乐戏剧教育总部/总部」）**不一致**，且 01 的 `upsert.update` 分支会**主动覆盖** name/shortName/type/status/dataOwnership → apply 会把 seed 刚建好的 HQ 改写。
+
+- **根因：双权威源（two sources of truth）**。HQ 是平台单例锚点（lessons #212），M2.6 后权威定义集中在 `seed-prod.cjs`（`hq_only`）+ `backfill-organization-layer`（`hq_only`）。而 `01_org_campus.ts` 是 Phase 1 早期写的，沿用 schema 默认 `shared`，没跟上 M2.6 约定——两处各写一份、值还不同。
+- **影响评估要诚实分级**：`dataOwnership` 当前**不被 RLS policy 消费**（隔离只靠 `organizationId = current_org`，grep 全仓确认），所以即便被覆盖成 `shared` 也**不会立即破坏线上隔离**——这是「未来正确性 + 三处定义一致性」问题，不是线上功能 bug。但 prod 此刻 HQ 已由 seed 建成权威值，apply 会立刻改写它；且未来若 RLS/应用层开始消费 dataOwnership，HQ 错设 shared 会让总部数据被错误共享。**定性时不夸大（不是当前 bug）也不轻视（是该停下修的隐患）**。
+- **修复（方案 A：01 让位于 seed）**：① create 兜底分支 `orgData` 值与 seed 完全对齐（`hq_only`+同名），保证 seed 万一没跑时兜底创建也正确 ② `upsert.update` 改为 `{}`，绝不覆盖已存在 HQ——对齐 seed「已存在则跳过不动」的幂等保护哲学。配套三处同步：dev 库 HQ 一次性 update 回 `hq_only`、`verify-migrate-phase1` 断言从 `shared` 改 `hq_only`（否则验收 12/1 红）。
+- **通用原则三条**：① **平台单例/锚点行（HQ、根角色、系统配置）只能有一个权威定义源**（约定为 seed），其他脚本对它一律「读取 / 缺失兜底创建、绝不覆盖」。② **改了权威值要四处同步**：seed + 迁移脚本 create 分支 + verify 断言 + 已落库的 dev/prod 数据——漏任一处就出现「代码改了但库没改」或「库改了但 verify 还按旧值红」。③ **upsert 的 update 分支默认要保守**（`{}` 或仅必要字段）：主动覆盖等于「每次迁移都重置用户在系统设置里改过的字段」，与幂等迁移的「保护既有修改」诉求直接矛盾——update 全字段覆盖是迁移脚本里的常见反模式。
+- **方法论：dry-run 不只看「数量对不对」，要逐字读「将写入的值对不对」**。本次若只扫 dry-run 的统计行（HQ 1 条、校区 1 条，数量全对）就放行，会把 HQ 静默改写。dry-run 预览块逐字段打印的价值正在于此——锚点行/配置行的每个字段值都要对照权威源核一遍。
+
+### #216 — 产品化迁移工具的「dept 泛化盲点」：114 模板恰好掩盖、首个非 114 加盟校区（122）才暴露的两个 bug
+2026-05-30。武汉中南 122（首个非 114 加盟校区）dev/prod 全链 apply 时连续暴露两个 bug，根因都是「114 是首迁模板，它的某些取值恰好为空/默认值，把通用性缺陷掩盖了」，迁第二个校区才现形。
+- **bug① RLS 断言期望值未做 dedup**：`04_marketing.ts` Lead 断言 `expected: leadIds.length`（含重复）。学生 dedup（同名同手机号合并，822 distinct ← 823 旧）致 2 条旧 lead 经 `studentId @unique` upsert 合并成 1 → `idmap.all("lead")` values 有重复 → `COUNT(*)=822 != length=823` 回滚。**修复**：`new Set(leadIds).size`（与 03_students 早已修过的 `distinctTargets` 同款）。**教训**：凡「期望值=迁移条数」的 RLS/对账断言，只要该表有 unique 约束可能触发 upsert 合并，期望值都要取 **distinct 目标 id 数**，不能用源行数或 idmap 长度。
+- **bug② idmap 平台级 vs 校区级后缀不一致**：`06_products` 是平台级（全平台共享产品目录），存成无后缀 `06_products.dev.json`；但下游 `loadFrom("06_products")` 用本阶段 `deptSuffix()`（`.d122`）去找 → 不存在。**114 时 deptSuffix=""，恰好匹配无后缀文件，模板从没暴露**。**修复**：etl.ts 加 `export PLATFORM_PHASES = {"06_products"}`，`loadFrom` 与编排器 `idmapExists` 对平台级阶段统一用无后缀（单一真理源，两处 import 同一常量）。
+- **bug 共性 + 通用原则**：**「首迁模板的特殊取值（dept=114→后缀""、无 dedup 的数据）会系统性掩盖工具的泛化缺陷」**。产品化迁移工具迁第二个校区（尤其取值结构不同：加盟 vs 直营、有 dedup vs 无、跨区字典 vs 单区）是真正的泛化验收点。写工具时凡涉及「按 key 区分（后缀/租户/档位）」「按数量断言」的地方，都要问一句「114 的值是不是恰好让这条逻辑退化成 no-op」。
+- **prod 实跑环境踩坑（非迁移逻辑）**：① prod PG 仅监听 VPS 127.0.0.1:21432 → 本地须 `ssh -f -N -L 15432:127.0.0.1:21432` 隧道 + `PROD_DIRECT_URL`（superuser，密码 URL 编码不打印）；旧库凭证由 etl.ts 固定 `config({path:".env.development.local"})` 加载（dev/prod 共用同一旧库）。② **内联 `. .env.production.local`（相对路径）在 disable-sandbox 的 Bash 上下文里 source 失败** → PROD_DIRECT_URL 拼成空凭证、prisma `User denied access`。改写成脚本用**绝对路径** source（与 [[psql-wrapper-avoid-malformed-toolcall]] 的「复杂/含密逻辑写文件、勿内联」经验一致）。③ pg_dump 走另一条 ssh 在 VPS docker exec（不经隧道），编排器首阶段统一触发、当日已有则跳过。
+
+### #217 — 平台级 phase 重跑覆盖「运营态字段」：迁移脚本必须区分【运营态字段】vs【迁移数据字段】，前者仅 CREATE 时初始化、重跑 UPDATE 永不碰
+2026-05-30。生产事故：已下架（status=0）的「英文戏剧课程」「其他课程」等迁入旧课，在武汉 122 全链路 prod apply（15:55）后**自己又上架了**（226 个 SKU 复活 status=1），把当天上午 06d/06j 的归档全部抹掉。
+- **根因：平台级 phase 被下游依赖触发重跑 + 重跑 UPDATE 无差别覆盖 status**。`06_products` 是平台级（organizationId=null，全校区共享产品目录），编排器把它列为 `05_orders` 的依赖 → **任何校区**跑全链都会重执行它。它的 idmap 已存在 → 走 `tx.course.update`/`tx.courseSku.update`，而 update 的 data 里带了 `status: mapSpuStatus(...)`（旧库上架值）→ 把新系统里运维已改成 0 的运营态硬翻回 1。
+- **修复（彻底方案 B，用户明确选 B「彻底解决」而非 A「跳过非 114 平台阶段」）**：迁移脚本里把字段分两类——
+  - **【运营态字段】**：`status / sort / deletedAt / organizationId / availableCampusIds / isAnnualPlan / renewalDiscountPolicyId` 等。所有权属于**新系统/迁移驱动开发**。迁移**只在 CREATE 分支初始化**，**重跑 UPDATE 分支绝不写**。
+  - **【迁移数据字段】**：`name / price / priceB / period / seasonality / kind / 期模板` 等源数据的镜像。重跑 UPDATE **要写**，好让旧库侧 bug 修复能通过重跑生效。
+- **merge_group OR 聚合的陷阱**：一个逻辑 Course 聚合多个 年×季 spu，组内 status 取 OR(max)。必须区分「**本次运行新建**的组」（继续 OR 聚合、写 status）vs「**历史遗留**组」（重跑、保护 status）——用 `createdThisRunGroups: Set<string>` 标记，只有本次 create 过的组才在后续 spu 命中时做 OR 合并并 update status。
+- **06d/06j 不在编排器 PHASES 里，是 06_products 之后的手动后置步骤**：06d 归档全部迁入 SKU→status=0、06j 软删零订单旧课+下架有订单旧课。回滚靠重跑这两个（幂等、自带门禁、apply 自动 pg_dump），只动 idmap 内迁入数据，用户手建的 rolling/春暑秋寒 不碰。**未来一键迁移应把 06d/06j 正式纳入 06_products 标准后置阶段**，否则每次全链跑都要记得手动补归档。
+- **通用原则**：**「迁移是一次性 ETL，但产品化迁移工具会被反复重跑（依赖链触发）。凡运维可在新系统改的字段（运营态），迁移脚本对它就只能『播种不浇水』——CREATE 设初值、UPDATE 当它不存在。」** 判断某字段属哪类：问「这个值上线后运营会不会在 UI 里改？会 → 运营态字段，重跑禁写」。与 [[migration-driven-dev]] 的「DB 是真实库切片、择机一键迁移」目标一致：工具要能安全重跑而不回滚运营状态。
+- **诊断 SQL 必须带 `deletedAt` 过滤/标记列，否则把软删行误判成「污染」**：回滚后排查「06j 为何只认出 4 门迁入课」时一度怀疑 06j 漏处理——实际 idmap 完整记录 34 门（spu 83 key→34 课 / courseGroup 34 key→34 课），06j 的 `findMany({deletedAt:null})` 只返 4 门是**正确**的：其余 30 门零订单课早在首次 06j 就被**软删**（`deletedAt`+`status=0`，比下架更彻底，列表直接消失）。误判根源是诊断 `inspect_courses_prod.sql` 没查 `deletedAt`，把 30 门隐藏软删课也列出来当成「上架但无规格」。**教训：凡软删表（有 deletedAt）的诊断 SQL，必须带 `CASE WHEN deletedAt IS NULL THEN '存活' ELSE '软删隐藏' END` 标记列，对齐 service 层 `deletedAt:null` 过滤口径，否则诊断结论与真实列表不符。**
+- **软删行的运营态字段也会被重跑污染，但无害**：15:55 重跑旧版 06_products 把 24 门**已软删**课的 status 从 0 翻回 1（update 写 status 但没碰 deletedAt）。软删课在列表/选班/报表里因 `deletedAt:null` 过滤完全不可见、SKU 全归档，故 status 残留 1 **零功能影响**。但属数据不一致，写一次性整洁脚本 `06k_normalize_softdeleted_status.ts`（语义：`deletedAt IS NOT NULL ⇒ status 必须 0`，对存活课含手建课零触碰，门禁校验存活课 status 逐门不变）归零。prod 24 门已清。改后 06_products 重跑不会再翻（历史遗留组 update 不写 status）。
+

@@ -1,0 +1,199 @@
+/**
+ * 03_students - Phase 3a：学生 + 学生详情 + 学校关联
+ *
+ * 范围：student_student_dept(dept=114) 关联的学生（约 1081，主表存在的）。
+ * 学校（用户确认）：脏名 → 别名表(_data/school_alias_draft.csv, conf>0 含 subseq) → SchoolDict → CampusSchool → campusSchoolId；未匹配 null。
+ * 家长（用户确认）：memberUserId 先 null。
+ * 归一化：normalizeSchoolClass 算 normalizedGrade/normalizedClassNo（校英）。
+ * students 受 RLS → 必填 organizationId=HQ + 内联 assertVisibleInTx 校验。
+ *
+ *   npx tsx scripts/migrate-legacy/03_students.ts                 # dry-run + dev
+ *   npx tsx scripts/migrate-legacy/03_students.ts --prod --apply  # 写 prod
+ */
+import {
+  parseEtlOptions, banner, getPrisma, getLegacyConn, IdMapStore,
+  ensureProdBackup, runInTx, assertVisibleInTx,
+} from "./lib/etl";
+import { getCampusConfig } from "./campus-config";
+import { normalizeSchoolClass } from "../../src/lib/school-class-normalize";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// DEPT/CITY/命中阈值 改由 main 内 opts.deptId + cfg 提供（--dept 参数化）
+// ⚠️ 加盟/新校区：学校别名复核表 + SchoolDict + 命中阈值均为校区特定业务数据，
+//    需先按 03b 流程为该城市准备别名复核表 + 字典，命中阈值见 campus-config.minSchoolHits。
+const norm = (s: string) => s.trim().replace(/\s+/g, "");
+
+/**
+ * 读【人工复核后】的别名表 → Map<dirtyNorm, {name, level}>
+ * Codex 要求：低置信(subseq)匹配须经复核才采用，不自动入库。
+ * school_alias_reviewed.csv 仅含复核确认的映射（误配/字典缺失的脏名不列入→迁移时 campusSchoolId=null）。
+ * 草稿 _data/school_alias_draft.csv 由 03b 生成供复核，不直接用于迁移。
+ */
+function loadAliasMap(deptId: number): Map<string, { name: string; level: string }> {
+  // reviewed 复核表按 dept 隔离：114 沿用无后缀历史文件，其余校区用 .d<dept> 后缀
+  const suffix = deptId === 114 ? "" : `.d${deptId}`;
+  const file = join(process.cwd(), `scripts/migrate-legacy/school_alias_reviewed${suffix}.csv`);
+  const lines = readFileSync(file, "utf8").split("\n").filter((l) => l && !l.startsWith("#") && !l.startsWith("dirty,"));
+  const m = new Map<string, { name: string; level: string }>();
+  for (const line of lines) {
+    const [dirty, name, level] = line.split(",");
+    if (!dirty || !name || !level) continue;
+    m.set(norm(dirty), { name: name.trim(), level: level.trim() });
+  }
+  return m;
+}
+
+/** 按归一化年级选学校字段 */
+function pickSchool(ng: number | null, d: any): string | null {
+  const pick = (v: any) => (v && String(v).trim() ? String(v).trim() : null);
+  if (ng !== null && ng <= -1) return pick(d.nursery_school);
+  if (ng !== null && ng >= 1 && ng <= 6) return pick(d.primary_school);
+  if (ng !== null && ng >= 7) return pick(d.middle_school);
+  return pick(d.nursery_school) || pick(d.primary_school) || pick(d.middle_school) || pick(d.high_school);
+}
+
+async function main() {
+  const opts = parseEtlOptions("03_students");
+  banner(opts);
+  ensureProdBackup(opts);
+
+  const cfg = getCampusConfig(opts.deptId);
+  const DEPT = opts.deptId;
+  const CITY = cfg.city;
+  const idmap = new IdMapStore(opts.phase, opts.target, opts.deptId).load();
+  const sk = idmap.loadFrom("01_org_campus");
+  const campusId = sk.dept?.[String(DEPT)];
+  const orgId = sk.org?.[cfg.orgCode];
+  if (!campusId || !orgId) throw new Error("缺 Phase 1 idmap → 先跑 01_org_campus --apply");
+
+  const MIN_SCHOOL_HITS = cfg.minSchoolHits; // 命中退化门禁下限（按校区字典覆盖度，见 campus-config）
+  const aliasMap = loadAliasMap(DEPT);
+  console.log(`别名表条目 = ${aliasMap.size}（reviewed）| 命中门禁下限 = ${MIN_SCHOOL_HITS}`);
+
+  const legacy = await getLegacyConn();
+  const sub = `SELECT student_id FROM student_student_dept WHERE dept_id=${DEPT} AND deleted=0`;
+  const [rows] = await legacy.query<any[]>(
+    `SELECT si.id, si.name, si.nickname, si.mobile, si.gender, si.day_of_birth, si.avatar,
+            sd.grade, sd.classes, sd.parent_name, sd.parent_relation, sd.parent_profession,
+            sd.parent_id_no, sd.parent_id_type, sd.area_id, sd.detail_address, sd.wechat_id,
+            sd.nursery_school, sd.primary_school, sd.middle_school, sd.high_school
+     FROM student_info si
+     LEFT JOIN student_detail sd ON sd.student_id = si.id AND sd.deleted=0
+     WHERE si.id IN (${sub}) AND si.deleted=0 ORDER BY si.id`);
+  await legacy.end();
+  console.log(`待迁学生 = ${rows.length}`);
+
+  const prisma = getPrisma(opts);
+  const stats = { created: 0, updated: 0, withSchool: 0, noSchoolMatch: 0, detail: 0 };
+  try {
+    // SchoolDict (city,name,level)→id（目标库）
+    const dicts = await prisma.schoolDict.findMany({ where: { city: CITY }, select: { id: true, name: true, level: true } });
+    const dictByKey = new Map(dicts.map((d) => [`${d.name}|${d.level}`, d.id]));
+
+    // 强制校验：reviewed 别名表每条映射必须在 SchoolDict 命中，否则 fail-fast（防写错规范名被静默吞成 null）
+    const missing: string[] = [];
+    for (const [dirty, v] of aliasMap) if (!dictByKey.has(`${v.name}|${v.level}`)) missing.push(`${dirty} → ${v.name}(${v.level})`);
+    if (missing.length > 0) {
+      throw new Error(
+        `reviewed 别名表 ${missing.length}/${aliasMap.size} 条映射在 ${opts.target} SchoolDict 找不到，拒绝迁移（先修 school_alias_reviewed.csv 或补字典）:\n  ` +
+        missing.join("\n  ")
+      );
+    }
+    console.log(`✅ reviewed 别名表 ${aliasMap.size} 条映射全部命中目标库 SchoolDict`);
+
+    await runInTx(prisma, opts, async (tx) => {
+      const csCache = new Map<string, string>(); // dictId → campusSchoolId
+      const ensureCampusSchool = async (dictId: string): Promise<string> => {
+        if (csCache.has(dictId)) return csCache.get(dictId)!;
+        const cs = await tx.campusSchool.upsert({
+          where: { campusId_schoolDictId: { campusId, schoolDictId: dictId } },
+          update: {}, create: { campusId, schoolDictId: dictId },
+        });
+        csCache.set(dictId, cs.id);
+        return cs.id;
+      };
+
+      for (const r of rows) {
+        const oldId = String(r.id);
+        const gender = Number(r.gender) === 1 ? 1 : Number(r.gender) === 2 ? 2 : null;
+        const sData = {
+          name: String(r.name), nickname: (r.nickname as string) || null,
+          mobile: (r.mobile as string) || null, gender,
+          birthday: r.day_of_birth ? new Date(r.day_of_birth) : null,
+          avatar: (r.avatar as string) || null,
+          campusId, organizationId: orgId, memberUserId: null as string | null,
+        };
+
+        let newId = idmap.get("student", oldId);
+        if (!newId) {
+          const dup = await tx.student.findFirst({
+            where: { name: sData.name, mobile: sData.mobile, campusId, deletedAt: null }, select: { id: true },
+          });
+          if (dup) newId = dup.id;
+        }
+        let student;
+        if (newId) { student = await tx.student.update({ where: { id: newId }, data: sData }); stats.updated++; }
+        else { student = await tx.student.create({ data: sData }); stats.created++; }
+        idmap.set("student", oldId, student.id);
+
+        // 学校映射
+        const { normalizedGrade, normalizedClassNo } = normalizeSchoolClass({ grade: r.grade, schoolClass: r.classes });
+        const dirtySchool = pickSchool(normalizedGrade, r);
+        let campusSchoolId: string | null = null;
+        if (dirtySchool) {
+          const matched = aliasMap.get(norm(dirtySchool));
+          if (matched) {
+            const dictId = dictByKey.get(`${matched.name}|${matched.level}`);
+            if (dictId) { campusSchoolId = await ensureCampusSchool(dictId); stats.withSchool++; }
+            else stats.noSchoolMatch++;
+          } else stats.noSchoolMatch++;
+        }
+
+        // StudentDetail upsert（studentId unique）
+        await tx.studentDetail.upsert({
+          where: { studentId: student.id },
+          update: {
+            grade: (r.grade as string) || null, schoolClass: (r.classes as string) || null,
+            parentName: (r.parent_name as string) || null, parentRelation: (r.parent_relation as string) || null,
+            parentProfession: (r.parent_profession as string) || null, parentIdNo: (r.parent_id_no as string) || null,
+            parentIdType: (r.parent_id_type as string) || null, areaId: r.area_id ? String(r.area_id) : null,
+            detailAddress: (r.detail_address as string) || null, wechatId: r.wechat_id ? String(r.wechat_id) : null,
+            normalizedGrade, normalizedClassNo, campusSchoolId,
+          },
+          create: {
+            studentId: student.id, grade: (r.grade as string) || null, schoolClass: (r.classes as string) || null,
+            parentName: (r.parent_name as string) || null, parentRelation: (r.parent_relation as string) || null,
+            parentProfession: (r.parent_profession as string) || null, parentIdNo: (r.parent_id_no as string) || null,
+            parentIdType: (r.parent_id_type as string) || null, areaId: r.area_id ? String(r.area_id) : null,
+            detailAddress: (r.detail_address as string) || null, wechatId: r.wechat_id ? String(r.wechat_id) : null,
+            normalizedGrade, normalizedClassNo, campusSchoolId,
+          },
+        });
+        stats.detail++;
+      }
+
+      // 命中率退化门禁：学校命中低于基线 → 疑似 reviewed 别名表被削减/字典缺失，回滚不写库
+      if (stats.withSchool < MIN_SCHOOL_HITS) {
+        throw new Error(`学校命中 ${stats.withSchool} < 基线 ${MIN_SCHOOL_HITS}（疑似别名表退化），事务已回滚`);
+      }
+
+      // 安全门禁：students 受 RLS → 切 ems_app + 本校区 org 上下文，断言迁入学生全部可见（orgId 写错→0→回滚）
+      // 注意：dedup（同 name+mobile+campus 合并）会让多个旧 id 映射到同一 newId，故期望值取 distinct 目标 id 数。
+      const migratedIds = Object.values(idmap.all("student"));
+      const distinctTargets = new Set(migratedIds).size;
+      await assertVisibleInTx(tx, orgId, async (vtx) => {
+        const rs = await vtx.$queryRawUnsafe<{ n: number }[]>(
+          `SELECT COUNT(*)::int n FROM students WHERE id = ANY($1) AND "campusId" = $2`, migratedIds, campusId);
+        return [{ label: `迁入学生 RLS 视角可见且属${cfg.orgShortName}`, actual: rs[0].n, expected: distinctTargets }];
+      });
+    });
+
+    console.log(`\n统计: 新建 ${stats.created} / 更新 ${stats.updated} | 详情 ${stats.detail} | 学校命中 ${stats.withSchool} / 未匹配 ${stats.noSchoolMatch}`);
+    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target}，idmap 保存`); }
+    else console.log(`\n🟢 dry-run 完成（已回滚）`);
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+main().catch((e) => { console.error("❌ 迁移失败:", e.message); process.exit(1); });
