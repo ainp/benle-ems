@@ -2482,3 +2482,11 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
   - **验证**：`scripts/verify-reid-dev.cjs` 在 dev 容器跑 15/15 全绿——刻意把 3 个代表性 seed 行 id 改成 `fake-*` 模拟 prod 随机 id 态 → 跑 seedCatalog → 断言①收敛（fake 消失、seed-id 回归）②cascade 双向（sku.renewalDiscountPolicyId/courseId 跟着回 seed-id、期模板数稳定不丢）③总数不翻倍（政策恒 11/课程 2/SKU/分类不变）④幂等复跑仍 11 ⑤异常重复态正确抛错。
 - **方法论：评审 seed/迁移幂等性，必须分「全新建库」和「存量库升级」两条路径分别推演**。dev reset 永远是全新建库，跑一万遍都绿也证明不了存量升级安全。Codex 这两条都只在存量路径暴露——前者要求 prod 已部署过旧版 deploy、后者要求 prod 已有手工随机 id 数据。**凡『把线上手工数据固化成 seed』的任务，默认假设线上行的主键与 seed 语义 id 不一致，必须设计 re-id/自然键 upsert 收敛，否则上线即翻倍**。
 - ⚠️ **prod re-id 尚未执行**（受铁律「改 prod 数据 PK+子表 FK 必须 dev 模拟 + prod dry-run、禁止裸跑」约束，待用户放行）：落地顺序应为 先同步含 reconcile.cjs 的 seed-data 到 prod → inspect 复核 prod 当前真实态 → 事务内 dry-run 预览将 re-id 的行 → 真跑 → 复核 `非seed_id 行数=0` 且各 FK 引用计数不变。
+
+### #220 — 长期 seed 入口（seedCatalog）的 re-id+upsert 必须包同一事务，否则崩溃留半迁移态
+2026-05-31。#219 一次性 `apply-reid-prod.cjs` 当初就包了事务跑过一次，但**长期每次部署都跑的 `seedCatalog`（index.cjs）没包**——三个 loader 顺序调用，每个内部 `reconcileId`（UPDATE 主键，DB cascade 连带迁子表 FK）+ `upsert` 都是独立 autocommit。生产 seed 跑到一半若崩（网络抖动 / 约束冲突 / 进程被 kill），prod 会停在「部分 re-id + 部分 upsert」的不一致中间态。虽然幂等重跑能收敛，但崩溃窗口内目录数据已不一致——「改 PK + 子表 FK」这类敏感操作不该有可观测的中间态。Codex stop-time review 第三项命中。
+- **修复**：`seedCatalog` 把三个 loader 包进一层 `prisma.$transaction(async (tx) => {...}, { maxWait, timeout })`，loader 全部收 `tx` 而非 `prisma`。全成功才提交，任一步抛错（含 reconcile「需人工介入」）整体回滚 → prod 永不落半迁移态。
+- **零侵入关键**：`reconcileId(model, ...)` 用的是 `model.findMany/findUnique/update` 鸭子类型，事务委托 `tx.discountPolicy` 等与顶层 client delegate 接口完全一致，**loader/​reconcile 内部一行不用改**，只换传入对象。这是「把一批已有 prisma 调用原子化」的最省改法：入口包事务 + 全链路透传 tx。
+- **交互式事务超时**：Prisma `$transaction(fn)` 默认 timeout=5s、maxWait=2s，本批 ~120 条顺序读写会超时回滚。显式 `{ maxWait: 20000, timeout: 120000 }`。**凡把"很多条顺序 prisma 写"塞进交互式事务，必须显式放宽 timeout，否则 dev 小数据偶然不超时、prod 真数据一超时就全员回滚假性失败**。
+- **嵌套事务红线**：Prisma 不支持交互式事务里再开交互式事务。`seedCatalog` 现在自带事务 → 调用方（dev seed.ts / prod seed-prod.cjs）**只能用顶层 PrismaClient 调它，不可把它塞进外层 $transaction**。已确认两个入口都是顶层直调。
+- 验证：`verify-reid-dev.cjs` 事务化后仍 15/15 全绿（re-id 收敛 + cascade 双向 + 总数不翻倍 + 幂等 + 异常抛错），日志确认走「单事务原子」。**dev 模拟仍只覆盖"成功路径原子"**；"中途崩溃触发回滚"这一真值，事务语义由 PG 保证，无需也难以在 dev 注入崩溃验证。
