@@ -141,11 +141,16 @@ async function main() {
     //   选班/消耗/退费/教材收入确认/拆期/转期（lessons #138：行级判断别用事件型代理键）。故改为直接探测
     //   **将被删对象本身及其下游**三类，任一命中即 fail-loud：
     //     ① class_hours（06m 课时账户：删 item 经 ClassHour.orderItemId=SetNull 静默断链）
-    //     ② OrderItemPeriod 运营态：consumedHours>0 / classId(选班) / refundedAt(退费) /
-    //        textbookRevenueRecognized(教材收入) / splitFromTransferAt(拆期) / transferredFromPeriodId(补满期)
+    //     ② OrderItemPeriod **纯运营态**：consumedHours>0 / classId(选班) / refundedAt(退费) /
+    //        splitFromTransferAt(拆期) / transferredFromPeriodId(补满期)
     //     ③ PeriodTransfer 引用（转期运营：fromPeriod 为 Restrict 虽会响亮阻止、newPeriod 为 SetNull 会静默）
-    //   合法崩溃窗口续跑此时 06m 必未跑、period 全初始态 → 三项全 0、不触发；只有「在已运营/已完整迁移的库上
-    //   用陈旧 idmap 重跑 05_orders」才触发，正该响亮拒绝逼用户从 git/备份恢复 idmap。
+    //   ⚠️ 刻意 **不查 textbookRevenueRecognized**（Codex 第八轮）：它不是纯运营态——本脚本建 period 时
+    //   就按 `newStatus>=10 && textbookPaid>0` 预设为 true（已支付单的教材收入初始态，见下方 periodData）。
+    //   合法崩溃窗口续跑（commit 后 idmap.save 前崩）的单正是刚迁的 status=10 单，其 recognized 恒 true，
+    //   若纳入守卫会**误杀合法续跑**。而运营中的二次教材收入确认「首次消耗课时时记」必伴随 consumedHours>0
+    //   → 已被 ② 首条覆盖，移除它不漏任何真实运营态。其余 5 条迁移恒默认值（consumedHours:0/classId:null/
+    //   refundedAt/拆期/补满期均不写）→ 纯运营信号，合法续跑 period 全初始态、三项全 0、不触发；只有
+    //   「在已运营/已完整迁移的库上用陈旧 idmap 重跑」才触发，正该响亮拒绝逼用户从 git/备份恢复 idmap。
     if (existingOrder && orderId) {
       const chCount = await tx.classHour.count({ where: { orderId } });
       const dirtyPeriod = await tx.orderItemPeriod.count({
@@ -155,7 +160,6 @@ async function main() {
             { consumedHours: { gt: 0 } },
             { classId: { not: null } },
             { refundedAt: { not: null } },
-            { textbookRevenueRecognized: true },
             { splitFromTransferAt: { not: null } },
             { transferredFromPeriodId: { not: null } },
           ],
