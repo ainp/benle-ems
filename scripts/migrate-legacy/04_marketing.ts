@@ -142,7 +142,7 @@ async function main() {
     });
 
     console.log(`\n统计: Lead 新建 ${stats.leadC}/更新 ${stats.leadU}/跳过 ${stats.leadSkip} | FollowUp ${stats.follow} | Visit ${stats.visit} | 销售未迁置null ${stats.nullSales}`);
-    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target}，idmap 保存`); }
+    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚）`);
   } finally {
     await prisma.$disconnect();

@@ -133,7 +133,7 @@ async function main() {
     console.log(`\n统计:`);
     console.log(`  ClassHour ${stats.ch}（关联订单项 ${stats.withOi} / 继承课程 ${stats.withCourse}）`);
     console.log(`  总课时 ${stats.sumPeriod} | 剩余课时合计 ${stats.sumRemains}`);
-    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target}，idmap 保存`); }
+    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚未落库）。加 --apply 真正执行。`);
   } finally {
     await prisma.$disconnect();

@@ -86,7 +86,7 @@ async function main() {
     : [[] as any[]];
   await legacy.end();
 
-  console.log(`\n珠峰: 待建 Payment ${payOrderIdByLegacyOrder.size}（已迁入Order）/ 有余额学生钱包 ${wallets.length}`);
+  console.log(`\n${cfg.campusName}: 待建 Payment ${payOrderIdByLegacyOrder.size}（已迁入Order）/ 有余额学生钱包 ${wallets.length}`);
 
   const stats = { payment: 0, deposit: 0, depositAmount: 0, channelDist: {} as Record<string, number>, statusDist: {} as Record<number, number> };
   const createdPaymentIds: string[] = [];
@@ -190,7 +190,7 @@ async function main() {
     console.log(`  支付状态分布: ${JSON.stringify(stats.statusDist)}`);
     if (opts.apply) {
       idmap.save();
-      console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（_idmap/${opts.phase}.${opts.target}.json）`);
+      console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`);
     } else {
       console.log(`\n🟢 dry-run 完成：已回滚未落库。加 --apply 真正执行。`);
     }

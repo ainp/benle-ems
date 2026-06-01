@@ -271,7 +271,7 @@ async function main() {
     });
 
     console.log(`\n统计: CourseCategory ${stats.cat} | Course(聚合后) ${stats.course} | Goods ${stats.goods} | CourseSku ${stats.sku} | 期模板 ${stats.tmpl} | drop spu ${stats.dropSpu} | 跳过 spu ${stats.skipSpu}/sku ${stats.skipSku}`);
-    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target}，idmap 保存`); }
+    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚）`);
   } finally {
     await prisma.$disconnect();

@@ -75,7 +75,7 @@ async function main() {
     });
 
     console.log(`\n统计: 新建 ${stats.created} / 更新 ${stats.updated} / 跳过(无lead) ${stats.skipNoLead}`);
-    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target}，idmap 保存`); }
+    if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚）`);
   } finally {
     await prisma.$disconnect();

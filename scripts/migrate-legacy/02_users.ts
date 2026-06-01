@@ -38,7 +38,7 @@ async function main() {
   const skeleton = idmap.loadFrom("01_org_campus");
   const campusId = skeleton.dept?.[String(DEPT)];
   const orgId = skeleton.org?.[cfg.orgCode];
-  if (!campusId || !orgId) throw new Error("缺 Phase 1 idmap（org HQ / dept 114）→ 请先跑 01_org_campus --apply");
+  if (!campusId || !orgId) throw new Error(`缺 Phase 1 idmap（org HQ / dept ${DEPT}）→ 请先跑 01_org_campus --apply`);
   console.log(`${cfg.campusName} campusId=${campusId}  HQ orgId=${orgId}`);
 
   const legacy = await getLegacyConn();
@@ -66,7 +66,7 @@ async function main() {
   (await queryIds(legacy, `SELECT id uid FROM system_users WHERE dept_id=${DEPT} AND tenant_id=1 AND deleted=0`)).forEach((i) => idSet.add(i));
   [...teacherIds, ...salesIds, ...receptionistIds].forEach((i) => idSet.add(i));
   if (leaderId) idSet.add(leaderId);
-  console.log(`\n并集用户数 = ${idSet.size}（dept114 ∪ 业务引用 ∪ 校区负责人）`);
+  console.log(`\n并集用户数 = ${idSet.size}（dept${DEPT} ∪ 业务引用 ∪ 校区负责人）`);
 
   const reverseRoles = (uid: number): string[] => {
     const codes: string[] = [];
@@ -187,7 +187,7 @@ async function main() {
     }
     if (opts.apply) {
       idmap.save();
-      console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（_idmap/${opts.phase}.${opts.target}.json）`);
+      console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`);
     } else {
       console.log(`\n🟢 dry-run 完成：已回滚未落库。加 --apply 真正执行。`);
     }

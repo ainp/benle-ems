@@ -147,7 +147,7 @@ async function main() {
 
     if (opts.apply) {
       idmap.save();
-      console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（_idmap/${opts.phase}.${opts.target}.json）`);
+      console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`);
     } else {
       console.log(`\n🟢 dry-run 完成：以上为将写入内容，已回滚未落库。加 --apply 真正执行。`);
     }

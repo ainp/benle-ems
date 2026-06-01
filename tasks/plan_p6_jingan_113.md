@@ -112,6 +112,8 @@
 
 ~~02_users / 04_marketing / 05_referrals 等脚本运行时日志硬编码「斗门珠峰」（如 `斗门珠峰 campusId=...`「归属校验：全部 campusId=斗门珠峰」），实际是 113 井岸校区——数据正确仅文案误导。~~ **已修复**：CampusConfig 新增 `campusName` **校区维度**字段（114=斗门珠峰 / 122=武汉中南 / 113=斗门井岸），与 org 维度的 `orgShortName` 正交——直营 113/114 共用 org「总部」但校区名不同，故不能复用 orgShortName（否则日志显示「总部 campusId=」反更误导）。02/04/05 共 9 处运行时 log/throw 改 `cfg.campusName`（05_referrals 补 import+cfg）；06_products 价格门禁 throw 是平台级、改中性「平台目录无法正常定价」。注释类历史文档保留（描述脚本为 114 设计的背景，零运行影响）。dev dry-run 实证：02/04/05 跑 --dept=113 日志全显示「斗门井岸」，运行时输出零硬编码残留。
 
+**第九轮补完（Codex 拦截「清理不完整」2026-06-01）**：首轮只搜「斗门珠峰」字面量，漏了同语义其它写法。全量 grep（斗门/珠峰/井岸/武汉/中南 + dept 数字 + idmap 路径）补修：① 06_payments:89「珠峰:」→ cfg.campusName ② 02_users 两处硬编码「dept 114」（throw 双引号字符串 + 并集日志）→ dept ${DEPT}（throw 改模板字符串）③ **10 处 idmap save 日志硬编码 `_idmap/${phase}.${target}.json` 缺 dept 后缀**——迁 113 实际存 `.d113.json` 但日志说 `.json`，同样误导多校区；IdMapStore 新增 `fileName()`（复用 deptSuffix，含后缀）方法，全 10 处统一改用。banner() 已用 opts.deptId 动态无需改。dev dry-run 06_payments --dept=113 显示「斗门井岸: 待建 Payment 5360」。**教训：文案清理别只搜一个字面量——同一误导有多种写法（简称/dept号/路径），必须按语义全量 grep。**
+
 ### 四-quater、P6.5+P6.6 prod 实跑验收报告（2026-05-31）
 
 > 经 SSH 隧道（本地 15432→VPS 21432）写 prod。隧道延迟揭穿了 §四-bis「分批非必需」结论的隐含前提（本地直连）。

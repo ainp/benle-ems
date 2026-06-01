@@ -154,6 +154,11 @@ export class IdMapStore {
   all(table: string): Record<string, string> {
     return this.data[table] ?? {};
   }
+
+  /** idmap 文件相对路径（日志展示用，含 dept 后缀，避免多校区迁移日志误导真实落盘位置） */
+  fileName(): string {
+    return `_idmap/${this.phase}.${this.target}${this.deptSuffix()}.json`;
+  }
 }
 
 // ========== 写 prod 前强制 pg_dump 备份门禁（§4.1）==========
