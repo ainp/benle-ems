@@ -188,6 +188,39 @@
 **→ 「一步到位迁移工具」调研正式收敛**。工具链已在直营/加盟 × 中/大规模 × 单/多租户 × 本地/隧道全象限验证，达到「任意规模校区可信一键迁」。进入「挑时间正式批量投产」阶段。
 
 **后续横向补全（独立立项，非本主线阻断）**：
-- **家长表 memberUser 迁移**（全校区 memberUserId 回填）。
-- 次要文案 bug 清理（脚本日志硬编码「斗门珠峰」→ `cfg.orgShortName`）。
-- 18 个共享员工 username 冲突的 UserCampus 授权（运营态决策）。
+- ~~**家长表 memberUser 迁移**（全校区 memberUserId 回填）~~ → ✅ dev 完成，见 §七。
+- ~~次要文案 bug 清理~~ → ✅ 已清理（Codex 第九轮，见 §四-ter）。
+- ~~18 个共享员工 username 冲突的 UserCampus 授权~~ → ✅ dev 完成（17 共享员工，admin 排除），见 §七。
+
+---
+
+## 七、横向补全 A/B（2026-06-01，dev 完成，prod 待开隧道实跑）
+
+> 用户点单「完善 家长 memberUser + 共享员工 UserCampus」。Phase 1 调研 → 方案评审 → 用户拍板（17 个全补挂 / 一次性 admin 脚本 / 先 dev 全验再上 prod）→ Phase 2 实现 + dev 验证。
+
+### 七-A、家长 memberUser 迁移（`07_members.ts`）
+
+**调研（`_explore/00o`）**：旧库 `member_user`（21124 条），学生→家长键 = `student_info.user_id`。三校区已迁 7149 学生 **100% 有 user_id**，去重 6116 distinct 家长（114→948/122→746/113→4448）。`MemberUser` 新库**全局表无 RLS**（探查证：30 家长跨校区有娃）。字段 mobile(100%/旧UNIQUE)/nickname(96%)/name(96%)/sex/status 可迁；**无微信 openid**（旧库无→留 null 待小程序自动绑）；**password 新库无字段**（家长走微信）→丢弃。
+
+**实现要点**：
+- 编排：按 `--dept=N` 各跑一次，**member idmap 全局无后缀**（复用 06_products 范式：构造 `IdMapStore` 不传 deptId）→ 跨校区共享家长第二/三次 idmap 命中复用、天然全局去重；student idmap 按当前 dept 构造，只回填本校区。**零改 etl.ts**。
+- 幂等：member 旧 id → idmap 主键 + mobile 兜底（命中现有 MemberUser 复用不覆盖，尊重家长自建账号 lessons #148）。
+- 回填用 `updateMany` 按 member 分组（多娃一次 + 容错 dev 漂移失效 id；prod 应 0 漂移）。
+- 门禁：全局表无 RLS → 归属断言（本 dept 有效家长学生 memberUserId 全非空 + 指向本次 member 集合，双向）。
+
+**dev 验证全绿**：顺序 apply 114(建947)→122(建746)→113(**新建4418/幂等更新30**=跨校区共享复用!) → 全局 `member_users` **6111**；重跑 113 **新建0/全update4448**（幂等）；113 真实回填 5240 student、distinct member 4448、多娃共享同 member（龚梓桐 7 娃）。114/122 student idmap 在 dev 已全漂移（实存 0）→ updateMany 容错跳过，**113 是 dev 完整端到端验证**（最近迁、不漂移）。
+
+### 七-B、共享员工补挂 UserCampus（`07b_link_shared_staff_campus.ts`）
+
+**调研（`_explore/00p`）**：plan「18 个 username 冲突」= **17 个跨校区共享员工**（teacher/sales，账号已被珠峰 114 迁移建、手机号 username）+ 1 个 seed admin。根因：02_users 按校区独立 idmap(.dN)，N 跑时这些 username 已被别校区占用 → `findFirst(username)` 撞 → 跳过保护未挂 N UserCampus。
+
+**实现要点（纯收尾，只新增 UserCampus）**：
+- 判据用**纯旧库 idSet 交集**（N idSet ∩ 其余已迁校区 idSet by 旧 id），不依赖易漂移的 idmap；username 须手机号（排除 admin）；新库 `findFirst(username)` 取现有账号 id。
+- 不建账号、不改字段、不碰角色（共享员工全局角色别校区已建，teacher/sales 跨校区同义）；幂等 upsert；门禁 `linkedCount===candidates.length`。
+
+**dev 验证全绿**：候选精确识别 **17 个**（与 00p 一致）+ 门禁 17 全挂 + 幂等（dev 漂移使已挂→显示「已挂 17」，验证幂等路径）。prod 一次性迁移干净：17 个 username 单条 user 挂 114 → 07b 将新挂 113（campus_cnt 1→2），预期显示「新挂 17」。
+
+**⚠️ prod 实跑待办**（先开隧道 + 设 `PROD_DIRECT_URL` + 授权）：
+1. `07_members.ts --dept=114/122/113 --prod --apply`（各一次，全局 idmap 累积；自动 pg_dump）
+2. `07b_link_shared_staff_campus.ts --dept=113 --prod --apply`
+3. prod 验证：member_users 总数、各校区 student memberUserId 回填、17 共享员工 campus_cnt=2。
