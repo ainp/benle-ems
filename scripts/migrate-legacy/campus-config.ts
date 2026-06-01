@@ -52,6 +52,18 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
     // 防别名表/字典灾难性退化，又容忍后续补录少量缺失校（玉红/军区/瑞景/水果湖一等）带来的小幅波动。
     minSchoolHits: 420,
   },
+  // 斗门井岸（第三校区·大规模性能验证，直营）：同城同体系，挂总部 HQ，sharedB1 复用全局产品目录
+  // priceTier=2（用户拍板 2026-05-31，与珠峰同城同标价 ¥3098）
+  113: {
+    deptId: 113, priceTier: 2, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部",
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海",
+    // 探查（口径对齐 03_students）：5240 待迁学生 / 有校名脏名 4383。
+    // P6.3 复核完成（2026-05-31）：reviewed.d113 = 88 条（珠峰基底 51 + d113-exact 17 + 用户终审增量 20）。
+    // 00g 投影实测命中 3724 / 4383 = 85.0%，全命中字典零误配（珠峰69%/武汉76% 对照，同城同区生源最高）。
+    // 门禁取 3724 减 ~9% margin（参武汉 460→420 逻辑）：容忍微漂移又能拦别名表退化。
+    minSchoolHits: 3400,
+  },
 };
 
 export function getCampusConfig(deptId: number): CampusConfig {

@@ -8,6 +8,7 @@
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --apply          # 全链 apply（dev）
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --prod --apply   # 全链 apply（prod，自动 pg_dump）
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --apply --from=05_orders  # 断点续跑
+ *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=113 --prod --apply --skip=06_products  # 直营复用全局目录，跳过 catalog 重跑
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --list           # 只打印计划，不执行
  *
  * 设计要点：
@@ -59,6 +60,12 @@ const deptArg = argv.find((a) => a.startsWith("--dept="));
 const deptId = deptArg ? parseInt(deptArg.split("=")[1], 10) : NaN;
 const fromArg = argv.find((a) => a.startsWith("--from="));
 const fromPhase = fromArg ? fromArg.split("=")[1] : null;
+// --skip=<phase,phase>：显式跳过中间阶段（如直营复用全局目录时跳过 06_products，
+// 避免对 seed 单一真相源 catalog 做无谓重跑）。被跳过阶段若 idmap 已落库，下游依赖仍可满足。
+const skipArg = argv.find((a) => a.startsWith("--skip="));
+const skipPhases = new Set(
+  skipArg ? skipArg.split("=")[1].split(",").map((s) => s.trim()).filter(Boolean) : []
+);
 
 if (Number.isNaN(deptId)) {
   console.error("❌ 必须指定 --dept=<旧库 dept_id>（如 --dept=122）");
@@ -70,6 +77,12 @@ const cfg = getCampusConfig(deptId);
 if (fromPhase && !PHASES.some((p) => p.id === fromPhase)) {
   console.error(`❌ --from=${fromPhase} 不是合法阶段。可选：${PHASES.map((p) => p.id).join(", ")}`);
   process.exit(1);
+}
+for (const s of skipPhases) {
+  if (!PHASES.some((p) => p.id === s)) {
+    console.error(`❌ --skip=${s} 不是合法阶段。可选：${PHASES.map((p) => p.id).join(", ")}`);
+    process.exit(1);
+  }
 }
 
 // ========== idmap 文件存在性（与 etl.ts IdMapStore 命名一致）==========
@@ -83,14 +96,29 @@ const idmapExists = (phaseId: string) => {
 
 // ========== 执行计划 ==========
 const startIdx = fromPhase ? PHASES.findIndex((p) => p.id === fromPhase) : 0;
-const toRun = PHASES.slice(startIdx);
-const willRunIds = new Set(toRun.map((p) => p.id)); // 本次会执行的阶段
+const toRunAll = PHASES.slice(startIdx);
+const toRun = toRunAll.filter((p) => !skipPhases.has(p.id)); // 排除 --skip 显式跳过的阶段
+const willRunIds = new Set(toRun.map((p) => p.id)); // 本次会执行的阶段（已去掉 skip）
 
 console.log("═".repeat(72));
 console.log(`  校区迁移编排器  dept=${deptId}（${cfg.orgName} / ${isDirect(cfg) ? "直营·HQ" : `加盟·${cfg.orgCode}`}）`);
 console.log(`  目标库=${target.toUpperCase()}  模式=${apply ? "🔴 APPLY" : "🟢 DRY-RUN"}` +
   `${fromPhase ? `  断点续跑 from=${fromPhase}` : ""}`);
 console.log("═".repeat(72));
+
+// --skip 显式跳过提示 + 下游依赖安全性自检
+if (skipPhases.size) {
+  console.log(`\n⏭  显式跳过阶段（--skip）：${[...skipPhases].join(", ")}`);
+  for (const s of skipPhases) {
+    if (!toRunAll.some((p) => p.id === s)) continue; // 不在本次范围内的跳过无意义，忽略
+    console.log(
+      `     · ${s}：` +
+        (idmapExists(s)
+          ? "idmap 已落库 → 下游依赖仍可满足，安全跳过"
+          : "⚠️ idmap 未落库 → 若有下游阶段依赖它，将在预检被阻断")
+    );
+  }
+}
 
 // B 类准备项提醒（非 114 即新校区，强提醒）
 if (deptId !== 114) {

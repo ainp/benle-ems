@@ -94,14 +94,23 @@ async function main() {
   const prisma = getPrisma(opts);
   try {
     await runInTx(prisma, opts, async (tx) => {
+      // 幽灵引用防御（健壮性，2026-05-31 P6.4 发现）：on-disk idmap 在 DB 重置(dev)/硬删(prod 罕见)后
+      // 会指向已消失的行，旧逻辑直接 tx.X.update({where:{id}}) → "No record found" 崩溃。
+      // aliveById：idmap 命中时先验行是否仍在；不在则返回 false，调用方回退 create 重建并重指 idmap。
+      // 与 lessons #217 正交：#217 防「重跑翻已存在归档行的运营态」；幽灵是「行已消失」必须重建保引用完整。
+      // 软删行 deletedAt 仍在 → findUnique 命中 → 仍走 update 保护运营态，不会被误判为幽灵复活。
+      const aliveById = async (model: any, id: string | undefined): Promise<boolean> =>
+        id ? !!(await model.findUnique({ where: { id }, select: { id: true } })) : false;
+
       // ---- 1. CourseCategory（两遍：先建后挂 parent）----
       for (const cid of catNeeded) {
         const c = catById.get(cid)!;
         const ex = idmap.get("category", String(cid));
-        if (ex) {
+        if (await aliveById(tx.courseCategory, ex)) {
           // 重跑：仅更新迁移数据字段（name），保护运营态 status/sort（新系统/UI 可能已调整）
-          await tx.courseCategory.update({ where: { id: ex }, data: { name: String(c.name) } });
+          await tx.courseCategory.update({ where: { id: ex! }, data: { name: String(c.name) } });
         } else {
+          // 新建 或 幽灵重建（idmap 命中但行已消失）：create 并（重新）登记 idmap
           const r = await tx.courseCategory.create({ data: { name: String(c.name), sort: Number(c.sort) || 0, status: mapStatus(c.status) } });
           idmap.set("category", String(cid), r.id); stats.cat++;
         }
@@ -122,9 +131,9 @@ async function main() {
         if (kind === "skip") { stats.skipSpu++; continue; }
         if (kind === "goods") {
           const ex = idmap.get("goodsSpu", oldId);
-          if (ex) {
+          if (await aliveById(tx.goods, ex)) {
             // 重跑：仅更新迁移数据字段，保护运营态 status
-            await tx.goods.update({ where: { id: ex }, data: { name: String(s.name), categoryType: "material", price: Number(s.price) || 0 } });
+            await tx.goods.update({ where: { id: ex! }, data: { name: String(s.name), categoryType: "material", price: Number(s.price) || 0 } });
           } else {
             const r = await tx.goods.create({ data: { name: String(s.name), categoryType: "material", price: Number(s.price) || 0, status: mapSpuStatus(s.status) } });
             idmap.set("goodsSpu", oldId, r.id); stats.goods++;
@@ -143,7 +152,12 @@ async function main() {
         // status 二分：迁移仅在「首次 create」决定上下架（按旧系统 OR 聚合）；
         // 「重跑 update 历史遗留课程」绝不碰 status/sort/deletedAt——尊重新系统运营态（06d/06j 归档、UI 调整）。
         const thisStatus = mapSpuStatus(s.status);
-        const existingCourseId = groupCourseId.get(meta.group) ?? idmap.get("courseGroup", meta.group);
+        const inMemCourseId = groupCourseId.get(meta.group); // 本次运行内存（必有效）
+        let existingCourseId = inMemCourseId ?? idmap.get("courseGroup", meta.group);
+        // 幽灵防御：仅当来自持久 idmap（非本次内存新建）且 DB 行已消失 → 视作未建，走 create 重建
+        if (existingCourseId && !inMemCourseId && !(await aliveById(tx.course, existingCourseId))) {
+          existingCourseId = undefined;
+        }
         let courseId: string;
         if (existingCourseId) {
           courseId = existingCourseId;
@@ -204,12 +218,12 @@ async function main() {
           period, seasonality: seasonal ? "seasonal" : "rolling", kind: "normal",
         };
         let courseSku;
-        if (skuId) {
+        if (await aliveById(tx.courseSku, skuId)) {
           // 重跑：仅更新迁移数据字段，保护运营态 status/organizationId/sort/availableCampusIds/isAnnualPlan/renewalDiscountPolicyId
           // （06d 归档 status=0、加盟商本地覆盖 organizationId、招新/续费/可售校区都是迁移驱动开发成果，绝不覆盖）
-          courseSku = await tx.courseSku.update({ where: { id: skuId }, data: skuDataFields });
+          courseSku = await tx.courseSku.update({ where: { id: skuId! }, data: skuDataFields });
         } else {
-          // 首次 create：设运营态初值（status 跟随父年季 spu：旧1上架→新1；旧0/-1→新0，不擅自复活）
+          // 首次 create 或 幽灵重建（idmap 命中但行已消失）：设运营态初值（status 跟随父年季 spu：旧1上架→新1；旧0/-1→新0，不擅自复活）
           courseSku = await tx.courseSku.create({
             data: { ...skuDataFields, organizationId: null as string | null, status: mapSpuStatus(Number(spu?.status ?? 0)) },
           });

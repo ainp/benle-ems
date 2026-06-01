@@ -7,6 +7,7 @@
  *   npx tsx scripts/migrate-legacy/05_orders.ts                 # dry-run + dev
  *   npx tsx scripts/migrate-legacy/05_orders.ts --apply         # 写 dev
  *   npx tsx scripts/migrate-legacy/05_orders.ts --limit 50      # dry-run 仅前 50 单（快速验算法）
+ *   npx tsx scripts/migrate-legacy/05_orders.ts --batch 400     # 自定义分批大小（默认 400）
  *   npx tsx scripts/migrate-legacy/05_orders.ts --prod --apply  # 写 prod
  *
  * 决策（tasks/explore_phase5_orders.md A~E）：
@@ -16,6 +17,9 @@
  *    season/seasonYear 从 spu.season_tag 推（seasonal 标季节 / rolling 留 null）。
  *  - 金额(3)：数字直迁不重算。核心不变量 tuition + textbookPaid == item.pay_price。
  *  - 教材：Phase4 SKU 价不含教材，教材在 item.material_price；textbookGoodsId 不关联具体 Goods。
+ *
+ * 分批化（P6.6 lessons #222）：单一大事务经 SSH 隧道写 prod 会撞 Prisma 交互式事务 timeout(600s)。
+ *  按 BATCH 拆成多个小事务，逐批 commit + 逐批落 idmap → 抗隧道延迟、断点续跑。dev 本地无延迟亦兼容。
  */
 import {
   parseEtlOptions, banner, getPrisma, getLegacyConn, IdMapStore,
@@ -114,188 +118,283 @@ async function main() {
     skipNoStudent: 0, skipItemNoSpu: 0, depositTopupItem: 0, goodsItem: 0, amountAnomaly: 0,
     statusDist: {} as Record<number, number>,
   };
-  const createdOrderIds: string[] = []; // 本批写入的 order id（RLS 可见性门禁用）
+
+  // ---- 单订单迁移逻辑（抽出供分批事务复用）----
+  const migrateOneOrder = async (tx: Prisma.TransactionClient, o: any, batchCreatedIds: string[]) => {
+    const studentId = mapStudent(o.student_id);
+    if (!studentId) { stats.skipNoStudent++; return; } // 学生未迁（非珠峰/已删）→ 跳过整单
+
+    // 幂等 order 解析：idmap 优先；DB 自然键 no 兜底。
+    // 注：批循环内 idmap.get("order") 恒 undefined（doneSnapshot 已滤掉已落 idmap 的单 + 单内唯一），
+    // 故 existingOrder 实由 DB no 命中决定——命中＝「DB 已 commit 但 idmap.save 未落」的崩溃窗口续跑。
+    let orderId = idmap.get("order", o.id);
+    let existingOrder = false;
+    if (!orderId) {
+      const dup = await tx.order.findUnique({ where: { no: String(o.no) }, select: { id: true } });
+      if (dup) { orderId = dup.id; existingOrder = true; }
+    }
+
+    // ★ 下游一致性硬守卫（lessons #222 分批续跑安全性）：既有 order（DB 有但 idmap 无）若已挂 06m
+    //   下游课时，说明该单已**完整迁移**（05→06_payments→06m 全过），本次 idmap 缺它＝idmap 已与
+    //   「越过 05_orders 的 DB」不一致（陈旧/丢失）。此时两条路都不安全：
+    //     · 走 deleteMany 重建 → 删 item 经 ClassHour.orderItemId=SetNull **静默断开**已建课时链接；
+    //     · 走「只补 order idmap 跳过」→ 留下**残缺 orderItem idmap**，下游 06m 续跑读不到映射，
+    //       会把 class_hour.orderItemId UPDATE 成 null（06m line 79+108），同样静默打空链接。
+    //   OrderItem 无业务自然键，legacy→new 映射唯一真值就在 idmap，残缺即不可靠重建。故唯一安全做法＝
+    //   **fail-loud 中止**：让用户从 git/备份恢复 _idmap 而非带病前行。合法崩溃窗口续跑此时 06m 必未跑
+    //   （编排器顺序，05_orders 未成功退出 06m 不启动）→ downstream=0 不触发；只有「在已完整迁移的库上
+    //   用陈旧 idmap 重跑 05_orders」才触发，这正该响亮拒绝。
+    if (existingOrder && orderId) {
+      const downstream = await tx.classHour.count({ where: { orderId } });
+      if (downstream > 0) {
+        throw new Error(
+          `订单 ${o.no}（旧 id=${o.id}）在 DB 已存在且已挂 ${downstream} 条下游课时(class_hours)，` +
+          `但 05_orders idmap 中缺失它 → idmap 已与 DB 不一致（陈旧/丢失）。` +
+          `不能安全重处理：删订单项会断开已建课时链接，半修复 idmap 会让 06m 续跑打空 orderItemId。` +
+          `请从 git/备份恢复 _idmap/05_orders.${opts.target}${opts.deptId === 114 ? "" : ".d" + opts.deptId}.json ` +
+          `后再续跑，切勿在已完整迁移的库上用陈旧 idmap 从头重跑 05_orders。`,
+        );
+      }
+    }
+
+    const newStatus = mapOrderStatus(o.status, o.cancel_time);
+    stats.statusDist[newStatus] = (stats.statusDist[newStatus] ?? 0) + 1;
+    const orderItems = itemsByOrder.get(String(o.id)) ?? [];
+    const walletSum = orderItems.reduce((s, i) => s + num(i.wallet_discount_price), 0);
+
+    const orderData = {
+      no: String(o.no),
+      status: newStatus,
+      studentId, campusId, organizationId: orgId,
+      leadId: mapLead(o.leads_id) ?? null,
+      sellerId: mapSeller(o.seller_id) ?? null,
+      totalPrice: num(o.total_price),
+      discountPrice: num(o.discount_price),
+      adjustPrice: -Math.abs(num(o.adjust_price)), // 统一负数（减价）
+      walletPrice: walletSum,
+      depositPrice: 0,
+      payPrice: num(o.pay_price),
+      approvalStatus: 0,
+      achievementStatus: (o.achievement_status as string) || null,
+      payTime: toDate(o.pay_time),
+      remark: (o.remark as string) || null,
+      cancelledAt: toDate(o.cancel_time),
+      businessType: "new",
+      createdAt: toDate(o.create_time) ?? new Date(),
+      updatedAt: toDate(o.update_time) ?? new Date(),
+    };
+    let order;
+    if (orderId) order = await tx.order.update({ where: { id: orderId }, data: orderData });
+    else { order = await tx.order.create({ data: orderData }); }
+    orderId = order.id;
+    idmap.set("order", o.id, orderId);
+    batchCreatedIds.push(orderId);
+    stats.order++;
+
+    // 续跑幂等加固（lessons #222）：order 已在 DB 但 idmap 未落（commit 与 idmap.save 之间崩溃的窗口）
+    // → 先清空旧 children 再重建。OrderItem 无业务自然键，不清会重复建 item/period。
+    //   · OrderItem.order=Cascade / OrderItemPeriod.orderItem=Cascade → 删 item 连带删 period；
+    //   · Agreement.orderItemId=SetNull → 旧合同 item 引用置空、不 RESTRICT 阻塞，随后合同 loop 按
+    //     agreementNo findFirst 命中并 UPDATE 回填新 item id，故合同不重复、不悬挂。
+    // 安全性：此处 downstream（class_hours）必为 0——上方★守卫已对有下游课时的既有单 throw 中止，
+    // 故走到这里的既有单删 item 不会 SetNull 任何 class_hours 链接；且下方 items loop 会完整重建
+    // orderItem idmap（不留残缺），下游 06m 续跑能正常读到映射。
+    if (existingOrder) {
+      await tx.orderItem.deleteMany({ where: { orderId } });
+    }
+
+    // ---- 订单项 ----
+    for (const i of orderItems) {
+      const courseId = mapCourse(i.spu_id);
+      const goodsId = courseId ? null : mapGoods(i.spu_id);
+      if (!courseId && !goodsId) {
+        // 父 spu 未迁成课程/商品。区分两类：
+        //  ① 定金/补差价/充值虚拟 spu —— 预期跳过（定金归 06_payments→Deposit；补差价归转期）
+        //  ② 真异常 —— 应排查
+        const nm = nameBySpu.get(String(i.spu_id)) ?? "";
+        if (/定金|补差|差价|充值/.test(nm)) stats.depositTopupItem++;
+        else stats.skipItemNoSpu++;
+        continue;
+      }
+      const skuId = courseId ? (mapSku(i.sku_id) ?? null) : null;
+
+      const material = num(i.material_price);
+      const materialDisc = num(i.material_discount_price);
+      const textbookPaidRaw = Math.max(0, material - materialDisc);
+      const payPrice = num(i.pay_price);
+      // 钳制：教材实付不超过项实付。旧库存在脏/测试单（pay_price=1分却挂¥100教材）→
+      // 不钳制会破坏不变量。钳制后 tuition + textbookPaid == payPrice 恒成立，且不丢单。
+      const textbookPaid = Math.min(textbookPaidRaw, payPrice);
+      const tuitionPaid = payPrice - textbookPaid; // 恒 >= 0
+      const originalPrice = num(i.price);
+
+      // 幂等：idmap 优先；DB 自然键 (orderId, 旧item标识) 难定，靠 idmap + 重跑前清理
+      let itemId = idmap.get("orderItem", i.id);
+      const itemData: Prisma.OrderItemUncheckedCreateInput = {
+        orderId,
+        courseId: courseId ?? null,
+        skuId,
+        goodsId: goodsId ?? null,
+        courseName: (i.spu_name as string) || (i.name as string) || "未知",
+        skuName: (i.name as string) || null,
+        period: num(i.period),
+        quantity: Number(i.count) || 1,
+        seasonTag: null, // 历史 item 无 season_tag 列，期级 season 由 spu 推
+        originalPrice,
+        combinationPrice: num(i.combination_discount_price),
+        couponPrice: num(i.coupon_price) || num(i.concession_discount_price),
+        promotionCodePrice: num(i.code_discount_price),
+        discountPolicyPrice: 0,
+        adjustPrice: -Math.abs(num(i.adjust_discount_price)),
+        payPrice,
+        createdAt: toDate(i.create_time) ?? new Date(),
+      };
+      let item;
+      if (itemId) item = await tx.orderItem.update({ where: { id: itemId }, data: itemData });
+      else item = await tx.orderItem.create({ data: itemData });
+      itemId = item.id;
+      idmap.set("orderItem", i.id, itemId);
+      stats.item++;
+
+      if (!courseId) { stats.goodsItem++; continue; } // 商品项无期
+
+      // ---- 期（1 期，对齐 Phase4「1 SKU=1 期」） ----
+      if (textbookPaidRaw > payPrice) stats.amountAnomaly++; // 疑似测试/脏单：教材原价>项实付（已钳制，不变量仍成立）
+      const { season, year } = seasonBySpu.get(String(i.spu_id)) ?? { season: null, year: null };
+      const recognized = newStatus >= 10 && textbookPaid > 0;
+      const periodData: Prisma.OrderItemPeriodUncheckedCreateInput = {
+        orderItemId: itemId,
+        seqNo: 1,
+        season: season, // seasonal→具体季节 / rolling→null
+        seasonYear: season ? year : null,
+        periodHours: num(i.period),
+        tuitionOriginal: Math.max(0, originalPrice - material),
+        tuitionDiscount: Math.max(0, Math.max(0, originalPrice - material) - tuitionPaid),
+        tuition: tuitionPaid,
+        textbookGoodsId: null,
+        textbookOriginalPrice: material,
+        textbookPaid,
+        textbookRevenueRecognized: recognized,
+        textbookRecognizedAt: recognized ? toDate(o.pay_time) : null,
+        consumedHours: 0, // 排课/课时不在 01~06 范围，留待课时阶段回填
+        classId: null,
+      };
+      await tx.orderItemPeriod.upsert({
+        where: { orderItemId_seqNo: { orderItemId: itemId, seqNo: 1 } },
+        update: periodData,
+        create: periodData,
+      });
+      stats.period++;
+    }
+
+    // ---- 合同 ----
+    for (const a of agreementsByOrder.get(String(o.id)) ?? []) {
+      let formData: Prisma.InputJsonValue | undefined;
+      try { formData = a.form_data ? JSON.parse(a.form_data) : undefined; } catch { formData = undefined; }
+      const aOrderItemId = a.order_item_id ? idmap.get("orderItem", a.order_item_id) ?? null : null;
+      const agNo = (a.agreement_no as string) || `AG${a.id}`;
+      let agId: string | undefined;
+      const existing = await tx.agreement.findFirst({ where: { agreementNo: agNo }, select: { id: true } });
+      if (existing) agId = existing.id;
+      const agData: Prisma.AgreementUncheckedCreateInput = {
+        agreementNo: agNo,
+        orderId,
+        orderItemId: aOrderItemId,
+        organizationId: orgId,
+        status: Number(a.status) || 0,
+        formDataJson: formData,
+        createdAt: toDate(a.create_time) ?? new Date(),
+      };
+      if (agId) await tx.agreement.update({ where: { id: agId }, data: agData });
+      else await tx.agreement.create({ data: agData });
+      stats.agreement++;
+    }
+  };
+
+  // ---- 分批迁移（P6.6 lessons #222）：每批独立小事务 + 批内金额/RLS 门禁 + 批后落 idmap。
+  //      任一批违例 → 该批回滚抛错；前序批已 commit+落 idmap，可 --from=05_orders 续跑接力。----
+  const batchArg = process.argv.find((a) => a.startsWith("--batch"));
+  const BATCH = Math.max(1,
+    (batchArg ? parseInt(process.argv[process.argv.indexOf(batchArg) + 1] ?? batchArg.split("=")[1] ?? "400") : 400) || 400);
+  const doneSnapshot = new Set(Object.keys(idmap.all("order"))); // 续跑：已落库 order 跳过（批=原子，命中即完整迁完）
+
+  // ★ idmap 自洽校验（lessons #222，覆盖 doneSnapshot 旁路）：order idmap 与 orderItem idmap 必须**双向**配套。
+  //   doneSnapshot 仅凭 order idmap 判「已完成」并跳过，但本阶段产物是 order+orderItem 两张映射，二者必须互洽。
+  //   **正向（order 在 ⟹ items 在）**：半残（order 在、orderItem 缺）会被 doneSnapshot 静默跳过 → 下游 06m
+  //     读不到 item 映射、把 class_hours.orderItemId 打空（06m line 79+108）。
+  //   **反向（item 在 ⟹ order 在）**：半残（order 缺、orderItem 残留）→ order 不在 doneSnapshot 会被重处理 →
+  //     existingOrder 删 item 后，items loop 的 `idmap.get("orderItem")` 命中残留旧 id（已删）→ update 撞 ghost(#221)。
+  //   两向都 fail-loud 逼用户从 git/备份恢复 _idmap。反向校验通过后还有优雅副作用：**pending 单必无 orderItem 残留**
+  //   → 重处理时 `idmap.get("orderItem")` 恒空、走 create 永不 ghost。fresh run（两 map 皆空）此校验空过。
+  {
+    const fwdBroken: string[] = []; // order 在、应迁项缺映射
+    for (const o of orders) {
+      if (!doneSnapshot.has(String(o.id))) continue;
+      for (const i of itemsByOrder.get(String(o.id)) ?? []) {
+        const expectMapped = mapCourse(i.spu_id) || mapGoods(i.spu_id); // 与 items loop 跳过逻辑一致：有课程/商品才迁
+        if (expectMapped && !idmap.get("orderItem", i.id)) fwdBroken.push(`单 ${o.no}/项 ${i.id}`);
+      }
+    }
+    const itemToOrder = new Map(items.map((i) => [String(i.id), String(i.order_id)]));
+    const revBroken: string[] = []; // orderItem 残留、但其父 order 不在 doneSnapshot
+    for (const legacyItemId of Object.keys(idmap.all("orderItem"))) {
+      const parentOrder = itemToOrder.get(legacyItemId);
+      if (!parentOrder) continue; // 该 item 不在本次 legacy 范围（--limit/已删）→ 无从判定，跳过
+      if (!doneSnapshot.has(parentOrder)) revBroken.push(`项 ${legacyItemId}→父单旧id ${parentOrder}`);
+    }
+    if (fwdBroken.length || revBroken.length) {
+      const recover = `请从 git/备份恢复 _idmap/05_orders.${opts.target}` +
+        `${opts.deptId === 114 ? "" : ".d" + opts.deptId}.json 后再续跑，切勿带半残 idmap 前行。`;
+      const parts: string[] = [];
+      if (fwdBroken.length) parts.push(`正向 ${fwdBroken.length} 个「order 已迁但 orderItem 缺映射」` +
+        `（前若干：${fwdBroken.slice(0, 5).join("、")}）→ doneSnapshot 跳过 + 06m 打空 class_hours.orderItemId`);
+      if (revBroken.length) parts.push(`反向 ${revBroken.length} 个「orderItem 残留但父 order 缺映射」` +
+        `（前若干：${revBroken.slice(0, 5).join("、")}）→ 重处理删 item 后 update 撞 ghost`);
+      throw new Error(`05_orders idmap 自洽校验失败：${parts.join("；")}。${recover}`);
+    }
+  }
+
+  const pending = orders.filter((o) => !doneSnapshot.has(String(o.id)));
+  const batchCount = Math.ceil(pending.length / BATCH);
+  console.log(`分批迁移：待处理 ${pending.length} / 总 ${orders.length}（已完成 ${orders.length - pending.length}）` +
+    ` | 批大小 ${BATCH} | 批数 ${batchCount}`);
 
   const prisma = getPrisma(opts);
   try {
-    await runInTx(prisma, opts, async (tx) => {
-      for (const o of orders) {
-        const studentId = mapStudent(o.student_id);
-        if (!studentId) { stats.skipNoStudent++; continue; } // 学生未迁（非珠峰/已删）→ 跳过整单
-        const newStatus = mapOrderStatus(o.status, o.cancel_time);
-        stats.statusDist[newStatus] = (stats.statusDist[newStatus] ?? 0) + 1;
+    for (let bi = 0; bi < pending.length; bi += BATCH) {
+      const batch = pending.slice(bi, bi + BATCH);
+      const batchNo = Math.floor(bi / BATCH) + 1;
+      const batchCreatedIds: string[] = []; // 本批写入的 order id（门禁用）
+      await runInTx(prisma, opts, async (tx) => {
+        for (const o of batch) await migrateOneOrder(tx, o, batchCreatedIds);
 
-        const orderItems = itemsByOrder.get(String(o.id)) ?? [];
-        const walletSum = orderItems.reduce((s, i) => s + num(i.wallet_discount_price), 0);
-
-        // 幂等：idmap 优先；DB 自然键 no 兜底
-        let orderId = idmap.get("order", o.id);
-        if (!orderId) {
-          const dup = await tx.order.findUnique({ where: { no: String(o.no) }, select: { id: true } });
-          if (dup) orderId = dup.id;
-        }
-        const orderData = {
-          no: String(o.no),
-          status: newStatus,
-          studentId, campusId, organizationId: orgId,
-          leadId: mapLead(o.leads_id) ?? null,
-          sellerId: mapSeller(o.seller_id) ?? null,
-          totalPrice: num(o.total_price),
-          discountPrice: num(o.discount_price),
-          adjustPrice: -Math.abs(num(o.adjust_price)), // 统一负数（减价）
-          walletPrice: walletSum,
-          depositPrice: 0,
-          payPrice: num(o.pay_price),
-          approvalStatus: 0,
-          achievementStatus: (o.achievement_status as string) || null,
-          payTime: toDate(o.pay_time),
-          remark: (o.remark as string) || null,
-          cancelledAt: toDate(o.cancel_time),
-          businessType: "new",
-          createdAt: toDate(o.create_time) ?? new Date(),
-          updatedAt: toDate(o.update_time) ?? new Date(),
-        };
-        let order;
-        if (orderId) order = await tx.order.update({ where: { id: orderId }, data: orderData });
-        else { order = await tx.order.create({ data: orderData }); }
-        orderId = order.id;
-        idmap.set("order", o.id, orderId);
-        createdOrderIds.push(orderId);
-        stats.order++;
-
-        // ---- 订单项 ----
-        for (const i of orderItems) {
-          const courseId = mapCourse(i.spu_id);
-          const goodsId = courseId ? null : mapGoods(i.spu_id);
-          if (!courseId && !goodsId) {
-            // 父 spu 未迁成课程/商品。区分两类：
-            //  ① 定金/补差价/充值虚拟 spu —— 预期跳过（定金归 06_payments→Deposit；补差价归转期）
-            //  ② 真异常 —— 应排查
-            const nm = nameBySpu.get(String(i.spu_id)) ?? "";
-            if (/定金|补差|差价|充值/.test(nm)) stats.depositTopupItem++;
-            else stats.skipItemNoSpu++;
-            continue;
-          }
-          const skuId = courseId ? (mapSku(i.sku_id) ?? null) : null;
-
-          const material = num(i.material_price);
-          const materialDisc = num(i.material_discount_price);
-          const textbookPaidRaw = Math.max(0, material - materialDisc);
-          const payPrice = num(i.pay_price);
-          // 钳制：教材实付不超过项实付。旧库存在脏/测试单（pay_price=1分却挂¥100教材）→
-          // 不钳制会破坏不变量。钳制后 tuition + textbookPaid == payPrice 恒成立，且不丢单。
-          const textbookPaid = Math.min(textbookPaidRaw, payPrice);
-          const tuitionPaid = payPrice - textbookPaid; // 恒 >= 0
-          const originalPrice = num(i.price);
-
-          // 幂等：idmap 优先；DB 自然键 (orderId, 旧item标识) 难定，靠 idmap + 重跑前清理
-          let itemId = idmap.get("orderItem", i.id);
-          const itemData: Prisma.OrderItemUncheckedCreateInput = {
-            orderId,
-            courseId: courseId ?? null,
-            skuId,
-            goodsId: goodsId ?? null,
-            courseName: (i.spu_name as string) || (i.name as string) || "未知",
-            skuName: (i.name as string) || null,
-            period: num(i.period),
-            quantity: Number(i.count) || 1,
-            seasonTag: null, // 历史 item 无 season_tag 列，期级 season 由 spu 推
-            originalPrice,
-            combinationPrice: num(i.combination_discount_price),
-            couponPrice: num(i.coupon_price) || num(i.concession_discount_price),
-            promotionCodePrice: num(i.code_discount_price),
-            discountPolicyPrice: 0,
-            adjustPrice: -Math.abs(num(i.adjust_discount_price)),
-            payPrice,
-            createdAt: toDate(i.create_time) ?? new Date(),
-          };
-          let item;
-          if (itemId) item = await tx.orderItem.update({ where: { id: itemId }, data: itemData });
-          else item = await tx.orderItem.create({ data: itemData });
-          itemId = item.id;
-          idmap.set("orderItem", i.id, itemId);
-          stats.item++;
-
-          if (!courseId) { stats.goodsItem++; continue; } // 商品项无期
-
-          // ---- 期（1 期，对齐 Phase4「1 SKU=1 期」） ----
-          if (textbookPaidRaw > payPrice) stats.amountAnomaly++; // 疑似测试/脏单：教材原价>项实付（已钳制，不变量仍成立）
-          const { season, year } = seasonBySpu.get(String(i.spu_id)) ?? { season: null, year: null };
-          const recognized = newStatus >= 10 && textbookPaid > 0;
-          const periodData: Prisma.OrderItemPeriodUncheckedCreateInput = {
-            orderItemId: itemId,
-            seqNo: 1,
-            season: season, // seasonal→具体季节 / rolling→null
-            seasonYear: season ? year : null,
-            periodHours: num(i.period),
-            tuitionOriginal: Math.max(0, originalPrice - material),
-            tuitionDiscount: Math.max(0, Math.max(0, originalPrice - material) - tuitionPaid),
-            tuition: tuitionPaid,
-            textbookGoodsId: null,
-            textbookOriginalPrice: material,
-            textbookPaid,
-            textbookRevenueRecognized: recognized,
-            textbookRecognizedAt: recognized ? toDate(o.pay_time) : null,
-            consumedHours: 0, // 排课/课时不在 01~06 范围，留待课时阶段回填
-            classId: null,
-          };
-          await tx.orderItemPeriod.upsert({
-            where: { orderItemId_seqNo: { orderItemId: itemId, seqNo: 1 } },
-            update: periodData,
-            create: periodData,
-          });
-          stats.period++;
-        }
-
-        // ---- 合同 ----
-        for (const a of agreementsByOrder.get(String(o.id)) ?? []) {
-          let formData: Prisma.InputJsonValue | undefined;
-          try { formData = a.form_data ? JSON.parse(a.form_data) : undefined; } catch { formData = undefined; }
-          const aOrderItemId = a.order_item_id ? idmap.get("orderItem", a.order_item_id) ?? null : null;
-          const agNo = (a.agreement_no as string) || `AG${a.id}`;
-          let agId: string | undefined;
-          const existing = await tx.agreement.findFirst({ where: { agreementNo: agNo }, select: { id: true } });
-          if (existing) agId = existing.id;
-          const agData: Prisma.AgreementUncheckedCreateInput = {
-            agreementNo: agNo,
-            orderId,
-            orderItemId: aOrderItemId,
-            organizationId: orgId,
-            status: Number(a.status) || 0,
-            formDataJson: formData,
-            createdAt: toDate(a.create_time) ?? new Date(),
-          };
-          if (agId) await tx.agreement.update({ where: { id: agId }, data: agData });
-          else await tx.agreement.create({ data: agData });
-          stats.agreement++;
-        }
-      }
-
-      // ---- 金额不变量硬门禁（钳制后应 0；切 role 前用 superuser 查） ----
-      if (createdOrderIds.length) {
-        const bad = await tx.$queryRawUnsafe<{ n: number }[]>(
-          `SELECT COUNT(*)::int n FROM order_item_periods p JOIN order_items i ON p."orderItemId"=i.id
-           WHERE i."orderId" = ANY($1::text[]) AND p.tuition + p."textbookPaid" <> i."payPrice"`,
-          createdOrderIds,
-        );
-        const n = Number(bad[0].n);
-        console.log(`   ${n === 0 ? "✅" : "❌"} 金额不变量 [period.tuition+textbookPaid == item.payPrice]: 违例 ${n}`);
-        if (n !== 0) throw new Error(`金额不变量破坏 ${n} 条，事务回滚`);
-      }
-
-      // ---- RLS 可见性门禁（orders 受 RLS；commit 前最后一步） ----
-      // 精确校验「本批写入的 orderId」在 HQ + ems_app 上下文是否全部可见——
-      // organizationId 若填错，RLS 会让对应行不可见 → actual < expected → 事务回滚。
-      // 用 id 精确匹配而非全表 count，避免 dev seed/历史数据干扰严格相等。
-      if (createdOrderIds.length) {
-        await assertVisibleInTx(tx, orgId, async (t) => {
-          const rows = await t.$queryRawUnsafe<{ n: number }[]>(
-            `SELECT COUNT(*)::int n FROM orders WHERE id = ANY($1::text[])`, createdOrderIds,
+        // ---- 金额不变量硬门禁（本批；钳制后应 0；切 role 前用 superuser 查） ----
+        if (batchCreatedIds.length) {
+          const bad = await tx.$queryRawUnsafe<{ n: number }[]>(
+            `SELECT COUNT(*)::int n FROM order_item_periods p JOIN order_items i ON p."orderItemId"=i.id
+             WHERE i."orderId" = ANY($1::text[]) AND p.tuition + p."textbookPaid" <> i."payPrice"`,
+            batchCreatedIds,
           );
-          return [{ label: "本批 orders 在 HQ 上下文可见", actual: Number(rows[0].n), expected: createdOrderIds.length }];
-        });
-      }
-    });
+          const n = Number(bad[0].n);
+          if (n !== 0) throw new Error(`金额不变量破坏 ${n} 条（批 ${batchNo}/${batchCount}），事务回滚`);
+        }
+
+        // ---- RLS 可见性门禁（本批；orders 受 RLS；commit 前最后一步） ----
+        // organizationId 若填错，RLS 会让对应行不可见 → actual < expected → 事务回滚。
+        if (batchCreatedIds.length) {
+          await assertVisibleInTx(tx, orgId, async (t) => {
+            const rows = await t.$queryRawUnsafe<{ n: number }[]>(
+              `SELECT COUNT(*)::int n FROM orders WHERE id = ANY($1::text[])`, batchCreatedIds,
+            );
+            return [{ label: `批 ${batchNo} orders 在 HQ 上下文可见`, actual: Number(rows[0].n), expected: batchCreatedIds.length }];
+          });
+        }
+      });
+
+      // 每批 commit 后立即落 idmap → 续跑可见（dry-run opts.apply=false 不落）
+      if (opts.apply) idmap.save();
+      console.log(`   ▶ 批 ${batchNo}/${batchCount}（${batch.length} 单）✅ 累计 order ${stats.order} / item ${stats.item} / period ${stats.period} / agreement ${stats.agreement}`);
+    }
 
     console.log(`\n统计:`);
     console.log(`  Order ${stats.order} | OrderItem ${stats.item}（商品项 ${stats.goodsItem}） | Period ${stats.period} | Agreement ${stats.agreement}`);
