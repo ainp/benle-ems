@@ -124,6 +124,8 @@
 
 **编排器默认安全（Codex 第六轮拦截）**：原 `06_products` 在默认全链中、靠用户记得 `--skip=06_products` 才跳过——**危险默认**：下次迁别校区忘加 `--skip` 就会重跑 seed-owned catalog 覆盖 prod。**反转为 fail-safe**：复用 `PLATFORM_PHASES` 默认把平台级阶段并入 `effectiveSkip`（显式 `--skip` ∪ 平台默认跳过），仅 `--include-products` 显式纳入。dev 三场景实证：① 默认 9 阶段无 06_products + idmap 已落库下游不阻断；② `--include-products` 拉回 10 阶段；③ 临时移走 catalog idmap → 平台跳过告警 + 05_orders ⛔阻断 + 拒绝启动 + 精确提示 `--include-products`（`--list` 只读，跑完即恢复）。lessons #222 补「凡重跑会破坏单一真相源的阶段，默认值必须是『不执行』」。
 
+**下游守卫别用代理键（Codex 第七轮拦截）**：existingOrder 恢复路径 `deleteMany orderItem` 会 cascade 删 OrderItemPeriod，但前六轮守卫只查 `class_hours.count`（order 级聚合代理键），**查不到 period 级运营态**（选班 classId/消耗 consumedHours/退费 refundedAt/教材收入/拆期/补满期）。反例：`class_hours==0` 但 period 已选班/消耗的单会被旧守卫放过 → 静默抹除运营态。**修复**：守卫升级为直接探测将被删对象本身——① class_hours ② OrderItemPeriod 运营态 6 条件 OR ③ PeriodTransfer 引用，任一命中 fail-loud。dev 实证（`_explore/00m`）：`class_hours==0` 单造 `consumedHours=1` + 同删 order/orderItem idmap → dry-run 守卫识别「期运营态 1」+ 退出码 1 + 点名 order（旧守卫此场景必漏），跑完无条件还原。lessons #222 补「检查维度必须落在『将被删对象及其直接下游』而非聚合/事件表代理键」（#138 升级）。
+
 **预飞排雷（prod 写前只读）**：
 - ⚠️ **06_products 必须跳过**：catalog 已是 seed 单一真相源（git 461afb8 prod re-id 收敛）；category idmap 9/13 alive，legacy 65/66/67/68 已被 seed re-id → 重跑会建重复 category 污染 seed。**编排器已反转为默认跳过平台级阶段**（Codex 第六轮，fail-safe 默认 + tsc + --list 三场景验证），无需手动 `--skip`；catalog course/sku/goods 100% alive，05_orders 凭既有 idmap 正常映射。
 - 02_users 18 个 username 冲突（珠峰/武汉共享员工）跳过——**未挂 113 UserCampus，留运营决策**（见下「遗留事项」）。

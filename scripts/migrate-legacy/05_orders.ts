@@ -134,25 +134,51 @@ async function main() {
       if (dup) { orderId = dup.id; existingOrder = true; }
     }
 
-    // ★ 下游一致性硬守卫（lessons #222 分批续跑安全性）：既有 order（DB 有但 idmap 无）若已挂 06m
-    //   下游课时，说明该单已**完整迁移**（05→06_payments→06m 全过），本次 idmap 缺它＝idmap 已与
-    //   「越过 05_orders 的 DB」不一致（陈旧/丢失）。此时两条路都不安全：
-    //     · 走 deleteMany 重建 → 删 item 经 ClassHour.orderItemId=SetNull **静默断开**已建课时链接；
-    //     · 走「只补 order idmap 跳过」→ 留下**残缺 orderItem idmap**，下游 06m 续跑读不到映射，
-    //       会把 class_hour.orderItemId UPDATE 成 null（06m line 79+108），同样静默打空链接。
-    //   OrderItem 无业务自然键，legacy→new 映射唯一真值就在 idmap，残缺即不可靠重建。故唯一安全做法＝
-    //   **fail-loud 中止**：让用户从 git/备份恢复 _idmap 而非带病前行。合法崩溃窗口续跑此时 06m 必未跑
-    //   （编排器顺序，05_orders 未成功退出 06m 不启动）→ downstream=0 不触发；只有「在已完整迁移的库上
-    //   用陈旧 idmap 重跑 05_orders」才触发，这正该响亮拒绝。
+    // ★ 下游一致性硬守卫（lessons #222 分批续跑安全 + #138 别用事件型代理键）：既有 order（DB 有但
+    //   idmap 无）走 deleteMany 重建会 **cascade 删除 OrderItemPeriod**（OrderItem→period 为 Cascade）。
+    //   若这些 period 已承载任何运营态，重建即**静默抹除**。原守卫只查 `class_hours.count`（order 级聚合）
+    //   不足——class_hours 是 06m 建的课时账户，是 period 运营态的**代理键**，查不到 period 自身的
+    //   选班/消耗/退费/教材收入确认/拆期/转期（lessons #138：行级判断别用事件型代理键）。故改为直接探测
+    //   **将被删对象本身及其下游**三类，任一命中即 fail-loud：
+    //     ① class_hours（06m 课时账户：删 item 经 ClassHour.orderItemId=SetNull 静默断链）
+    //     ② OrderItemPeriod 运营态：consumedHours>0 / classId(选班) / refundedAt(退费) /
+    //        textbookRevenueRecognized(教材收入) / splitFromTransferAt(拆期) / transferredFromPeriodId(补满期)
+    //     ③ PeriodTransfer 引用（转期运营：fromPeriod 为 Restrict 虽会响亮阻止、newPeriod 为 SetNull 会静默）
+    //   合法崩溃窗口续跑此时 06m 必未跑、period 全初始态 → 三项全 0、不触发；只有「在已运营/已完整迁移的库上
+    //   用陈旧 idmap 重跑 05_orders」才触发，正该响亮拒绝逼用户从 git/备份恢复 idmap。
     if (existingOrder && orderId) {
-      const downstream = await tx.classHour.count({ where: { orderId } });
+      const chCount = await tx.classHour.count({ where: { orderId } });
+      const dirtyPeriod = await tx.orderItemPeriod.count({
+        where: {
+          orderItem: { orderId },
+          OR: [
+            { consumedHours: { gt: 0 } },
+            { classId: { not: null } },
+            { refundedAt: { not: null } },
+            { textbookRevenueRecognized: true },
+            { splitFromTransferAt: { not: null } },
+            { transferredFromPeriodId: { not: null } },
+          ],
+        },
+      });
+      const transferRef = await tx.periodTransfer.count({
+        where: {
+          OR: [
+            { fromPeriod: { orderItem: { orderId } } },
+            { newPeriod: { orderItem: { orderId } } },
+          ],
+        },
+      });
+      const downstream = chCount + dirtyPeriod + transferRef;
       if (downstream > 0) {
         throw new Error(
-          `订单 ${o.no}（旧 id=${o.id}）在 DB 已存在且已挂 ${downstream} 条下游课时(class_hours)，` +
+          `订单 ${o.no}（旧 id=${o.id}）在 DB 已存在且已挂下游运营态` +
+          `（课时 ${chCount} / 期运营态 ${dirtyPeriod} / 转期 ${transferRef}），` +
           `但 05_orders idmap 中缺失它 → idmap 已与 DB 不一致（陈旧/丢失）。` +
-          `不能安全重处理：删订单项会断开已建课时链接，半修复 idmap 会让 06m 续跑打空 orderItemId。` +
+          `不能安全重处理：删订单项会 cascade 删期、抹除选班/消耗/退费/转期等运营状态，` +
+          `半修复 idmap 会让 06m 续跑打空 orderItemId。` +
           `请从 git/备份恢复 _idmap/05_orders.${opts.target}${opts.deptId === 114 ? "" : ".d" + opts.deptId}.json ` +
-          `后再续跑，切勿在已完整迁移的库上用陈旧 idmap 从头重跑 05_orders。`,
+          `后再续跑，切勿在已运营/已完整迁移的库上用陈旧 idmap 从头重跑 05_orders。`,
         );
       }
     }
@@ -196,9 +222,9 @@ async function main() {
     //   · OrderItem.order=Cascade / OrderItemPeriod.orderItem=Cascade → 删 item 连带删 period；
     //   · Agreement.orderItemId=SetNull → 旧合同 item 引用置空、不 RESTRICT 阻塞，随后合同 loop 按
     //     agreementNo findFirst 命中并 UPDATE 回填新 item id，故合同不重复、不悬挂。
-    // 安全性：此处 downstream（class_hours）必为 0——上方★守卫已对有下游课时的既有单 throw 中止，
-    // 故走到这里的既有单删 item 不会 SetNull 任何 class_hours 链接；且下方 items loop 会完整重建
-    // orderItem idmap（不留残缺），下游 06m 续跑能正常读到映射。
+    // 安全性：走到这里的既有单已通过上方★三项下游探测（class_hours / period 运营态 / 转期）全 0 的硬守卫，
+    // 删 item→cascade 删期不会抹除任何运营状态、不会 SetNull 已建 class_hours 链接；且下方 items loop
+    // 会完整重建 orderItem idmap（不留残缺），下游 06m 续跑能正常读到映射。
     if (existingOrder) {
       await tx.orderItem.deleteMany({ where: { orderId } });
     }
