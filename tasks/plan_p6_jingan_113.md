@@ -204,11 +204,11 @@
 
 **实现要点**：
 - 编排：按 `--dept=N` 各跑一次，**member idmap 全局无后缀**（复用 06_products 范式：构造 `IdMapStore` 不传 deptId）→ 跨校区共享家长第二/三次 idmap 命中复用、天然全局去重；student idmap 按当前 dept 构造，只回填本校区。**零改 etl.ts**。
-- 幂等：member 旧 id → idmap 主键 + mobile 兜底（命中现有 MemberUser 复用不覆盖，尊重家长自建账号 lessons #148）。
+- 幂等/播种语义（Codex stop-time 加固）：账号**仅 create 一次写字段**；idmap 命中 / mobile 兜底复用一律**只补映射、绝不回写**（账号迁移后归家长自维护，重跑回写会覆盖家长资料/既有账号）。`_explore/00q` 双向验证不覆盖。
 - 回填用 `updateMany` 按 member 分组（多娃一次 + 容错 dev 漂移失效 id；prod 应 0 漂移）。
 - 门禁：全局表无 RLS → 归属断言（本 dept 有效家长学生 memberUserId 全非空 + 指向本次 member 集合，双向）。
 
-**dev 验证全绿**：顺序 apply 114(建947)→122(建746)→113(**新建4418/幂等更新30**=跨校区共享复用!) → 全局 `member_users` **6111**；重跑 113 **新建0/全update4448**（幂等）；113 真实回填 5240 student、distinct member 4448、多娃共享同 member（龚梓桐 7 娃）。114/122 student idmap 在 dev 已全漂移（实存 0）→ updateMany 容错跳过，**113 是 dev 完整端到端验证**（最近迁、不漂移）。
+**dev 验证全绿**：顺序 apply 114(建947)→122(建746)→113(**新建4418/已存在跳过30**=跨校区共享被全局 idmap 命中、只补映射不回写!) → 全局 `member_users` **6111**；重跑 113 **新建0/已存在跳过4448**（幂等不回写）；113 真实回填 5240 student、distinct member 4448、多娃共享同 member（龚梓桐 7 娃）。114/122 student idmap 在 dev 已全漂移（实存 0）→ updateMany 容错跳过，**113 是 dev 完整端到端验证**（最近迁、不漂移）。
 
 ### 七-B、共享员工补挂 UserCampus（`07b_link_shared_staff_campus.ts`）
 

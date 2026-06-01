@@ -9,8 +9,10 @@
  *  - 编排：按 --dept=N 各跑一次（114/122/113），**member idmap 全局无后缀**（复用 06_products 范式：
  *    构造 IdMapStore 不传 deptId → 默认无后缀单份）→ 跨校区共享家长第二/三次 idmap 命中复用、天然去重。
  *    student idmap 则按当前 dept 构造（03_students.<target>.d<dept>），只回填本校区学生。
- *  - 幂等键：member 旧 id → idmap 主键；mobile 兜底（命中现有 MemberUser 则**复用 id 不覆盖**其字段，
- *    尊重家长自建账号；lessons #148 新库允许一手机号多 MemberUser）。
+ *  - 幂等/播种语义（Codex stop-time）：账号**仅 create 一次写字段**；idmap 命中 / mobile 兜底复用一律
+ *    **只补映射、绝不回写**——账号建成后归家长所有（小程序绑定后自维护），重跑回写会覆盖家长自填资料
+ *    或别处自建的既有账号。mobile 兜底命中现有 MemberUser（自建/历史/别校区建）即复用其 id；
+ *    lessons #148 新库允许一手机号多 MemberUser。如需改字段映射后重迁：删 idmap+记录再迁。
  *  - 字段：mobile/nickname/name/avatar/email/sex/idNo/birthday/areaId/status/mark 直迁；
  *    微信 openid 留 null（旧库无，家长首次小程序登录按 mobile 自动绑，lessons #148/149）；
  *    password 丢弃（新库 MemberUser 无密码字段，家长走微信）；会员积分/等级体系不迁（新库无）。
@@ -84,15 +86,34 @@ async function main() {
   console.log(`\n${cfg.campusName} dept=${DEPT}: 待迁学生 ${oldStudentIds.length} / 有家长学生 ${memberByStudent.size}` +
     ` / distinct家长 ${memberIds.length}（有效 ${memberById.size} / 已删悬挂 ${danglingMembers.length}）`);
 
-  const stats = { memberCreated: 0, memberReused: 0, memberUpdated: 0, studentBackfilled: 0, skipDangling: 0 };
+  const stats = { memberCreated: 0, memberReused: 0, memberExisting: 0, studentBackfilled: 0, skipDangling: 0 };
   const prisma = getPrisma(opts);
   try {
     await runInTx(prisma, opts, async (tx) => {
       // ---- 1. 建/复用 MemberUser ----
+      // 语义（Codex stop-time）：MemberUser 账号迁移**仅播种一次**——只有 create 写字段；账号建成后归
+      //   家长所有（经小程序按 mobile 绑定后自维护昵称/头像等）。故 idmap 命中（本次/既往/跨校区共享）
+      //   与 mobile 兜底复用一律**只补映射、绝不回写字段**。否则重跑会用旧库值覆盖：① 别处自建的既有
+      //   家长账号 ② 我们建后又被家长改过的账号——两者皆为家长自填资料，迁移无权回写。
+      //   ⚠️ 旧实现把"既存账号"写进 idmap 后，重跑走 update 分支击穿了首跑的"复用不覆盖"保护。
+      //   如需修正字段映射后重迁：删 idmap + 对应记录再迁，不靠 update 回写。
       for (const m of members) {
         const oldId = String(m.id);
+        // 已映射（本次/既往迁移已建，含跨校区共享）→ 仅保留映射，不回写
+        if (memberMap.get("member", oldId)) { stats.memberExisting++; continue; }
+        // mobile 兜底：命中现有 MemberUser（家长自建/历史/别校区迁移建）→ 复用 id，不回写字段
+        const mobile = str(m.mobile);
+        if (mobile) {
+          const dup = await tx.memberUser.findFirst({ where: { mobile }, select: { id: true } });
+          if (dup) {
+            memberMap.set("member", oldId, dup.id);
+            stats.memberReused++;
+            continue;
+          }
+        }
+        // 全新家长 → create（**唯一**写字段处）
         const data: Prisma.MemberUserUncheckedCreateInput = {
-          mobile: str(m.mobile),
+          mobile,
           nickname: str(m.nickname),
           name: str(m.name),
           avatar: str(m.avatar),
@@ -105,24 +126,6 @@ async function main() {
           mark: str(m.mark),
           // 微信字段 null：旧库无 openid，家长首次小程序登录按 mobile 自动绑（lessons #148/149）
         };
-
-        let newId = memberMap.get("member", oldId);
-        if (newId) {
-          // 本次迁移已建（idmap 命中）→ 幂等 update
-          await tx.memberUser.update({ where: { id: newId }, data });
-          stats.memberUpdated++;
-          continue;
-        }
-        // mobile 兜底：命中现有 MemberUser（家长自建/历史）→ 复用 id，**不覆盖**其字段（尊重已存在账号）
-        const mobile = str(m.mobile);
-        if (mobile) {
-          const dup = await tx.memberUser.findFirst({ where: { mobile }, select: { id: true } });
-          if (dup) {
-            memberMap.set("member", oldId, dup.id);
-            stats.memberReused++;
-            continue;
-          }
-        }
         const created = await tx.memberUser.create({ data });
         memberMap.set("member", oldId, created.id);
         stats.memberCreated++;
@@ -174,7 +177,7 @@ async function main() {
     });
 
     console.log(`\n统计:`);
-    console.log(`  MemberUser 新建 ${stats.memberCreated} / mobile复用 ${stats.memberReused} / 幂等更新 ${stats.memberUpdated}`);
+    console.log(`  MemberUser 新建 ${stats.memberCreated} / mobile复用 ${stats.memberReused} / 已存在跳过(不回写) ${stats.memberExisting}`);
     console.log(`  Student 回填 memberUserId ${stats.studentBackfilled} / 悬挂跳过(member已删) ${stats.skipDangling}`);
     if (opts.apply) {
       memberMap.save();
