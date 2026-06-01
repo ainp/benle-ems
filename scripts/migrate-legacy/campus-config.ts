@@ -20,6 +20,12 @@ export interface CampusConfig {
   orgCode: string;
   orgName: string;
   orgShortName: string;
+  /**
+   * 校区显示名（迁移脚本运行时日志/归属校验文案用）。**校区维度**，区别于 org 维度的 orgName/orgShortName：
+   * 直营校区共用 org「总部」但各自是不同校区（斗门珠峰 vs 斗门井岸），故必须独立于 orgShortName。
+   * 加盟单校区恰好 org≈campus（武汉中南），值可与 orgShortName 相同。
+   */
+  campusName: string;
   /** Organization.type */
   orgType: "direct" | "franchise";
   /** 数据归属：直营 hq_only / 加盟 franchisee_only */
@@ -38,14 +44,14 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   // 斗门珠峰（已迁，模板）：直营、优惠档、挂总部 HQ
   114: {
     deptId: 114, priceTier: 2, franchise: 0,
-    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部",
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "斗门珠峰",
     orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 740,
   },
   // 武汉中南（第二校区验证，加盟）：独立 org，验多租户 RLS 隔离
   // priceTier 待确认（暂按优惠档，验证时核对旧库实际定价档）
   122: {
     deptId: 122, priceTier: 2, franchise: 1,
-    orgCode: "WHZN", orgName: "武汉中南校区", orgShortName: "武汉中南",
+    orgCode: "WHZN", orgName: "武汉中南校区", orgShortName: "武汉中南", campusName: "武汉中南",
     orgType: "franchise", dataOwnership: "franchisee_only", city: "武汉",
     // 武汉字典已补全量（1875 校，幼812/小724/初339）→ dev dry-run 实测命中 460/823（56%）。
     // reviewed 别名表 85 条全命中 SchoolDict。门禁取 420（460 减 ~40 余量）：
@@ -56,7 +62,7 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   // priceTier=2（用户拍板 2026-05-31，与珠峰同城同标价 ¥3098）
   113: {
     deptId: 113, priceTier: 2, franchise: 0,
-    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部",
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "斗门井岸",
     orgType: "direct", dataOwnership: "hq_only", city: "珠海",
     // 探查（口径对齐 03_students）：5240 待迁学生 / 有校名脏名 4383。
     // P6.3 复核完成（2026-05-31）：reviewed.d113 = 88 条（珠峰基底 51 + d113-exact 17 + 用户终审增量 20）。

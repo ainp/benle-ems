@@ -255,7 +255,7 @@ async function main() {
       // 价格门禁：迁入 CourseSku 双档价 + 期模板双档学费必须全 > 0
       // ⚠️ 必须显式列 {x:null}：SQL 三值逻辑下 NULL<=0=UNKNOWN，单 lte:0 匹配不到 NULL（lessons #155）
       const badPrice = await tx.courseSku.count({ where: { id: { in: skuIds }, OR: [{ price: null }, { priceB: null }, { price: { lte: 0 } }, { priceB: { lte: 0 } }] } });
-      if (badPrice > 0) throw new Error(`价格门禁：${badPrice} 个 CourseSku price/priceB 为 NULL 或 <=0（0元伪装/缺失），斗门珠峰无法正常定价，回滚`);
+      if (badPrice > 0) throw new Error(`价格门禁：${badPrice} 个 CourseSku price/priceB 为 NULL 或 <=0（0元伪装/缺失），平台目录无法正常定价，回滚`);
       const badTuition = await tx.courseSkuPeriodTemplate.count({ where: { skuId: { in: skuIds }, OR: [{ tuition: null }, { tuitionB: null }, { tuition: { lte: 0 } }, { tuitionB: { lte: 0 } }] } });
       if (badTuition > 0) throw new Error(`价格门禁：${badTuition} 个期模板 tuition/tuitionB 为 NULL 或 <=0，回滚`);
       console.log(`   ✅ 计数门禁：Course ${courseN} / CourseSku ${skuN}；价格门禁：price/priceB/tuition/tuitionB 全 >0`);

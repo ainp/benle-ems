@@ -137,8 +137,8 @@ async function main() {
       });
       // FollowUp 不受 RLS → 归属断言（campusId 全 114）
       const fuWrong = await tx.followUp.count({ where: { id: { in: Object.values(idmap.all("followup")) }, campusId: { not: campusId } } });
-      if (fuWrong > 0) throw new Error(`FollowUp 归属校验失败：${fuWrong} 条 campusId != 斗门珠峰（回滚）`);
-      console.log(`   ✅ FollowUp 归属校验：全部 campusId=斗门珠峰`);
+      if (fuWrong > 0) throw new Error(`FollowUp 归属校验失败：${fuWrong} 条 campusId != ${cfg.campusName}（回滚）`);
+      console.log(`   ✅ FollowUp 归属校验：全部 campusId=${cfg.campusName}`);
     });
 
     console.log(`\n统计: Lead 新建 ${stats.leadC}/更新 ${stats.leadU}/跳过 ${stats.leadSkip} | FollowUp ${stats.follow} | Visit ${stats.visit} | 销售未迁置null ${stats.nullSales}`);

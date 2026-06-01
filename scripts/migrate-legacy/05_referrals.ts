@@ -13,6 +13,7 @@ import {
   parseEtlOptions, banner, getPrisma, getLegacyConn, IdMapStore,
   ensureProdBackup, runInTx,
 } from "./lib/etl";
+import { getCampusConfig } from "./campus-config";
 
 // DEPT 改由 main 内 opts.deptId 提供（--dept 参数化）
 
@@ -22,6 +23,7 @@ async function main() {
   ensureProdBackup(opts);
 
   const DEPT = opts.deptId;
+  const cfg = getCampusConfig(opts.deptId);
   const idmap = new IdMapStore(opts.phase, opts.target, opts.deptId).load();
   const campusSk = idmap.loadFrom("01_org_campus");
   const studentSk = idmap.loadFrom("03_students");
@@ -35,7 +37,7 @@ async function main() {
   const [refs] = await legacy.query<any[]>(
     `SELECT * FROM student_student_referral WHERE deleted=0 AND student_id IN (${stuOldIds.join(",")}) ORDER BY id`);
   await legacy.end();
-  console.log(`待迁转介绍 = ${refs.length}（被介绍学生 ∈ 斗门珠峰已迁）`);
+  console.log(`待迁转介绍 = ${refs.length}（被介绍学生 ∈ ${cfg.campusName}已迁）`);
 
   const prisma = getPrisma(opts);
   const stats = { created: 0, updated: 0, skipNoLead: 0 };
@@ -43,7 +45,7 @@ async function main() {
     // 预加载 campus=114 的 Lead：newStudentId → leadId
     const leads = await prisma.lead.findMany({ where: { campusId }, select: { studentId: true, id: true } });
     const leadByStudent = new Map(leads.map((l) => [l.studentId, l.id]));
-    console.log(`斗门珠峰 Lead 数 = ${leadByStudent.size}`);
+    console.log(`${cfg.campusName} Lead 数 = ${leadByStudent.size}`);
 
     await runInTx(prisma, opts, async (tx) => {
       for (const r of refs) {
@@ -67,8 +69,8 @@ async function main() {
       const refIds = Object.values(idmap.all("referral"));
       if (refIds.length > 0) {
         const wrong = await tx.referral.count({ where: { id: { in: refIds }, lead: { campusId: { not: campusId } } } });
-        if (wrong > 0) throw new Error(`归属校验失败：${wrong} 条转介绍的 lead 不属斗门珠峰（回滚）`);
-        console.log(`   ✅ 归属校验：迁入转介绍全部挂斗门珠峰 lead`);
+        if (wrong > 0) throw new Error(`归属校验失败：${wrong} 条转介绍的 lead 不属${cfg.campusName}（回滚）`);
+        console.log(`   ✅ 归属校验：迁入转介绍全部挂${cfg.campusName} lead`);
       }
     });
 

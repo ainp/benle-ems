@@ -108,9 +108,9 @@
 
 **附带健壮性修复（用户批准）**：06_products 4 处 `idmap.get→update` 在 on-disk idmap 指向已消失行（dev 重置/prod 硬删）时崩溃。引入 `aliveById` 幽灵防御：idmap 命中先验行存在，不在则回退 create 重建 + 重指 idmap。**与 lessons #217 正交**（#217 护已存在归档行运营态；幽灵是行已消失必须重建）。软删行 deletedAt 仍在→findUnique 命中→仍走 update 保护。修复后**重跑自愈陈旧 idmap**（实证 13 类/34 课/342 SKU 全重建）。tsc 0 错。
 
-### 四-ter、P6.4 暴露的次要文案 bug（不阻断，待清理）
+### 四-ter、P6.4 暴露的次要文案 bug（✅ 已清理 2026-06-01）
 
-02_users / 03_students / 04_marketing / 05_orders 等脚本日志里硬编码「斗门珠峰」字样（如 `斗门珠峰 campusId=...`「归属校验：全部 campusId=斗门珠峰」），实际是 113 井岸校区——campusId 数据正确，仅日志文案误导。产品化迁移工具应改用 `cfg.orgShortName`/校区名变量。低优先，单独清理。
+~~02_users / 04_marketing / 05_referrals 等脚本运行时日志硬编码「斗门珠峰」（如 `斗门珠峰 campusId=...`「归属校验：全部 campusId=斗门珠峰」），实际是 113 井岸校区——数据正确仅文案误导。~~ **已修复**：CampusConfig 新增 `campusName` **校区维度**字段（114=斗门珠峰 / 122=武汉中南 / 113=斗门井岸），与 org 维度的 `orgShortName` 正交——直营 113/114 共用 org「总部」但校区名不同，故不能复用 orgShortName（否则日志显示「总部 campusId=」反更误导）。02/04/05 共 9 处运行时 log/throw 改 `cfg.campusName`（05_referrals 补 import+cfg）；06_products 价格门禁 throw 是平台级、改中性「平台目录无法正常定价」。注释类历史文档保留（描述脚本为 114 设计的背景，零运行影响）。dev dry-run 实证：02/04/05 跑 --dept=113 日志全显示「斗门井岸」，运行时输出零硬编码残留。
 
 ### 四-quater、P6.5+P6.6 prod 实跑验收报告（2026-05-31）
 

@@ -39,7 +39,7 @@ async function main() {
   const campusId = skeleton.dept?.[String(DEPT)];
   const orgId = skeleton.org?.[cfg.orgCode];
   if (!campusId || !orgId) throw new Error("缺 Phase 1 idmap（org HQ / dept 114）→ 请先跑 01_org_campus --apply");
-  console.log(`斗门珠峰 campusId=${campusId}  HQ orgId=${orgId}`);
+  console.log(`${cfg.campusName} campusId=${campusId}  HQ orgId=${orgId}`);
 
   const legacy = await getLegacyConn();
 
@@ -167,7 +167,7 @@ async function main() {
         const wrongCampus = await tx.user.count({
           where: { id: { in: migratedIds }, campusId: { not: campusId } },
         });
-        if (wrongCampus > 0) throw new Error(`归属校验失败：${wrongCampus} 个迁入用户 campusId != 斗门珠峰（事务已回滚）`);
+        if (wrongCampus > 0) throw new Error(`归属校验失败：${wrongCampus} 个迁入用户 campusId != ${cfg.campusName}（事务已回滚）`);
         // 唯一性：迁入用户的 username 在库内无重复（partial unique 兜底）
         const dupRows = await tx.$queryRawUnsafe<{ n: number }[]>(
           `SELECT COUNT(*)::int n FROM (
@@ -175,7 +175,7 @@ async function main() {
              GROUP BY username HAVING COUNT(*) > 1
            ) t`, migratedIds);
         if (dupRows[0].n > 0) throw new Error(`唯一性校验失败：迁入用户存在 ${dupRows[0].n} 个重复 username（事务已回滚）`);
-        console.log(`   ✅ 归属校验：迁入用户 campusId 全部=斗门珠峰`);
+        console.log(`   ✅ 归属校验：迁入用户 campusId 全部=${cfg.campusName}`);
         console.log(`   ✅ 唯一性校验：迁入用户 username 无重复`);
       }
     });
