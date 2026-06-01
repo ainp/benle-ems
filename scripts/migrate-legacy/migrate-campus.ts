@@ -8,8 +8,12 @@
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --apply          # 全链 apply（dev）
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --prod --apply   # 全链 apply（prod，自动 pg_dump）
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --apply --from=05_orders  # 断点续跑
- *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=113 --prod --apply --skip=06_products  # 直营复用全局目录，跳过 catalog 重跑
  *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=122 --list           # 只打印计划，不执行
+ *
+ *   ⚠️ 06_products（平台级 catalog）默认【绝不】随校区迁移执行——它是 seed 单一真相源，
+ *      prod 已 re-id 收敛（461afb8），重跑会破坏目录。新校区默认复用全局目录。
+ *      仅极少数「加盟需独立 SKU」场景才显式 --include-products 强制重迁：
+ *   npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=NNN --apply --include-products  # 显式重迁 catalog
  *
  * 设计要点：
  *  - 子进程模式：各阶段脚本自包含（自解析 --apply/--prod/--dept、自带对账/RLS 门禁、失败 exit 1），
@@ -66,6 +70,15 @@ const skipArg = argv.find((a) => a.startsWith("--skip="));
 const skipPhases = new Set(
   skipArg ? skipArg.split("=")[1].split(",").map((s) => s.trim()).filter(Boolean) : []
 );
+// 平台级 catalog（PLATFORM_PHASES，即 06_products）由 seed 单一真相源拥有，prod 已 re-id
+// 收敛（461afb8）。校区迁移默认【绝不】重跑它——这是 fail-safe 默认：即便忘记任何 flag，
+// 也不会误把全局目录覆盖。新校区复用全局目录（organizationId=null 共享）。仅极少数
+// 「加盟需独立 SKU」场景才显式 --include-products 强制纳入全链。
+const includeProducts = argv.includes("--include-products");
+const platformSkip = new Set<string>();
+if (!includeProducts) for (const p of PHASES) if (PLATFORM_PHASES.has(p.id)) platformSkip.add(p.id);
+// 本次实际不执行的阶段 = 显式 --skip ∪ 平台级默认跳过
+const effectiveSkip = new Set<string>([...skipPhases, ...platformSkip]);
 
 if (Number.isNaN(deptId)) {
   console.error("❌ 必须指定 --dept=<旧库 dept_id>（如 --dept=122）");
@@ -97,7 +110,7 @@ const idmapExists = (phaseId: string) => {
 // ========== 执行计划 ==========
 const startIdx = fromPhase ? PHASES.findIndex((p) => p.id === fromPhase) : 0;
 const toRunAll = PHASES.slice(startIdx);
-const toRun = toRunAll.filter((p) => !skipPhases.has(p.id)); // 排除 --skip 显式跳过的阶段
+const toRun = toRunAll.filter((p) => !effectiveSkip.has(p.id)); // 排除 --skip 显式跳过 + 平台级默认跳过
 const willRunIds = new Set(toRun.map((p) => p.id)); // 本次会执行的阶段（已去掉 skip）
 
 console.log("═".repeat(72));
@@ -106,6 +119,19 @@ console.log(`  目标库=${target.toUpperCase()}  模式=${apply ? "🔴 APPLY" 
   `${fromPhase ? `  断点续跑 from=${fromPhase}` : ""}`);
 console.log("═".repeat(72));
 
+// 平台级 catalog 默认跳过提示（fail-safe 默认，最优先打印让用户一眼看到）
+if (platformSkip.size) {
+  console.log(`\n🔒 平台级 catalog 默认跳过（seed 单一真相源，prod 已 re-id；如确需重迁加 --include-products）：`);
+  for (const s of platformSkip) {
+    if (!toRunAll.some((p) => p.id === s)) continue; // 不在本次范围内（--from 已越过）则不提
+    console.log(
+      `     · ${s}：` +
+        (idmapExists(s)
+          ? "idmap 已落库 → 下游 05_orders 课程/商品映射可满足，安全跳过"
+          : "⚠️ idmap 未落库 → 下游 05_orders 将被阻断；如确需先迁 catalog 加 --include-products")
+    );
+  }
+}
 // --skip 显式跳过提示 + 下游依赖安全性自检
 if (skipPhases.size) {
   console.log(`\n⏭  显式跳过阶段（--skip）：${[...skipPhases].join(", ")}`);
@@ -141,7 +167,11 @@ for (const p of toRun) {
     // apply：依赖必须「已落库」或「本次更早阶段会产出」
     const missing = p.deps.filter((d) => !satisfiedAfterApply.has(d) && !willRunIds.has(d));
     if (missing.length) {
-      plan.push({ p, action: "blocked", reason: `依赖未就绪：${missing.join(", ")}（--from 跳过了未落库的上游）` });
+      const platformMissing = missing.filter((d) => platformSkip.has(d));
+      const hint = platformMissing.length
+        ? `（含平台级 ${platformMissing.join(",")} 默认跳过且 idmap 未落库 → 加 --include-products 先迁 catalog）`
+        : `（--from 跳过了未落库的上游）`;
+      plan.push({ p, action: "blocked", reason: `依赖未就绪：${missing.join(", ")}${hint}` });
     } else {
       plan.push({ p, action: "run" });
       satisfiedAfterApply.add(p.id); // 本阶段 apply 后将产出 idmap，供下游

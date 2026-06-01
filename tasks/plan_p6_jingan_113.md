@@ -122,8 +122,10 @@
 
 **下游保护（Codex 第二~五轮拦截，四轮迭代）**：deleteMany 默认「06m 未跑」由编排器顺序保证、但代码没校验——陈旧 idmap 重跑会经 `ClassHour.orderItemId=SetNull` 静默断链。① 第二轮加 skip-repair（downstream>0 只补 order idmap 跳过）；② 第三轮指出 skip-repair 留**半残 orderItem idmap**、06m 续跑打 null（保护虚假）→ 改 **fail-loud**；③ 第四轮指出 fail-loud 只覆盖「order 缺」、另一形态「order 在 item 缺」被 `doneSnapshot` 旁路 → 批循环前加 idmap **正向**自洽校验；④ 第五轮指出自洽校验**方向不对称**、漏「**orderItem 残留但父 order 缺**」（重处理删 item 后 update 撞 ghost #221）→ 加**反向**校验（每个 orderItem 条目的父 order 必在 doneSnapshot）。**终态**：批循环前双向自洽校验，order 缺/order 在 item 缺/item 在 order 缺三态全 fail-loud。**dev 五路径硬证**：order 缺+有下游→抛错退出码 1、order 缺+无下游→delete+recreate 幂等、order 在+item 缺→正向校验点名抛错、order 缺+item 残留→反向校验点名「项 564→父单旧id 392」抛错、健康 idmap 无误报，全计数含 chLinked 8400 不变。lessons #222 补「任何『A 蕴含 B』一致性校验都要连同『B 蕴含 A』一起验，单向必留对称漏洞」。
 
+**编排器默认安全（Codex 第六轮拦截）**：原 `06_products` 在默认全链中、靠用户记得 `--skip=06_products` 才跳过——**危险默认**：下次迁别校区忘加 `--skip` 就会重跑 seed-owned catalog 覆盖 prod。**反转为 fail-safe**：复用 `PLATFORM_PHASES` 默认把平台级阶段并入 `effectiveSkip`（显式 `--skip` ∪ 平台默认跳过），仅 `--include-products` 显式纳入。dev 三场景实证：① 默认 9 阶段无 06_products + idmap 已落库下游不阻断；② `--include-products` 拉回 10 阶段；③ 临时移走 catalog idmap → 平台跳过告警 + 05_orders ⛔阻断 + 拒绝启动 + 精确提示 `--include-products`（`--list` 只读，跑完即恢复）。lessons #222 补「凡重跑会破坏单一真相源的阶段，默认值必须是『不执行』」。
+
 **预飞排雷（prod 写前只读）**：
-- ⚠️ **06_products 必须跳过**：catalog 已是 seed 单一真相源（git 461afb8 prod re-id 收敛）；category idmap 9/13 alive，legacy 65/66/67/68 已被 seed re-id → 重跑会建重复 category 污染 seed。**给编排器加 `--skip=<phase>` 选项**（已落地 + tsc + --list 验证），catalog course/sku/goods 100% alive，05_orders 凭既有 idmap 正常映射。
+- ⚠️ **06_products 必须跳过**：catalog 已是 seed 单一真相源（git 461afb8 prod re-id 收敛）；category idmap 9/13 alive，legacy 65/66/67/68 已被 seed re-id → 重跑会建重复 category 污染 seed。**编排器已反转为默认跳过平台级阶段**（Codex 第六轮，fail-safe 默认 + tsc + --list 三场景验证），无需手动 `--skip`；catalog course/sku/goods 100% alive，05_orders 凭既有 idmap 正常映射。
 - 02_users 18 个 username 冲突（珠峰/武汉共享员工）跳过——**未挂 113 UserCampus，留运营决策**（见下「遗留事项」）。
 
 **执行（断点续跑 `--from=05_orders --skip=06_products`）**：
