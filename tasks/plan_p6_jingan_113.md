@@ -194,7 +194,7 @@
 
 ---
 
-## 七、横向补全 A/B（2026-06-01，dev 完成，prod 待开隧道实跑）
+## 七、横向补全 A/B（2026-06-01，dev + prod 已上线 ✅）
 
 > 用户点单「完善 家长 memberUser + 共享员工 UserCampus」。Phase 1 调研 → 方案评审 → 用户拍板（17 个全补挂 / 一次性 admin 脚本 / 先 dev 全验再上 prod）→ Phase 2 实现 + dev 验证。
 
@@ -220,7 +220,26 @@
 
 **dev 验证全绿**：候选精确识别 **17 个**（与 00p 一致）+ 门禁 17 全挂 + 幂等（dev 漂移使已挂→显示「已挂 17」，验证幂等路径）。prod 一次性迁移干净：17 个 username 单条 user 挂 114 → 07b 将新挂 113（campus_cnt 1→2），预期显示「新挂 17」。
 
-**⚠️ prod 实跑待办**（先开隧道 + 设 `PROD_DIRECT_URL` + 授权）：
-1. `07_members.ts --dept=114/122/113 --prod --apply`（各一次，全局 idmap 累积；自动 pg_dump）
-2. `07b_link_shared_staff_campus.ts --dept=113 --prod --apply`
-3. prod 验证：member_users 总数、各校区 student memberUserId 回填、17 共享员工 campus_cnt=2。
+### 七-C、prod 实跑验收报告（2026-06-01，免密隧道 15432→21432）
+
+> 经 SSH 隧道写 prod。`07_members --dept=114→122→113 --prod --apply` 串行（全局 idmap 累积）+ `07b --dept=113 --prod --apply`，4 步各自 pg_dump 备份门禁。
+
+**apply 落库**（与 dev 预测一致）：
+
+| 步骤 | MemberUser | Student 回填 | 备份快照 |
+|---|---|---|---|
+| 114 珠峰 | 建 947 | 1080（1 悬挂跳过） | `premig_07_members_d114_…060244.sql.gz`（4.7M） |
+| 122 中南 | 建 746 | 822（idmap 漂移 1，updateMany 容错跳过，门禁仍绿） | `premig_07_members_d122_…060328.sql.gz`（4.7M） |
+| 113 井岸 | **建 4418 / 已存在跳过 30** | 5240 | `premig_07_members_d113_…060405.sql.gz`（4.8M） |
+| 07b 113 | — | 共享员工**新挂 17** UserCampus | `premig_07b_shared_staff_d113_…060734.sql.gz`（5.0M） |
+
+**独立只读验收探针**（`_explore/00r_verify_member_prod.ts`，直查库不依赖脚本日志）：
+
+| 项 | 期望 | prod 实测 | 判定 |
+|---|---|---|---|
+| A MemberUser 总数 | 6111（947+746+4418） | **6111** | ✅ |
+| B Student 回填总数 | 7142（1080+822+5240） | **7142**（珠峰 1080/中南 822/井岸 5240） | ✅ |
+| C 17 共享员工 | 含井岸 113 且 ≥2 校区 | **17/17** | ✅ |
+| D 跨 ≥2 校区家长 | 30（==STEP3 去重跳过） | **30**（distinct 家长 6111 == member 总数，无孤儿，完全自洽） | ✅ |
+
+跨校区去重硬证据：113 apply「已存在跳过 30」即 30 个家长在 114/122 已建被全局 idmap 命中、**create-only 不回写**；验收 D 独立复核 student 跨 ≥2 校区家长数 == 30，两路对齐。**横向补全 A/B 全量上线，prod 验收 4/4 全绿。**
