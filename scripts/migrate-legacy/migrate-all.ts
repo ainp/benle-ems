@@ -29,6 +29,8 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { CAMPUS_CONFIG, getCampusConfig, isDirect } from "./campus-config";
 import { reviewedAliasFile, countUnreviewedAutoAliases } from "./lib/reviewed-alias";
+// 注：import etl 同时触发其 `config({path:".env.development.local"})` → dev 下本编排器进程也能拿到 DIRECT_URL
+import { getPrisma, checkSchoolDictReadiness } from "./lib/etl";
 
 // 平台级 catalog 约定由此 dept 优先构建（项目历来 smoke 基准 / 字典最全 / catalog 模板）。
 // 仅影响「执行顺序」——把它排在最前，使其成为 catalog-builder；功能上任一 dept 都能建。
@@ -159,80 +161,106 @@ for (const dept of depts) {
   firstDept = false;
 }
 
-// ========== prod 批量前置守卫（spawn 任何 dept 之前；--list --prod --apply 亦预览）==========
-// migrate-campus 已对【单 dept】做同等 prod 前置守卫。但多 dept 一把迁移时若仅靠各 dept spawn 时自查，
-// 会「dept1 整段迁完、轮到 dept3 才发现缺复核表而中止」——dept1 虽完整、却是本可避免的无谓 prod 写入。
-// 故迁第一个 dept 之前，对【全部】待迁 dept 统一预检（与单 dept 守卫同条件），任一不满足 → 整体拒绝，零写入。
-if (apply && prod) {
-  const batchErrors: string[] = [];
-  for (const dept of depts) {
-    const cfg = getCampusConfig(dept);
-    if (cfg.minSchoolHits <= 0) {
-      batchErrors.push(`dept=${dept}（${cfg.campusName}）：minSchoolHits=${cfg.minSchoolHits} 未标定 → 先 dev 跑命中、按 ×~0.9 回填`);
-    }
-    const file = reviewedAliasFile(dept);
-    const fname = file.split("/").pop();
-    if (!existsSync(file)) {
-      batchErrors.push(`dept=${dept}（${cfg.campusName}）：缺少人工复核别名表 ${fname} → 先 03b_build_school_alias --dept=${dept} 生成草稿、人工复核`);
-    } else if (countUnreviewedAutoAliases(file) > 0) {
-      batchErrors.push(`dept=${dept}（${cfg.campusName}）：${fname} 含未复核机器 auto 映射（note=auto:*，lessons #229）→ 人工核对后去 auto: 前缀或移除`);
-    }
-  }
-  if (batchErrors.length) {
-    console.error(`\n❌ prod 批量前置守卫未通过，已拒绝启动（未写入任何 dept，避免无谓 prod 写入 / 跨阶段半迁移态）：`);
-    for (const e of batchErrors) console.error(`   · ${e}`);
-    process.exit(1);
-  }
-  console.log(`\n✅ prod 批量前置守卫通过：${depts.length} 个 dept 的 minSchoolHits / 复核别名表前提齐备。`);
-}
-
-if (list) {
-  console.log(`\n（--list 仅打印计划，未执行）`);
-  process.exit(0);
-}
-
-// ========== 逐 dept spawn migrate-campus ==========
+// ========== prod 批量前置守卫 + 逐 dept spawn（async：④ SchoolDict 就绪检查需查目标库）==========
+// migrate-campus 已对【单 dept】做同等 prod 前置守卫（①minSchoolHits ②复核表存在 ③无 auto ④SchoolDict 就绪）。
+// 但多 dept 一把迁移时若仅靠各 dept spawn 时自查，会「dept1 整段迁完、轮到 dept3 才发现前提缺失而中止」——
+// dept1 虽完整、却是本可避免的无谓 prod 写入。故迁第一个 dept 之前，对【全部】待迁 dept 统一预检
+// （与单 dept 守卫同条件），任一不满足 → 整体拒绝，零写入。④ 需查目标库（异步），故整体放 async IIFE。
 type Result = { dept: number; status: "ok" | "fail"; ms: number };
-const results: Result[] = [];
-firstDept = true;
 
-for (const dept of depts) {
-  const args = ["tsx", "scripts/migrate-legacy/migrate-campus.ts", `--dept=${dept}`];
-  if (apply) args.push("--apply");
-  if (prod) args.push("--prod");
-  // catalog：本次首个执行 dept 且 catalog idmap 缺失 → 建目录（建完置 needCatalog=false，后续 dept 复用）
-  if (firstDept && needCatalog) {
-    args.push("--include-products");
-    needCatalog = false;
+(async () => {
+  if (apply && prod) {
+    const batchErrors: string[] = [];
+    // ④ SchoolDict 就绪需连 prod；--list 且未开隧道则跳过 dict 检查（①②③ 文件静态检查不受影响）
+    const skipDictByList = list && !process.env.PROD_DIRECT_URL;
+    if (skipDictByList) {
+      console.log(`\nℹ️  --list 预览：未设 PROD_DIRECT_URL，跳过 SchoolDict 就绪检查（实际 --prod --apply 时强制校验字典已 UI 导入）`);
+    }
+    const prisma = skipDictByList ? null : getPrisma({ apply, target: "prod", phase: "preflight", deptId: depts[0], skipBackup: true });
+    try {
+      for (const dept of depts) {
+        const cfg = getCampusConfig(dept);
+        if (cfg.minSchoolHits <= 0) {
+          batchErrors.push(`dept=${dept}（${cfg.campusName}）：minSchoolHits=${cfg.minSchoolHits} 未标定 → 先 dev 跑命中、按 ×~0.9 回填`);
+        }
+        const file = reviewedAliasFile(dept);
+        const fname = file.split("/").pop();
+        if (!existsSync(file)) {
+          batchErrors.push(`dept=${dept}（${cfg.campusName}）：缺少人工复核别名表 ${fname} → 先 03b_build_school_alias --dept=${dept} 生成草稿、人工复核`);
+          continue; // 缺表 → 无法读映射做 dict 就绪检查，跳过本 dept 后续检查
+        }
+        if (countUnreviewedAutoAliases(file) > 0) {
+          batchErrors.push(`dept=${dept}（${cfg.campusName}）：${fname} 含未复核机器 auto 映射（note=auto:*，lessons #229）→ 人工核对后去 auto: 前缀或移除`);
+        }
+        // ④ SchoolDict 就绪（查目标库；prisma 为 null = --list 无隧道已跳过）
+        if (prisma) {
+          const { reviewedCount, dictCount, missing } = await checkSchoolDictReadiness(prisma, cfg.city, dept);
+          if (dictCount === 0) {
+            batchErrors.push(`dept=${dept}（${cfg.campusName}）：目标库 city=「${cfg.city}」SchoolDict 为 0 条 → 字典未导入，先在【系统设置→学校字典】UI 导入该城市字典（唯一权威源）`);
+          } else if (missing.length > 0) {
+            const sample = missing.slice(0, 5).map((e) => `${e.dirty}→${e.name}(${e.level})`).join("；");
+            batchErrors.push(`dept=${dept}（${cfg.campusName}）：reviewed ${missing.length}/${reviewedCount} 条映射在 SchoolDict(city=${cfg.city},${dictCount}条)找不到 → 字典缺失/城市导错/规范名不一致。样本：${sample}${missing.length > 5 ? " …" : ""}`);
+          }
+        }
+      }
+    } finally {
+      if (prisma) await prisma.$disconnect();
+    }
+    if (batchErrors.length) {
+      console.error(`\n❌ prod 批量前置守卫未通过，已拒绝启动（未写入任何 dept，避免无谓 prod 写入 / 跨阶段半迁移态）：`);
+      for (const e of batchErrors) console.error(`   · ${e}`);
+      process.exit(1);
+    }
+    console.log(`\n✅ prod 批量前置守卫通过：${depts.length} 个 dept 的 minSchoolHits / 复核别名表 / SchoolDict 就绪前提齐备。`);
   }
-  // 全程一次 pg_dump：首个 dept 让 migrate-campus 自备份，其余 dept 透传 --skip-backup（连首阶段也跳过）
-  if (prod && apply && !firstDept) args.push("--skip-backup");
 
-  const cfg = getCampusConfig(dept);
-  console.log(`\n${"▓".repeat(76)}`);
-  console.log(`▓▓ dept=${dept}  ${cfg.orgName} «${cfg.campusName}»   (${results.length + 1}/${depts.length})`);
-  console.log(`${"▓".repeat(76)}`);
-
-  const t0 = Date.now();
-  const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
-  const ms = Date.now() - t0;
-
-  if (r.status !== 0) {
-    results.push({ dept, status: "fail", ms });
-    console.error(`\n❌ dept=${dept} 迁移失败（退出码 ${r.status}），一键全迁中止。`);
-    console.error(
-      `   修复后断点续跑：npx tsx scripts/migrate-legacy/migrate-all.ts --from-dept=${dept}` +
-        `${apply ? " --apply" : ""}${prod ? " --prod" : ""}`
-    );
-    printSummary(results);
-    process.exit(1);
+  if (list) {
+    console.log(`\n（--list 仅打印计划，未执行）`);
+    process.exit(0);
   }
-  results.push({ dept, status: "ok", ms });
-  firstDept = false;
-}
 
-printSummary(results);
-console.log(`\n✅ 一键全迁完成：${results.filter((r) => r.status === "ok").length}/${depts.length} 校区${apply ? "已写库" : "（dry-run 未落库）"}。`);
+  // ========== 逐 dept spawn migrate-campus ==========
+  const results: Result[] = [];
+  firstDept = true;
+
+  for (const dept of depts) {
+    const args = ["tsx", "scripts/migrate-legacy/migrate-campus.ts", `--dept=${dept}`];
+    if (apply) args.push("--apply");
+    if (prod) args.push("--prod");
+    // catalog：本次首个执行 dept 且 catalog idmap 缺失 → 建目录（建完置 needCatalog=false，后续 dept 复用）
+    if (firstDept && needCatalog) {
+      args.push("--include-products");
+      needCatalog = false;
+    }
+    // 全程一次 pg_dump：首个 dept 让 migrate-campus 自备份，其余 dept 透传 --skip-backup（连首阶段也跳过）
+    if (prod && apply && !firstDept) args.push("--skip-backup");
+
+    const cfg = getCampusConfig(dept);
+    console.log(`\n${"▓".repeat(76)}`);
+    console.log(`▓▓ dept=${dept}  ${cfg.orgName} «${cfg.campusName}»   (${results.length + 1}/${depts.length})`);
+    console.log(`${"▓".repeat(76)}`);
+
+    const t0 = Date.now();
+    const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
+    const ms = Date.now() - t0;
+
+    if (r.status !== 0) {
+      results.push({ dept, status: "fail", ms });
+      console.error(`\n❌ dept=${dept} 迁移失败（退出码 ${r.status}），一键全迁中止。`);
+      console.error(
+        `   修复后断点续跑：npx tsx scripts/migrate-legacy/migrate-all.ts --from-dept=${dept}` +
+          `${apply ? " --apply" : ""}${prod ? " --prod" : ""}`
+      );
+      printSummary(results);
+      process.exit(1);
+    }
+    results.push({ dept, status: "ok", ms });
+    firstDept = false;
+  }
+
+  printSummary(results);
+  console.log(`\n✅ 一键全迁完成：${results.filter((r) => r.status === "ok").length}/${depts.length} 校区${apply ? "已写库" : "（dry-run 未落库）"}。`);
+})();
 
 function printSummary(rs: Result[]) {
   console.log(`\n${"█".repeat(76)}\n  全迁汇总  目标库=${target.toUpperCase()}  ${apply ? "APPLY" : "DRY-RUN"}\n${"█".repeat(76)}`);

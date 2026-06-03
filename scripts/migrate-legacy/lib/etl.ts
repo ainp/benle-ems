@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { PrismaClient, Prisma } from "@prisma/client";
 import mysql from "mysql2/promise";
+import { reviewedAliasFile, loadReviewedEntries, reviewedMissingInDict, type ReviewedEntry } from "./reviewed-alias";
 
 config({ path: ".env.development.local" });
 
@@ -76,6 +77,30 @@ export function getPrisma(opts: EtlOptions): PrismaClient {
     if (!url) throw new Error("缺少 DIRECT_URL/DATABASE_URL（.env.development.local）");
   }
   return new PrismaClient({ datasourceUrl: url });
+}
+
+// ========== SchoolDict 就绪检查（编排层写库前调用，与 03_students 阶段内校验同一真相源）==========
+
+/**
+ * 校验目标库 city 的 SchoolDict 是否就绪、且 reviewed 别名表每条映射都能命中。
+ *
+ * 为什么提前到编排层：03_students 阶段内本就有「reviewed 映射须全部命中 SchoolDict」校验
+ *   （否则规范名被静默吞成 null），但它在第 3 阶段才跑——此时 01/02 已 commit 目标库。
+ *   若字典未 UI 导入（dictCount=0）或导错城市，会留下【跨阶段半迁移态】。
+ *   故抽出供 migrate-campus/migrate-all 在 spawn 任何阶段【之前】调用，写库前即拒绝。
+ *
+ * 唯一字典源 = 用户在系统设置 UI 导入（服务端归一化 city），迁移/seed 不灌字典；本检查即该前提的守卫。
+ * 返回 { reviewedCount, dictCount, missing }，由调用方按 dictCount===0 / missing.length 决定拒绝文案。
+ */
+export async function checkSchoolDictReadiness(
+  prisma: PrismaClient,
+  city: string,
+  deptId: number,
+): Promise<{ reviewedCount: number; dictCount: number; missing: ReviewedEntry[] }> {
+  const entries = loadReviewedEntries(reviewedAliasFile(deptId));
+  const dicts = await prisma.schoolDict.findMany({ where: { city }, select: { name: true, level: true } });
+  const dictKeys = new Set(dicts.map((d) => `${d.name}|${d.level}`));
+  return { reviewedCount: entries.length, dictCount: dicts.length, missing: reviewedMissingInDict(entries, dictKeys) };
 }
 
 // ========== 旧库连接（只读阿里云 RDS）==========

@@ -3386,5 +3386,8 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 ### Phase C 工具加固（2026-06-03 Codex stop-time #235）✅
 - [x] 修复 prod 前置守卫漏判「reviewed CSV 缺失」→ 半迁移风险：① migrate-campus 守卫补缺失分支 ② 抽 `lib/reviewed-alias.ts` 单一真相源（路径约定+auto计数，消除 03_students/migrate-campus 漂移）③ migrate-all 加批量前置守卫（多 dept 迁第一个前对全部预检）④ 守卫上移到 `--list` 前可预览 prod 就绪性。验证 B1/B2/B3 失败分支 exit1 + A pass + C(dev)跳过 + tsc 0。lessons #235 沉淀。
 
+### Phase C 工具加固 二（2026-06-03 Codex stop-time #236）✅
+- [x] 修复 prod 前置守卫漏判「目标库 SchoolDict 未就绪」→ 半迁移风险（#235 同源，前提从「本地文件」变「目标库状态」）：03_students 阶段内本有「reviewed 映射须全部命中 SchoolDict」校验，但第 3 阶段才跑 → 字典未 UI 导入/导错城市时 01/02 已写 prod。① `lib/reviewed-alias.ts` 加纯函数 `loadReviewedEntries`+`reviewedMissingInDict`（统一解析+判定）② `etl.ts` 加 `checkSchoolDictReadiness(prisma,city,deptId)` ③ 03_students 阶段内校验改用同函数（杜绝判定逻辑漂移）④ migrate-campus/migrate-all 守卫加 ④ dict 就绪（写库前经隧道查目标库，dictCount=0 或 missing>0 整体拒绝）⑤ dict 检查异步→守卫尾部包 async IIFE，`--list && !PROD_DIRECT_URL` 优雅降级。验证：tsc 0 + checkSchoolDictReadiness 单测（珠海/114 dictCount=715 missing=0；不存在城市 dictCount=0）+ migrate-campus/migrate-all `--list --prod --apply` 无隧道走 skip-dict 提示 + 03_students dev dry-run dict 校验输出「✅ reviewed 51 条全部命中」与重构前逐字一致。lessons #236 沉淀。
+
 ### Phase D — 全量铺开（不在本轮）
-- [ ] migrate-all 验证通过后 `migrate-all`（全量/分批）迁其余 9 校区；reviewed.d<N> 的 auto 映射须先逐条人工复核（lessons #229；prod 守卫会拦 auto: + 缺失复核表 lessons #235，迁第一个 dept 前整体预检）。
+- [ ] migrate-all 验证通过后 `migrate-all`（全量/分批）迁其余 9 校区；reviewed.d<N> 的 auto 映射须先逐条人工复核（lessons #229；prod 守卫会拦 ①minSchoolHits ②缺失复核表 ③auto: ④SchoolDict 未就绪，迁第一个 dept 前对全部 dept 整体预检，lessons #235+#236）。

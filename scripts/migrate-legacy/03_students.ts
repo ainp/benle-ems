@@ -16,8 +16,7 @@ import {
 } from "./lib/etl";
 import { getCampusConfig } from "./campus-config";
 import { normalizeSchoolClass } from "../../src/lib/school-class-normalize";
-import { reviewedAliasFile } from "./lib/reviewed-alias";
-import { readFileSync } from "node:fs";
+import { reviewedAliasFile, loadReviewedEntries, reviewedMissingInDict, type ReviewedEntry } from "./lib/reviewed-alias";
 
 // DEPT/CITY/命中阈值 改由 main 内 opts.deptId + cfg 提供（--dept 参数化）
 // ⚠️ 加盟/新校区：学校别名复核表 + SchoolDict + 命中阈值均为校区特定业务数据，
@@ -30,21 +29,16 @@ const norm = (s: string) => s.trim().replace(/\s+/g, "");
  * school_alias_reviewed.csv 仅含复核确认的映射（误配/字典缺失的脏名不列入→迁移时 campusSchoolId=null）。
  * 草稿 _data/school_alias_draft.csv 由 03b 生成供复核，不直接用于迁移。
  */
-function loadAliasMap(deptId: number): { map: Map<string, { name: string; level: string }>; autoEntries: string[] } {
-  // reviewed 复核表按 dept 隔离（路径约定见 lib/reviewed-alias，单一真相源）：114 无后缀，其余 .d<dept>
-  const file = reviewedAliasFile(deptId);
-  const lines = readFileSync(file, "utf8").split("\n").filter((l) => l && !l.startsWith("#") && !l.startsWith("dirty,"));
+function loadAliasMap(deptId: number): { map: Map<string, { name: string; level: string }>; autoEntries: string[]; entries: ReviewedEntry[] } {
+  // reviewed 复核表解析走 lib/reviewed-alias 单一真相源（路径后缀 + CSV 解析口径与编排层守卫一致）
+  const entries = loadReviewedEntries(reviewedAliasFile(deptId));
   const m = new Map<string, { name: string; level: string }>();
   const autoEntries: string[] = []; // note 标 `auto:` = build_reviewed_zhuhai 拼装的草稿机器映射（未人工复核，lessons #229）
-  for (const line of lines) {
-    const parts = line.split(",");
-    const [dirty, name, level] = parts;
-    if (!dirty || !name || !level) continue;
-    m.set(norm(dirty), { name: name.trim(), level: level.trim() });
-    const note = (parts[3] ?? "").trim();
-    if (note.includes("auto:")) autoEntries.push(`${dirty.trim()} → ${name.trim()} [${note}]`);
+  for (const e of entries) {
+    m.set(norm(e.dirty), { name: e.name, level: e.level });
+    if (e.note.includes("auto:")) autoEntries.push(`${e.dirty} → ${e.name} [${e.note}]`);
   }
-  return { map: m, autoEntries };
+  return { map: m, autoEntries, entries };
 }
 
 /** 按归一化年级选学校字段 */
@@ -72,7 +66,7 @@ async function main() {
   const DEPT = opts.deptId;
   const CITY = cfg.city;
   const MIN_SCHOOL_HITS = cfg.minSchoolHits; // 命中退化门禁下限（按校区字典覆盖度，见 campus-config）
-  const { map: aliasMap, autoEntries } = loadAliasMap(DEPT);
+  const { map: aliasMap, autoEntries, entries: reviewedEntries } = loadAliasMap(DEPT);
   // prod 守卫（Codex stop-time / lessons #229）：reviewed 含未经人工复核的机器 auto 映射
   //   （note=auto:*，build_reviewed_zhuhai 拼装的草稿 auto 桶）不得当「已复核」写 prod——AI/机器 auto ≠ 人工复核。
   //   minSchoolHits 命中下限门禁只查数量、不查 reviewed 质量，故须独立守卫。放在 pg_dump 前避免无谓备份。
@@ -113,16 +107,18 @@ async function main() {
     const dicts = await prisma.schoolDict.findMany({ where: { city: CITY }, select: { id: true, name: true, level: true } });
     const dictByKey = new Map(dicts.map((d) => [`${d.name}|${d.level}`, d.id]));
 
-    // 强制校验：reviewed 别名表每条映射必须在 SchoolDict 命中，否则 fail-fast（防写错规范名被静默吞成 null）
-    const missing: string[] = [];
-    for (const [dirty, v] of aliasMap) if (!dictByKey.has(`${v.name}|${v.level}`)) missing.push(`${dirty} → ${v.name}(${v.level})`);
-    if (missing.length > 0) {
+    // 强制校验：reviewed 别名表每条映射必须在 SchoolDict 命中，否则 fail-fast（防写错规范名被静默吞成 null）。
+    // 判定走 lib/reviewed-alias.reviewedMissingInDict 单一真相源——与 migrate-campus/migrate-all 编排层
+    // 写库前的「SchoolDict 就绪检查」（etl.checkSchoolDictReadiness）同一逻辑，本处为阶段内纵深防御。
+    const missingEntries = reviewedMissingInDict(reviewedEntries, new Set(dictByKey.keys()));
+    if (missingEntries.length > 0) {
+      const fname = reviewedAliasFile(DEPT).split("/").pop();
       throw new Error(
-        `reviewed 别名表 ${missing.length}/${aliasMap.size} 条映射在 ${opts.target} SchoolDict 找不到，拒绝迁移（先修 school_alias_reviewed.csv 或补字典）:\n  ` +
-        missing.join("\n  ")
+        `reviewed 别名表 ${missingEntries.length}/${reviewedEntries.length} 条映射在 ${opts.target} SchoolDict 找不到，拒绝迁移（先修 ${fname} 或补字典）:\n  ` +
+        missingEntries.map((e) => `${e.dirty} → ${e.name}(${e.level})`).join("\n  ")
       );
     }
-    console.log(`✅ reviewed 别名表 ${aliasMap.size} 条映射全部命中目标库 SchoolDict`);
+    console.log(`✅ reviewed 别名表 ${reviewedEntries.length} 条映射全部命中目标库 SchoolDict`);
 
     await runInTx(prisma, opts, async (tx) => {
       const csCache = new Map<string, string>(); // dictId → campusSchoolId

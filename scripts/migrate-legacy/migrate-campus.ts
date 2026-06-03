@@ -28,7 +28,7 @@ import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { getCampusConfig, isDirect } from "./campus-config";
-import { PLATFORM_PHASES } from "./lib/etl";
+import { PLATFORM_PHASES, getPrisma, checkSchoolDictReadiness } from "./lib/etl";
 import { reviewedAliasFile, countUnreviewedAutoAliases } from "./lib/reviewed-alias";
 
 interface PhaseDef {
@@ -214,6 +214,9 @@ if (blocked.length) {
 //   ① minSchoolHits 已标定（>0，学校命中退化门禁，lessons #224）
 //   ② 人工复核别名表存在（缺则 03_students readFileSync 时 ENOENT，但那时 01/02 已写 prod → 半迁移）
 //   ③ 复核表无未复核机器 auto 映射（note=auto:*，lessons #229）
+//   ④ 目标库 SchoolDict 就绪：city 字典非空且 reviewed 映射全部命中（见下方 async 块，需查目标库）。
+//     字典唯一源=用户 UI 导入；忘记导入/导错城市 → 03_students 第3阶段才 throw，而 01/02 已写库（同②类半迁移）。
+//   ①②③ 纯文件静态检查（同步，下方先跑）；④ 需查目标库（异步，spawn 前的 IIFE 内跑）。
 if (apply && prod) {
   const prodGuardErrors: string[] = [];
   if (willRunIds.has("03_students")) {
@@ -249,52 +252,86 @@ if (apply && prod) {
   }
 }
 
-if (list) {
-  console.log(`\n（--list 仅打印计划，未执行）`);
-  process.exit(0);
-}
-
-// ========== 逐阶段 spawn ==========
+// ========== prod SchoolDict 就绪检查（④，异步：需查目标库）+ 逐阶段 spawn ==========
+// dict 就绪检查必须查目标库 → 放 async IIFE。置于 spawn 任何阶段【之前】、--list 退出之前：
+//   与 ①②③ 同样在写库前整体拒绝，且 --list --prod --apply 设了 PROD_DIRECT_URL 即可预览 dict 就绪性。
 const SCRIPT_DIR = "scripts/migrate-legacy";
 type Result = { id: string; status: "ok" | "fail" | "skipped"; ms: number };
-const results: Result[] = [];
-// prod+apply：首个执行阶段做整库快照，其余 --skip-backup。
-// skipBackupTop（migrate-all 全程一次 dump）→ firstApplyRun 从 false 起步，连首阶段也透传 --skip-backup。
-let firstApplyRun = !skipBackupTop;
 
-const runnable = plan.filter((r) => r.action === "run").map((r) => r.p);
-const skipped = plan.filter((r) => r.action === "skip-dryrun").map((r) => r.p);
-for (const p of skipped) results.push({ id: p.id, status: "skipped", ms: 0 });
-
-for (const p of runnable) {
-  const args = ["tsx", `${SCRIPT_DIR}/${p.id}.ts`, `--dept=${deptId}`];
-  if (apply) args.push("--apply");
-  if (prod) args.push("--prod");
-  // prod+apply：首阶段统一备份，其余跳过（pg_dump 整库，一次足够）
-  if (prod && apply) {
-    if (firstApplyRun) firstApplyRun = false;
-    else args.push("--skip-backup");
+(async () => {
+  if (apply && prod && willRunIds.has("03_students")) {
+    if (list && !process.env.PROD_DIRECT_URL) {
+      // --list 预览且未开隧道：dict 就绪需连 prod，无 URL 则跳过（实际 apply 时仍强制校验）
+      console.log(`\nℹ️  --list 预览：未设 PROD_DIRECT_URL，跳过 SchoolDict 就绪检查（实际 --prod --apply 时强制校验字典已 UI 导入）`);
+    } else {
+      // getPrisma 无 PROD_DIRECT_URL 会抛清晰错误（隧道未开）；实际 apply 本就需隧道，提前在写库前暴露
+      const prisma = getPrisma({ apply, target: "prod", phase: "preflight", deptId, skipBackup: true });
+      try {
+        const { reviewedCount, dictCount, missing } = await checkSchoolDictReadiness(prisma, cfg.city, deptId);
+        if (dictCount === 0 || missing.length > 0) {
+          console.error(`\n❌ prod 前置守卫未通过：SchoolDict 未就绪（city=${cfg.city}），已拒绝启动（未写入任何阶段，避免跨阶段半迁移态）：`);
+          if (dictCount === 0) {
+            console.error(`   · 目标库 city=「${cfg.city}」SchoolDict 为 0 条 → 字典尚未导入。请先在【系统设置→学校字典】UI 导入该城市字典（唯一权威源）再 prod。`);
+          } else {
+            console.error(`   · reviewed 别名表 ${missing.length}/${reviewedCount} 条映射在 prod SchoolDict（city=${cfg.city}，共 ${dictCount} 条）找不到 → 字典缺失 / 城市导错 / 规范名不一致。`);
+            console.error(`     前 ${Math.min(10, missing.length)} 条（dirty → name(level)）：`);
+            for (const e of missing.slice(0, 10)) console.error(`       ${e.dirty} → ${e.name}(${e.level})`);
+          }
+          await prisma.$disconnect();
+          process.exit(1);
+        }
+        console.log(`\n✅ prod SchoolDict 就绪：city=${cfg.city} 共 ${dictCount} 条字典，reviewed ${reviewedCount} 条映射全部命中。`);
+      } finally {
+        await prisma.$disconnect();
+      }
+    }
   }
 
-  console.log(`\n${"━".repeat(72)}\n▶▶ 阶段 ${p.id}  ${p.desc}\n${"━".repeat(72)}`);
-  const t0 = Date.now();
-  const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
-  const ms = Date.now() - t0;
-
-  if (r.status !== 0) {
-    results.push({ id: p.id, status: "fail", ms });
-    console.error(`\n❌ 阶段 ${p.id} 失败（退出码 ${r.status}），编排中止。`);
-    console.error(`   修复后可断点续跑：--from=${p.id}${apply ? " --apply" : ""}${prod ? " --prod" : ""}`);
-    printSummary(results);
-    process.exit(1);
+  if (list) {
+    console.log(`\n（--list 仅打印计划，未执行）`);
+    process.exit(0);
   }
-  results.push({ id: p.id, status: "ok", ms });
-}
 
-printSummary(results);
-console.log(`\n✅ 编排完成：${results.filter((r) => r.status === "ok").length} 阶段执行` +
-  `${skipped.length ? ` / ${skipped.length} 待上游 apply` : ""}。` +
-  `${apply ? "" : "（dry-run 未落库；fresh 校区下游需 --apply 逐阶段衔接）"}`);
+  // ========== 逐阶段 spawn ==========
+  const results: Result[] = [];
+  // prod+apply：首个执行阶段做整库快照，其余 --skip-backup。
+  // skipBackupTop（migrate-all 全程一次 dump）→ firstApplyRun 从 false 起步，连首阶段也透传 --skip-backup。
+  let firstApplyRun = !skipBackupTop;
+
+  const runnable = plan.filter((r) => r.action === "run").map((r) => r.p);
+  const skipped = plan.filter((r) => r.action === "skip-dryrun").map((r) => r.p);
+  for (const p of skipped) results.push({ id: p.id, status: "skipped", ms: 0 });
+
+  for (const p of runnable) {
+    const args = ["tsx", `${SCRIPT_DIR}/${p.id}.ts`, `--dept=${deptId}`];
+    if (apply) args.push("--apply");
+    if (prod) args.push("--prod");
+    // prod+apply：首阶段统一备份，其余跳过（pg_dump 整库，一次足够）
+    if (prod && apply) {
+      if (firstApplyRun) firstApplyRun = false;
+      else args.push("--skip-backup");
+    }
+
+    console.log(`\n${"━".repeat(72)}\n▶▶ 阶段 ${p.id}  ${p.desc}\n${"━".repeat(72)}`);
+    const t0 = Date.now();
+    const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
+    const ms = Date.now() - t0;
+
+    if (r.status !== 0) {
+      results.push({ id: p.id, status: "fail", ms });
+      console.error(`\n❌ 阶段 ${p.id} 失败（退出码 ${r.status}），编排中止。`);
+      console.error(`   修复后可断点续跑：--from=${p.id}${apply ? " --apply" : ""}${prod ? " --prod" : ""}`);
+      printSummary(results);
+      process.exit(1);
+    }
+    results.push({ id: p.id, status: "ok", ms });
+  }
+
+  printSummary(results);
+  console.log(`\n✅ 编排完成：${results.filter((r) => r.status === "ok").length} 阶段执行` +
+    `${skipped.length ? ` / ${skipped.length} 待上游 apply` : ""}。` +
+    `${apply ? "" : "（dry-run 未落库；fresh 校区下游需 --apply 逐阶段衔接）"}`);
+})();
 
 function printSummary(rs: Result[]) {
   console.log(`\n${"═".repeat(72)}\n  迁移汇总  dept=${deptId}  ${target.toUpperCase()}  ${apply ? "APPLY" : "DRY-RUN"}\n${"═".repeat(72)}`);
