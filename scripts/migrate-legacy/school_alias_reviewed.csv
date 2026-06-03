@@ -55,3 +55,6 @@ doumenquhongyaxuexiao,珠海市斗门区弘雅学校,小学,fullpy
 莲洲镇横山中心小学,珠海市斗门区莲洲镇横山中心小学,小学,cn
 ZHDMQSYDEXX,珠海市斗门区第二实验小学,小学,manual-高频181
 ZFSYZX,珠海市斗门区珠峰实验学校,小学,manual-初中字段填珠峰实验
+# ⚠️ 本轮 A 类 5 条机器推断别名已移出（Codex stop-time 拦截 2026-06-02）：未经严格人工复核不得当已复核写 prod。
+#    待校管逐条终审真名后再加（含歧义项）：QZXX(齐正?缩写) / ZHSZHXX(三灶海澄?跨金湾区) /
+#    zhuhaixinhuishiyanxuexiao(西埔新徽实验?井岸新徽?) / xinchengyoueryuan(白蕉新城?香洲新城?) / zhuhaishidoumenjinmaoxiaoxue(金茂,较确信)

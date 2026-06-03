@@ -2531,3 +2531,110 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 - **遗留「跳过名单」类收尾，判据要锚在不可变的源头（旧库）而非易漂移的派生物（idmap/DB 当前态）**：02_users「18 个 username 冲突」收尾，初版判据用 `02_users.dN idmap`（N 自建账号集合）反推共享员工——但 dev 漂移使这 17 个被 113 建进了 .d113 idmap（dev 上它们当时不存在），判据失效得候选 0。改用**纯旧库 idSet 交集**（N idSet ∩ 其余已迁校区 idSet by 旧 user id）后 dev/prod 都稳定得 17（与只读探查 00p 一致）。旧库是只读不可变的权威源，派生的 idmap/新库当前态会因实验/重建漂移。**通用原则：还原「历史上被某规则筛掉的集合」时，重算判据要架在最原始、最不可变的输入上（旧库/源数据），别用中途产物（idmap、已迁库的当前状态）——产物会漂移，源头不会。** 配套：补挂只新增 `UserCampus`、不建账号/不改字段/不碰角色（跨校区共享员工的全局角色在别校区迁移时已建，teacher/sales 跨校区同义），username 限手机号天然排除 seed admin。
 - **所有权迁移后的账号表只能 create 播种、绝不 update 回写——否则重跑覆盖已移交给用户的资料（Codex stop-time 拦截）**：07_members 初版 idmap 命中走 `update`、mobile 兜底走"复用不覆盖"。漏洞：mobile 兜底把**既有家长账号**的 id 写进 idmap 后，**重跑**时 idmap 命中→走 update 分支→用旧库值覆盖家长自维护的昵称/头像——首跑的"复用不覆盖"保护被重跑击穿。根因是把"幂等重跑"误设计成"刷新回写"。**MemberUser 账号迁移后归家长所有**（小程序按 mobile 绑定后自维护），迁移职责是"播种一次"而非"持续真相源"。**修复**：idmap 命中 / mobile 兜底复用一律**只补映射、绝不回写**，唯一写字段处是 `create`；这同时保护「别处自建的既有账号」与「我们建后又被家长改过的账号」。**dev 双向实证**（`_explore/00q`）：给某 member 打 SENTINEL 昵称，① 删其 idmap 映射→跑→mobile 兜底复用不回写（SENTINEL 存活 + idmap 复用回填）② 再跑→idmap 命中跳过不回写（SENTINEL 存活）；跑完无条件还原 nickname+idmap 文件。**通用原则：迁移写入「实体所有权会在迁移后移交给终端用户/外部系统」的表（家长账号、用户自建资料、对外开放编辑的记录）时，迁移工具必须是 create-only 播种语义——idmap/自然键命中一律只补映射不回写，把"重跑刷新"和"覆盖用户数据"彻底解耦。需要改字段映射重迁就删 idmap+记录重来，而非靠 update 回写。**
 - **prod 实跑印证（2026-06-01，免密隧道 15432→21432）**：`07_members 114→122→113 + 07b 113` 串行 apply，4 步各自 pg_dump 备份门禁。113 落库即显「新建 4418 / 已存在跳过 30」——那 30 正是跨校区共享家长被全局 idmap 命中、**create-only 不回写**。独立只读探针 `_explore/00r` 直查库 4/4 全绿：MemberUser 总数 **6111**（==947+746+4418，与 dev 完全一致）、Student 回填 **7142**（珠峰1080/中南822/井岸5240）、17 共享员工全部含井岸 113 且 ≥2 校区、跨 ≥2 校区家长 **30**（独立复核 == 去重跳过数，且 distinct 家长 6111 == member 总数 → 无孤儿、完全自洽）。**双路对齐**（apply 日志的"跳过30"与验收探针独立 groupBy 的"跨校区30")是去重逻辑正确的硬证据。
+
+### #224 迁移校区「学校命中退化门禁」不能图省事设 0——dev 占位必须有 prod 守卫强制回填（Codex stop-time，2026-06-02）
+
+- **背景**：横向批量登记 7 个新校区（117/115/119/116/118/121/120）到 campus-config 时把 `minSchoolHits` 全设 0，本意「dev 先跑通拿真实命中、再回填合理门禁」。Codex stop-time 拦截：`minSchoolHits=0` 等于关闭了 `03_students` 的学校命中退化门禁（命中 < 基线则回滚，那道防「reviewed 别名表被削减 / 字典没镜像」静默退化的安全网）。
+- **风险**：0 是「待标定」临时占位，但它和「正式门禁值」在 config 里同形——极易被遗忘并带进 prod。届时若 reviewed CSV 没拼对 / 字典没镜像导致命中暴跌，门禁不拦，会静默迁入一批无学校关联的脏数据且零报错。
+- **修复（机制强制 > 注释提醒）**：03_students 加 prod 守卫——`opts.target==="prod" && opts.apply && cfg.minSchoolHits<=0` 直接 throw（置于 ensureProdBackup / 连库 / loadAliasMap 之前，早 fail 不碰 prod）。dev 仍允许 0（验证场先探命中），prod 强制按「dev 命中 × ~0.9」回填后才放行。守卫验证：`117 --prod --apply` 在 pg_dump 前即被拒。
+- **多阶段编排器跨阶段非原子，配置型前提必须在编排器「启动前」预检、不能只靠下游脚本运行时 throw（Codex 二次拦截）**：单给 03_students 加守卫不够——`migrate-campus.ts` 逐阶段 apply 会先 commit `01_org_campus`（建 org/校区）+ `02_users`（建用户）再到 03，03 才 throw 时 prod 已留「校区+用户已建、学生没迁」的**跨阶段半迁移态**（单阶段事务原子，但编排器跨阶段不原子）。修复：编排器在 spawn 任何阶段前加「prod 前置守卫预检」，扫本次 willRun 阶段、凡可静态预检的 prod 配置前提（minSchoolHits）不满足就整体拒绝、零写入（置于 `--list` 出口之后，不影响只看计划）。**两层都留**（编排器预检防全链半迁移 + 单脚本守卫防单独跑）。验证 A：`--dept=117 --prod --apply` spawn 前被拒无阶段执行 / B：`--list` 正常打印计划。
+- **通用原则：任何「先跑通后回填」的标定型门禁值，其临时占位（0 / null / 关闭态）绝不能只靠注释提醒回填——必须用代码守卫把『未标定态』在生产入口处 fail-fast 拦死。占位值与正式值在配置里同形，靠人记得回填 = 安全网迟早静默失效。dev 宽松探明、prod 严格拒绝未标定，是分层正解（对齐 113 井岸用 `00g` 投影预算命中再设门禁的先例）。**
+
+### #225 产品化迁移工具的「重名实体」盲点：06c 教室门禁用原始行数，珠峰无重名遮蔽、东莞两套 A/B 教室暴露（2026-06-02）
+
+- 横向铺开东莞 120 时 `06c_classrooms` 报「迁入教室 9 < 旧库 12」回滚。根因：脚本按 `(campusId,name)` 自然键合并去重（旧库东莞有两套 A/B 教室 + 两个剧场，12 行 → 9 唯一名），但数量门禁拿旧库**原始行数** `rows.length=12` 比较 `total=9` → 误报。珠峰/井岸等首迁样板校区教室**无重名**（`rows.length == distinct name`）所以一直没暴露。
+- 修复：门禁改用「旧库去重名数」`new Set(rows.map(r=>r.name)).size` 而非 `rows.length`；含重名时打 ⚠ 提示。对无重名校区行为不变。
+- **通用原则：产品化迁移工具的不变量门禁（数量/对账）若锚在「源行数」，必须先想清目标侧是否有去重/合并语义——存在自然键合并时，期望值是【源去重后基数】而非原始行数。首迁样板校区的「干净数据」（无重名）会系统性遮蔽这类盲点，换校区的真实脏数据才暴露，与 lessons #216「dept 泛化盲点」同源。**
+- 附带数据决策：东莞两套同名教室（容量不同 15/20 vs 20/25）合并为一间、保留后建者属性，轻微容量信息损失；教室是排课前置、投产后校管按实际场地重建/拆分，可接受。
+
+### #226 db-reset/seed 同步 seed-data 目录的容器内 rm 权限：docker exec 必须 -u root（2026-06-02）
+
+- 现象：`./deploy.sh prod db-reset` 卡在步骤 6.5「同步 seed-data 目录」，`docker exec app-claude rm -rf /app/prisma/seed-data` 报 `Permission denied`，`set -e` 退出 → 步骤 7 种子没写入 → prod 全空表无种子（HQ/角色/admin/catalog 全缺）。
+- 根因：app-claude 容器以非 root 运行（uid=1001 nextjs / gid=nogroup），`/app/prisma/seed-data` 是镜像构建期 root 拥有（755，others 只读不可删）。
+- 关键辨析：单文件 `docker cp /tmp/x app-claude:/app/x` 成功（docker cp 是 daemon 操作，绕过容器用户权限），但 `docker exec app-claude rm` 在容器内以 nextjs 跑 → 无权删 root 目录。所以「单文件同步成功、整目录 rm 失败」并存。
+- 修复：`docker exec -u root app-claude rm -rf ...`（cmd_db_reset + cmd_seed 两处）。`-u root` 已验证可用（uid=0）。
+- **通用：deploy 脚本里凡「docker exec 容器内删除/改写镜像构建期生成的文件/目录」，必须 `-u root`——容器运行用户通常非 root，无权动 root 拥有的镜像层文件。**
+
+### #227 seed 占位 catalog 与迁移真实 catalog 同名冲突：重置重迁场景 seed 不灌 catalog（2026-06-02）
+
+> ⚠️ **本条结论已被 #232 推翻**：把手建 18 SKU catalog 定性为「占位」是错误前提——它是**真实在售双课程体系**，必须活跃；该下架的是迁移旧库 catalog。skipCourseCatalog=true 导致手建目录彻底丢失。真正的「冲突」根因只是 `loadCourseCatalog` 的 reconcile-by-name 会劫持迁移同名 cuid 行——移除 reconcile 即可让两套 catalog 各自独立共存（详见 #232）。下方原始记录仅留作脉络。
+
+- 现象：db-reset → seed-prod 建占位 catalog → 迁移 114 `--include-products`（06_products 建旧库真实 catalog）→ ssh-deploy 末尾幂等 seed 跑 `seedCatalog` 时 reconcile 抛「自然键重复：分类「英文戏剧课程」命中 2 行 [seed-cat-en-drama, 迁移cuid]」→ ssh-deploy exit 1（**但代码已部署成功，仅末尾 seed 步骤失败**）。
+- 根因：seed-prod 的 `seedCatalog→loadCourseCatalog` 建标准占位 catalog（语义固定 id `seed-*`），迁移 06_products 建旧库真实 catalog（cuid），3 个分类 name+parentId 同名 → reconcile 守卫拒绝。
+- 为何 dev 彩排没暴露：dev 无「迁移后再 seed」这步（无 ssh-deploy）；prod ssh-deploy 末尾的幂等 seed 才触发。**又一例「dev 验证路径与 prod 不完全一致」的盲点（与 #227 seed 入口差异同理）。**
+- 修复：`seedCatalog(client, {skipCourseCatalog})` 加参数，seed-prod 传 `true`（只灌优惠政策/系统配置，catalog 由迁移提供），dev seed.ts 不变；清理 prod seed 占位 catalog（`id LIKE 'seed-%'`，FK 保护确认 order_items/combination_skus 无引用，期模板 onDelete Cascade）。
+- **通用：重置重迁场景，seed 占位业务数据（catalog）与迁移真实数据职责重叠必冲突。原则——迁移提供的真实业务数据，seed 不再灌占位（与「学校字典改 UI 管理、迁移/seed 不灌」同源决策）。**
+
+### #228 UI 导入列错位/表头行脏数据 + createdAt 时间分布溯源（2026-06-02）
+
+- 现象：学校字典「城市」下拉混入学校名（「平沙镇启智幼儿园」）和「机构名称」。查 `distinct city` 证实 city 字段有学校名/表头值（678 行）。
+- 溯源手法：`createdAt` 时间分布对比——脏行 678 全在 11:29，脚本 import 的干净 5882 在 11:24 → 排除脚本，锁定为之后用 UI「导入」上传了列错位 Excel（缺城市列/第一列学校名当 city，且表头行「机构名称/办学类型/所属区划」被当数据）。
+- 根因双重：① 前端 Excel 解析列顺序错或没跳表头 ② 后端 `importSchoolDictRowSchema` 只校验非空、不校验合法性 → 脏 city 照单全收。
+- 修复：前端解析后列错位检测（city 含「学校/幼儿园/机构名称」等则拒绝+提示）+ 后端 schema 对 city/name 加 `refine`（拒绝含学校/表头特征词、city max 20）。双重防线，**后端校验最可靠（无论前端/Excel 怎么传都拦）**。
+- **通用：用户可导入的数据入口，后端必须做语义合法性校验（不止非空），否则列错位/表头行静默入库；脏数据溯源优先用 createdAt 时间分布对比已知操作时刻。**
+
+### #229 AI 自评「高确信」≠ 人工复核：机器推断别名当已复核写 prod 的隐蔽重犯（2026-06-02，Codex stop-time 拦截）
+
+- 现象：重迁 114 时我把 5 条机器推断的学校别名（缩写/全拼解析）加进 `school_alias_reviewed.csv` 当「已复核」，`03_students --apply` 写入 prod（命中 767）。Codex stop-time review 拦截「未复核学校别名会被 prod 迁移当作已复核数据写入」。
+- 根因：reviewed 表语义=「仅含严格人工复核确认的映射」（lessons #220 门禁），但我用「高确信」自我背书把机器推断混入。**5 条里 4 条实有歧义**：QZXX 纯缩写、ZHSZHXX 缩写且「三灶」在金湾区跨区、xinchengyoueryuan「新城幼儿园」白蕉/香洲同名多区、新徽实验「井岸/西埔」同源——全拼/缩写都无法唯一定位。
+- 修复：移出 5 条（保留为待终审注释，不删信息）→ prod 重跑 03 回纯复核基线（命中 750，误配项宁可 `campusSchoolId=null` 不冒误配）→ 清 5 个孤立 CampusSchool（重跑后无学生引用）。
+- **元教训：「全拼/缩写解析得出」≠「已复核」。reviewed 表的写入门槛是【人工逐条确认】，不是【AI 自评高确信】。这是 #220 的隐蔽重犯形态——门禁规则在、却被「AI 自我背书」绕过。凡有歧义的别名（缩写 / 同名多区 / 跨区）一律进【待终审清单】交业务确认，绝不自行入 reviewed。即便用户口头认可「采纳 A 类」，逐条歧义未经业务核对前仍不算复核。**
+- **机制根治（同轮 Codex 第二次拦截）**：非 114 校区 `school_alias_reviewed.d<N>.csv` 由 `build_reviewed_zhuhai` 拼装、**混入大量 draft auto 桶**（d119 92 条/d120 全 auto/d115 84），而 `minSchoolHits` 命中下限守卫只查数量、不查 reviewed 质量 → 未复核 auto 可被当已复核写 prod。修复：**03_students 加独立 prod 守卫**——loadAliasMap 读 note 第 4 列，`opts.target==='prod' && apply && note 含 auto:` 的映射数 >0 → 拒绝迁移（前置于 pg_dump 避免无谓备份）。d113/d122/114（纯人工复核 auto=0）放行；d115-121（含 auto）被拦，强制逐条人工核对真名后改 note 去 `auto:` 前缀或移除。dev apply 不拦（auto 可用于 dev 测试）。**门禁要锚在「质量/复核状态」而非仅「数量阈值」——数量达标 ≠ 数据可信。**
+- **闭环（同轮 Codex 第三次拦截）**：① **阶段内守卫不够**——编排器 `migrate-campus` 全链 apply 会先 commit 01/02 再到 03 才 throw → 半迁移态。须在编排器 spawn 前**前置预检** auto（与阶段内守卫同义、双层，对齐 lessons #224 的 minSchoolHits 前置守卫）。② **catalog 重置链路闭合**：靠两段**机制**——seed-prod `skipCourseCatalog=true` 不灌占位 + db-reset 的 `migrate reset` 清空所有表（含任何 catalog 占位）→「db-reset→catalog 空→迁移建真实」闭合（纯机制、非手动 SQL）。历史旧版 seed 残留占位由一次性脚本清（本轮已清），未来 seed skip 不再产生。
+- **反模式（Codex 第四次拦截）：曾试图在 `seedCatalog` 里 `deleteMany(id startsWith 'seed-')` 自清占位，错！** seedCatalog 是**幂等 seed、每次 ssh-deploy 都跑**，而实测 prod 外键 `OrderItem.skuId→CourseSku` 是 **`onDelete:SET NULL`**（skuId 为 `String?` 可空，schema 默认 SetNull）——deleteMany seed 占位 sku 会**静默把订单 skuId 置 null** 破坏引用（不报错，比 Restrict 更隐蔽危险）；`combination_skus.skuId` 是 RESTRICT 被引用则直接 FK 报错。**给「会被反复执行的幂等流程」加带副作用的删除（deleteMany/级联），必须先确认无被引用风险；清历史残留数据应放在「一次性 / 数据已清空的时点」（如 db-reset 的 migrate reset 已清全表），而非常驻幂等逻辑。**
+- **外键依据要核实（Codex 第五次拦截）**：我注释/记录曾凭印象写 `OrderItem.skuId` 是 `onDelete:Restrict`，实测 prod/schema 是 **SET NULL**（Prisma 对 optional 关系 `CourseSku?` 默认 SetNull，非 Restrict）。**写「因为外键是 X 所以安全/危险」这类依赖 onDelete 行为的安全论证前，必须查实际 schema/migration（`pg_constraint.confdeltype` 或 migration SQL），别凭印象——SET NULL 的静默破坏比 Restrict 的报错更需警惕。**
+
+### #230 迁移工作流铁律：代码一改就从头重置重迁 + dev 是 prod 完整镜像（2026-06-02 用户拍板）
+
+- **背景**：本轮重置重迁 114 经历**五轮 Codex stop-time 拦截**，每轮都改迁移相关代码（seed-prod skipCourseCatalog、加/删 deleteMany、03_students + 编排器 auto 守卫、外键注释）。根源——**代码改了，但 prod/dev 的数据是旧代码跑出来的，状态与最新代码不一致**：半状态、隐性偏差，且无法验证新代码的真实行为（如 deleteMany 加了又删，prod 究竟跑没跑过难追溯）。
+- **铁律（用户拍板，接受全量重迁代价换确定性）**：**任何迁移相关代码改动（seed / 迁移脚本 / schema / 守卫 / seed-data）后，迁移必须从头开始——重置数据库（db-reset）+ 重新全链迁移**，绝不在旧代码产物上增量改。数据必须是「最新代码的确定产物」，才可验证、可信。
+- **dev/prod 严格一致**：dev 不再用 `seed.ts` 测试数据自行其是；**重置 prod 后，`pg_dump` prod 完整复制到 dev**（restore），使 dev 成为 prod 的镜像。dev 验证 = prod 真实状态，根治本轮多次踩的「dev 路径与 prod 不一致」盲点（seed.ts vs seed-prod.cjs / dev 无「迁移后再 seed」故漏掉 catalog reconcile 冲突，见 #227 / #229）。
+- **How to apply**：改动迁移相关代码 → ① `deploy.sh prod db-reset` 重置 prod ② `pg_dump` prod 完整复制到 dev（dev = prod 镜像）③ 重新全链迁移。**「重置 + 复制 dev + 重迁」是迁移代码改动的标准收尾，不是可选项。** 见 [[migration-driven-dev]]。
+
+### #231 db-reset 会清空学校字典 → 「导入字典」是 reset 后的必备步骤，时机须由 Agent 主动提醒（2026-06-02 用户反馈）
+
+> ⚠️ **本条「UI 或 `import-school-dicts.ts` 单独恢复」的双源措辞已被 #233 收紧**：唯一字典源 = UI 导入，`import-school-dicts.ts`/`school_dicts_seed.csv` 已退役删除。下方时序里「③ 导入学校字典」一律读作「用户 UI 导入」。
+
+- **背景**：`db-reset` 步骤 3/7（`migrate reset --skip-seed`）+ 3b（显式 `DELETE school_dicts/campus_schools`）会清空学校字典；seed-prod 也不灌字典（字典不在骨架 seed 内）。所以 **reset 后 `school_dicts` 必然为 0，字典靠「UI 导入」或 `import-school-dicts.ts` 单独恢复**。本轮我看到 prod 重置后 `school_dicts=715` 误判成「3b 没生效的 bug」，实际是**用户在 db-reset 之后手动 UI 导入的 715 条**——不是残留。
+- **关键时序依赖**：`03_students` 做学校命中（`loadAliasMap` + `school_dicts` 匹配），所以**字典必须在重迁 03_students 之前导入到位**，否则命中率归零。完整时序（每次 db-reset 后）：① db-reset（清空含字典）→ ② 清 prod idmap（`rm _idmap/*.prod.*`）→ ③ **导入学校字典**（UI 或 `import-school-dicts.ts`）→ ④ 别名复核 reviewed CSV 就位 → ⑤ 全链重迁 → ⑥ `pg_dump` prod → restore dev。
+- **Agent 职责（用户明确要求）**：「导入字典」这一步**不该让用户自己记**——每次走 db-reset 重迁流程，Agent 必须在「reset 完成」与「重迁 03_students」之间**主动提醒用户导入字典**（确认 `school_dicts` count > 0 且覆盖目标校区城市），别默认用户已导。导入时机/数量纳入流程检查项，见 [[reset-remigrate-on-code-change]] 的 How to apply 时序。
+
+### #232 「占位」误判致手建在售目录丢失：reconcile-by-name 才是真凶，非「seed 不该灌 catalog」（2026-06-02 用户报告，推翻 #227）
+
+- **现象**：用户报告「我手建的 rolling/multi-seasonal 18 SKU 双课程体系不见了，只剩迁移的 342 个旧库 SKU 活跃」。实测 dev(=prod 镜像)：`course_skus` 342 全是迁移 cuid（226 活跃+116 下架），手建 `seed-*` 0 行——彻底消失；`order_items` 2469 全挂迁移 SKU。
+- **根因（推翻 #227）**：#227 把手建 18 SKU catalog 误定性为「占位」，让 `seed-prod.cjs` 传 `skipCourseCatalog=true` 彻底不灌——**但它不是占位，是真实在售双课程体系**；该下架的是迁移旧库 342 SKU（仅供历史订单引用）。#227 所谓的"同名冲突"真凶只是 `loadCourseCatalog` 的 **`reconcileId`（按分类/课程名收敛主键）会劫持迁移建的同名 cuid 行**——在「从头重置」世界里已无「旧 prod 散乱 cuid 手建 catalog 需收敛到 seed-* id」的场景，reconcile 只会撞迁移行。
+- **正确架构（用户拍板 AskUserQuestion）**：① 手建 seed-* catalog = 活跃在售目录（seed-prod 恢复灌，`skipCourseCatalog` 去掉）② 迁移旧库 catalog 走 cuid，迁移末尾**整体下架（status=0）+【历史】前缀**，仅供历史订单按 id 引用 ③ 移除 `loadCourseCatalog` 的 3 处 reconcileId → 纯 `seed-*` 固定 id upsert，与迁移 cuid 各自独立永不互撞，每次 ssh-deploy 幂等安全。
+- **三方分工证据**：`course-spu.service.ts` 活跃选择器 `where:{deletedAt:null,status:1}`+`skus:{where:{status:1}}` → 下架行自动隐藏，无需删数据；`05_orders.ts` 用 `mapSku=prd.sku?.[skuId]` 从 idmap 读 cuid 挂 `order_items.skuId`，**不查 DB/不过滤 status** → DAG 里 06_products 先下架、05_orders 后挂订单完全安全（下架只是 status 标志）。
+- **dev 验证全绿**：seed-prod 灌手建 18 活跃 → 06_products 建迁移 342 + 全下架+【历史】 → 活跃选择器只返回 2 手建课程/18 SKU；前缀精确（迁移 13 分类+34 课程全带、0 漏标、0 误伤手建）；**再跑 seed-prod（#227 当年崩溃的"迁移已在再幂等 seed"硬场景）→ 4 分类/2 课程/18 SKU 无冲突、迁移【历史】行未被劫持、无重复活跃同名**。
+- **归档范围必须按 idmap 精确限定，不可盲扫（Codex stop-time 拦截）**：初版 06_products 归档用 `WHERE id NOT LIKE 'seed-%'` 盲扫——会**误伤新系统 UI 投产后创建的正常业务目录**（cuid 但非迁移产物），每次重跑（如迁新校区 `--include-products`）把 UI 新建的活跃课程错误下架+加【历史】前缀。修复：归档严格限定本次迁移 `idmap` 追踪的行集（`skuIds=idmap.all("sku")` / `courseIds=idmap.all("courseGroup")` / `catIds=idmap.all("category")`）——`updateMany({where:{id:{in:...}}})` 下架 + 逐行 Prisma update 加前缀（幂等 startsWith 守卫）。idmap 精确集天然 ⊄ seed-* 手建、⊄ UI 新建 → 两者都安全。**证据**：dev 插一条 `ui-test-*`（status=1，非 seed 非 idmap）→ 重跑 06_products → 该行仍 status=1 无前缀，迁移 342 仍归档。**通用：迁移脚本「批量改某来源数据」的范围谓词，要用迁移自己的 idmap 精确集，绝不用「非我前缀」之类的补集盲扫——补集会随系统演进纳入新来源的合法数据。**
+- **通用教训**：① **给历史数据/半成品定性「占位 vs 真实」前必须问用户**——本例把用户精心搭的在售目录当垃圾 skip 掉，是「占位」一词的想当然。② **两套同语义数据共存时，别靠"自然键收敛(reconcile-by-name)"去合并**——它会跨来源劫持同名行；改用「各自独立固定 id + 用 status/前缀区分活跃与归档」。③ reconcile-by-name 这类"收敛"逻辑是为某个历史迁移阶段服务的，**阶段过去后要主动评估它是否已变成纯负担/陷阱**。④ 验证必须复现"硬场景"（迁移已在 + 再幂等 seed），而非只测空库首灌。详见 [[migration-driven-dev]]。
+
+### #233 学校字典「唯一权威源 = UI 导入」治理：双写源必漂移，化石 CSV 重灌覆盖真实数据（2026-06-02 用户拍板，定规则）
+
+- **现象**：我用 `import-school-dicts.ts` 把从旧 prod 导出固化的 `school_dicts_seed.csv`（5882 条）灌进重置后的 prod；用户回「你导入的字典有误，我已更新了所有城市的字典数据……我希望统一维护唯一字典源」。
+- **根因 = 双写源**：字典存在**两个写入源**——① 用户经 UI 持续维护的权威数据（在演进）② 我导出的 CSV 快照（一拍即死的化石）。我重灌化石 CSV，覆盖/偏离了用户已更新的真实数据。**双源 = 必然漂移**，无论哪份「当时是对的」。这与 #231 里「UI 或 `import-school-dicts.ts` 单独恢复」的**双源并存措辞**埋的雷同源——本条收紧为单源。
+- **决策（用户 AskUserQuestion 三连拍板）**：① **唯一权威源 = UI 导入**（用户维护 Excel→设置页导入，`/api/school-dicts` `_action:import`）；脚本 `import-school-dicts.ts` + `school_dicts_seed.csv` **退役删除**（本就未 commit，零历史包袱）。② **city 归一化下沉服务端**（不再靠脚本/约定）。③ 清 prod 5882 脏字典（先 pg_dump 再 DELETE）由用户 UI 重导。
+- **归一化必须从「脚本/约定」下沉到「服务端代码强制」**：原 UI 导入路径 `importSchoolDicts` **不做 city 归一化**（只 trim），唯有已退役脚本做去「市」——这正是双源会偏的结构性裂缝。修复：新建 `src/lib/school-city.ts:normalizeSchoolCity`（`city.trim().replace(/市$/,"")`），接入**全部 3 处写 city 的入口**——`importSchoolDicts`（批量，查重键与写入都用归一化形态）/`createSchoolDict`（单条）/`addToDictAndEnable`（校区加校）。无论 Excel 写「珠海/珠海市」入库一律「珠海」，与迁移 `03_students` 匹配键 `(city,name,level)` 对齐。**规则进代码 ≠ 进文档**：写路径有 3 个，任何一个漏接都留漂移缝，必须全覆盖。
+- **「可复现性」从 git-CSV 下移到 DB pg_dump，而非再造一个 CSV**：用户最初担心「字典不可复现」（plan Context）；但 UI 单源下复现性没丢——`db-reset` 步骤 1 的**整库 pg_dump** 本就覆盖 `school_dicts`，DR 走运维层备份/还原。**绝不**保留一个「定期导出的 CSV 备份」当第二个看起来像源的东西——纪律一松就有人拿旧 CSV 重灌（就是本次的坑）。混合方案（UI 写 + CSV 备份）被显式否决。
+- **删表 FK 顺序 + 退化前置只读基线**：`school_dicts` 被 `campus_schools.schoolDictId` 外键引用，`TRUNCATE` 会被 PG 拒（即使引用表空也要 CASCADE）→ 用 `DELETE FROM campus_schools; DELETE FROM school_dicts;`（沿用 `deploy.sh:583`）。删前先只读基线确认 `campus_schools=0` + `student_details.campusSchoolId 引用=0`（重置后无下游），再 pg_dump 小表（`-t public.school_dicts`，180K）兜底，再删。
+- **验证**：纯函数 8/8（含 trim/单次去尾「市」/非尾「市」不误删）+ **dev 真实服务 round-trip**（`importSchoolDicts` 写「归测市」→ 库内「归测」；重导「归测市」按归一化命中已存在→ skip=1 inserted=0，证去重也用归一化形态）。prod 部署后健康 200 + catalog 幂等 seed 保持 18 SKU 活跃。
+- **Codex stop-time 附带修复——`addToDictAndEnable` 查重漏 `level`**：「添加到字典并启用」单条路径的字典查重原为 `findFirst({where:{city,name}})`，**漏自然键的 level 分量** → 同城同名不同学段（如九年一贯制「XX实验学校」既有小学又有初中）会**复用错学段 SchoolDict**，且无法为正当不同学段建新条目。修复对齐 `importSchoolDicts` 的 `(city,name,level)` 全键。**教训**：改某资源的一个写入口时，要顺手核对**所有写入口对自然键的处理是否一致**——`importSchoolDicts` 用全键、`addToDictAndEnable` 漏 level，同一资源两套查重键本身就是 bug 温床。dev 验证：同城同名建小学+初中两条，旧 `(city,name)` findFirst 命中首条（证 bug），新 `(city,name,level)` 精确区分各自学段。
+- **通用教训**：① **一份数据只能有一个写源**——若用户用某 UI 在维护它，就别再造脚本/CSV 当第二源去"恢复/同步"，那是漂移之母。② **规范化（归一化/校验）要在唯一写路径的服务端强制，覆盖该资源的全部写入口**，而非散落在某条导入脚本里。③ **复现性 ≠ 必须 git 化数据**——运维层 pg_dump 对「用户自助维护的业务字典」是更合适的 DR，不必为复现性引入会漂移的第二源。④ 字典依赖时序不变（见 [[migration-driven-dev]]）：UI 导入必须在重迁 `03_students` 之前到位，`migrate 114` 被 gate 到用户导入正确字典之后。详见 [[reset-remigrate-on-code-change]]、#231、#232。
+
+### #234 新建 CLI 编排工具：未识别参数必须 fail-fast，绝不静默默认（2026-06-02 Codex stop-time 拦截）
+
+- **现象**：新建顶层一键全迁 `migrate-all.ts`（用复数 `--depts=N` 选校区子集），与既有单校区 `migrate-campus.ts`（单数 `--dept=N`）参数名仅差一个 `s`。Codex 指出：敲 `--dept=114`（单数肌肉记忆）会被 `argv.find(a=>a.startsWith("--depts="))` **匹配不到** → `deptsArg=undefined` → 走默认分支「未传子集 = 全量 10 校区」。**在 prod 上想迁 1 个却静默迁全部**——破坏性操作范围被悄悄放大。
+- **根因 = 「未识别参数 → 静默走默认值」**：`argv.includes/find` 风格的手写解析器对任何拼错/近似/多余参数都视而不见，落到默认行为。当默认行为本身是「全量」「写库」「prod」这类高破坏性缺省时，静默忽略 = 灾难。近似参数名（`--dept` vs `--depts`、`--apply` vs `--aply`）让概率从「理论」变「必然」。
+- **修复 = 参数白名单 + fail-fast**：① 显式白名单 `KNOWN_FLAGS={--apply,--prod,--list}` + `KNOWN_PREFIXES=[--depts=,--from-dept=]`；任何不在白名单的 `--xxx` 或裸位置参数 → `console.error + exit(1)`，并**专门提示单数 `--dept=` 是另一个工具的参数**。② `--depts=` 的每个 token 强校验 `/^\d+$/`（拒 `114,abc`/`114x`，不静默丢弃非法 token——丢弃同样会误判范围）。③ `--from-dept=` 同样强校验数字。
+- **第二轮 Codex 拦截——「严格解析仍吞 malformed 值」**：首轮白名单只防住「整个参数无法识别」，没防住「取值被截断/重复被丢弃」两类**值级**吞咽：① **`split("=")[1]` 吞掉首个=之后的内容**——`--depts=114=115` 被截成 `114`，「=115」静默消失。改 `arg.slice("--depts=".length)` 取首个=之后的【全部】，再过 `/^\d+$/` → `114=115` 整体判非法。② **`argv.find` 对重复取值参数只取首个**——`--depts=114 --depts=113` 静默丢 `113`。改 `argv.filter(...).length>1 → 拒绝`（提示合并成 `--depts=114,113`）。`--from-dept=` 同治。
+- **第三轮 Codex 拦截——空 token 仍被 `.filter(Boolean)` 吞**：二轮用 `.map(trim).filter(Boolean)` 把空 token 滤掉 → `--depts=114,`（尾逗号）/`--depts=,114`（首逗号）/`--depts=114,,113`（连续逗号）的空 token 被静默丢弃。畸形逗号多半是「漏填某个 dept」的笔误，吞掉=接受了结构有误的输入。修复：**去掉 `.filter(Boolean)`**，`split(",").map(trim)` 后 `tokens.some(t=>t==="") → 拒绝`；全空 `--depts=`（`rawValue.trim()===""`）走专门「为空」文案。**filter 掉空元素本身就是一种静默吞咽**。
+- **验证**：首轮 6 + 二轮 4 + 三轮 5（尾/首/连续逗号/仅逗号/全空）共 15 条非法路径全 `exit=1`；正常路径（`--depts=114`/`--depts=114,113`/子集+续跑）`exit=0`。
+- **通用教训**：① **手写 CLI 解析必须有「未识别参数即报错」兜底**，尤其当缺省行为是破坏性的（全量/写库/prod）。「宽松忽略未知参数」只适合缺省安全的只读工具。② **新工具与既有工具参数名相近时，主动在报错里点名易混淆项**（"单数 --dept 是 migrate-campus 的，此处用复数 --depts"），把肌肉记忆陷阱挑明。③ **校验失败要 fail-fast 而非静默丢弃**——丢弃非法 token 和忽略未知 flag 一样会让实际执行范围与用户意图不符。④ **「未识别参数」和「取值被吞」是两层**：白名单只挡前者；取值要 `slice` 取全量（非 `split("=")[1]`）+ 重复参数要 filter 计数拒绝（非 `find` 取首个），否则 malformed 值仍被悄悄截断/丢弃。⑤ **解析 CSV 多值时 `.filter(Boolean)` 本身就是静默吞咽**——首/尾/连续逗号的空 token 被滤掉=接受结构有误的输入；严格解析应 `split` 后显式拒绝空 token，而非过滤。**「严格」要逐层审：白名单 → 取值截断 → 重复参数 → 空 token，Codex 连拦三轮才补齐，说明手写解析的吞咽点远比直觉多。** 详见 [[migration-driven-dev]]。
+
+### #235 前置守卫要枚举【所有失败模式】：漏判「前提文件缺失」=半迁移风险（2026-06-03 Codex stop-time 拦截）
+
+- **现象**：`migrate-campus.ts` 的「prod 前置守卫」会在 spawn 阶段前检查 `school_alias_reviewed.csv` 是否含未复核 auto: 映射（lessons #229）。但守卫写成 `if (existsSync(reviewedFile)) { 查 auto: }` —— **没有 else 分支**。当复核表【整个缺失】时，`existsSync` 为 false → 守卫静默放行 → spawn 01_org/02_users 写 prod → 03_students 的 `readFileSync(file)` 抛 `ENOENT` → 链断在第 3 阶段，而 **01/02 已 commit prod → 跨阶段半迁移态**。本轮 114 的复核表存在所以没暴露，Codex 静态发现了这个未来 dept 必踩的洞。
+- **根因 = 守卫只覆盖「内容非法」一种失败模式，漏了「前提文件缺失」这种更基础的**：前置守卫的全部意义是「在写任何东西之前，拦下所有【静态可查】的前提缺失」。`if(exists){check}` 缺 else，等于把「前提存在性」这一最基本的前提排除在守卫之外。**枚举失败模式时，「东西不存在」往往比「东西内容错」更容易被忘——因为写守卫时手里正拿着一个存在的样本。**
+- **修复**：① **补缺失分支**——`if (!existsSync) push「缺少人工复核别名表 → 先 03b 生成草稿人工复核」`，与 auto: 分支并列，缺失即整体拒绝（零写入）。② **抽单一真相源消除漂移**——路径后缀规则（`114→"" / 其余 .d<dept>`）此前散落在 `03_students.loadAliasMap` 与 `migrate-campus` 守卫两处；新建 `lib/reviewed-alias.ts` 导出 `reviewedAliasFile(deptId)` + `countUnreviewedAutoAliases(file)`，三方（03_students 真读 / migrate-campus 单 dept 守卫 / migrate-all 批量守卫）共用。**加守卫时若不抽真相源，极易只改守卫一处、与真正 readFileSync 的路径漂移**。③ **migrate-all 加批量前置守卫**——多 dept 一把迁移时，若只靠各 dept spawn 时自查，会「dept1 整段迁完、轮到 dept3 才发现缺表中止」：dept1 虽完整、却是本可避免的无谓 prod 写入。故迁第一个 dept 前对【全部】待迁 dept 统一预检（minSchoolHits/复核表存在/无 auto: 三条件），任一不满足整体拒绝。④ **守卫上移到 `if(list)` 之前**——原守卫在 `--list` 退出之后，`--list --prod --apply` 测不到也预览不到；上移后该组合即可**预览 prod 就绪性**，且可在不真跑 prod 的前提下安全验证守卫（mv 走 CSV → `--list` 跑 → 还原）。
+- **验证**：B1（migrate-all 缺 CSV）/B2（migrate-campus 缺 CSV）/B3（auto: 行）三失败分支全 `exit=1` 且报对应文案；A（114 齐备）pass + 打印「✅ 批量前置守卫通过」；C（dev 无 --prod）守卫 0 次触发。tsc helper exit=0。
+- **通用教训**：① **前置守卫必须枚举每个静态前提的【每种失败模式】，尤其「前提文件/配置缺失」这种最基础的——别只盯「内容非法」**。写守卫时手握存在的样本，最易漏掉「不存在」分支。② **`if(exists){check}` 缺 else 分支 = 缺失静默放行**，是前置守卫的典型漏洞模式（与 #234「未识别参数静默走默认」同源——都是「异常输入落到无人处理的缺省路径」）。③ **跨阶段非原子编排里，任何「下游脚本运行时才 throw」的前提，只要能静态预检，就必须上提到「写任何东西之前」**，否则前序阶段已落库=半迁移。④ **散落多处的「路径/约定」加守卫前先抽单一真相源**，否则守卫与真正使用处漂移。⑤ **守卫放在 `--list` 之前**：既让 dry-run 预览就绪性，又使其可安全测试（不必真跑破坏性操作）。详见 [[migration-driven-dev]]。

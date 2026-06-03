@@ -15,9 +15,14 @@ const { loadCourseCatalog } = require("./course-catalog.cjs");
 const { loadSystemConfigs } = require("./system-configs.cjs");
 
 // 三个 loader 的顺序装载（依赖序：政策→课程→配置）。被下面两种调用路径共用。
-async function runLoaders(tx) {
+async function runLoaders(tx, opts = {}) {
   await loadDiscountPolicies(tx); // 1) 先政策（被 SKU 引用）
-  await loadCourseCatalog(tx);    // 2) 课程/SKU/期模板（引用续费政策）
+  // 课程目录：灌手建 18 SKU 双课程体系（活跃在售目录，固定 seed-* id 幂等 upsert）。
+  // 修正(2026-06-02)：原 #227 误把手建 catalog 当「占位」并 skipCourseCatalog 不灌——它是真实在售目录。
+  //   迁移 06_products 的旧库 catalog 走自己的 cuid，迁移末尾整体下架+【历史】前缀，与此活跃目录各自独立不冲突。
+  //   loadCourseCatalog 已移除 reconcile-by-name（曾劫持迁移同名 cuid 行 = #227 所谓"冲突"的真根因），纯 id upsert 永不互撞。
+  //   skipCourseCatalog 参数保留向后兼容，现无调用方传 true。
+  if (!opts.skipCourseCatalog) await loadCourseCatalog(tx); // 2) 课程/SKU/期模板（引用续费政策）
   await loadSystemConfigs(tx);    // 3) 系统配置
 }
 
@@ -39,15 +44,15 @@ async function runLoaders(tx) {
  *
  * @param {import("@prisma/client").PrismaClient | import("@prisma/client").Prisma.TransactionClient} client
  */
-async function seedCatalog(client) {
+async function seedCatalog(client, opts = {}) {
   if (typeof client.$transaction === "function") {
     // 顶层 client：自开事务（原子边界由本函数负责）
     console.log("→ 装载课程目录种子（seed-data，单事务原子）...");
-    await client.$transaction((tx) => runLoaders(tx), { maxWait: 20000, timeout: 120000 });
+    await client.$transaction((tx) => runLoaders(tx, opts), { maxWait: 20000, timeout: 120000 });
   } else {
     // 已在外层事务内：复用 tx，原子边界由外层负责（避免嵌套交互事务）
     console.log("→ 装载课程目录种子（seed-data，复用外层事务）...");
-    await runLoaders(client);
+    await runLoaders(client, opts);
   }
   console.log("✓ 课程目录种子装载完成");
 }

@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { runScopedTx } from "@/lib/prisma-rls-context";
+import { normalizeSchoolCity } from "@/lib/school-city";
 
 // ========== 校区学校管理（CampusSchool） ==========
 
@@ -55,13 +56,16 @@ export async function addToDictAndEnable(campusId: string, dictData: {
   district: string;
   address?: string;
 }) {
+  // city 归一化（去「市」后缀）：唯一字典源 = UI 导入，规范化由服务端强制
+  const city = normalizeSchoolCity(dictData.city);
   return runScopedTx(async (tx) => {
-    // 创建或查找字典条目
+    // 创建或查找字典条目：自然键 (city, name, level) 全匹配，漏 level 会在同城同名不同学段
+    // （如九年一贯制「XX实验学校」既有小学又有初中）复用错学段 SchoolDict，与 importSchoolDicts 对齐
     let schoolDict = await tx.schoolDict.findFirst({
-      where: { city: dictData.city, name: dictData.name },
+      where: { city, name: dictData.name, level: dictData.level },
     });
     if (!schoolDict) {
-      schoolDict = await tx.schoolDict.create({ data: dictData });
+      schoolDict = await tx.schoolDict.create({ data: { ...dictData, city } });
     }
     // 创建 CampusSchool
     const maxRecord = await tx.campusSchool.findFirst({

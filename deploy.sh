@@ -254,7 +254,7 @@ cmd_seed() {
       scp -P "$VPS_PORT" -r prisma/seed-data "${VPS_USER}@${VPS_HOST}:/tmp/seed-data" >/dev/null
       # cp 与清理拆两次 ssh：cp 那条独立承载退出码，docker cp 失败 → set -e 中止部署，不被尾部
       #   `; rm -rf` 的成功码吞掉（Codex 第四轮：同步失败被清理命令吞掉）。
-      ssh_cmd "docker exec app-claude rm -rf /app/prisma/seed-data && docker cp /tmp/seed-data app-claude:/app/prisma/seed-data" >/dev/null
+      ssh_cmd "docker exec -u root app-claude rm -rf /app/prisma/seed-data && docker cp /tmp/seed-data app-claude:/app/prisma/seed-data" >/dev/null
       ssh_cmd "rm -rf /tmp/seed-data" >/dev/null || true   # /tmp 清理仅卫生，失败不阻断；下轮 scp 前预清亦兜底
     fi
     log "[$ENV] 执行种子数据（node seed-prod.cjs，绕开 prisma db seed dev 入口）..."
@@ -576,6 +576,13 @@ cmd_db_reset() {
     # M2.6 阶段 7：reset 后 ems_app role 重建，需重设 LOGIN 密码（幂等）
     cmd_set_ems_app_password
 
+    # ===== 步骤 3b: 显式清空学校字典（用户要求 2026-06-02）=====
+    # migrate reset 已隐式清空所有表（含 school_dicts），此步为显式可见兜底。
+    # 决策：学校字典由用户在系统设置 UI 干净导入管理，迁移/seed 不灌字典，db-reset 确保字典空。
+    log "[3b] 显式清空学校字典（school_dicts + campus_schools，可见兜底）..."
+    ssh_cmd 'cd /opt/ems && set -a && . .env.production.local && set +a && docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" postgres-claude psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM campus_schools; DELETE FROM school_dicts;"' \
+      && log "✅ 学校字典已清空" || warn "学校字典清理失败（migrate reset 应已清，可忽略）"
+
     # ===== 步骤 4/7: 七牛 wipe =====
     log "[4/7] 清空七牛 bucket ${QINIU_BUCKET}..."
     node scripts/wipe-qiniu-bucket.mjs --execute --i-know-this-is-prod || err "七牛清空失败/被取消"
@@ -627,7 +634,7 @@ cmd_db_reset() {
       ssh_cmd "rm -rf /tmp/seed-data" >/dev/null
       scp -P "$VPS_PORT" -r prisma/seed-data "${VPS_USER}@${VPS_HOST}:/tmp/seed-data" >/dev/null
       # cp 与清理拆两次 ssh：cp 失败的退出码独立传播触发 set -e，不被尾部 rm 的成功码吞掉（Codex 第四轮）。
-      ssh_cmd "docker exec app-claude rm -rf /app/prisma/seed-data && docker cp /tmp/seed-data app-claude:/app/prisma/seed-data" >/dev/null
+      ssh_cmd "docker exec -u root app-claude rm -rf /app/prisma/seed-data && docker cp /tmp/seed-data app-claude:/app/prisma/seed-data" >/dev/null
       ssh_cmd "rm -rf /tmp/seed-data" >/dev/null || true
       log "  ✅ 同步 prisma/seed-data/（目录）"
     fi

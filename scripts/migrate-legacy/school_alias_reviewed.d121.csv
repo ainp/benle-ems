@@ -1,0 +1,30 @@
+dirty,matched_name,matched_level,note
+# dept 121 学校脏名→SchoolDict 别名表【dev 标定期拼装】
+# 来源：人工终审 0 + 珠峰基底 0 + d113 增量 0 + d121 草稿 auto 26 = 26 条
+# ⚠️ prod 投产前须抽查 auto:cn_contains 类（包含匹配易误配，Codex 门禁）；生成 _explore/build_reviewed_zhuhai.ts
+zhongshanshidongqujiedaodiyizhongxinyoueryuan,中山市东区街道第一中心幼儿园,幼儿园,auto:fullpy_exact:0.90
+zhongshanshikaifaquyingbeieryoueryuan,中山市开发区英贝尔幼儿园,幼儿园,auto:fullpy_exact:0.90
+zhongshanshilanbowanxuexiao,中山市蓝波湾学校,小学,auto:fullpy_exact:0.90
+zhongshanshixiangshanxiaoxue,中山市香山小学,小学,auto:fullpy_exact:0.90
+ZSJNXX,中山纪念小学,小学,auto:initials_exact:0.95
+ZSJNXX002,中山纪念小学,小学,auto:initials_exact:0.95
+ZSSHMXX,中山市恒美学校,小学,auto:initials_exact:0.95
+中山市开发区第四幼儿园,中山市南区第四幼儿园,幼儿园,auto:cn_contains:0.90
+中山石岐中心小学,中山市西区中心小学,小学,auto:cn_contains:0.90
+云衢小学,中山市南朗街道云衢小学,小学,auto:cn_contains:0.90
+南朗,中山市南朗崖口幼儿园,幼儿园,auto:cn_contains:0.90
+南朗小学,中山市南朗街道南朗小学,小学,auto:cn_contains:0.90
+博凯幼儿园,中山火炬高技术产业开发区博凯幼儿园,幼儿园,auto:cn_contains:0.90
+博爱幼儿园,中山市南朗街道博爱幼儿园,幼儿园,auto:cn_contains:0.90
+博艺幼儿园,中山市南朗翠亨博艺幼儿园,幼儿园,auto:cn_contains:0.90
+智慧树幼儿园,中山市三乡智慧树幼儿园,幼儿园,auto:cn_contains:0.90
+朗晴小学,中山市东区朗晴小学,小学,auto:cn_contains:0.90
+海湾城幼儿园,中山市南朗敏捷海湾城幼儿园,幼儿园,auto:cn_contains:0.90
+海湾第一幼儿园,中山市南区第一幼儿园,幼儿园,auto:cn_contains:0.90
+火炬开发区中心小学,中山市西区中心小学,小学,auto:cn_contains:0.90
+石歧广丰小学,中山市西区广丰小学,小学,auto:cn_contains:0.90
+石门幼儿园,中山市沙溪新石门幼儿园,幼儿园,auto:cn_contains:0.90
+翠亨小学,中山市南朗街道翠亨小学,小学,auto:cn_contains:0.90
+载德幼儿园,中山市三乡镇载德幼儿园,幼儿园,auto:cn_contains:0.90
+阳光小学,中山市坦洲镇阳光小学,小学,auto:cn_contains:0.90
+阿丁莱幼儿园,中山市阿丁莱幼儿园,幼儿园,auto:cn_contains:0.90

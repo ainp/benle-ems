@@ -67,6 +67,12 @@ export function SchoolDictImportDialog({ open, onOpenChange, onSuccess }: Props)
         toast.error("未解析到有效数据。请确保 Sheet 名为「幼儿园」「小学」「初中」，且列顺序为：城市、学校名称、所属区划、学校地址");
         return;
       }
+      // 列错位检测（2026-06-02）：城市列出现学校名/表头特征词 → Excel 列顺序错或含表头行，拒绝并提示
+      const misplaced = rows.find((r) => /学校|幼儿园|小学|初中|中学|高中|机构名称|办学类型/.test(r.city));
+      if (misplaced) {
+        toast.error(`检测到列错位：城市列出现「${misplaced.city}」。请确保列顺序为：城市、学校名称、所属区划、学校地址`);
+        return;
+      }
       setImportData(rows);
     } catch {
       toast.error("文件解析失败，请确认为 .xlsx 格式");

@@ -171,6 +171,9 @@ async function main() {
   await seedAdmin();
   await seedClassLevels();
   // 课程目录种子（优惠政策 + 课程/SKU/期模板 + 系统配置）—— 语义固定 id，幂等
+  // 修正(2026-06-02)：原误将手建 18 SKU catalog 当「占位」传 skipCourseCatalog=true 不灌（lessons #227 错误定性）。
+  //   它是真实在售双课程体系（rolling + multi-seasonal），必须灌为活跃在售目录。
+  //   迁移 06_products 的旧库 catalog 走 cuid，迁移末尾整体下架+【历史】前缀，仅供历史订单引用，与此活跃目录各自独立不冲突。
   await seedCatalog(prisma);
   console.log("\n🎉 生产种子数据完成！");
 }

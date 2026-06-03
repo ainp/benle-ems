@@ -266,8 +266,30 @@ async function main() {
       const courseOff = await tx.course.count({ where: { id: { in: courseIds }, status: 0 } });
       const topCourse = await tx.course.findMany({ where: { id: { in: courseIds } }, select: { name: true, _count: { select: { skus: true } } }, orderBy: { skus: { _count: "desc" } }, take: 5 });
       console.log(`   📊 seasonality 分布(seasonal=单季/rolling=全年): ${JSON.stringify(dist)}`);
-      console.log(`   📊 上下架(尊重旧状态): Course 下架 ${courseOff}/${courseN} | SKU 下架 ${skuOff}/${skuN}`);
+      console.log(`   📊 迁移建时旧状态(下方将整体归档下架): Course 旧下架 ${courseOff}/${courseN} | SKU 旧下架 ${skuOff}/${skuN}`);
       console.log(`   📊 SKU 最多的 5 门课: ${topCourse.map((c) => `${c.name}(${c._count.skus})`).join(", ")}`);
+
+      // ---- 4. 迁移 catalog 整体下架 + 【历史】前缀（用户决策 2026-06-02）----
+      // 手建 seed-* 18 SKU = 活跃在售双课程体系（由 seed-data 灌）；迁移旧库 catalog 仅供历史订单引用 → 全部下架。
+      // 活跃产品选择器 course-spu.service 按 status=1 过滤 → 下架行自动隐藏；历史订单详情按 id 引用仍能显示「【历史】xxx」。
+      // ⚠️ 归档范围【严格限定本次迁移 idmap 追踪的行】（skuIds/courseIds/catIds），绝不用 `id NOT LIKE 'seed-%'` 盲扫
+      //   （Codex stop-time 拦截）——后者会误伤新系统 UI 投产后创建的正常业务目录（cuid 但非迁移产物），
+      //   每次重跑（如迁新校区 --include-products）把 UI 新建的活跃课程错误下架+加前缀。
+      //   idmap 精确集天然 ⊄ seed-* 手建目录、⊄ UI 新建目录 → 两者都安全不被碰。
+      // 幂等：status updateMany 反复置 0 安全；前缀逐行 update 跳过已带前缀（startsWith 守卫）。
+      const catIds = Object.values(idmap.all("category"));
+      await tx.courseSku.updateMany({ where: { id: { in: skuIds } }, data: { status: 0 } });
+      await tx.course.updateMany({ where: { id: { in: courseIds } }, data: { status: 0 } });
+      await tx.courseCategory.updateMany({ where: { id: { in: catIds } }, data: { status: 0 } });
+      // 【历史】前缀（仅分类/课程；SKU 名如「40课时」不加）：逐行 Prisma update，幂等跳过已带前缀
+      const migCourses = await tx.course.findMany({ where: { id: { in: courseIds } }, select: { id: true, name: true } });
+      for (const c of migCourses) if (c.name && !c.name.startsWith("【历史】")) await tx.course.update({ where: { id: c.id }, data: { name: `【历史】${c.name}` } });
+      const migCats = await tx.courseCategory.findMany({ where: { id: { in: catIds } }, select: { id: true, name: true } });
+      for (const c of migCats) if (c.name && !c.name.startsWith("【历史】")) await tx.courseCategory.update({ where: { id: c.id }, data: { name: `【历史】${c.name}` } });
+      const downSku = await tx.courseSku.count({ where: { id: { in: skuIds }, status: 0 } });
+      const downCourse = await tx.course.count({ where: { id: { in: courseIds }, status: 0 } });
+      const downCat = await tx.courseCategory.count({ where: { id: { in: catIds }, status: 0 } });
+      console.log(`   📦 迁移 catalog 归档(仅本次 idmap 追踪行：下架+【历史】前缀，供历史订单引用): 分类 ${downCat} / 课程 ${downCourse} / SKU ${downSku}`);
     });
 
     console.log(`\n统计: CourseCategory ${stats.cat} | Course(聚合后) ${stats.course} | Goods ${stats.goods} | CourseSku ${stats.sku} | 期模板 ${stats.tmpl} | drop spu ${stats.dropSpu} | 跳过 spu ${stats.skipSpu}/sku ${stats.skipSku}`);

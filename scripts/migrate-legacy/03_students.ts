@@ -16,8 +16,8 @@ import {
 } from "./lib/etl";
 import { getCampusConfig } from "./campus-config";
 import { normalizeSchoolClass } from "../../src/lib/school-class-normalize";
+import { reviewedAliasFile } from "./lib/reviewed-alias";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 // DEPT/CITY/命中阈值 改由 main 内 opts.deptId + cfg 提供（--dept 参数化）
 // ⚠️ 加盟/新校区：学校别名复核表 + SchoolDict + 命中阈值均为校区特定业务数据，
@@ -30,18 +30,21 @@ const norm = (s: string) => s.trim().replace(/\s+/g, "");
  * school_alias_reviewed.csv 仅含复核确认的映射（误配/字典缺失的脏名不列入→迁移时 campusSchoolId=null）。
  * 草稿 _data/school_alias_draft.csv 由 03b 生成供复核，不直接用于迁移。
  */
-function loadAliasMap(deptId: number): Map<string, { name: string; level: string }> {
-  // reviewed 复核表按 dept 隔离：114 沿用无后缀历史文件，其余校区用 .d<dept> 后缀
-  const suffix = deptId === 114 ? "" : `.d${deptId}`;
-  const file = join(process.cwd(), `scripts/migrate-legacy/school_alias_reviewed${suffix}.csv`);
+function loadAliasMap(deptId: number): { map: Map<string, { name: string; level: string }>; autoEntries: string[] } {
+  // reviewed 复核表按 dept 隔离（路径约定见 lib/reviewed-alias，单一真相源）：114 无后缀，其余 .d<dept>
+  const file = reviewedAliasFile(deptId);
   const lines = readFileSync(file, "utf8").split("\n").filter((l) => l && !l.startsWith("#") && !l.startsWith("dirty,"));
   const m = new Map<string, { name: string; level: string }>();
+  const autoEntries: string[] = []; // note 标 `auto:` = build_reviewed_zhuhai 拼装的草稿机器映射（未人工复核，lessons #229）
   for (const line of lines) {
-    const [dirty, name, level] = line.split(",");
+    const parts = line.split(",");
+    const [dirty, name, level] = parts;
     if (!dirty || !name || !level) continue;
     m.set(norm(dirty), { name: name.trim(), level: level.trim() });
+    const note = (parts[3] ?? "").trim();
+    if (note.includes("auto:")) autoEntries.push(`${dirty.trim()} → ${name.trim()} [${note}]`);
   }
-  return m;
+  return { map: m, autoEntries };
 }
 
 /** 按归一化年级选学校字段 */
@@ -56,20 +59,39 @@ function pickSchool(ng: number | null, d: any): string | null {
 async function main() {
   const opts = parseEtlOptions("03_students");
   banner(opts);
-  ensureProdBackup(opts);
 
   const cfg = getCampusConfig(opts.deptId);
+  // prod 标定守卫：minSchoolHits<=0 是「学校命中退化门禁关闭」的 dev 临时占位，禁止静默流入 prod。
+  // 强制工作流（对齐 113 井岸）：dev 先跑出实际学校命中 → 按「命中 × ~0.9」回填 minSchoolHits → 再 prod。
+  if (opts.target === "prod" && opts.apply && cfg.minSchoolHits <= 0) {
+    throw new Error(
+      `dept ${opts.deptId} 的 campus-config.minSchoolHits=${cfg.minSchoolHits}（学校命中退化门禁已关闭），拒绝 prod 迁移。\n` +
+      `  请先在 dev 跑出实际学校命中数，按「命中 × 0.9」回填 campus-config.minSchoolHits，再执行 prod。`
+    );
+  }
   const DEPT = opts.deptId;
   const CITY = cfg.city;
+  const MIN_SCHOOL_HITS = cfg.minSchoolHits; // 命中退化门禁下限（按校区字典覆盖度，见 campus-config）
+  const { map: aliasMap, autoEntries } = loadAliasMap(DEPT);
+  // prod 守卫（Codex stop-time / lessons #229）：reviewed 含未经人工复核的机器 auto 映射
+  //   （note=auto:*，build_reviewed_zhuhai 拼装的草稿 auto 桶）不得当「已复核」写 prod——AI/机器 auto ≠ 人工复核。
+  //   minSchoolHits 命中下限门禁只查数量、不查 reviewed 质量，故须独立守卫。放在 pg_dump 前避免无谓备份。
+  if (opts.target === "prod" && opts.apply && autoEntries.length > 0) {
+    throw new Error(
+      `reviewed 别名表含 ${autoEntries.length} 条未经人工复核的机器 auto 映射（note=auto:*），拒绝 prod 迁移（lessons #229：机器 auto ≠ 人工复核）。\n` +
+      `  请逐条人工核对真名：确认正确→改 note 去掉 auto: 前缀（标人工复核）；存疑→从 reviewed 移除（迁移时该脏名 campusSchoolId=null 不冒误配）。\n` +
+      `  前 10 条（共 ${autoEntries.length}）：\n  ` + autoEntries.slice(0, 10).join("\n  ")
+    );
+  }
+  console.log(`别名表条目 = ${aliasMap.size}（reviewed）| 未复核 auto = ${autoEntries.length} | 命中门禁下限 = ${MIN_SCHOOL_HITS}`);
+
+  ensureProdBackup(opts);
+
   const idmap = new IdMapStore(opts.phase, opts.target, opts.deptId).load();
   const sk = idmap.loadFrom("01_org_campus");
   const campusId = sk.dept?.[String(DEPT)];
   const orgId = sk.org?.[cfg.orgCode];
   if (!campusId || !orgId) throw new Error("缺 Phase 1 idmap → 先跑 01_org_campus --apply");
-
-  const MIN_SCHOOL_HITS = cfg.minSchoolHits; // 命中退化门禁下限（按校区字典覆盖度，见 campus-config）
-  const aliasMap = loadAliasMap(DEPT);
-  console.log(`别名表条目 = ${aliasMap.size}（reviewed）| 命中门禁下限 = ${MIN_SCHOOL_HITS}`);
 
   const legacy = await getLegacyConn();
   const sub = `SELECT student_id FROM student_student_dept WHERE dept_id=${DEPT} AND deleted=0`;

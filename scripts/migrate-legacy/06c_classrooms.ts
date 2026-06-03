@@ -106,12 +106,17 @@ async function main() {
       if (distinct[0].n !== total) {
         throw new Error(`唯一性校验失败：教室名出现重复（去重 ${distinct[0].n} != 总数 ${total}），事务已回滚`);
       }
-      // 本轮恰好迁入 rows.length 间（幂等重跑时 total 可能 >=，故只校验 >= 本批）
-      if (total < rows.length) {
-        throw new Error(`数量校验失败：迁入后教室数 ${total} < 旧库 ${rows.length}，事务已回滚`);
+      // 旧库可能有重名教室（同 dept 多行同 name，如东莞 12 行→9 名），脚本按 (campusId,name) 自然键
+      // 合并去重 → 应建数 = 旧库【去重名数】而非原始行数。门禁用去重名数，否则重名校区 total < rows.length 误报回滚。
+      const distinctOldNames = new Set(rows.map((r) => String(r.name))).size;
+      if (distinctOldNames < rows.length) {
+        console.log(`   ⚠ 旧库 ${rows.length} 行教室含重名 → 按 (campusId,name) 合并为 ${distinctOldNames} 间`);
+      }
+      if (total < distinctOldNames) {
+        throw new Error(`数量校验失败：迁入后教室数 ${total} < 旧库去重名 ${distinctOldNames}（旧库 ${rows.length} 行），事务已回滚`);
       }
       console.log(`   ✅ 唯一性校验：本校区教室名无重复`);
-      console.log(`   ✅ 数量校验：教室数 ${total} >= 旧库 ${rows.length}`);
+      console.log(`   ✅ 数量校验：教室数 ${total} >= 旧库去重名 ${distinctOldNames}`);
     });
 
     console.log(`\n统计: 新建 ${stats.created} / 更新 ${stats.updated}`);

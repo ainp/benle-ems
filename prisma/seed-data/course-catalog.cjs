@@ -11,7 +11,9 @@
 //   renewalPolicyId: 绑定一条 type=3 续费政策 id（来自 discount-policies.cjs）
 //   期模板 tuition/tuitionB: 该期标准档/优惠档学费；textbookPrice/textbookPriceB: 教材费(0=免,null=不适用)
 
-const { reconcileId } = require("./reconcile.cjs");
+// 移除 reconcileId（2026-06-02 修正）：从头重置世界里已无「旧 prod 散乱 cuid 手建 catalog 需收敛到 seed-* id」
+//   的场景；reconcile 按分类/课程名收敛只会【劫持迁移建的同名 cuid 行】（lessons #227 所谓"冲突"的真根因），
+//   故移除——纯按 seed-* 固定 id upsert，与迁移 cuid catalog 各自独立永不互撞，每次 ssh-deploy 幂等安全。
 
 // ── 课程分类（全局，无 orgId）──
 const CATEGORIES = [
@@ -131,12 +133,9 @@ const COURSES = [
 ];
 
 async function loadCourseCatalog(prisma) {
-  // 1) 分类（先父后子：CATEGORIES 已按依赖排序）
-  //    re-id 收敛自然键 name+parentId：先收敛父（parentId=null），其 cascade 把子分类 parentId
-  //    + 课程 categoryId 一并迁移成 seed-cat-* id；再收敛子分类时 parentId 已是 seed-cat-* 可匹配。
-  //    两个「常规课」靠 parentId 区分 en/cn，故自然键必须带 parentId。
+  // 1) 分类（先父后子：CATEGORIES 已按依赖排序）——纯按固定 seed-cat-* id upsert（不再 reconcile-by-name）。
+  //    两个「常规课」靠 parentId 区分 en/cn。
   for (const c of CATEGORIES) {
-    await reconcileId(prisma.courseCategory, { name: c.name, parentId: c.parentId }, c.id, `分类「${c.name}」`);
     const data = { name: c.name, parentId: c.parentId, sort: c.sort, status: 1 };
     await prisma.courseCategory.upsert({ where: { id: c.id }, update: data, create: { id: c.id, ...data } });
   }
@@ -145,15 +144,10 @@ async function loadCourseCatalog(prisma) {
   let skuCount = 0;
   let tplCount = 0;
   for (const course of COURSES) {
-    // 课程 re-id 收敛（自然键 name；其 cascade 迁移 SKU.courseId / classes.courseId / orderItems.courseId 等）
-    await reconcileId(prisma.course, { name: course.name }, course.id, `课程「${course.name}」`);
     const courseData = { name: course.name, categoryId: course.categoryId, status: 1, sort: 0 };
     await prisma.course.upsert({ where: { id: course.id }, update: courseData, create: { id: course.id, ...courseData } });
 
     for (const s of course.skus) {
-      // SKU re-id 收敛（自然键 courseId+name；courseId 已被上面课程收敛 cascade 成 seed-course-*）。
-      // 其 cascade 迁移 course_sku_period_templates.skuId / order_items.skuId。
-      await reconcileId(prisma.courseSku, { courseId: course.id, name: s.name }, s.id, `SKU「${course.name}/${s.name}」`);
       const skuData = {
         courseId: course.id,
         organizationId: null, // null = HQ 标准 SKU，全平台可见

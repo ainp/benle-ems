@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { normalizeSchoolCity } from "@/lib/school-city";
 
 // ========== 学校字典 ==========
 
@@ -55,7 +56,8 @@ export async function createSchoolDict(data: {
   district: string;
   address?: string;
 }) {
-  return prisma.schoolDict.create({ data });
+  // city 归一化（去「市」后缀）：唯一字典源 = UI 导入，规范化由服务端强制
+  return prisma.schoolDict.create({ data: { ...data, city: normalizeSchoolCity(data.city) } });
 }
 
 export async function updateSchoolDict(id: string, data: {
@@ -92,14 +94,16 @@ export async function importSchoolDicts(rows: Array<{
 
   for (const row of rows) {
     try {
+      // city 归一化（去「市」后缀）：查重与写入统一用归一化形态，与迁移匹配键 (city,name,level) 对齐
+      const city = normalizeSchoolCity(row.city);
       const existing = await prisma.schoolDict.findFirst({
-        where: { city: row.city, name: row.name, level: row.level },
+        where: { city, name: row.name, level: row.level },
       });
       if (existing) {
         skipped++;
         continue;
       }
-      await prisma.schoolDict.create({ data: row });
+      await prisma.schoolDict.create({ data: { ...row, city } });
       inserted++;
     } catch (e) {
       errors.push(`${row.name}: ${e instanceof Error ? e.message : "未知错误"}`);

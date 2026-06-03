@@ -29,6 +29,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { getCampusConfig, isDirect } from "./campus-config";
 import { PLATFORM_PHASES } from "./lib/etl";
+import { reviewedAliasFile, countUnreviewedAutoAliases } from "./lib/reviewed-alias";
 
 interface PhaseDef {
   id: string;        // 脚本名（不含 .ts），同时是 idmap phase 标识
@@ -43,7 +44,7 @@ const PHASES: PhaseDef[] = [
   { id: "01_org_campus",   desc: "组织/校区（直营挂HQ / 加盟建独立org）", deps: [] },
   { id: "02_users",        desc: "员工用户",               deps: ["01_org_campus"] },
   { id: "03_students",     desc: "学生/家长/线索",          deps: ["01_org_campus"], classB: true,
-    prep: "① 导入该城市 SchoolDict ② 03b --dept=N 生成别名草稿 → 人工复核成 school_alias_reviewed.d<N>.csv ③ 按 dry-run 实测命中回填 campus-config.minSchoolHits" },
+    prep: "① UI 导入该城市 SchoolDict（唯一权威源，由用户在系统内导入；服务端自动归一化 city，禁脚本/CSV 旁路）② 03b --dept=N 生成别名草稿 → 人工复核成 school_alias_reviewed.d<N>.csv ③ 按 dry-run 实测命中回填 campus-config.minSchoolHits" },
   { id: "04_marketing",    desc: "营销活动/优惠领用",        deps: ["01_org_campus", "03_students", "02_users"] },
   { id: "05_referrals",    desc: "转介绍记录",              deps: ["01_org_campus", "03_students"] },
   { id: "06_products",     desc: "商品/课程/SKU（平台级）",  deps: [], classB: true,
@@ -59,6 +60,9 @@ const argv = process.argv.slice(2);
 const apply = argv.includes("--apply");
 const prod = argv.includes("--prod");
 const list = argv.includes("--list");
+// 顶层透传：migrate-all 已在更早 dept 做过整库 pg_dump（全程一次快照）→ 本 dept 整体跳过自备份。
+// 单独跑 migrate-campus 时不传此 flag，仍由首阶段做一次 pg_dump（行为不变）。
+const skipBackupTop = argv.includes("--skip-backup");
 const target: "dev" | "prod" = prod ? "prod" : "dev";
 const deptArg = argv.find((a) => a.startsWith("--dept="));
 const deptId = deptArg ? parseInt(deptArg.split("=")[1], 10) : NaN;
@@ -201,6 +205,50 @@ if (blocked.length) {
   process.exit(1);
 }
 
+// ========== prod 前置守卫预检（在 spawn 任何阶段 / --list 预览之前）==========
+// 编排器跨阶段非原子：逐阶段 apply 会先 commit 01/02 再到 03。若把「可静态预检的 prod 配置前提」
+// 留给下游脚本运行时才 throw，会导致前置阶段已写入 prod、链断在中途的【跨阶段半迁移态】。
+// 故：本次会执行的阶段中，凡 prod 硬前提不满足者，在写入任何东西之前整体拒绝。
+// 置于 --list 之前：--list --prod --apply 即可【预览】prod 就绪性，不必真跑才发现前提缺失。
+// 前提项（与 03_students 阶段内守卫同义）：
+//   ① minSchoolHits 已标定（>0，学校命中退化门禁，lessons #224）
+//   ② 人工复核别名表存在（缺则 03_students readFileSync 时 ENOENT，但那时 01/02 已写 prod → 半迁移）
+//   ③ 复核表无未复核机器 auto 映射（note=auto:*，lessons #229）
+if (apply && prod) {
+  const prodGuardErrors: string[] = [];
+  if (willRunIds.has("03_students")) {
+    if (cfg.minSchoolHits <= 0) {
+      prodGuardErrors.push(
+        `03_students：campus-config.minSchoolHits=${cfg.minSchoolHits}（学校命中退化门禁未标定）` +
+        ` → 先 dev 跑出实际命中、按「命中 × ~0.9」回填后再 prod`
+      );
+    }
+    const reviewedFile = reviewedAliasFile(deptId);
+    const fname = reviewedFile.split("/").pop();
+    if (!existsSync(reviewedFile)) {
+      // 缺失守卫：03_students 用 readFileSync 读复核表，文件缺失会在【阶段内】抛 ENOENT，
+      //   但那时 01/02 已 commit prod → 跨阶段半迁移态。故 spawn 前预检存在性，缺失即整体拒绝。
+      prodGuardErrors.push(
+        `03_students：缺少人工复核别名表 ${fname}` +
+        ` → 先 03b_build_school_alias --dept=${deptId} 生成草稿、人工复核成该文件再 prod`
+      );
+    } else {
+      const autoCount = countUnreviewedAutoAliases(reviewedFile);
+      if (autoCount > 0) {
+        prodGuardErrors.push(
+          `03_students：${fname} 含 ${autoCount} 条未复核机器 auto 映射（note=auto:*）` +
+          ` → 逐条人工核对后改 note 去 auto: 前缀或移除再 prod（lessons #229）`
+        );
+      }
+    }
+  }
+  if (prodGuardErrors.length) {
+    console.error(`\n❌ prod 前置守卫未通过，已拒绝启动（未写入任何阶段，避免跨阶段半迁移态）：`);
+    for (const e of prodGuardErrors) console.error(`   · ${e}`);
+    process.exit(1);
+  }
+}
+
 if (list) {
   console.log(`\n（--list 仅打印计划，未执行）`);
   process.exit(0);
@@ -210,7 +258,9 @@ if (list) {
 const SCRIPT_DIR = "scripts/migrate-legacy";
 type Result = { id: string; status: "ok" | "fail" | "skipped"; ms: number };
 const results: Result[] = [];
-let firstApplyRun = true; // prod+apply：首个执行阶段做整库快照，其余 --skip-backup
+// prod+apply：首个执行阶段做整库快照，其余 --skip-backup。
+// skipBackupTop（migrate-all 全程一次 dump）→ firstApplyRun 从 false 起步，连首阶段也透传 --skip-backup。
+let firstApplyRun = !skipBackupTop;
 
 const runnable = plan.filter((r) => r.action === "run").map((r) => r.p);
 const skipped = plan.filter((r) => r.action === "skip-dryrun").map((r) => r.p);

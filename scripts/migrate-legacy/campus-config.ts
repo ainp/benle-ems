@@ -34,8 +34,10 @@ export interface CampusConfig {
   city: string;
   /**
    * 03_students 学校命中退化门禁下限：实际命中 < 此值 → 疑似别名表/字典退化，回滚不写库。
-   * 按各校区字典覆盖度设定（珠海全量字典实测 749 → 740；新校区按草稿命中保守取值，
-   * 字典覆盖不全/暂不映射学校时可设 0 关闭门禁）。
+   * 按各校区字典覆盖度设定（珠海全量字典实测 749 → 740）。
+   * ⚠️ 0 = 门禁关闭，仅作【新校区 dev 标定期】临时占位（dev 先跑出真实命中）。
+   *    03_students 有 prod 守卫：prod+apply 时 minSchoolHits<=0 直接拒绝，
+   *    强制按「dev 命中 × ~0.9」回填后才能投产，防 0 静默流入 prod。
    */
   minSchoolHits: number;
 }
@@ -69,6 +71,54 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
     // 00g 投影实测命中 3724 / 4383 = 85.0%，全命中字典零误配（珠峰69%/武汉76% 对照，同城同区生源最高）。
     // 门禁取 3724 减 ~9% margin（参武汉 460→420 逻辑）：容忍微漂移又能拦别名表退化。
     minSchoolHits: 3400,
+  },
+
+  // ===== 横向批量投产 A 批：珠海直营（标准档 1，挂 HQ，珠海字典已导）=====
+  // franchise=0 + location 珠海市香洲区，均经 _explore/00s_verify_pending_depts.ts 只读核实。
+  // priceTier=1（用户拍板 2026-06-01：珠海未迁校区均标准档；已迁珠峰/井岸为历史优惠档）。
+  // minSchoolHits 先置 0（关闭退化门禁）→ dev 首跑拿到实际命中后回填（参 113：投影命中 - ~9% margin）。
+  117: {
+    deptId: 117, priceTier: 1, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "湾仔沙",
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 957, // dev 命中 1064(含人工A/B)×0.9
+  },
+  115: {
+    deptId: 115, priceTier: 1, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "中珠",
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 429, // dev 命中 477×0.9
+  },
+  119: {
+    deptId: 119, priceTier: 1, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "印象城旗舰",
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 566, // dev 命中 629×0.9
+  },
+  116: {
+    deptId: 116, priceTier: 1, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "吉大",
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 175, // dev 命中 195×0.9（低，待 worklist 复核提升）
+  },
+  118: {
+    deptId: 118, priceTier: 1, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "体育中心",
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 700, // dev 命中 778×0.9
+  },
+
+  // ===== B 批：中山·南朗（优惠档 2，挂 HQ，中山字典已导）=====
+  // franchise=0 + location 中山市南朗镇，经 00s 核实（修正 plan 旧表误标「珠海」）。
+  // priceTier=2（用户拍板 2026-06-01：南朗为优惠档）。
+  121: {
+    deptId: 121, priceTier: 2, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "南朗",
+    orgType: "direct", dataOwnership: "hq_only", city: "中山", minSchoolHits: 81, // dev 命中 91×0.9（无基底纯 auto，待复核）
+  },
+
+  // ===== C 批：东莞（标准档 1，挂 HQ，东莞字典已导）=====
+  // franchise=0 + location 东莞市南城区，经 00s 核实。
+  // 注：127 东莞星河城旧库 franchise=1（加盟）+ location/company_name 空，本轮跳过（用户决策 2026-06-01）。
+  120: {
+    deptId: 120, priceTier: 1, franchise: 0,
+    orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "东莞",
+    orgType: "direct", dataOwnership: "hq_only", city: "东莞", minSchoolHits: 93, // dev 命中 104×0.9（无基底纯 auto，待复核）
   },
 };
 

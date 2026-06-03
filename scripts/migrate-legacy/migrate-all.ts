@@ -1,0 +1,244 @@
+/**
+ * migrate-all.ts — 顶层「一键全迁」编排器（P3）
+ *
+ * 在 migrate-campus.ts（单校区编排）之上再封一层：按 campus-config 依赖序遍历多校区，
+ * 复用 migrate-campus 作子编排（spawn），把「整套校区干净一把迁」收敛成一条命令。
+ *
+ *   npx tsx scripts/migrate-legacy/migrate-all.ts                          # 全量 dry-run（dev）
+ *   npx tsx scripts/migrate-legacy/migrate-all.ts --list                   # 只打印计划，不执行
+ *   npx tsx scripts/migrate-legacy/migrate-all.ts --depts=114              # 仅 114（试跑）dry-run
+ *   npx tsx scripts/migrate-legacy/migrate-all.ts --depts=114 --apply      # 仅 114 apply（dev）
+ *   npx tsx scripts/migrate-legacy/migrate-all.ts --apply --prod           # 全量 apply（prod，自动 pg_dump）
+ *   npx tsx scripts/migrate-legacy/migrate-all.ts --from-dept=121 --apply  # 从 121 断点续跑
+ *
+ * 设计要点：
+ *  - 复用而非重写：每个 dept 仍 spawn `migrate-campus.ts --dept=N`，10 阶段 DAG / idmap 衔接 /
+ *    对账 / RLS 门禁 / prod 前置守卫全部沿用 migrate-campus，本层只管「多 dept 的顺序、catalog、
+ *    一次 pg_dump、汇总、断点续跑」。
+ *  - catalog 全局唯一（平台级 06_products）：约定由首个执行的 dept 带 --include-products 建
+ *    342 历史目录 + idmap，其余 dept 复用。检测点 = _idmap/06_products.<target>.json 是否存在：
+ *    已存在（前次已建/已迁）→ 谁都不再 --include-products；不存在 → 本次首个 dept 负责建。
+ *    （seed 18 活跃 SKU 由 seed-data 拥有，06_products section 4 仅归档 idmap 追踪行，绝不碰 seed-*。）
+ *  - 全程一次 pg_dump：prod+apply 下只让首个 dept 的首阶段做整库快照（migrate-campus 默认行为），
+ *    其余 dept 透传顶层 --skip-backup（migrate-campus 据此连首阶段也跳过）。pg_dump 整库，
+ *    任一时点快照都是有效回滚点；中途失败用 --from-dept=N 续跑（其首个 dept 会补一次快照）。
+ *  - 失败即停：首个非 0 退出码立即中止，打印 --from-dept 续跑提示（不静默跳过）。
+ */
+import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { CAMPUS_CONFIG, getCampusConfig, isDirect } from "./campus-config";
+import { reviewedAliasFile, countUnreviewedAutoAliases } from "./lib/reviewed-alias";
+
+// 平台级 catalog 约定由此 dept 优先构建（项目历来 smoke 基准 / 字典最全 / catalog 模板）。
+// 仅影响「执行顺序」——把它排在最前，使其成为 catalog-builder；功能上任一 dept 都能建。
+const CATALOG_BUILDER_DEPT = 114;
+
+// ========== 参数 ==========
+const argv = process.argv.slice(2);
+const apply = argv.includes("--apply");
+const prod = argv.includes("--prod");
+const list = argv.includes("--list");
+const target: "dev" | "prod" = prod ? "prod" : "dev";
+
+// ========== 严格参数校验（拒绝静默接受非法参数/值 → 防迁移范围被误改）==========
+// 陷阱 1：migrate-campus 用【单数】--dept=N，本工具用【复数】--depts=N。凭肌肉记忆敲单数 --dept=114
+//   匹配不到 --depts=，被静默当成「未传 --depts」→ 默认全量 10 校区（prod 上想迁 1 个却迁全部）。
+// 陷阱 2：取值参数取首个=之后的【全部】内容（slice，非 split("=")[1]），否则 --depts=114=115 会被截成 114 静默吞掉 115。
+// 陷阱 3：同一取值参数重复传（--depts=114 --depts=113）→ 拒绝，不用 argv.find 静默取首个丢其余。
+// 故：任何 -- 开头但不在白名单 / 裸位置参数 / 重复取值参数，一律 fail-fast；取值再过 /^\d+$/ 强校验。
+const KNOWN_FLAGS = new Set(["--apply", "--prod", "--list"]);
+const KNOWN_PREFIXES = ["--depts=", "--from-dept="];
+const unknownArgs = argv.filter((a) => !KNOWN_FLAGS.has(a) && !KNOWN_PREFIXES.some((p) => a.startsWith(p)));
+if (unknownArgs.length) {
+  console.error(`❌ 无法识别的参数：${unknownArgs.join(", ")}`);
+  console.error(`   合法参数：--apply  --prod  --list  --depts=<N[,N...]>  --from-dept=<N>`);
+  console.error(`   ⚠️ 本工具用【复数】--depts=（如 --depts=114）；单数 --dept= 是 migrate-campus 的参数，此处无效。`);
+  process.exit(1);
+}
+// 取值参数不得重复（argv.find 只取首个会静默丢弃其余 → 范围被误判）
+const deptsArgs = argv.filter((a) => a.startsWith("--depts="));
+const fromDeptArgs = argv.filter((a) => a.startsWith("--from-dept="));
+if (deptsArgs.length > 1) {
+  console.error(`❌ --depts= 只能出现一次，收到 ${deptsArgs.length} 个：${deptsArgs.join("  ")}（合并写成 --depts=114,113）`);
+  process.exit(1);
+}
+if (fromDeptArgs.length > 1) {
+  console.error(`❌ --from-dept= 只能出现一次，收到 ${fromDeptArgs.length} 个：${fromDeptArgs.join("  ")}`);
+  process.exit(1);
+}
+const deptsArg = deptsArgs[0];
+const fromDeptArg = fromDeptArgs[0];
+
+// ========== 解析 dept 执行序 ==========
+// Object.keys 对数字键按升序返回；再把 catalog-builder 提到最前（其余保持升序，dept 间无相互依赖）。
+const allDepts = Object.keys(CAMPUS_CONFIG)
+  .map(Number)
+  .sort((a, b) => (a === CATALOG_BUILDER_DEPT ? -1 : b === CATALOG_BUILDER_DEPT ? 1 : a - b));
+
+let depts = allDepts;
+
+// --depts=114,113 子集（按上面的全序过滤，保持 catalog-builder 优先）
+if (deptsArg) {
+  const rawValue = deptsArg.slice("--depts=".length);
+  // 全空（--depts= 或纯空白）
+  if (rawValue.trim() === "") {
+    console.error("❌ --depts= 为空，请给合法 dept（如 --depts=114 或 --depts=114,113）");
+    process.exit(1);
+  }
+  // 不 filter 空 token：首/尾/连续逗号（--depts=114, / --depts=,114 / --depts=114,,113）产生的空 token
+  // 是 malformed（多半是漏填某个 dept 的笔误）→ 显式拒绝暴露，绝不静默吞掉 → 防迁移范围被误判
+  const tokens = rawValue.split(",").map((s) => s.trim());
+  if (tokens.some((t) => t === "")) {
+    console.error(`❌ --depts=「${rawValue}」含空 token（多余/首尾/连续逗号），请写成 --depts=114 或 --depts=114,113`);
+    process.exit(1);
+  }
+  // 非纯数字 token（如 --depts=114,abc / --depts=114x）一律拒绝
+  const badTokens = tokens.filter((s) => !/^\d+$/.test(s));
+  if (badTokens.length) {
+    console.error(`❌ --depts 含非法 token：${badTokens.join(", ")}（每个须为纯数字 dept_id）`);
+    process.exit(1);
+  }
+  const subset = new Set(tokens.map((s) => parseInt(s, 10)));
+  for (const d of subset) if (!allDepts.includes(d)) {
+    console.error(`❌ --depts 含未登记 dept=${d}；campus-config 已登记：${allDepts.join(", ")}`);
+    process.exit(1);
+  }
+  depts = allDepts.filter((d) => subset.has(d));
+}
+
+// --from-dept=N 断点续跑：从该 dept（含）起
+if (fromDeptArg) {
+  const raw = fromDeptArg.slice("--from-dept=".length).trim();
+  if (!/^\d+$/.test(raw)) {
+    console.error(`❌ --from-dept=${raw} 非法（须为纯数字 dept_id）`);
+    process.exit(1);
+  }
+  const fromD = parseInt(raw, 10);
+  const idx = depts.indexOf(fromD);
+  if (idx < 0) {
+    console.error(`❌ --from-dept=${fromD} 不在本次执行序中：${depts.join(", ")}`);
+    process.exit(1);
+  }
+  depts = depts.slice(idx);
+}
+
+// 校验全部已在 config 登记（未登记 throw，提示先补 campus-config.ts）
+depts.forEach(getCampusConfig);
+
+// ========== catalog 检测：本次是否需要某个 dept 带 --include-products ==========
+const IDMAP_DIR = join(process.cwd(), "scripts", "migrate-legacy", "_idmap");
+const catalogIdmapExists = existsSync(join(IDMAP_DIR, `06_products.${target}.json`));
+// 平台级 catalog idmap 缺失 → 本次首个执行的 dept 负责建（--include-products）；已存在 → 谁都不再建。
+let needCatalog = !catalogIdmapExists;
+
+// ========== 打印总计划 ==========
+console.log("█".repeat(76));
+console.log(`  一键全迁编排器  目标库=${target.toUpperCase()}  模式=${apply ? "🔴 APPLY" : "🟢 DRY-RUN"}`);
+console.log(`  本次校区（${depts.length}）：${depts.join(", ")}${fromDeptArg ? `  断点续跑 from=${fromDeptArg.split("=")[1]}` : ""}`);
+console.log(
+  `  catalog：` +
+    (catalogIdmapExists
+      ? `06_products.${target}.json 已存在 → 全部 dept 复用（不重建目录）`
+      : `06_products.${target}.json 不存在 → 首个执行 dept 将 --include-products 建 342 历史目录 + idmap（seed 18 活跃 SKU 不动）`)
+);
+console.log("█".repeat(76));
+
+let firstDept = true;
+console.log(`\n📋 dept 执行计划：`);
+for (const dept of depts) {
+  const cfg = getCampusConfig(dept);
+  const buildsCatalog = firstDept && needCatalog;
+  const skipBackup = prod && apply && !firstDept;
+  console.log(
+    `   ${firstDept ? "▶ 首迁" : "▷ 续迁"}  dept=${String(dept).padEnd(4)} ${cfg.orgName} / ` +
+      `${isDirect(cfg) ? "直营·HQ" : `加盟·${cfg.orgCode}`}  «${cfg.campusName}»` +
+      `${buildsCatalog ? "  [建 catalog --include-products]" : ""}` +
+      `${skipBackup ? "  [复用前序快照 --skip-backup]" : prod && apply ? "  [本 dept 做整库 pg_dump]" : ""}`
+  );
+  firstDept = false;
+}
+
+// ========== prod 批量前置守卫（spawn 任何 dept 之前；--list --prod --apply 亦预览）==========
+// migrate-campus 已对【单 dept】做同等 prod 前置守卫。但多 dept 一把迁移时若仅靠各 dept spawn 时自查，
+// 会「dept1 整段迁完、轮到 dept3 才发现缺复核表而中止」——dept1 虽完整、却是本可避免的无谓 prod 写入。
+// 故迁第一个 dept 之前，对【全部】待迁 dept 统一预检（与单 dept 守卫同条件），任一不满足 → 整体拒绝，零写入。
+if (apply && prod) {
+  const batchErrors: string[] = [];
+  for (const dept of depts) {
+    const cfg = getCampusConfig(dept);
+    if (cfg.minSchoolHits <= 0) {
+      batchErrors.push(`dept=${dept}（${cfg.campusName}）：minSchoolHits=${cfg.minSchoolHits} 未标定 → 先 dev 跑命中、按 ×~0.9 回填`);
+    }
+    const file = reviewedAliasFile(dept);
+    const fname = file.split("/").pop();
+    if (!existsSync(file)) {
+      batchErrors.push(`dept=${dept}（${cfg.campusName}）：缺少人工复核别名表 ${fname} → 先 03b_build_school_alias --dept=${dept} 生成草稿、人工复核`);
+    } else if (countUnreviewedAutoAliases(file) > 0) {
+      batchErrors.push(`dept=${dept}（${cfg.campusName}）：${fname} 含未复核机器 auto 映射（note=auto:*，lessons #229）→ 人工核对后去 auto: 前缀或移除`);
+    }
+  }
+  if (batchErrors.length) {
+    console.error(`\n❌ prod 批量前置守卫未通过，已拒绝启动（未写入任何 dept，避免无谓 prod 写入 / 跨阶段半迁移态）：`);
+    for (const e of batchErrors) console.error(`   · ${e}`);
+    process.exit(1);
+  }
+  console.log(`\n✅ prod 批量前置守卫通过：${depts.length} 个 dept 的 minSchoolHits / 复核别名表前提齐备。`);
+}
+
+if (list) {
+  console.log(`\n（--list 仅打印计划，未执行）`);
+  process.exit(0);
+}
+
+// ========== 逐 dept spawn migrate-campus ==========
+type Result = { dept: number; status: "ok" | "fail"; ms: number };
+const results: Result[] = [];
+firstDept = true;
+
+for (const dept of depts) {
+  const args = ["tsx", "scripts/migrate-legacy/migrate-campus.ts", `--dept=${dept}`];
+  if (apply) args.push("--apply");
+  if (prod) args.push("--prod");
+  // catalog：本次首个执行 dept 且 catalog idmap 缺失 → 建目录（建完置 needCatalog=false，后续 dept 复用）
+  if (firstDept && needCatalog) {
+    args.push("--include-products");
+    needCatalog = false;
+  }
+  // 全程一次 pg_dump：首个 dept 让 migrate-campus 自备份，其余 dept 透传 --skip-backup（连首阶段也跳过）
+  if (prod && apply && !firstDept) args.push("--skip-backup");
+
+  const cfg = getCampusConfig(dept);
+  console.log(`\n${"▓".repeat(76)}`);
+  console.log(`▓▓ dept=${dept}  ${cfg.orgName} «${cfg.campusName}»   (${results.length + 1}/${depts.length})`);
+  console.log(`${"▓".repeat(76)}`);
+
+  const t0 = Date.now();
+  const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
+  const ms = Date.now() - t0;
+
+  if (r.status !== 0) {
+    results.push({ dept, status: "fail", ms });
+    console.error(`\n❌ dept=${dept} 迁移失败（退出码 ${r.status}），一键全迁中止。`);
+    console.error(
+      `   修复后断点续跑：npx tsx scripts/migrate-legacy/migrate-all.ts --from-dept=${dept}` +
+        `${apply ? " --apply" : ""}${prod ? " --prod" : ""}`
+    );
+    printSummary(results);
+    process.exit(1);
+  }
+  results.push({ dept, status: "ok", ms });
+  firstDept = false;
+}
+
+printSummary(results);
+console.log(`\n✅ 一键全迁完成：${results.filter((r) => r.status === "ok").length}/${depts.length} 校区${apply ? "已写库" : "（dry-run 未落库）"}。`);
+
+function printSummary(rs: Result[]) {
+  console.log(`\n${"█".repeat(76)}\n  全迁汇总  目标库=${target.toUpperCase()}  ${apply ? "APPLY" : "DRY-RUN"}\n${"█".repeat(76)}`);
+  for (const r of rs) {
+    const icon = r.status === "ok" ? "✅" : "❌";
+    const cfg = CAMPUS_CONFIG[r.dept];
+    console.log(`   ${icon} dept=${String(r.dept).padEnd(4)} ${(cfg?.campusName ?? "?").padEnd(10)} ${r.status.padEnd(6)} ${(r.ms / 1000).toFixed(1)}s`);
+  }
+}

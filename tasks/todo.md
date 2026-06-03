@@ -1,5 +1,41 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-02：手建课程目录被误判「占位」丢失修复（活跃手建 + 下架迁移）
+
+> 用户报告：手建的 rolling/multi-seasonal 18 SKU 双课程体系不见了，只剩迁移的 342 个旧库 SKU 活跃。
+> 根因：lessons #227 误把手建 catalog 当「占位」→ seed-prod 传 skipCourseCatalog=true 彻底不灌。
+> 用户决策(AskUserQuestion)：① 恢复手建为活跃 + 迁移整体下架（保留供历史订单引用）② 下架迁移分类/课程加「【历史】」前缀。
+> 触发铁律 #230：全量重置重迁。
+
+### 代码改动（4 文件）✅ 完成
+- [x] `seed-prod.cjs`：去掉 skipCourseCatalog，恢复灌手建 18 SKU（活跃）
+- [x] `seed-data/course-catalog.cjs`：移除 3 处 reconcileId（曾劫持迁移同名 cuid 行 = #227"冲突"根因），纯 seed-* id upsert
+- [x] `seed-data/index.cjs`：runLoaders 注释更新（修正 #227 错误定性）
+- [x] `06_products.ts`：迁移末尾整体下架（status=0）+ 分类/课程加【历史】前缀。**Codex stop-time 拦截后改 idmap 精确集（skuIds/courseIds/catIds）限定，不盲扫 id NOT LIKE 'seed-%'**（防误伤 UI 新建目录）；dev 插 ui-test-* 验证未被碰
+
+### 验证 + 重迁
+- [x] dev 预演（prod 路径）：reset --skip-seed → seed-prod.cjs（手建18活）→ 06_products（迁移342下架+【历史】）→ 验证全绿（活跃选择器只返18手建 / 前缀精确 / 再幂等 seed 不劫持，#227 硬场景通过）
+- [x] 沉淀 lessons #232（推翻 #227）+ #227 加修正横幅 + memory migration-driven-dev
+- [x] **prod 重置**：用户交互式 `db-reset` 完成（业务表全 0 / 组织=1 / catalog=手建 4分类·2课程·18SKU 全 status=1 活跃·0 迁移残留 → **catalog 修复在 reset 生效**）
+- [x] **清本地 prod idmap**：`rm -f _idmap/*.prod.*`（10 → 0，清 reset 前 stale 映射）
+- [x] ~~导字典（脚本化）~~ **作废**：脚本导入的 5882 条数据有误（用户已更新各城市字典）。**用户拍板：唯一字典源 = UI 导入（用户维护），脚本/CSV 退役**
+
+### 🔁 字典源治理（2026-06-02 用户拍板：统一唯一源）
+> 病灶：双写源（用户 UI 维护的演进数据 + 我导出的 CSV 化石）→ 重灌化石覆盖真实数据 = 字典「有误」根因。唯一源根除漂移。
+- [x] **退役脏源**：删未跟踪 `import-school-dicts.ts` + `school_dicts_seed.csv`（从未 commit，零历史包袱）
+- [x] **归一化下沉服务端**：新建 `src/lib/school-city.ts:normalizeSchoolCity`（去「市」+trim）；接入 3 处写路径 `importSchoolDicts`/`createSchoolDict`/`addToDictAndEnable`，查重与写入统一归一化形态 → 无论 Excel 写「珠海/珠海市」入库一律「珠海」，代码强制不漂移。纯函数 8/8 + dev 真实服务 round-trip 双证据（写入归一化 + 去重按归一化命中 skip）
+- [x] **Codex stop-time 修复**：`addToDictAndEnable` 字典查重补 `level`（原 `(city,name)` 漏 level → 同城同名不同学段复用错 SchoolDict），对齐 `importSchoolDicts` 自然键。dev 验证同名小学/初中精确区分；二次 ssh-deploy 上线
+- [x] **部署 prod**：`ssh-deploy` 把归一化代码 + 列错位防御送上线（exit 0 / 健康 200 / catalog 幂等 seed 保持 18 SKU 活跃）
+- [x] **清 prod 脏字典**：pg_dump `backups/school_dicts-before-truncate-20260603-100148.sql.gz`(180K) → `DELETE campus_schools(0) + school_dicts(5882)`→ 复验 0/0 COMMIT（沿用 deploy.sh:583 FK 安全顺序）
+- [x] **用户 UI 导入正确字典**（用户动作；落库即归一化）← 已完成（migrate 114 学校命中 750 佐证字典已正确导入）
+- [x] **复验 prod**：迁移后 750 命中 == dev 基线，字典口径正确
+- [ ] 文档：plan Phase A/C 字典步骤改「UI 导入」+ lessons 沉淀「唯一字典源=UI」治理规则
+
+- [x] **migrate 114**：`migrate-all --depts=114 --prod --apply`（10 阶段全链 450.6s 全绿；catalog 重建后迁移 342 SKU 整体下架+【历史】前缀）
+- [x] **复验**：114 全量对账全绿（命中 750 / 学生 1083 / 订单 1934 / 课时 1957 / payment 1934 / agreement 1676 / catalog 18活+342归档 / 金额违例 0 / 孤儿 0）
+- [x] pg_dump prod → restore dev 字节级镜像（dev==prod，13 指标一致 + _prisma_migrations 72 保留）
+- [x] **Meilisearch 重建索引**（2026-06-03）：迁移经 Prisma 裸写绕过应用层 Meili 同步 → 容器内入队 BullMQ `search-reindex`（jobId=5 completed）→ `initSearchIndexes()+syncAll()`。等 Meili 消化后 10 索引 doc 数与 prod DB 行数 **1:1 零漂移**（students/leads 1083 · orders 1934 · agreements 1676 · users 25 · skus 360 · policies 11 · reconciliations 1582 · classes/refunds 0）。凭证全程不出容器
+
 ## 2026-05-28：Prisma 连接改非 superuser ems_app（根治 lessons #209 RLS 限制）
 
 > 用户决策：① 方案 A 双 URL 拆分（Prisma 官方 directUrl）② 一次性完成 ③ dev 明文 + prod sops 加密入 Git
@@ -3248,3 +3284,107 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] **阶段 5 — prod 影子模式 🔄 已启动（2026-05-27，commit a83b6e1；14 天观察期出口 2026-06-10）**：prod `ENABLE_RLS=true`。**语义澄清非纯影子**——带 ALS 上下文的请求开闸即按 org 真过滤（hook 注入 enforce_rls → policy 第一段失效进 org 匹配），fail-open 仅兜底未注入上下文的连接。交付物：① 请求侧只读埋点【A】`[rls-shadow][ctx-missing]`（经 withAuth 但非 bypass 又无 org → __NO_ORG__ 全 0 行）+【C】`[rls-shadow][no-context]`（hook `!c` 分支：**绕过 withAuth 的无上下文路径**查 RLS 表 → fail-open 跨 org 可见，阶段6 deny 即挂；**Codex stop-time review 补**——A 只覆盖经 withAuth 路径、cron 看不到瞬时请求态，故下沉到 hook 中心点埋点）② `rls-shadow-audit` cron（每 6h）四项 DB 巡检【B】：policy/role + 注入链路端到端冒烟 + null-org 黑洞 + fail-open 兜底 ③ compose dev/prod 补 `ENABLE_RLS` 映射（**坑：app-claude environment 显式列举无 env_file，不补映射 flag 不进容器**）。验证：dev shadow 四项全绿 + phase1 **26/26** + flag-on 全链路全绿（受限注入 org 隔离 28≥8≥0，orgIds=userOrgIds∪campusOrgIds 全角色 100% 有 org）；prod 6 容器健康无 #168 env-wipe（先拉 VPS env 再加 flag 根治）+ smoke students?simple 82 + prod DB 四项巡检全绿（policy 12/12/f + null-org 0 + fail-open null + 注入冒烟真实 org 94=94 match/none=0）+ cron 注册 redis repeat job。**出口三通道连续 14 天 0 漏报**（A: grep ctx-missing 空 / C: grep no-context 空——命中须先包 runWith* / B: 无 rls_shadow_alert）→ 报告用户批准进阶段 6。即时回滚 ENABLE_RLS=false。lessons #207。
 - [x] **阶段 5 收尾 — 阶段6前主动审计裸入口 ✅ prod 已上线（2026-05-27，commit e57e357）**：响应「必须死等 14 天吗」——no-context 风险面有限可枚举（route 入口），主动审计 251 route：239 经 withAuth/withMiniAuth，12 裸入口中 7 不碰 RLS 表、**5 个碰 RLS 表无上下文**（sign/[id]、sign/order、wechat/mp/callback、wechat/mini/login、parent-binduser）→ 阶段6 deny 后 0 行。**login/parent 顶层 model 非 RLS、关联 join students → 通道 C + 被动观察双盲**（实证「纯被动观察进阶段6不安全」）。mp/callback 的 student `updateMany` 在 deny 后静默更新 0 条最隐蔽。5 处统一包 `runWithRlsBypass`（语义同 cron worker；fire-and-forget 在 bypass 内发起继承上下文）。dev flag-on：sign 三端点返回数据 + 0 no-context + 四项巡检/埋点全绿；prod 部署后 5 容器 healthy + curl sign `success` + 0 no-context。**审计后阶段6 no-context 风险面主动清零，不依赖等触发**。无 server actions、middleware 不碰 prisma。lessons #208。
 - [x] **阶段 6 — deny-by-default 切换 ✅ prod 已上线（2026-05-28）**：migration `20260527120000_rls_deny_by_default` 去 policy 第①段 fail-open，无上下文连接全可见→deny（主动审计已清零无上下文风险面，不必死等 14 天）。三处连带：① flag 依赖反转——deny 后 `ENABLE_RLS` 恒 true（关闭=hook 全裸跑=全挂），回滚靠灌 fail-open SQL 不靠 flag，compose 默认 `:-false`→`:-true` + `.env.development.local` 恒 true ② rls-shadow-audit 巡检④ fail-open→deny 确认 + 巡检②③基准/扫描 bypass 化（deny 后裸查 RLS 表 0 行假绿）③ hook `!c` 保留裸跑+告警（A1，仅注释）。**【重大发现】prisma 用 superuser（ems/ems_prod, rolbypassrls）连接 → deny 对无上下文裸路径不生效（superuser 绕过 policy），隔离真正靠 hook SET ROLE ems_app；deny 对有上下文请求零行为变化（hook 总设 enforce_rls=true，fail-open 第①段对其本就不通过）。选项 A 收尾（用户拍板）：接受现状+记录限制，根治需 prisma 改非 superuser（独立项，prod 单租户 org_count=1 风险极小）**。验证：dev DB 四断言+shadow 5/5+phase1 26/26+flagon 全绿；prod 5 容器 healthy+ENABLE_RLS=true（无#168）+DB 断言（failopen 0/nocontext 0/bypass 94/不存在 org 0/null-org 0）+phase1-prod smoke 全绿。lessons #209。
+
+---
+
+## 横向批量迁移投产 — A+B+C 共 8 校区（2026-06-02 启动）
+
+> 三标杆校区（114 珠峰 / 122 武汉加盟 / 113 井岸大规模）已覆盖形态矩阵，迁移工具收敛。本轮批量投产剩余直营。
+> 范围：A 珠海直营 5（117/115/119/116/118 标准档）+ B 中山·南朗（121 优惠档）+ C 东莞（120 标准档）。
+> 不在本轮：加盟外省 4（123 西安/126 榆林/124 神木黄庄/125 神木新村）+ 东莞星河城 127（旧库 franchise=1 加盟 + location/company 空，跳过）。
+
+### 已完成
+- [x] 旧库只读核实 8 dept（`_explore/00s_verify_pending_depts.ts`）：117/115/119/116/118/120/121 franchise=0 直营；127 franchise=1 加盟跳过（用户决策）。
+- [x] `campus-config` 登记 7 校区（珠海标准档 1 / 南朗中山优惠档 2 / 东莞标准档 1；city 对齐旧库 location）。
+- [x] 卡点1 — prod 字典城市规范化 东莞市→东莞 / 中山市→中山（`_sql/normalize_dongguan_zhongshan_city.sql`，对齐 SchoolDict「不带市」约定；先 pg_dump `premig_normalize_citydict_20260602_132934`）。验证 prod：东莞2313/中山954/武汉1908/珠海707 全不带市。
+- [x] 卡点2 — prod 东莞+中山字典镜像 dev（`_sql/gen_dongguan_zhongshan_schooldict_dump.sql` → 3267 INSERT 灌 dev，0 冲突 0 错误）。dev 现：珠海707/中山954/东莞2313。
+- [x] 03b 生成 7 校区别名草稿（`_data/school_alias_draft.d<dept>.csv`）。统计见下。
+- [x] 【Codex stop-time】03_students 加 prod 门禁守卫：`minSchoolHits<=0` 时 prod+apply 在备份/连库前直接拒绝（防 dev 占位 0 静默流入 prod），dev 仍可 0 跑通；campus-config interface 注释强化。守卫验证通过 + tsc 0 错。lessons #224。
+- [x] 【Codex stop-time 二次】migrate-campus 编排器 spawn 前加「prod 前置守卫预检」：防全链 apply 先 commit 01/02 再在 03 失败留跨阶段半迁移态；扫 willRun 阶段、minSchoolHits<=0 整体拒绝零写入，`--list` 不受影响。验证 A（prod apply 被拒无阶段执行）/ B（list 正常）通过。lessons #224。
+
+### 草稿统计（auto=conf≥0.85 自动用 / low+none=待人工复核）
+| dept | 校区 | city | 脏名 | auto | low | none |
+|---|---|---|---|---|---|---|
+| 117 | 湾仔沙 | 珠海 | 211 | 78 | 78 | 50 |
+| 115 | 中珠 | 珠海 | 214 | 93 | 74 | 42 |
+| 119 | 印象城旗舰 | 珠海 | 300 | 104 | 75 | 116 |
+| 116 | 吉大 | 珠海 | 164 | 56 | 70 | 33 |
+| 118 | 体育中心 | 珠海 | 176 | 61 | 59 | 51 |
+| 121 | 南朗 | 中山 | 132 | 26 | 17 | 84 |
+| 120 | 东莞 | 东莞 | 289 | 78 | 19 | 183 |
+
+### dev 验证进展（2026-06-02）
+- [x] 别名复核工作流定案（用户选「复核高频 top33」+ 长尾异步）：3 源拼装 reviewed（人工 `filled` > 珠峰/d113 基底 > 草稿 auto），`_explore/build_reviewed_zhuhai.ts` + `build_review_worklist.ts`；03_students + 编排器双层 prod 守卫强制 minSchoolHits 标定（lessons #224）。
+- [x] **珠海 5 校区 dev 全链全绿**（117/115/119/116/118）：各 9 阶段 0 违例，核心交易数据 100%。学校 auto-only 命中：117=29%(已落地机器A组8+用户真名B组6)/115=22%/119=31%/116=10%/118=41%；复核上限多在 70-85%（116 吉大 low 70 条覆盖 1358 名 ROI 极高；117 长尾+跨区误配天花板 39%）。worklist 均已生成待异步复核。北大附属更名青鸟北附 → 字典缺校待补。
+
+### 待办
+- [ ] 别名复核异步：各校区 worklist 交校管填真名 + 字典缺校补录（青鸟北附等），加 `filled` 重跑。
+- [x] B 中山(121)/C 东莞(120) dev 全链全绿（`build_reviewed_zhuhai --no-base` 纯 auto）：121 命中 91/1392、120 命中 104/1823（无基底命中低）。**修 06c 重名教室门禁 bug**（东莞两套 A/B+剧场，门禁原始行数→去重名数，lessons #225）。**本轮 7 校区 dev 全齐**。
+- [ ] 各校区 `school_alias_reviewed.d<dept>.csv`（珠海复用 51+88 基底 + auto；中山东莞 03b 草稿复核）。
+- [ ] dev 全链验证（`migrate-campus.ts --dept=N --apply`）+ 跑出实际命中后回填 `campus-config.minSchoolHits`。
+- [x] **prod 投产完成（2026-06-02）**：7 直营校区（121/116/118/115/119/120/117）全链 prod 上线，每校区独立 pg_dump + 9 阶段 + 05_orders 分批 + 0 违例（121 先验证流程，其余 6 后台批量）。独立对账（superuser 绕 RLS）：**10 校区 / 学生 21998（原 7143+新 14855）/ 订单 20440 / org=2 不变（7 直营挂 HQ）/ campus=10 / 金额不变量 0 违例**，各校区学生数逐一匹配 dev。隧道用毕关闭。**坑**：zsh 的 `.` 对无 `/` 文件名搜 $PATH，须 `. ./.env.production.local`。
+- [ ] 学校命中异步提升：各校区 worklist 交校管填真名（116 ROI 极高 70 条→1358）+ 字典缺校补录（青鸟北附）→ 补 filled + prod 重跑 03_students。
+- [ ] 加盟外省 4 校区（123 西安/126 榆林/124 神木黄庄/125 神木新村）下一批（独立 org + p3_tenant_isolation）。
+- [ ] 07_members 家长 + 07b 共享员工 UserCampus 后置补全。
+
+---
+
+## prod 整库推倒重建 + 114 干净重迁（2026-06-02）
+> 用户判定上轮投产「字典乱 + 过程不完善」→ 重置 prod 从头来过，先 1 校区（斗门珠峰 114）试跑「重置→字典→重迁」新流程。**上面「横向批量迁移投产」的 10 校区已被本次重置推倒。**
+
+### 已完成
+- [x] **Phase 0 只读盘点**：prod 零真实业务（教务表全 0 / 微信绑定全 0 / 唯一非迁移=cron 通知 12+校英验证日志 23，createdAt 分布辨识）→ 整库推倒安全
+- [x] **字典固化 + import 脚本**：prod 导出版本化 `school_dicts_seed.csv`(5882) + 新建 `import-school-dicts.ts`（city 归一化可复现，替代 UI 导入+prod SQL 改 city）
+- [x] **dev 完整彩排**：`deploy.sh dev db-reset`→import→清 dev idmap→`migrate-campus --dept=114 --apply --include-products`（10 阶段全绿/命中 767）
+- [x] **prod 重置**：`deploy.sh prod db-reset`（修 rm 权限 bug #226：`docker exec -u root` 删 seed-data；db-reset 加显式清字典步骤）
+- [x] **prod 迁移 114**：清 prod idmap + import 字典 + `migrate-campus --dept=114 --prod --apply --include-products`（10 阶段/学生 1083/订单 1934/课时 1957/金额违例 0/挂 HQ）
+- [x] **字典脏数据全清**（UI 误导入 678 列错位脏行 #228）：school_dicts 6560→0（含解 student_details.campusSchoolId 引用 + 删 campus_schools）
+- [x] **UI 导入修复 #228**：前端跳表头+列错位检测 + 后端 `importSchoolDictRowSchema` city/name refine，`ssh-deploy` 部署生效（用户已用修复版干净导入珠海字典 715）
+- [x] **catalog 冲突修复 #227**：`seedCatalog({skipCourseCatalog})` prod 传 true（catalog 全由迁移提供）+ 清 prod seed 占位 catalog（`id LIKE 'seed-%'`）→ 纯迁移真实 13 分类/34 课程/342 SKU
+- [x] **学校命中恢复**：用户 UI 干净导入珠海字典 715 → 重跑 `03_students --dept=114 --prod`
+- [x] **Codex stop-time 修复（lessons #229）**：本轮 5 条机器推断别名未严格复核被当已复核写 prod → 移出 reviewed + 重跑 03 回纯人工复核基线（命中 **750**/51 条）+ 清 5 个孤立 CampusSchool；5 条进待终审清单
+- [x] **🔁 FINAL 从头重置重迁 + dev=prod 镜像（2026-06-02，铁律 #230/#231 确立后端到端走通）**：① 用户 `db-reset prod`（骨架 org1/admin1/政策11/配置3/**catalog0** skipCourseCatalog 生效）② 用户 UI 导入珠海字典 **715**（lessons #231：db-reset 必清字典，「导字典」是 reset 后必备步骤、03_students 前就位，**Agent 须主动提醒时机**）③ 清 prod idmap(10) ④ `migrate-campus --dept=114 --prod --apply --include-products` 10 阶段全绿（命中 **750**/金额违例 0/孤立 0/RLS 可见性实际==期望）⑤ **pg_dump prod → restore dev**（新机制：`--data-only --disable-triggers --exclude-table=_prisma_migrations` + `_sql/truncate_dev_for_prod_mirror.sql` 清 dev + restore；schema/role/密码不动，只复制数据）。dev 12 项核心计数 + 命中750 + 金额0 + 字典715 **逐项== prod**（可复现性验证通过）。⚠️ **dev admin 登录密码现 = prod admin 密码**（data-only 含 prod users hash；ems_app 连接密码不变）。
+
+### prod 现状（⚠️ 已被本会话「二次干净重迁」推翻 — 见下方新段）
+~~org=1 / campus=1(斗门珠峰) / 学生 1083 / 订单 1934 / ... / catalog 13-34-342(纯迁移真实) / 字典 715~~
+↑ 此快照已作废：本会话 **catalog-loss 修复（catalog 改 seed 拥有 18 活跃 + 迁移 342 归档【历史】）+ 字典治理（UI 单源、清零待重导）** 触发又一次重置。**当前 prod = 干净 seed 基线**（org=1 / users=1 / 活跃 SKU=18 / 业务全 0 / 字典 0 / 本地 prod idmap 全空），等二次重迁。
+
+### 待办（下一批）
+- [ ] 其余校区按新流程铺开：你 UI 导入对应城市字典 → `migrate-campus --dept=N --prod --apply` → 重跑 03 命中（珠海其余 5 + 中山 121 + 东莞 120 + 加盟外省 4）
+  - ⚠️ **重迁前须复核 reviewed.d<N> 的 auto 映射**（lessons #229）：d115-121 由 build_reviewed 拼装混入大量 draft auto（d119 92/d120 全 auto/d115 84），**03_students prod 守卫会拦截含 `auto:` 的 reviewed**。逐条人工核对真名后改 note 去 `auto:` 前缀（标人工复核）或移除（存疑则 campusSchoolId=null）。d113/d122 已是纯人工复核(auto=0)可直接用。
+- [ ] **114 学校别名待终审**（lessons #229）：本轮移出的 5 条机器推断（QZXX 齐正?/ZHSZHXX 三灶海澄?跨金湾/西埔新徽实验?井岸新徽?/白蕉新城?香洲新城?/金茂较确信）+ B 类 12 个高频未命中，交校管逐条确认真名后加 reviewed 重跑 03（命中可由 750 升）
+- [ ] 114 家长 `07_members` + 共享员工 `07b_link_shared_staff_campus` 后置补全（本轮 10 阶段未含）
+- [ ] 加盟外省 4（123 西安/126 榆林/124 神木黄庄/125 神木新村）独立 org + p3_tenant_isolation 多租户隔离验证
+
+---
+
+## 二次干净重迁 + migrate-all 一键全迁工具（2026-06-02 二轮）
+> 用户规则重申：「任何新方法/结构/代码改动 → 从重置数据库开始，保证 prod/dev 一致，完善迁移工具，最终一把迁移过来」。本会话 catalog-seed 化 + 字典 UI 单源 + 新建 migrate-all 均属代码改动 → 触发又一次从头重迁。
+> **3 决策（AskUserQuestion 拍板）**：① 字典 = prod UI 单源 → pg_dump 镜像 dev（不分叉）② 范围 = 仍只 114 试跑（工具建好但首次用 114 验证）③ 工具 = 新建 migrate-all 一键编排。
+
+### Phase A — 完善迁移工具 ✅ 已完成（本地可逆，已批准）
+- [x] **新建 `migrate-all.ts`**：顶层一键编排，遍历 campus-config 依赖序（catalog-builder 114 优先）、复用 migrate-campus 作子编排；支持 `--depts=` 子集 / `--from-dept=` 续跑 / `--list`；全程一次 pg_dump（首 dept 自备份，其余透传 --skip-backup）；catalog 检测 `_idmap/06_products.<target>.json` 缺失则首 dept --include-products。smoke 3 变体全对（dev 全 10 复用 / 114 试跑 / prod 114 标 [建 catalog]+[整库 pg_dump]）+ tsc 0 错。
+- [x] **Codex stop-time 加固（lessons #234）**：严格参数白名单 fail-fast——单数 `--dept=`（与 migrate-campus 混淆）/拼写错/裸位置参/非数字 token/未登记 dept 全 `exit=1`，**不再静默默认全量**（防 prod 想迁 1 个却迁全部）。6 非法路径 + 2 正常路径 smoke 全验证。
+- [x] **migrate-campus.ts 加顶层 `--skip-backup` 透传**：`firstApplyRun = !skipBackupTop`，支撑 migrate-all 全程一次快照（单独跑 migrate-campus 行为不变）。
+- [x] **修 migrate-campus.ts:46 03_students prep 注释**：「导入 SchoolDict」→「UI 导入·唯一权威源·服务端归一化·禁脚本/CSV 旁路」。
+
+### Phase B — dev 预演（先验证再碰 prod）✅ 全绿（2026-06-02）
+- [x] **B1（用户）UI 导入字典到 prod**：珠海字典 715（幼 432/小 191/初 92），city 带「市」=0（归一化生效）、全珠海。
+- [x] **B2 pg_dump prod（含字典）→ restore dev**：data-only 机制（`--data-only --disable-triggers --exclude-table=_prisma_migrations` + `truncate_dev_for_prod_mirror.sql`）。dev AFTER 逐项==prod：dict 715 / skus 18 活跃（旧 360 残留清掉）/ orgs 1 / users 1 / policies 11 / 业务 0。
+- [x] **B3 清 dev idmap**：`rm -f _idmap/*.dev.*`（10→0，含 06_products.dev.json）。
+- [x] **B4 dev 一键试跑 `migrate-all --depts=114 --apply`**：10 阶段 30s 全绿；catalog --include-products 建 34 课程/342 SKU 全归档【历史】（seed 18 活跃不动）；订单 1934 / 课时 1957 / periodRemains 29160==旧库。
+- [x] **B5 dev 对账**：命中 750/未匹配 270（reviewed 51/auto 0/门禁 740）；学生 1083/订单 1934/课时 1957/41 校；金额违例 0；catalog 18 活跃+342 归档；孤儿引用 0。**与历史基线逐项一致**。
+
+### Phase C — prod 试跑 114（每 prod 写步骤独立确认）✅ C1-C3 全绿（2026-06-03）
+- [x] **C1** 确认本地 prod idmap 空（核实 0 文件）+ prod 干净基线（orgs1/users1/skus活跃18/dict715/students0/orders0）。
+- [x] **C2** `migrate-all --depts=114 --prod --apply` 10 阶段全绿 450.6s（自动 pg_dump 快照 `premig_01_org_campus_d114_2026-06-03` + 114 带 --include-products 建 342 历史目录归档）。
+- [x] **C3** prod 对账全绿：orgs1/campuses1/students1083/orders1934/class_hours1957/dict715；命中 **750**/未匹配270（门禁740）；金额违例 **0**；catalog 18活跃+342归档【历史】；孤儿期 0；订单状态 0=256/10=1678；payment1934/deposit21(¥9100)/referral382/agreement1676。**prod 逐项==dev 预演库**（agreement 日志1713 vs 落库1676 已查清=去重前尝试计数口径，dev/prod 独立跑同落1676）。
+- [x] **C4** pg_dump prod(data-only/--disable-triggers/排除_prisma_migrations 4.3M·82 COPY 段) → truncate dev → restore，**dev 现为 prod 字节级镜像**：org_id `cmpxaguoi…`/campus_id `cmpxhop…` 同 ID 命中 + 全套计数逐项==prod（students1083/orders1934/class_hours1957/payments1934/agreements1676/dict715/sku18活跃+342归档/命中750/金额违例0）+ _prisma_migrations 72 保留。临时 dump 含 PII 已删。
+
+**✅ Phase C 全部完成（2026-06-03）。migrate-all 一键编排工具经 114 单校区端到端验证通过；prod=dev 完整镜像达成。下一步 Phase D（全量铺开）须用户另行启动。**
+
+### Phase C 工具加固（2026-06-03 Codex stop-time #235）✅
+- [x] 修复 prod 前置守卫漏判「reviewed CSV 缺失」→ 半迁移风险：① migrate-campus 守卫补缺失分支 ② 抽 `lib/reviewed-alias.ts` 单一真相源（路径约定+auto计数，消除 03_students/migrate-campus 漂移）③ migrate-all 加批量前置守卫（多 dept 迁第一个前对全部预检）④ 守卫上移到 `--list` 前可预览 prod 就绪性。验证 B1/B2/B3 失败分支 exit1 + A pass + C(dev)跳过 + tsc 0。lessons #235 沉淀。
+
+### Phase D — 全量铺开（不在本轮）
+- [ ] migrate-all 验证通过后 `migrate-all`（全量/分批）迁其余 9 校区；reviewed.d<N> 的 auto 映射须先逐条人工复核（lessons #229；prod 守卫会拦 auto: + 缺失复核表 lessons #235，迁第一个 dept 前整体预检）。
