@@ -211,7 +211,13 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
       for (const e of batchErrors) console.error(`   · ${e}`);
       process.exit(1);
     }
-    console.log(`\n✅ prod 批量前置守卫通过：${depts.length} 个 dept 的 minSchoolHits / 复核别名表 / SchoolDict 就绪前提齐备。`);
+    // 成功文案须如实反映 dict 检查是否真跑过：--list 无隧道跳过时绝不宣称「SchoolDict 就绪」（否则误导用户以为字典已校验）
+    if (skipDictByList) {
+      console.log(`\n✅ prod 批量前置守卫通过（文件静态项）：${depts.length} 个 dept 的 minSchoolHits / 复核别名表前提齐备。`);
+      console.log(`   ⚠️ SchoolDict 就绪【未校验】（--list 无 PROD_DIRECT_URL 已跳过）——实际 --prod --apply 时才会连目标库强制校验字典。`);
+    } else {
+      console.log(`\n✅ prod 批量前置守卫通过：${depts.length} 个 dept 的 minSchoolHits / 复核别名表 / SchoolDict 就绪前提齐备。`);
+    }
   }
 
   if (list) {
