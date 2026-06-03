@@ -105,6 +105,13 @@ async function main() {
   );
   const nameBySpu = new Map<string, string>(spus.map((s) => [String(s.id), String(s.name ?? "")]));
 
+  // 虚拟商品 SPU 白名单（定金/补差价/优惠券/充值）：未映射进 catalog（只含课程+教材）但属真实收款，
+  // 建无关联记录 OrderItem 保留收款痕迹（lessons #237）。**单一判定源**：items loop「建/跳」与自洽校验
+  // expectMapped 共用此函数，避免二者漂移（#237 收尾教训：改处理逻辑必须同步所有派生判定）。
+  const VIRTUAL_SPU_RE = /定金|补差|差价|充值|优惠券|券/;
+  const isKnownVirtualSpu = (spuId: unknown, fallbackName?: unknown) =>
+    VIRTUAL_SPU_RE.test(nameBySpu.get(String(spuId)) || String(fallbackName ?? ""));
+
   // order_id → items / agreements 分组
   const itemsByOrder = new Map<string, any[]>();
   for (const i of items) (itemsByOrder.get(String(i.order_id)) ?? itemsByOrder.set(String(i.order_id), []).get(String(i.order_id))!).push(i);
@@ -115,7 +122,7 @@ async function main() {
 
   const stats = {
     order: 0, item: 0, period: 0, agreement: 0,
-    skipNoStudent: 0, skipItemNoSpu: 0, depositTopupItem: 0, goodsItem: 0, amountAnomaly: 0,
+    skipNoStudent: 0, virtualRecordItem: 0, goodsItem: 0, amountAnomaly: 0,
     statusDist: {} as Record<number, number>,
   };
 
@@ -238,13 +245,17 @@ async function main() {
       const courseId = mapCourse(i.spu_id);
       const goodsId = courseId ? null : mapGoods(i.spu_id);
       if (!courseId && !goodsId) {
-        // 父 spu 未迁成课程/商品。区分两类：
-        //  ① 定金/补差价/充值虚拟 spu —— 预期跳过（定金归 06_payments→Deposit；补差价归转期）
-        //  ② 真异常 —— 应排查
-        const nm = nameBySpu.get(String(i.spu_id)) ?? "";
-        if (/定金|补差|差价|充值/.test(nm)) stats.depositTopupItem++;
-        else stats.skipItemNoSpu++;
-        continue;
+        // 父 SPU 未迁进 catalog（catalog 只含课程+教材）。批前「未知未映射 SPU 预检」已 fail-loud 拦截所有未知 SPU
+        // （零写入），故此处必为【已知虚拟商品】（定金/补差价/优惠券/充值）= 真实收款（定金=课程总价一部分、旧库 refund 全 0）→
+        // 建「无关联记录 OrderItem」(courseId/skuId/goodsId 全 null、courseName=spu 名、金额照常) 保留痕迹，
+        // 消除「有 Order/Payment 无 item」空订单 + 对齐 item 级营收（lessons #237）。无 courseId→下方不建期；
+        // 06m 课时按旧库 student_class_hour 取数、虚拟单无课时记录 → 不会误生成课时。
+        if (isKnownVirtualSpu(i.spu_id, i.spu_name)) {
+          stats.virtualRecordItem++; // fall through 建无关联记录 item（skuId 因 courseId 为 null 自动为 null）
+        } else {
+          // 防御：预检与本判定共用 isKnownVirtualSpu，正常不可达；到此 = 二者漂移 → 硬抛，绝不静默 continue 提交残缺订单。
+          throw new Error(`05_orders: 订单 ${o.no} 项 ${i.id} 含未知未映射 SPU（spu_id=${i.spu_id}）逃过批前预检——逻辑漂移，拒绝写入。`);
+        }
       }
       const skuId = courseId ? (mapSku(i.sku_id) ?? null) : null;
 
@@ -286,7 +297,7 @@ async function main() {
       idmap.set("orderItem", i.id, itemId);
       stats.item++;
 
-      if (!courseId) { stats.goodsItem++; continue; } // 商品项无期
+      if (!courseId) { if (goodsId) stats.goodsItem++; continue; } // 商品项/虚拟记录项无期（虚拟项不计入商品项数）
 
       // ---- 期（1 期，对齐 Phase4「1 SKU=1 期」） ----
       if (textbookPaidRaw > payPrice) stats.amountAnomaly++; // 疑似测试/脏单：教材原价>项实付（已钳制，不变量仍成立）
@@ -361,8 +372,10 @@ async function main() {
     for (const o of orders) {
       if (!doneSnapshot.has(String(o.id))) continue;
       for (const i of itemsByOrder.get(String(o.id)) ?? []) {
-        const expectMapped = mapCourse(i.spu_id) || mapGoods(i.spu_id); // 与 items loop 跳过逻辑一致：有课程/商品才迁
-        if (expectMapped && !idmap.get("orderItem", i.id)) fwdBroken.push(`单 ${o.no}/项 ${i.id}`);
+        // 与 items loop「会建 OrderItem」条件一致（共用单一判定源 isKnownVirtualSpu）：课程/商品 或 已知虚拟商品
+        // 才建+写 idmap；未知未映射 SPU（真异常）跳过不建不写 → 不期望有 idmap。应建项缺 idmap = 半残（lessons #237 收尾）。
+        const willBuild = mapCourse(i.spu_id) || mapGoods(i.spu_id) || isKnownVirtualSpu(i.spu_id, i.spu_name);
+        if (willBuild && !idmap.get("orderItem", i.id)) fwdBroken.push(`单 ${o.no}/项 ${i.id}`);
       }
     }
     const itemToOrder = new Map(items.map((i) => [String(i.id), String(i.order_id)]));
@@ -388,6 +401,33 @@ async function main() {
   const batchCount = Math.ceil(pending.length / BATCH);
   console.log(`分批迁移：待处理 ${pending.length} / 总 ${orders.length}（已完成 ${orders.length - pending.length}）` +
     ` | 批大小 ${BATCH} | 批数 ${batchCount}`);
+
+  // ★ 未知未映射 SPU 预检（写库前 fail-loud，lessons #237 收尾 / #235·#236 同源）：扫【全部 dept 订单】（含续跑已迁的）
+  //   的每个 item，若某 SPU 既非 catalog 课程/教材、又不在虚拟商品白名单（isKnownVirtualSpu）→ 真异常（多半 catalog
+  //   漏建真实课程，或出现新虚拟商品类型）。**拒绝迁移、零写入**——绝不软告警放行后提交「缺该 item」的残缺 Order/Payment。
+  //   扫 orders 而非仅 pending：否则续跑时已迁订单（doneSnapshot）的未知 SPU 逃过预检（续跑旁路）；
+  //   且预检对【目标库最终态】负责，不只本次新写的批。整单跳过（student 未迁）的订单本就不入库 → 不计。
+  {
+    const unknownSpu = new Map<string, { name: string; orders: Set<string> }>();
+    for (const o of orders) {
+      if (!mapStudent(o.student_id)) continue; // 整单跳过（学生未迁/跨校区）的不计
+      for (const i of itemsByOrder.get(String(o.id)) ?? []) {
+        if (mapCourse(i.spu_id) || mapGoods(i.spu_id) || isKnownVirtualSpu(i.spu_id, i.spu_name)) continue;
+        const sid = String(i.spu_id);
+        const e = unknownSpu.get(sid) ?? { name: nameBySpu.get(sid) || String(i.spu_name ?? ""), orders: new Set<string>() };
+        e.orders.add(String(o.no)); unknownSpu.set(sid, e);
+      }
+    }
+    if (unknownSpu.size > 0) {
+      const lines = [...unknownSpu.entries()].slice(0, 10)
+        .map(([sid, e]) => `  spu_id=${sid} "${e.name}"（${e.orders.size} 单，如 ${[...e.orders].slice(0, 3).join("/")}）`);
+      throw new Error(
+        `05_orders 发现 ${unknownSpu.size} 个未知未映射 SPU（既非 catalog 课程/教材，又不在虚拟商品白名单 VIRTUAL_SPU_RE）` +
+          `——多半 catalog 漏建真实课程，或出现新虚拟商品类型。拒绝迁移以免提交残缺订单（零写入）：\n${lines.join("\n")}\n` +
+          `请：① 真实课程 → 补 catalog（06_products）后从头重迁；② 虚拟商品 → 将其名称模式加入 05_orders 的 VIRTUAL_SPU_RE。`,
+      );
+    }
+  }
 
   const prisma = getPrisma(opts);
   try {
@@ -427,9 +467,10 @@ async function main() {
     }
 
     console.log(`\n统计:`);
-    console.log(`  Order ${stats.order} | OrderItem ${stats.item}（商品项 ${stats.goodsItem}） | Period ${stats.period} | Agreement ${stats.agreement}`);
-    console.log(`  预期跳过：跨校区/已删学生整单 ${stats.skipNoStudent} | 定金/补差价虚拟item ${stats.depositTopupItem}（归 06_payments→Deposit）`);
-    console.log(`  ⚠️ 需排查：item 父spu真异常 ${stats.skipItemNoSpu}（应为 0）`);
+    console.log(`  Order ${stats.order} | OrderItem ${stats.item}（商品/教材项 ${stats.goodsItem} / 虚拟记录项[定金·补差·券] ${stats.virtualRecordItem}） | Period ${stats.period} | Agreement ${stats.agreement}`);
+    console.log(`  预期跳过：跨校区/已删学生整单 ${stats.skipNoStudent}`);
+    console.log(`  ✅ 虚拟记录项（定金/补差价/优惠券→无关联 OrderItem 保留收款，不建期/不生课时）: ${stats.virtualRecordItem}`);
+    console.log(`  ✅ 未知未映射 SPU：批前预检已 fail-loud 拦截（零残缺订单；能跑到此即 0 未知）`);
     console.log(`  ℹ️ 疑似测试/脏单（教材原价>项实付，已钳制不变量仍成立）: ${stats.amountAnomaly}（prod 迁移前可加 pay_price 过滤）`);
     console.log(`  状态分布: ${JSON.stringify(stats.statusDist)}`);
     if (opts.apply) {
