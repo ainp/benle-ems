@@ -36,17 +36,77 @@ export interface EtlOptions {
   phase: string; // 阶段标识（用于 idmap 文件名 + 备份标记）
   deptId: number; // 迁移目标校区（旧库 system_dept.id）；默认 114（斗门珠峰，向后兼容）
   skipBackup: boolean; // true=跳过本阶段 pg_dump（编排器已统一备份时用，见 migrate-campus.ts）
+  values: Record<string, string>; // 已解析的带值 flag（如 {"--limit":"50"}）；单一真相源，脚本勿再手搓 process.argv
 }
 
-export function parseEtlOptions(phase: string): EtlOptions {
+/** 带值 flag 声明：字符串=任意非空值；对象可声明 numeric（值类型校验也在 parseEtlOptions 内完成，早于副作用）。 */
+export type ValueFlagSpec = string | { name: string; numeric?: boolean };
+
+/** 脚本自有的额外参数声明（仅 05_orders 等少数脚本用），供 parseEtlOptions 在严格遍历时放行。 */
+export interface ParseExtra {
+  /** 带值 flag（如 --limit 50 / --limit=50 两形态均可），其值 token 不被当作裸位置参数拒绝 */
+  valueFlags?: ValueFlagSpec[];
+  /** 无值布尔 flag */
+  boolFlags?: string[];
+}
+
+export function parseEtlOptions(phase: string, extra: ParseExtra = {}): EtlOptions {
   const argv = process.argv.slice(2);
+  const baseBool = new Set(["--apply", "--prod", "--skip-backup", ...(extra.boolFlags ?? [])]);
+  // 带值 flag 归一为 spec（支持声明 numeric，使「值类型校验」也在本函数内完成 → 早于 banner/ensureProdBackup 副作用）。
+  const valueSpecs = (extra.valueFlags ?? []).map((f) => (typeof f === "string" ? { name: f } : f));
+  const valueNames = valueSpecs.map((s) => s.name);
+
+  // 严格遍历 argv：拒绝裸位置参数 / 未识别 flag / 空格式 --dept。
+  // 杜绝「静默跑错校区/错环境」——例 `--dept 116`（空格）会让 116 变裸位置参数被吞、dept 回落默认 114；
+  // `02_users 116` 漏写 --dept= 同理。缺省 114 仅迁移模板向后兼容，独立写库脚本另加「必须显式 --dept」门禁。
+  const deptArgs: string[] = [];
+  const values: Record<string, string> = {}; // 带值 flag 解析结果，单一真相源（脚本勿再手搓 process.argv）
+  const setValue = (flag: string, v: string) => {
+    if (flag in values) throw new Error(`${flag} 指定了多个（只允许一个）`);
+    const spec = valueSpecs.find((s) => s.name === flag)!;
+    if (spec.numeric && !/^\d+$/.test(v)) throw new Error(`${flag} 需为纯数字（收到「${v}」）`);
+    values[flag] = v;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (baseBool.has(tok)) continue;
+    if (tok === "--dept")
+      throw new Error(`--dept 需用等号形态 --dept=<N>（不是「--dept ${argv[i + 1] ?? ""}」），否则值会被当裸位置参数吞掉、静默回落默认校区`);
+    if (tok.startsWith("--dept=")) { deptArgs.push(tok); continue; }
+    if (valueNames.includes(tok)) {
+      // 空格形态：其值是下一 token。但**只在下一 token 确实是值（非 flag）时才跳过**——
+      // 否则 `--limit --dept=116`（漏写 --limit 值）会无脑吞掉紧跟的 --dept=116 → dept 静默回落 114。
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--"))
+        throw new Error(`${tok} 缺少值（用「${tok} <值>」或「${tok}=<值>」）；其后不能直接接另一个 flag，否则会被当作值吞掉`);
+      setValue(tok, next);
+      i++;
+      continue;
+    }
+    const vf = valueNames.find((f) => tok.startsWith(f + "=")); // 等号形态
+    if (vf) {
+      const v = tok.slice(vf.length + 1);
+      if (v === "") throw new Error(`${vf} 缺少值（「${vf}=<值>」等号后不能为空）`);
+      setValue(vf, v);
+      continue;
+    }
+    const allow = ["--apply", "--prod", "--skip-backup", "--dept=<N>", ...valueNames.map((f) => `${f}=<v>`), ...(extra.boolFlags ?? [])];
+    throw new Error(`未识别参数：「${tok}」。可用：${allow.join(" ")}`);
+  }
+
   const apply = argv.includes("--apply");
   const target: "dev" | "prod" = argv.includes("--prod") ? "prod" : "dev";
-  const deptArg = argv.find((a) => a.startsWith("--dept="));
-  const deptId = deptArg ? parseInt(deptArg.split("=")[1], 10) : 114;
-  if (Number.isNaN(deptId)) throw new Error(`--dept 参数非法：${deptArg}`);
+  // --dept 严格解析：拒绝畸形值（parseInt 对 "116x" 会截断成 116 静默放行）与重复指定。
+  if (deptArgs.length > 1) throw new Error(`--dept 指定了多个：${deptArgs.join(" ")}（只允许一个）`);
+  let deptId = 114;
+  if (deptArgs.length === 1) {
+    const raw = deptArgs[0].slice("--dept=".length);
+    if (!/^\d+$/.test(raw)) throw new Error(`--dept 参数非法：「${deptArgs[0]}」需为纯数字 dept（如 --dept=116）`);
+    deptId = parseInt(raw, 10);
+  }
   const skipBackup = argv.includes("--skip-backup");
-  return { apply, target, phase, deptId, skipBackup };
+  return { apply, target, phase, deptId, skipBackup, values };
 }
 
 export function banner(opts: EtlOptions) {
@@ -179,6 +239,12 @@ export class IdMapStore {
   all(table: string): Record<string, string> {
     return this.data[table] ?? {};
   }
+  /** 删除某条映射（清除历史污染，如 pre-guard 运行误把种子/系统账号写入 idmap）。返回是否删过。 */
+  delete(table: string, oldId: string | number): boolean {
+    const t = this.data[table];
+    if (t && Object.prototype.hasOwnProperty.call(t, String(oldId))) { delete t[String(oldId)]; return true; }
+    return false;
+  }
 
   /** idmap 文件相对路径（日志展示用，含 dept 后缀，避免多校区迁移日志误导真实落盘位置） */
   fileName(): string {
@@ -198,6 +264,13 @@ const VPS = {
  * apply + prod 时强制：检查 VPS 上当日是否已有本 phase 的 pg_dump 快照，无则触发一次。
  * 在 VPS 上 docker exec pg_dump（落 VPS 本地 /opt/ems/backups，免传输）。
  */
+/**
+ * 种子/系统账号保护名单：seed-prod.cjs 创建的系统账号（admin=超级管理员），密码/身份由 seed 维护。
+ * 迁移绝不触碰：旧库同名用户一律保护跳过（不迁移/不写字段/不建关联/不进 idmap），且清除历史 idmap 污染。
+ * 单一来源，被 02_users / repair-* 等共用。⚠ seed 未来新增系统账号需同步补入。
+ */
+export const SEED_PROTECTED_USERNAMES = new Set(["admin"]);
+
 export function ensureProdBackup(opts: EtlOptions) {
   if (!(opts.apply && opts.target === "prod")) return; // 仅 prod+apply 强制
   if (opts.skipBackup) {

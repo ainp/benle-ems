@@ -52,12 +52,17 @@ const toDate = (v: unknown): Date | null => (v ? new Date(v as string) : null);
 const num = (v: unknown): number => Math.round(Number(v) || 0);
 
 async function main() {
-  const opts = parseEtlOptions("05_orders");
+  // 数字校验在 parseEtlOptions 内完成（numeric:true）→ 早于下方 ensureProdBackup 的 prod 副作用；非法值在任何 pg_dump 前即拒。
+  const opts = parseEtlOptions("05_orders", {
+    valueFlags: [{ name: "--limit", numeric: true }, { name: "--batch", numeric: true }],
+  });
   banner(opts);
   ensureProdBackup(opts);
 
-  const limitArg = process.argv.find((a) => a.startsWith("--limit"));
-  const limit = limitArg ? parseInt(process.argv[process.argv.indexOf(limitArg) + 1] ?? limitArg.split("=")[1] ?? "0") : 0;
+  // 取值统一走 opts.values（单一真相源，已校验为纯数字；勿手搓 process.argv）
+  const numArg = (flag: string, dflt: number): number =>
+    opts.values[flag] === undefined ? dflt : parseInt(opts.values[flag], 10);
+  const limit = numArg("--limit", 0);
 
   // ---- idmap 加载（自身 + 跨阶段引用，同 target） ----
   const cfg = getCampusConfig(opts.deptId);
@@ -354,9 +359,7 @@ async function main() {
 
   // ---- 分批迁移（P6.6 lessons #222）：每批独立小事务 + 批内金额/RLS 门禁 + 批后落 idmap。
   //      任一批违例 → 该批回滚抛错；前序批已 commit+落 idmap，可 --from=05_orders 续跑接力。----
-  const batchArg = process.argv.find((a) => a.startsWith("--batch"));
-  const BATCH = Math.max(1,
-    (batchArg ? parseInt(process.argv[process.argv.indexOf(batchArg) + 1] ?? batchArg.split("=")[1] ?? "400") : 400) || 400);
+  const BATCH = Math.max(1, numArg("--batch", 400) || 400);
   const doneSnapshot = new Set(Object.keys(idmap.all("order"))); // 续跑：已落库 order 跳过（批=原子，命中即完整迁完）
 
   // ★ idmap 自洽校验（lessons #222，覆盖 doneSnapshot 旁路）：order idmap 与 orderItem idmap 必须**双向**配套。
