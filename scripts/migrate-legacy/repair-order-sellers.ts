@@ -42,9 +42,9 @@ async function main() {
         where: { username: { in: [...SEED_PROTECTED_USERNAMES] }, deletedAt: null }, select: { id: true },
       })).map((u) => u.id)
     );
-    // 本校区 sellerId 为 NULL 的订单
+    // 本校区 sellerId 为 NULL 的订单（口径守卫：排除软删单，绝不回补已删订单的归属）
     const nullOrders = await prisma.order.findMany({
-      where: { campusId, sellerId: null },
+      where: { campusId, sellerId: null, deletedAt: null },
       select: { id: true, no: true },
     });
     console.log(`${cfg.campusName}：sellerId 为 NULL 的订单 ${nullOrders.length} 单`);
