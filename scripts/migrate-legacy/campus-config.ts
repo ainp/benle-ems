@@ -95,7 +95,7 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   116: {
     deptId: 116, priceTier: 1, franchise: 0,
     orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "吉大",
-    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 175, // dev 命中 195×0.9（低，待 worklist 复核提升）
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 1091, // dev 命中 1213×0.9（复核做透 lessons #239：auto碰撞8裁决/7弃 + low多候选19采纳/19弃 + low唯一候选30采纳/景园幼儿园+园林2弃·学段不符）
   },
   118: {
     deptId: 118, priceTier: 1, franchise: 0,

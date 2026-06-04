@@ -1,0 +1,31 @@
+dirty,reason
+# dept 116 吉大 学校别名复核【放弃】列表（lessons #238 SOP：真歧义/裸名无法可靠确定，campusSchoolId=null）
+ZHSXZQDSXX2,DSXX首字母码碰撞第三/第四/第十小学尾号2仅去重序号非第几无法确定
+ZHSXZQHBYEY,HBYEY首字母码碰撞汇宝/洪北幼儿园无法确定
+ZHSXZQZBYEY,ZBYEY首字母码碰撞珠宾/造贝幼儿园无法确定
+ZHSXZQZSYEY,ZSYEY首字母码碰撞长沙/中盛/浙商幼儿园三候选无法确定
+大地幼儿园,cn_contains同名歧义平沙镇大地vs万科大地两所无法确定
+实验小学,裸名实验小学cn_contains命中8候选机器误选横琴首师大无法确定
+海湾,裸名海湾cn_contains命中4候选机器选斗门蓝海湾跨区歧义(d118海岸同型)
+# --- low 桶多候选【放弃】（用户裁决 2026-06-03：首字母歧义大/香洲无候选，freq≤8，审计记录）19 条 ---
+ZHSQGXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHEYXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHSRZYEY,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHSHGYEY,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHZHXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHZXXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHSQXXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHYJXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHSJMYEY,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHSWZYEY,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHJZHXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHXZSYXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZSSSYXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHJSSYXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHDHXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHDHXX111,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHRTXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHXHXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+ZHSXZQXSXX,low桶首字母子序列多候选歧义无法可靠确定放弃
+景园幼儿园,low桶唯一候选但字典无景园幼儿园仅景园小学学段不符放弃
+园林,low桶裸名小学列但字典仅园林幼儿园学段不符误配放弃(Codex stop-time #239)
