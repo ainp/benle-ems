@@ -1,0 +1,27 @@
+# d121 南朗（中山·优惠档）auto 复核做透回写（2026-06-04，lessons #245）：拼音精确 7 + 中文子串接受 10 + 改正 7（跨区误配/prod字典漂移）；放弃 2 见 discard
+# 校区在南朗街道：裸名优先南朗本区；唯一候选即正主即便异区；matched_name 全部校验存在于 prod 中山字典
+dirty,matched_name,matched_level,note
+zhongshanshidongqujiedaodiyizhongxinyoueryuan,中山市东区街道第一中心幼儿园,幼儿园,review:filled
+zhongshanshikaifaquyingbeieryoueryuan,中山市开发区英贝尔幼儿园,幼儿园,review:filled
+zhongshanshilanbowanxuexiao,中山市蓝波湾学校,小学,review:filled
+zhongshanshixiangshanxiaoxue,中山市香山小学,小学,review:filled
+ZSJNXX,中山纪念小学,小学,review:filled
+ZSJNXX002,中山纪念小学,小学,review:filled
+ZSSHMXX,中山市恒美学校,小学,review:filled
+云衢小学,中山市南朗街道云衢小学,小学,review:filled
+南朗小学,中山市南朗街道南朗小学,小学,review:filled
+博凯幼儿园,中山火炬高技术产业开发区博凯幼儿园,幼儿园,review:filled
+博爱幼儿园,中山市南朗街道博爱幼儿园,幼儿园,review:filled
+博艺幼儿园,中山市南朗翠亨博艺幼儿园,幼儿园,review:filled
+朗晴小学,中山市东区朗晴小学,小学,review:filled
+石歧广丰小学,中山市西区广丰小学,小学,review:filled
+翠亨小学,中山市南朗街道翠亨小学,小学,review:filled
+载德幼儿园,中山市三乡镇载德幼儿园,幼儿园,review:filled
+阳光小学,中山市坦洲镇阳光小学,小学,review:filled
+中山市开发区第四幼儿园,中山火炬高技术产业开发区第四幼儿园,幼儿园,review:fix
+中山石岐中心小学,中山市石岐中心小学,小学,review:fix
+海湾城幼儿园,中山市南朗锦绣海湾城幼儿园,幼儿园,review:fix
+海湾第一幼儿园,中山市南朗街道海湾第一幼儿园,幼儿园,review:fix
+火炬开发区中心小学,中山火炬高技术产业开发区中心小学,小学,review:fix
+石门幼儿园,中山市南朗街道石门村幼儿园,幼儿园,review:fix
+阿丁莱幼儿园,中山市阿丁莱幼儿园有限公司,幼儿园,review:fix
