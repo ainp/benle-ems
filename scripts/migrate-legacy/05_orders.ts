@@ -110,10 +110,11 @@ async function main() {
   );
   const nameBySpu = new Map<string, string>(spus.map((s) => [String(s.id), String(s.name ?? "")]));
 
-  // 虚拟商品 SPU 白名单（定金/补差价/优惠券/充值）：未映射进 catalog（只含课程+教材）但属真实收款，
+  // 虚拟商品 SPU 白名单（定金/押金/补差价/优惠券/充值）：未映射进 catalog（只含课程+教材）但属真实收款，
   // 建无关联记录 OrderItem 保留收款痕迹（lessons #237）。**单一判定源**：items loop「建/跳」与自洽校验
   // expectMapped 共用此函数，避免二者漂移（#237 收尾教训：改处理逻辑必须同步所有派生判定）。
-  const VIRTUAL_SPU_RE = /定金|补差|差价|充值|优惠券|券/;
+  // 「押金」d115 中珠引入（图书押金 100 元，全库唯一押金 SPU spu_id=676，可退保证金非实物收入）。
+  const VIRTUAL_SPU_RE = /定金|押金|补差|差价|充值|优惠券|券/;
   const isKnownVirtualSpu = (spuId: unknown, fallbackName?: unknown) =>
     VIRTUAL_SPU_RE.test(nameBySpu.get(String(spuId)) || String(fallbackName ?? ""));
 
