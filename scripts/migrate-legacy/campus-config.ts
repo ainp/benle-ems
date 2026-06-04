@@ -100,7 +100,7 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   118: {
     deptId: 118, priceTier: 1, franchise: 0,
     orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "体育中心",
-    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 700, // dev 命中 778×0.9
+    orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 685, // dev 命中 762×0.9（复核后放弃3 auto命中：778→762，lessons #238）
   },
 
   // ===== B 批：中山·南朗（优惠档 2，挂 HQ，中山字典已导）=====

@@ -1,0 +1,6 @@
+# dept 118 否决列表（人工复核认定「无可靠对应/同分歧义」→ campusSchoolId=null，可复现源，build_reviewed_zhuhai ⑤ 剔除）
+# 第 1 列 dirty 为否决键，第 2 列原因（不含逗号）。lessons #238。
+dirty,reason
+幼儿园,裸名无校信息cn_contains误塞平沙镇启智金湾跨区
+海岸幼儿园,cn_contains同分歧义斗门西海岸vs高新区海岸机器选错
+香山湖幼儿园,字典无香山湖香洲香山vs斗门香山安琪儿2近似候选

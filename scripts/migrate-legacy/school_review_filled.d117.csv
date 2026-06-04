@@ -1,0 +1,20 @@
+dirty,matched_name,matched_level,note
+# dept 117 人工终审增量（school_review_worklist.d117.csv 复核结果，持久化供 build_reviewed 合并）
+# A 组：Claude 机器辅助判断——缩写/全拼与字典名完全吻合 + 香洲区域合理，建议用户终审
+ZHTGAJNXX,珠海市唐国安纪念学校,小学,A:TGAJNXX=唐国安纪念学校完全吻合
+cuixiangyoueryuan,珠海市香洲区翠香幼儿园,幼儿园,A:全拼=翠香
+ZHHWXX,珠海市香洲区海湾小学,小学,A:HW=海湾
+zhenshanmeiyoueryuan,珠海市香洲区真善美幼儿园,幼儿园,A:全拼=真善美
+ZHSCHWNYEY,珠海市香洲区彩虹蜗牛幼儿园,幼儿园,A:CHWN=彩虹蜗牛
+ZHGBXX,珠海市香洲区拱北小学,小学,A:GB=拱北
+ZHBLXX,珠海市香洲区北岭小学,小学,A:BL=北岭
+ZHSMZZYWXX,珠海市香洲区明珠中英文学校,小学,A:MZ=明珠+ZYW=中英文
+# B 组：用户终审给真名（机器误配/无候选 → 校管确认湾仔沙片区真实学校 → 字典精确名）
+ZHXHSYXX,珠海市香洲区香华实验学校,小学,B:XH=香华(机器误配斗门西埔新徽)
+ZHSXZQXSXX,珠海市香山学校,小学,B:XS=香山(机器误配三溪)
+ZHSXZQBAYEY,珠海市博爱幼儿园,幼儿园,B:BA=博爱
+ZHJLXX,珠海市香洲区吉莲小学,小学,B:JL=吉莲(机器误配斗门龙西)
+ZHJYXX,珠海市香洲区景园小学,小学,B:JY=景园(机器误配斗门一小)
+ZHJZXX11,珠海市香洲区金钟小学,小学,B:JZ=金钟(机器误配斗门东风)
+# 待补字典（SchoolDict 未收录，补字典 dev+prod 后才能追加为数据行启用）：
+#   ZHBDFSSYXX(12生) → 珠海高新区青鸟北附实验学校（原珠海北大附属实验学校更名）
