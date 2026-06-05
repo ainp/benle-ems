@@ -1,0 +1,10 @@
+# d127 东莞星河城 复核「接受」项（2026-06-05，第五加盟·首个六租户·lessons #252）→ 映射到 SchoolDict 规范名
+# review:filled = 可靠桶直采（cn_contains/fullpy_exact 经人工抽查唯一无碰撞确认）；review:fix = 还原拼音缩写/全拼码到字典精确名。
+# 注：3 条原 auto 项经抽查（机关幼/高埗实验幼字典唯一；虎英小按 level 正确避开虎英幼）转此 filled，使 prod 投产 reviewed 零 auto:*（lessons #229）。
+# 格式：dirty,matched_name,matched_level,note（dirty 与 03b 草稿 norm 后 key 逐字对齐，含大小写）
+dirty,matched_name,matched_level,note
+dongguanshidongchenghuyingxiaoxue,东莞市东城虎英小学,小学,review:filled
+机关幼儿园,东莞市机关幼儿园,幼儿园,review:filled
+高埗镇实验幼儿园,东莞市高埗镇实验幼儿园,幼儿园,review:filled
+莞师附小,东莞师范学校附属小学,小学,review:fix
+DONGGUANZHOGNHAIWEILAI,东莞市东城中海未来实验小学,小学,review:fix

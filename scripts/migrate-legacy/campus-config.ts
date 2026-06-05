@@ -164,11 +164,25 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
 
   // ===== C 批：东莞（标准档 1，挂 HQ，东莞字典已导）=====
   // franchise=0 + location 东莞市南城区，经 00s 核实。
-  // 注：127 东莞星河城旧库 franchise=1（加盟）+ location/company_name 空，本轮跳过（用户决策 2026-06-01）。
   120: {
     deptId: 120, priceTier: 1, franchise: 0,
     orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "东莞",
     orgType: "direct", dataOwnership: "hq_only", city: "东莞", minSchoolHits: 544, // dev 命中 605×0.9（复核做透 59 条 reviewed：78auto→37 + worklist freq≥5 高频拼音码 22，lessons #247）
+  },
+
+  // 东莞星河城（第五加盟商·独立 org=DGXHC·首个六租户 RLS）：旧库 name=东莞星河城校区 + franchise=1 加盟。
+  // 00t_verify_127 只读核实：location/company 空但 address=「东莞市东城街道…星河城…」→ city 锁定东莞（旧 todo 因 location 空误判跳过）。
+  // priceTier=1 标准档（用户拍板 2026-06-05）。priceTier 仅写 Campus 单字段、不影响已迁历史订单金额（逐字拷旧库）。
+  // ⚠️ 复用 120 东莞直营已导入的东莞字典（school_dicts city=东莞 1024 条），无需用户再导字典——与 123/126/124/125（新城市先导字典）的最大区别。
+  // 非 noiseOnly：155 学生含 22 条真实校名（混 QS83/ZW39 噪声 + 拼音码 DZSGMXX/莞师附小/附小/dongguanshi…）→ 走正常复核做透 SOP（类 123 西安）。
+  127: {
+    deptId: 127, priceTier: 1, franchise: 1,
+    orgCode: "DGXHC", orgName: "东莞星河城校区", orgShortName: "东莞星河城", campusName: "东莞星河城",
+    orgType: "franchise", dataOwnership: "franchisee_only", city: "东莞",
+    // 复核 filled 5（auto 3：东城虎英小 freq9/机关幼/高埗镇实验幼 + 人工 fix 2：莞师附小→东莞师范学校附属小学/中海未来全拼码）
+    // discard 19（QS83+ZW39 噪声 + 民办园字典未收录 16 + 拼音首字母码 DZSGMXX/DZSDCXX + 附小裸名）。
+    // dev 预演命中 13（==filled freq 之和 9+1+1+1+1，精确对账）。真实可救校名全数命中。门禁取 11（13×0.9）。lessons #252
+    minSchoolHits: 11,
   },
 };
 
