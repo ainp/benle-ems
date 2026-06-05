@@ -46,7 +46,12 @@ async function main() {
   }
   console.log(`\n校区类型：${isDirect(cfg) ? "直营（挂总部 HQ）" : `加盟（独立 org=${cfg.orgCode}，多租户隔离）`}`);
 
-  const { city, district } = parseLocation(d.location);
+  // Campus.city 以 campus-config.city 为权威（已规范化去「市」后缀、对齐 SchoolDict 字典 city）：
+  // 旧库 location 可能为空（126 榆林 / 127 东莞星河城 location 全空 → city 落空串）或非标准格式
+  // （124/125「陕西省神木市」parseLocation 正则不匹配 → fallback 落整串未去后缀），直接用 location 解析值会致
+  // city 空或未规范。故 city 取 cfg.city（恒有值，配置层单一真相源），location 仅用于补 district。
+  const { city: locCity, district } = parseLocation(d.location);
+  const city = cfg.city || locCity;
 
   // 字段映射预览
   // Organization 由 campus-config 提供：
@@ -94,15 +99,17 @@ async function main() {
       idmap.set("org", cfg.orgCode, org.id);
       console.log(`\n  → Organization.id = ${org.id}`);
 
-      // 幂等：idmap 优先；idmap 文件若丢失，用 DB 自然键兜底，防止向 prod 重复插入校区
+      // 幂等：idmap 优先；idmap 文件若丢失，用 DB 自然键兜底，防止向 prod 重复插入校区。
+      // ⚠️ 自然键只用 name + organizationId（与下方 commit 前 dupCheck 同口径）——绝不含 city/district：
+      //    city 取 cfg.city 后是「可被修正的值」（如 location 修复把空/「陕西省神木市」改成「东莞」/「神木」），
+      //    若把 city/district 纳入自然键，idmap 丢失重跑时新 cfg.city ≠ DB 旧 city → findFirst 查不到 → 误判不存在
+      //    → 重复 create 校区（兜底反而失效）。校区在 org 下按 name 唯一，name+org 才是稳定自然键。
       let campusId = idmap.get("dept", opts.deptId);
       if (!campusId) {
         const dup = await tx.campus.findFirst({
           where: {
             name: campusData.name,
             organizationId: org.id,
-            city: campusData.city,
-            district: campusData.district,
             deletedAt: null,
           },
         });
