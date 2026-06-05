@@ -40,6 +40,14 @@ export interface CampusConfig {
    *    强制按「dev 命中 × ~0.9」回填后才能投产，防 0 静默流入 prod。
    */
   minSchoolHits: number;
+  /**
+   * 全噪声占位校区显式标记（默认 undefined=false）。置 true 时：
+   *  - 旧库该校区学生校名 100% 是 QS/ZW 噪声占位、零真实校名 → 学校命中必然=0（字典再全也无用）。
+   *  - 跳过 minSchoolHits 两道门禁（L60 prod ≤0 拒绝 + L195 命中<基线回滚）——因 reviewed 为空、无「别名表退化」可防，
+   *    0 命中是经探查+人工核实的真实值而非退化。须同时显式 minSchoolHits=0（语义自洽）。
+   *  - 仅此一个 flag 控制；不置则对所有既有校区零行为变化（默认严格门禁不变）。
+   */
+  noiseOnly?: boolean;
 }
 
 export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
@@ -83,6 +91,24 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
     // prod→dev 重镜像 + 重跑 03b/复核：dev 命中 42→143（==filled 45 条 freq 之和，精确对账）。真实校名命中 143/145=98.6%。
     // 未命中仅 QS/ZW 噪声 44 + 2 条不可还原拼音码。复核 filled 45/discard 4。门禁取 128（143×0.9）。lessons #249
     minSchoolHits: 128,
+  },
+  // 神木黄庄 / 神木新村（第四加盟·外省陕西·同一加盟商两校区**共享 org=SM**·首个「一 org 多加盟校区」+ 首个五租户）：
+  // franchise=1 + location=陕西省神木市（00s_verify_franchise4 核实）。priceTier=1 标准档（用户拍板 2026-06-05）。
+  // 共享机制：01_org_campus org 按 code=SM upsert（已存在不覆盖）、campus 按 name 各建 → 先迁 124 建 org+神木黄庄、
+  //   再迁 125 复用同 org+加神木新村（与 HQ 挂双直营校区同机制）。RLS 隔离落加盟商层（SM 上下文见两校区 119+100=219 学生）。
+  // ⚠️ noiseOnly=true：旧库两校区学生校名 100% QS/ZW 噪声占位（124:QS63+ZW2幼/QS45+ZW9小；125:QS49幼/QS52小），
+  //   零真实校名 → 命中必然=0（神木字典 81 条无用武之地）。reviewed 仅 QS/ZW discard=空。lessons #251。
+  124: {
+    deptId: 124, priceTier: 1, franchise: 1,
+    orgCode: "SM", orgName: "神木校区", orgShortName: "神木", campusName: "神木黄庄",
+    orgType: "franchise", dataOwnership: "franchisee_only", city: "神木",
+    minSchoolHits: 0, noiseOnly: true,
+  },
+  125: {
+    deptId: 125, priceTier: 1, franchise: 1,
+    orgCode: "SM", orgName: "神木校区", orgShortName: "神木", campusName: "神木新村",
+    orgType: "franchise", dataOwnership: "franchisee_only", city: "神木",
+    minSchoolHits: 0, noiseOnly: true,
   },
   // 斗门井岸（第三校区·大规模性能验证，直营）：同城同体系，挂总部 HQ，sharedB1 复用全局产品目录
   // priceTier=2（用户拍板 2026-05-31，与珠峰同城同标价 ¥3098）

@@ -1,0 +1,4 @@
+dirty,matched_name,matched_level,note
+# dept 124 学校脏名→SchoolDict 别名表【dev 标定期拼装】
+# 来源：人工终审 0 + 珠峰基底 0 + d113 增量 0 + d124 草稿 auto 0 = 0 条（否决剔除 0）
+# ⚠️ prod 投产前须抽查 auto:* 类（cn_contains 子串 / initials_exact 首字母码 均 argmax-top1 可碰撞，lessons #238）；生成 _explore/build_reviewed_zhuhai.ts

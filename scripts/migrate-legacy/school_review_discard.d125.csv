@@ -1,0 +1,4 @@
+# d125 神木新村 复核「放弃」项（2026-06-05·第四加盟·noiseOnly 全噪声校区·lessons #251）→ campusSchoolId=null
+# 旧库该校区学生校名 100% 为 QS 噪声占位（幼:QS49 / 小:QS52），零真实校名。reviewed 为空、命中=0 为真实值。
+dirty,reason
+QS,噪声码无学校信息

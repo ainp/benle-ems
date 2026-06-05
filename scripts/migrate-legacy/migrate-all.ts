@@ -28,9 +28,10 @@ import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { CAMPUS_CONFIG, getCampusConfig, isDirect } from "./campus-config";
-import { reviewedAliasFile, countUnreviewedAutoAliases } from "./lib/reviewed-alias";
+import { reviewedAliasFile, countUnreviewedAutoAliases, loadReviewedEntries } from "./lib/reviewed-alias";
 // 注：import etl 同时触发其 `config({path:".env.development.local"})` → dev 下本编排器进程也能拿到 DIRECT_URL
-import { getPrisma, checkSchoolDictReadiness } from "./lib/etl";
+import { getPrisma, getLegacyConn, checkSchoolDictReadiness } from "./lib/etl";
+import { findRealSchoolNamesForDept } from "./lib/school-noise";
 
 // 平台级 catalog 约定由此 dept 优先构建（项目历来 smoke 基准 / 字典最全 / catalog 模板）。
 // 仅影响「执行顺序」——把它排在最前，使其成为 catalog-builder；功能上任一 dept 都能建。
@@ -162,7 +163,7 @@ for (const dept of depts) {
 }
 
 // ========== prod 批量前置守卫 + 逐 dept spawn（async：④ SchoolDict 就绪检查需查目标库）==========
-// migrate-campus 已对【单 dept】做同等 prod 前置守卫（①minSchoolHits ②复核表存在 ③无 auto ④SchoolDict 就绪）。
+// migrate-campus 已对【单 dept】做同等 prod 前置守卫（①minSchoolHits ②复核表存在 ③无 auto ④SchoolDict 就绪 ⑤noiseOnly 自证）。
 // 但多 dept 一把迁移时若仅靠各 dept spawn 时自查，会「dept1 整段迁完、轮到 dept3 才发现前提缺失而中止」——
 // dept1 虽完整、却是本可避免的无谓 prod 写入。故迁第一个 dept 之前，对【全部】待迁 dept 统一预检
 // （与单 dept 守卫同条件），任一不满足 → 整体拒绝，零写入。④ 需查目标库（异步），故整体放 async IIFE。
@@ -177,11 +178,21 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
       console.log(`\nℹ️  --list 预览：未设 PROD_DIRECT_URL，跳过 SchoolDict 就绪检查（实际 --prod --apply 时强制校验字典已 UI 导入）`);
     }
     const prisma = skipDictByList ? null : getPrisma({ apply, target: "prod", phase: "preflight", deptId: depts[0], skipBackup: true });
+    // ⑤ noiseOnly 自证需查旧库：批次含 noiseOnly dept 才开 legacy 连接（与 migrate-campus 单 dept 自证同条件，
+    //   但提前到「写第一个 dept 之前」对【全部】noiseOnly dept 统一自证，避免写完前面校区才在后面 noiseOnly dept 失败）。
+    const legacy = depts.some((d) => getCampusConfig(d).noiseOnly) ? await getLegacyConn() : null;
     try {
       for (const dept of depts) {
         const cfg = getCampusConfig(dept);
-        if (cfg.minSchoolHits <= 0) {
+        if (cfg.minSchoolHits <= 0 && !cfg.noiseOnly) {
           batchErrors.push(`dept=${dept}（${cfg.campusName}）：minSchoolHits=${cfg.minSchoolHits} 未标定 → 先 dev 跑命中、按 ×~0.9 回填`);
+        }
+        // ⑤ noiseOnly 自证：查旧库证明全噪声，检出真实校名即拒绝（防 flag 误设/退化被 0 命中静默放行）。
+        if (cfg.noiseOnly && legacy) {
+          const realNames = await findRealSchoolNamesForDept(legacy, dept);
+          if (realNames.length > 0) {
+            batchErrors.push(`dept=${dept}（${cfg.campusName}）：标了 noiseOnly=true 但旧库源头检出 ${realNames.length} 个真实校名（如 ${realNames.slice(0, 5).join("/")}）→ 去掉 noiseOnly，按常规 03b 复核 + dev 命中×0.9 标定 minSchoolHits`);
+          }
         }
         const file = reviewedAliasFile(dept);
         const fname = file.split("/").pop();
@@ -191,6 +202,11 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
         }
         if (countUnreviewedAutoAliases(file) > 0) {
           batchErrors.push(`dept=${dept}（${cfg.campusName}）：${fname} 含未复核机器 auto 映射（note=auto:*，lessons #229）→ 人工核对后去 auto: 前缀或移除`);
+        }
+        // noiseOnly 不变量①（前置 hoist）：全噪声校区 reviewed 必空，非空 → 03_students stage 内抛 ① → 写完前面校区/01·02 半迁移。
+        if (cfg.noiseOnly) {
+          const reviewedN = loadReviewedEntries(file).length;
+          if (reviewedN > 0) batchErrors.push(`dept=${dept}（${cfg.campusName}）：标了 noiseOnly=true 但 reviewed 非空（${reviewedN} 条）→ 全噪声校区 reviewed 应为空（仅 QS/ZW 进 discard）`);
         }
         // ④ SchoolDict 就绪（查目标库；prisma 为 null = --list 无隧道已跳过）
         if (prisma) {
@@ -205,6 +221,7 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
       }
     } finally {
       if (prisma) await prisma.$disconnect();
+      if (legacy) await legacy.end();
     }
     if (batchErrors.length) {
       console.error(`\n❌ prod 批量前置守卫未通过，已拒绝启动（未写入任何 dept，避免无谓 prod 写入 / 跨阶段半迁移态）：`);

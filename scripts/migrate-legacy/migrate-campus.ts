@@ -28,8 +28,9 @@ import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { getCampusConfig, isDirect } from "./campus-config";
-import { PLATFORM_PHASES, getPrisma, checkSchoolDictReadiness } from "./lib/etl";
-import { reviewedAliasFile, countUnreviewedAutoAliases } from "./lib/reviewed-alias";
+import { PLATFORM_PHASES, getPrisma, getLegacyConn, checkSchoolDictReadiness } from "./lib/etl";
+import { reviewedAliasFile, countUnreviewedAutoAliases, loadReviewedEntries } from "./lib/reviewed-alias";
+import { findRealSchoolNamesForDept } from "./lib/school-noise";
 
 interface PhaseDef {
   id: string;        // 脚本名（不含 .ts），同时是 idmap phase 标识
@@ -216,11 +217,13 @@ if (blocked.length) {
 //   ③ 复核表无未复核机器 auto 映射（note=auto:*，lessons #229）
 //   ④ 目标库 SchoolDict 就绪：city 字典非空且 reviewed 映射全部命中（见下方 async 块，需查目标库）。
 //     字典唯一源=用户 UI 导入；忘记导入/导错城市 → 03_students 第3阶段才 throw，而 01/02 已写库（同②类半迁移）。
-//   ①②③ 纯文件静态检查（同步，下方先跑）；④ 需查目标库（异步，spawn 前的 IIFE 内跑）。
+//   ⑤ noiseOnly 校区（跳过①命中门禁）双不变量前置自证：ⓐ reviewed 必空（文件静态，同步）ⓑ 旧库源头全噪声（查旧库，异步）。
+//     缺则 03_students 阶段内才抛①②，而 01/02 已写 prod → 半迁移。
+//   ①②③⑤ⓐ 纯文件静态检查（同步，下方先跑）；④⑤ⓑ 需查目标库/旧库（异步，spawn 前的 IIFE 内跑）。
 if (apply && prod) {
   const prodGuardErrors: string[] = [];
   if (willRunIds.has("03_students")) {
-    if (cfg.minSchoolHits <= 0) {
+    if (cfg.minSchoolHits <= 0 && !cfg.noiseOnly) {
       prodGuardErrors.push(
         `03_students：campus-config.minSchoolHits=${cfg.minSchoolHits}（学校命中退化门禁未标定）` +
         ` → 先 dev 跑出实际命中、按「命中 × ~0.9」回填后再 prod`
@@ -242,6 +245,16 @@ if (apply && prod) {
           `03_students：${fname} 含 ${autoCount} 条未复核机器 auto 映射（note=auto:*）` +
           ` → 逐条人工核对后改 note 去 auto: 前缀或移除再 prod（lessons #229）`
         );
+      }
+      // noiseOnly 不变量①（前置 hoist）：全噪声校区 reviewed 必空。非空 → 03_students 会在 stage 内抛 ① → 01/02 已写 prod 半迁移，故此处前置拒绝。
+      if (cfg.noiseOnly) {
+        const reviewedN = loadReviewedEntries(reviewedFile).length;
+        if (reviewedN > 0) {
+          prodGuardErrors.push(
+            `03_students：${fname} 标了 noiseOnly=true 但 reviewed 非空（${reviewedN} 条映射）` +
+            ` → 全噪声校区 reviewed 应为空（仅 QS/ZW 进 discard）；核对 campus-config.noiseOnly 或复核文件`
+          );
+        }
       }
     }
   }
@@ -283,6 +296,24 @@ type Result = { id: string; status: "ok" | "fail" | "skipped"; ms: number };
         console.log(`\n✅ prod SchoolDict 就绪：city=${cfg.city} 共 ${dictCount} 条字典，reviewed ${reviewedCount} 条映射全部命中。`);
       } finally {
         await prisma.$disconnect();
+      }
+    }
+
+    // noiseOnly prod 前置自证（⑤）：写任何阶段【前】查旧库证明「全噪声」。
+    //   03_students 事务内不变量②是 dev 兜底，但其触发时 01/02 已 commit prod → 半迁移；故 prod 必须在此前置拒绝。
+    if (cfg.noiseOnly) {
+      const legacy = await getLegacyConn();
+      try {
+        const realNames = await findRealSchoolNamesForDept(legacy, deptId);
+        if (realNames.length > 0) {
+          console.error(`\n❌ prod 前置守卫未通过：dept=${deptId}（${cfg.campusName}）标了 noiseOnly=true 但旧库源头检出 ${realNames.length} 个真实校名，已拒绝启动（未写入任何阶段，避免跨阶段半迁移态）：`);
+          console.error(`   · 前 10 个：${realNames.slice(0, 10).join(" / ")}`);
+          console.error(`   · 去掉 campus-config.noiseOnly，按常规 03b 复核 + dev 命中×0.9 标定 minSchoolHits 后再 prod。`);
+          process.exit(1);
+        }
+        console.log(`\n✅ noiseOnly 自证通过：dept=${deptId} 旧库全部学校名均为噪声占位（0 真实校名），跳过命中门禁安全。`);
+      } finally {
+        await legacy.end();
       }
     }
   }

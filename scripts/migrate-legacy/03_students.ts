@@ -17,6 +17,7 @@ import {
 import { getCampusConfig } from "./campus-config";
 import { normalizeSchoolClass } from "../../src/lib/school-class-normalize";
 import { reviewedAliasFile, loadReviewedEntries, reviewedMissingInDict, type ReviewedEntry } from "./lib/reviewed-alias";
+import { collectRealSchoolNamesFromRow } from "./lib/school-noise";
 
 // DEPT/CITY/命中阈值 改由 main 内 opts.deptId + cfg 提供（--dept 参数化）
 // ⚠️ 加盟/新校区：学校别名复核表 + SchoolDict + 命中阈值均为校区特定业务数据，
@@ -57,11 +58,14 @@ async function main() {
   const cfg = getCampusConfig(opts.deptId);
   // prod 标定守卫：minSchoolHits<=0 是「学校命中退化门禁关闭」的 dev 临时占位，禁止静默流入 prod。
   // 强制工作流（对齐 113 井岸）：dev 先跑出实际学校命中 → 按「命中 × ~0.9」回填 minSchoolHits → 再 prod。
-  if (opts.target === "prod" && opts.apply && cfg.minSchoolHits <= 0) {
+  if (opts.target === "prod" && opts.apply && cfg.minSchoolHits <= 0 && !cfg.noiseOnly) {
     throw new Error(
       `dept ${opts.deptId} 的 campus-config.minSchoolHits=${cfg.minSchoolHits}（学校命中退化门禁已关闭），拒绝 prod 迁移。\n` +
       `  请先在 dev 跑出实际学校命中数，按「命中 × 0.9」回填 campus-config.minSchoolHits，再执行 prod。`
     );
+  }
+  if (cfg.noiseOnly) {
+    console.log(`⚠️  noiseOnly 校区（dept ${opts.deptId}）：旧库校名 100% 噪声占位、零真实校名 → 学校命中门禁（minSchoolHits）整体跳过，0 命中为预期真实值（reviewed 仅 QS/ZW discard）。`);
   }
   const DEPT = opts.deptId;
   const CITY = cfg.city;
@@ -78,6 +82,13 @@ async function main() {
     );
   }
   console.log(`别名表条目 = ${aliasMap.size}（reviewed）| 未复核 auto = ${autoEntries.length} | 命中门禁下限 = ${MIN_SCHOOL_HITS}`);
+  // noiseOnly 不变量①（早期·便宜）：声称全噪声 → reviewed 必须为空。非空说明有人工映射的真实校名，与 noiseOnly 矛盾。
+  if (cfg.noiseOnly && aliasMap.size > 0) {
+    throw new Error(
+      `dept ${opts.deptId} 标了 noiseOnly=true，但 reviewed 别名表非空（${aliasMap.size} 条映射）→ 与「全噪声」矛盾。\n` +
+      `  noiseOnly 校区应 reviewed 为空（仅 QS/ZW 等噪声进 discard）。请核对 campus-config.noiseOnly 或复核文件。`
+    );
+  }
 
   ensureProdBackup(opts);
 
@@ -132,6 +143,9 @@ async function main() {
         return cs.id;
       };
 
+      // noiseOnly 不变量②（源头·权威）：累积 noiseOnly 校区中【非噪声】的真实校名，循环后断言为空。
+      const noiseOnlyRealNames = new Set<string>();
+
       for (const r of rows) {
         const oldId = String(r.id);
         const gender = Number(r.gender) === 1 ? 1 : Number(r.gender) === 2 ? 2 : null;
@@ -158,6 +172,8 @@ async function main() {
         // 学校映射
         const { normalizedGrade, normalizedClassNo } = normalizeSchoolClass({ grade: r.grade, schoolClass: r.classes });
         const dirtySchool = pickSchool(normalizedGrade, r);
+        // noiseOnly 不变量②：扫【全部】学段字段（非仅 pickSchool 选中的），与前置自证 ⑤ 同口径，防非选中字段漏检。
+        if (cfg.noiseOnly) collectRealSchoolNamesFromRow(r, noiseOnlyRealNames);
         let campusSchoolId: string | null = null;
         if (dirtySchool) {
           const matched = aliasMap.get(norm(dirtySchool));
@@ -191,8 +207,19 @@ async function main() {
         stats.detail++;
       }
 
-      // 命中率退化门禁：学校命中低于基线 → 疑似 reviewed 别名表被削减/字典缺失，回滚不写库
-      if (stats.withSchool < MIN_SCHOOL_HITS) {
+      // noiseOnly 不变量②断言：声称全噪声的校区，源头出现【任何】真实校名即矛盾 → fail-loud 回滚，
+      //   防止「flag 误设到正常校区 / reviewed 退化」被 0 命中静默放行（Codex stop-time 校验缺口）。
+      if (cfg.noiseOnly && noiseOnlyRealNames.size > 0) {
+        throw new Error(
+          `dept ${opts.deptId} 标了 noiseOnly=true（全噪声占位），但源头检出 ${noiseOnlyRealNames.size} 个真实校名 → 与「全噪声」不变量矛盾，事务已回滚。\n` +
+          `  去掉 campus-config.noiseOnly，按常规 03b 复核 + dev 命中×0.9 标定 minSchoolHits 后再迁。\n` +
+          `  前 10 个：${[...noiseOnlyRealNames].slice(0, 10).join(" / ")}`
+        );
+      }
+
+      // 命中率退化门禁：学校命中低于基线 → 疑似 reviewed 别名表被削减/字典缺失，回滚不写库。
+      // noiseOnly 校区跳过此门禁（其 0 命中已由上方不变量②自证为真实全噪声，而非退化）。
+      if (!cfg.noiseOnly && stats.withSchool < MIN_SCHOOL_HITS) {
         throw new Error(`学校命中 ${stats.withSchool} < 基线 ${MIN_SCHOOL_HITS}（疑似别名表退化），事务已回滚`);
       }
 
