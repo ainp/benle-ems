@@ -72,6 +72,18 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
     // dev 预演命中 58（==filled 27 条 freq 之和），门禁取 52（58×0.9）。复核 filled 27/discard 13，lessons #248
     minSchoolHits: 52,
   },
+  // 榆林高新（第三加盟·外省·陕西）：独立 org=YLGX，franchise=1。旧库 location/company/address 全空，
+  // city=榆林 由用户导入「榆林市学校字典.xlsx」(新增 96/跳过 0=空库首灌) 锁定（00s_verify_franchise4 只读核实 name=榆林高新校区）。
+  // priceTier=1 标准档（用户拍板 2026-06-04）。priceTier 仅写 Campus 单字段、不影响已迁历史订单金额（逐字拷旧库）。
+  126: {
+    deptId: 126, priceTier: 1, franchise: 1,
+    orgCode: "YLGX", orgName: "榆林高新校区", orgShortName: "榆林高新", campusName: "榆林高新",
+    orgType: "franchise", dataOwnership: "franchisee_only", city: "榆林",
+    // 字典扩充后定稿（2026-06-04）：用户补还原 33 条校名（旧库高新区/榆林市序号校拼音码）→ prod 字典 96→129（初41/小45/幼43）。
+    // prod→dev 重镜像 + 重跑 03b/复核：dev 命中 42→143（==filled 45 条 freq 之和，精确对账）。真实校名命中 143/145=98.6%。
+    // 未命中仅 QS/ZW 噪声 44 + 2 条不可还原拼音码。复核 filled 45/discard 4。门禁取 128（143×0.9）。lessons #249
+    minSchoolHits: 128,
+  },
   // 斗门井岸（第三校区·大规模性能验证，直营）：同城同体系，挂总部 HQ，sharedB1 复用全局产品目录
   // priceTier=2（用户拍板 2026-05-31，与珠峰同城同标价 ¥3098）
   113: {

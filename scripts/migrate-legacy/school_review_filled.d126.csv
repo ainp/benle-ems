@@ -1,0 +1,50 @@
+# d126 榆林高新 复核「接受」项（2026-06-04 重做·字典扩充至 129 后·第三加盟·lessons #248/#249）→ 映射 SchoolDict 规范名
+# 用户补还原 33 条校名导入 prod（字典 96→129）后重跑 03b，命中从 42 跃升。全部接受项入 filled（确保 reviewed 0 auto 守卫过）。
+# review:filled = fullpy_exact/contains 自动命中确认；review:fix = 改正 cn_contains 误配 / 「市」前缀致 fullpy 不含的手工补全 / 中文简称还原
+# 格式：dirty,matched_name,matched_level,note（dirty 不带引号，与 03b 草稿 norm 后 key 对齐）
+dirty,matched_name,matched_level,note
+yulinzhiyejishuxueyuanfushuyoueryuan,榆林职业技术学院附属幼儿园,幼儿园,review:filled
+yulinshidiershiwuyoueryuan,榆林市第二十五幼儿园,幼儿园,review:filled
+yulinshiheshunyoueryuan,榆林市和顺幼儿园,幼儿园,review:filled
+yulinshidieryoueryuan,榆林市第二幼儿园,幼儿园,review:filled
+yulinshidiershieryoueryuan,榆林市第二十二幼儿园,幼儿园,review:filled
+yulingaoxinqudisiyoueryuan,榆林市榆林高新区第四幼儿园,幼儿园,review:filled
+yulingaoxinqudiliuyoueryuan,榆林市榆林高新区第六幼儿园,幼儿园,review:filled
+yulingaoxinqudishiyoueryuan,榆林市榆林高新区第十幼儿园,幼儿园,review:filled
+yulingaoxinqudiershisiyoueryuan,榆林市榆林高新区第二十四幼儿园,幼儿园,review:filled
+yulingaoxinqudisanyoueryuan,榆林市榆林高新区第三幼儿园,幼儿园,review:filled
+yulingaoxinyoueryuan,榆林市榆林高新幼儿园,幼儿园,review:filled
+yulingaoxindishiyiyoueryuan,榆林市榆林高新第十一幼儿园,幼儿园,review:filled
+yulingaoxinqudijiuyoueryuan,榆林市榆林高新区第九幼儿园,幼儿园,review:filled
+yulingaoxinqudibayoueryuan,榆林市榆林高新区第八幼儿园,幼儿园,review:filled
+yulingaoxinqudiwuyoueryuan,榆林市榆林高新区第五幼儿园,幼儿园,review:filled
+yulingaoxinqudieryoueryuan,榆林市榆林高新区第二幼儿园,幼儿园,review:filled
+yulingaoxinqudiqiyoueryuan,榆林市榆林高新区第七幼儿园,幼儿园,review:filled
+yulinhonghuanglanyoueryuan,榆林市红黄蓝幼儿园,幼儿园,review:fix
+yulindafengchepingeyoueryuan,榆林市大风车品格幼儿园,幼儿园,review:fix
+yulindadiguojiyoueryuan,榆林市大地国际幼儿园,幼儿园,review:fix
+yulinxiaotianshidiwuyoueryuan,榆林市小天使第五幼儿园,幼儿园,review:fix
+榆林聪明树,榆林市聪明树幼儿园,幼儿园,review:fix
+高新十一幼,榆林市榆林高新第十一幼儿园,幼儿园,review:fix
+24幼,榆林市榆林高新区第二十四幼儿园,幼儿园,review:fix
+高新四幼,榆林市榆林高新区第四幼儿园,幼儿园,review:fix
+yulingaoxinqudisanxiaoxue,榆林市榆林高新区第三小学,小学,review:filled
+yulingaoxinqudierxiaoxue,榆林市榆林高新第二小学,小学,review:fix
+yulinshidiliuxiaoxue,榆林市第六小学,小学,review:filled
+yulingaoxinqudiliuxiaoxue,榆林市榆林高新区第六小学,小学,review:filled
+yulingaoxindiyixiaoxue,榆林市榆林高新第一小学,小学,review:filled
+yulingaoxinqudishierxiaoxue,榆林市榆林高新区第十二小学,小学,review:filled
+yulinhengshanqudishisanxiaoxue,榆林市横山区第十三小学,小学,review:fix
+yulingaoxinqudisixiaoxue,榆林市榆林高新第四小学,小学,review:fix
+yulingaoxinquxiaoxue,榆林市榆林高新区小学,小学,review:filled
+yulinshidishiqixiaoxue,榆林市第十七小学,小学,review:filled
+yulinshidisanshixiaoxue,榆林市第三十小学,小学,review:filled
+yulingaoxinqudiwuxiaoxue,榆林市榆林高新区第五小学,小学,review:filled
+yulinshidiyixiaoxue,榆林市第一小学,小学,review:filled
+yulinshidishibaxiaoxue,榆林市第十八小学,小学,review:filled
+yulingaoxinqudibaxiaoxue,榆林市榆林高新区第八小学,小学,review:filled
+yulingaoxinqudishiyixiaoxue,榆林市榆林高新区第十一小学,小学,review:filled
+高新十一,榆林市榆林高新区第十一小学,小学,review:fix
+高新六小,榆林市榆林高新区第六小学,小学,review:fix
+榆林市十一,榆林市第十一小学,小学,review:fix
+yulinhengshanqudiliuxiaoxue,榆林市横山区第六小学,小学,review:fix

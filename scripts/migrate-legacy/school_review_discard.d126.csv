@@ -1,0 +1,7 @@
+# d126 榆林高新 复核「放弃」项（2026-06-04 重做·字典扩充至 129 后·第三加盟·lessons #248/#249）→ campusSchoolId=null
+# 字典扩充后仅余 4 类放弃：① QS/ZW 噪声占位 ② 2 条拼音码不可靠还原（未补入字典，详见 update xlsx 报告）
+dirty,reason
+QS,噪声码无学校信息
+ZW,噪声码无学校信息
+yulinyuyangqujiuxibeieryoueryuan,拼音码jiuxibeier不可辨不敢臆造未补字典
+yulinhengshanqudiershiyoueryuan,第二十/第二歧义且横山区幼儿园存疑未补字典
