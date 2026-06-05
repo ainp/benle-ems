@@ -3,6 +3,7 @@
 迁移驱动开发的核心资产：把任意旧系统校区「一键 dry-run→对账→apply」迁入新系统。
 珠峰(114) 已作为模板验证；换校区只需登记 config + 准备 B 类业务数据 + 一键编排。
 
+**第一轮总结 + 未来真正迁移 playbook**：`tasks/migration_round1_retrospective.md`（capstone，先读这份）
 **完整 SOP**：`tasks/sop_campus_migration.md`（§9 = 产品化一键流程）
 **架构/路线**：`tasks/plan_migration_toolkit.md`
 **字段映射全集**：`tasks/plan_data_migration.md`
