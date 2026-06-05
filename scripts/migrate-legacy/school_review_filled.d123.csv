@@ -1,0 +1,31 @@
+# d123 西安曲江 复核「接受」项（2026-06-04，第二加盟·lessons #248）→ 映射到 SchoolDict 规范名
+# review:filled = fullpy_exact/cn_exact 可靠桶直采；review:fix = 改正 auto 误配（核心词退化/异区/错学段）或还原拼音码
+# 格式：dirty,matched_name,matched_level,note（dirty 不带引号，与 03b 草稿 norm 后 key 对齐）
+dirty,matched_name,matched_level,note
+xianshiqujiangdiwuyoueryuan,西安市曲江第五幼儿园,幼儿园,review:filled
+培尔森,雁塔培尔森幼儿园,幼儿园,review:filled
+xianshipingeshijiechengyoueryuan,雁塔中育品格世界城幼儿园,幼儿园,review:fix
+xianshiqujiangchengshizhiguangyoueryuan,西安市曲江城市之光幼儿园,幼儿园,review:filled
+xianshijidebaonanhuyihaoyoueryuan,西安市雁塔区吉的堡南湖1号幼儿园,幼儿园,review:fix
+xianshipeiersenyoueryuan,雁塔培尔森幼儿园,幼儿园,review:fix
+城市之光,西安市曲江城市之光幼儿园,幼儿园,review:filled
+西安第五,西安市曲江第五幼儿园,幼儿园,review:fix
+xianshixiangduyoueryuan,西安市雁塔香都幼儿园,幼儿园,review:fix
+xianshizhonghaichengyoueryuan,雁塔中海城幼儿园,幼儿园,review:fix
+中铁新城,西安航天基地中铁新城幼儿园,幼儿园,review:filled
+曲江五幼儿园,西安市曲江第五幼儿园,幼儿园,review:fix
+万科城市之光,西安市曲江城市之光幼儿园,幼儿园,review:fix
+xianshihangtiandishiyiyoueryuan,西安航天城第十一幼儿园,幼儿园,review:fix
+xianshiqujiangdisanxiaoxue,西安市曲江第三小学,小学,review:filled
+xianshiqujiangdierxuexiao,西安市曲江第二学校,小学,review:filled
+xianshiqujiangdishisixiaoxue,西安市曲江第十四小学,小学,review:filled
+三小,西安市曲江第三小学,小学,review:fix
+曲江二小,西安市曲江第二小学,小学,review:fix
+航天一小,西安航天城第一小学,小学,review:fix
+xianshiqujiangdiyixiaoxue,西安市曲江第一小学,小学,review:filled
+曲江三小,西安市曲江第三小学,小学,review:fix
+金辉小学,曲江金辉小学,小学,review:filled
+xianshiqujiangnanhuxiaoxue,西安市曲江南湖小学,小学,review:filled
+xianshihangtianchengdiliuxiaoxue,西安航天城第六小学,小学,review:fix
+建大,西安建筑科技大学附属小学,小学,review:fix
+二小,西安市曲江第二小学,小学,review:fix

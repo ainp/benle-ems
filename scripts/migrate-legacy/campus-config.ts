@@ -61,6 +61,17 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
     // dev 预演实测命中 565/802（旧 1875 字典仅 460，+23%），reviewed 121 全命中 SchoolDict。门禁取 508（565×0.9）。lessons #248
     minSchoolHits: 508,
   },
+  // 西安曲江（第二加盟·外省）：独立 org=XAQJ，franchise=1 + location=西安市曲江新区（00s_verify_franchise4 只读核实）
+  // priceTier=1 标准档（用户拍板 2026-06-04）。priceTier 仅写 Campus 单字段、不影响已迁历史订单金额（逐字拷旧库）。
+  123: {
+    deptId: 123, priceTier: 1, franchise: 1,
+    orgCode: "XAQJ", orgName: "西安曲江校区", orgShortName: "西安曲江", campusName: "西安曲江",
+    orgType: "franchise", dataOwnership: "franchisee_only", city: "西安",
+    // 官方整理版字典 3644（初372/小1279/幼1993，2026-06-04 UI 导入跳过 0=空库首灌）→ prod→dev 镜像。
+    // 待迁 539 学生（去重 536）；校名绝大多数为 QS/ZW 噪声占位 468 条，真实校名仅 ~71、复核做透映射 58。
+    // dev 预演命中 58（==filled 27 条 freq 之和），门禁取 52（58×0.9）。复核 filled 27/discard 13，lessons #248
+    minSchoolHits: 52,
+  },
   // 斗门井岸（第三校区·大规模性能验证，直营）：同城同体系，挂总部 HQ，sharedB1 复用全局产品目录
   // priceTier=2（用户拍板 2026-05-31，与珠峰同城同标价 ¥3098）
   113: {

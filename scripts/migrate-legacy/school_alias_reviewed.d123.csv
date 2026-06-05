@@ -1,0 +1,31 @@
+dirty,matched_name,matched_level,note
+# dept 123 学校脏名→SchoolDict 别名表【dev 标定期拼装】
+# 来源：人工终审 27 + 珠峰基底 0 + d113 增量 0 + d123 草稿 auto 2 = 27 条（否决剔除 2）
+# ⚠️ prod 投产前须抽查 auto:* 类（cn_contains 子串 / initials_exact 首字母码 均 argmax-top1 可碰撞，lessons #238）；生成 _explore/build_reviewed_zhuhai.ts
+xianshihangtianchengdiliuxiaoxue,西安航天城第六小学,小学,review:filled
+xianshihangtiandishiyiyoueryuan,西安航天城第十一幼儿园,幼儿园,review:filled
+xianshijidebaonanhuyihaoyoueryuan,西安市雁塔区吉的堡南湖1号幼儿园,幼儿园,review:filled
+xianshipeiersenyoueryuan,雁塔培尔森幼儿园,幼儿园,review:filled
+xianshipingeshijiechengyoueryuan,雁塔中育品格世界城幼儿园,幼儿园,review:filled
+xianshiqujiangchengshizhiguangyoueryuan,西安市曲江城市之光幼儿园,幼儿园,review:filled
+xianshiqujiangdierxuexiao,西安市曲江第二学校,小学,review:filled
+xianshiqujiangdisanxiaoxue,西安市曲江第三小学,小学,review:filled
+xianshiqujiangdishisixiaoxue,西安市曲江第十四小学,小学,review:filled
+xianshiqujiangdiwuyoueryuan,西安市曲江第五幼儿园,幼儿园,review:filled
+xianshiqujiangdiyixiaoxue,西安市曲江第一小学,小学,review:filled
+xianshiqujiangnanhuxiaoxue,西安市曲江南湖小学,小学,review:filled
+xianshixiangduyoueryuan,西安市雁塔香都幼儿园,幼儿园,review:filled
+xianshizhonghaichengyoueryuan,雁塔中海城幼儿园,幼儿园,review:filled
+万科城市之光,西安市曲江城市之光幼儿园,幼儿园,review:filled
+三小,西安市曲江第三小学,小学,review:filled
+中铁新城,西安航天基地中铁新城幼儿园,幼儿园,review:filled
+二小,西安市曲江第二小学,小学,review:filled
+城市之光,西安市曲江城市之光幼儿园,幼儿园,review:filled
+培尔森,雁塔培尔森幼儿园,幼儿园,review:filled
+建大,西安建筑科技大学附属小学,小学,review:filled
+曲江三小,西安市曲江第三小学,小学,review:filled
+曲江二小,西安市曲江第二小学,小学,review:filled
+曲江五幼儿园,西安市曲江第五幼儿园,幼儿园,review:filled
+航天一小,西安航天城第一小学,小学,review:filled
+西安第五,西安市曲江第五幼儿园,幼儿园,review:filled
+金辉小学,曲江金辉小学,小学,review:filled
