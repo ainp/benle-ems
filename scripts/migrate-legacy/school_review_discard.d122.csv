@@ -1,0 +1,40 @@
+# d122 武汉中南 复核「放弃」项（2026-06-04，首加盟·lessons #248）→ campusSchoolId=null
+# 三类：① cn_contains「武汉核心词退化」误配武汉小学/武汉初级中学/裸名（conf≥0.85 必须 discard 否则 auto 桶重拼）
+#       ② cn_contains_REVIEW 同源误配幼儿园→武汉小学  ③ NONE 整理版字典确无对应/同分歧义/培训机构
+dirty,reason
+南湖,裸名歧义南湖中学or中南财大南湖幼儿园无法消歧
+武汉市武昌区武珞路小学,整理版仅洪山区武珞路小学异区不可靠
+武汉市光谷未来实验小学,整理版无光谷未来实验误配武汉小学
+武汉市武昌区滨江小学,整理版无滨江小学仅滨江实验幼儿园/滨江未来实验
+武汉市武汉大学第一附属小学,整理版无武大第一附属仅附属小学/第二附属工学部
+光谷,裸名误配为明实验学校
+武汉市洪山区书城路小学,书城路小学≠洪山区第一小学书城路分校误配武汉小学
+武汉市明德幼儿园,cn_contains核心词武汉退化误配武汉小学幼儿园错层
+武汉市武昌区保利和乐首府幼儿园,同上误配武汉小学
+武汉市武昌区保利幼儿园,同上误配武汉小学
+武汉市楚萌幼儿园,同上误配武汉小学
+武汉市教工幼儿园,同上误配武汉小学
+武汉市武昌区一保幼儿园,一保=保育院整理版无误配武汉小学
+WuHanShiWuChangQuYuHongYouErYuan,整理版无武昌余红/育红幼儿园育红幼在东湖高新异区
+WuHanShiZhongJiaCunJiShuXueXiao,钟家村无技术学校多所小学无法消歧
+WuHanShiWuChangQuErBaoYouErYuan,二保=第二保育院整理版无保育院
+HuBeiShengSanBaoYouErYuan,三保=第三保育院整理版无保育院
+WuHanShiWuChangShaHuShiYanXueXiao,整理版无沙湖实验学校
+WuHanShiHongShanQuWangSiDaGuoJiYouErYuan,整理版无洪山旺斯达国际多区旺斯达无法消歧
+WuHanShiWuHanDaXueYouErYuan,武大幼儿园一二三四分园歧义
+WuHanShiWuChangQuHaiTongBeiErTongXueXiZhongXin,儿童学习中心非学校整理版无
+WuHanShiWaiGuoYuXiaoXue,裸名外国语小学多所歧义
+湖北省一保幼儿园,一保=第一保育院整理版无保育院
+WuHanShiWuChangShiYanMeiLinXiaoXue,整理版仅江汉区美林幼儿园无美林小学
+WuHanShiWuChangQuZhongBeiLuXiaoXue,整理版仅中北路幼儿园/中学无中北路小学
+WuHanShiWuChangDongHuLuXiaoXue,东湖路学校在江夏区异区不可靠
+中南财大幼儿园,南湖校区or后勤集团两幼儿园歧义
+垦丁幼小衔接,幼小衔接培训机构非学校
+荪学园幼儿园,整理版无荪学园
+光谷第二十小学,整理版无第二十仅二十一/五/六/七/八/九
+凯乐花园,小区名非学校
+白沙洲小学,整理版仅白沙洲实验幼儿园无白沙洲小学
+欢乐大道,路名非学校
+一保,一保=保育院整理版无
+ZW,噪声码无学校信息
+QS,噪声码无学校信息

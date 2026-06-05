@@ -49,16 +49,17 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
     orgCode: "HQ", orgName: "本乐戏剧教育总部", orgShortName: "总部", campusName: "斗门珠峰",
     orgType: "direct", dataOwnership: "hq_only", city: "珠海", minSchoolHits: 740,
   },
-  // 武汉中南（第二校区验证，加盟）：独立 org，验多租户 RLS 隔离
-  // priceTier 待确认（暂按优惠档，验证时核对旧库实际定价档）
+  // 武汉中南（首加盟·首个真实双租户 RLS 隔离）：独立 org=WHZN
+  // priceTier=1 标准档（用户拍板 2026-06-04）。priceTier 仅写入 Campus 单字段、不影响已迁历史订单金额（逐字拷旧库）。
   122: {
-    deptId: 122, priceTier: 2, franchise: 1,
+    deptId: 122, priceTier: 1, franchise: 1,
     orgCode: "WHZN", orgName: "武汉中南校区", orgShortName: "武汉中南", campusName: "武汉中南",
     orgType: "franchise", dataOwnership: "franchisee_only", city: "武汉",
-    // 武汉字典已补全量（1875 校，幼812/小724/初339）→ dev dry-run 实测命中 460/823（56%）。
-    // reviewed 别名表 85 条全命中 SchoolDict。门禁取 420（460 减 ~40 余量）：
-    // 防别名表/字典灾难性退化，又容忍后续补录少量缺失校（玉红/军区/瑞景/水果湖一等）带来的小幅波动。
-    minSchoolHits: 420,
+    // 字典换版（2026-06-04）：旧 1875 富字典 → 官方整理版 3166（幼2106/小722/初338）。旧 reviewed 127 条对新字典全失配，
+    // 本轮复核做透：filled 121（58 fullpy/cn_exact 可靠桶 + 12 cn_contains 具体校 + 51 ACCEPT/换版改正）+ discard 35
+    //   （cn_contains「武汉」核心词退化误配武汉小学 + 保育院/裸名/培训机构）。
+    // dev 预演实测命中 565/802（旧 1875 字典仅 460，+23%），reviewed 121 全命中 SchoolDict。门禁取 508（565×0.9）。lessons #248
+    minSchoolHits: 508,
   },
   // 斗门井岸（第三校区·大规模性能验证，直营）：同城同体系，挂总部 HQ，sharedB1 复用全局产品目录
   // priceTier=2（用户拍板 2026-05-31，与珠峰同城同标价 ¥3098）
