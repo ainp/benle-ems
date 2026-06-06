@@ -3510,4 +3510,5 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] 实证根因：纯前端。Meili `_rankingScore` 早已区分（吕金鉴 0.996 vs "吕"前缀 0.33），但 10 索引按固定类别顺序平铺、无跨索引全局排序 → 精确匹配埋在员工组、cmdk 默认高亮首个 DOM 项 → 回车跳错。
 - [x] 后端 `search-query.service.ts`：`.search()` 加 `showRankingScore:true` + `computeBestMatches()`（最高分≥0.9 且 最高分−中位数≥0.25 才产出，避"吕"/"张伟"误置顶）→ 返回 `bestMatches`。`search-types.ts` 加 `BestMatch`/`BestMatchKind` 类型。
 - [x] 前端 `command-palette.tsx`：顶部「⭐ 最佳匹配」组（按 kind 派发，value 前缀 `best:`，行尾类别标签）+ 受控高亮（`<Command value onValueChange>`，默认=最佳匹配，退化=首个非空分组首项）→ 回车直达。
-- [x] 验证：tsc 0 + `verify-search-best-match-dev.mjs` 后端 6 断言 + UI E2E（首组=最佳匹配/首项=吕金鉴·员工/data-selected=true/回车跳 settings?tab=users）全绿。**待用户确认后 deploy prod。**
+- [x] 验证：tsc 0 + `verify-search-best-match-dev.mjs` 后端 6 断言 + UI E2E（首组=最佳匹配/首项=吕金鉴·员工/data-selected=true/回车跳 settings?tab=users）全绿。
+- [x] **prod 已部署（2026-06-05，commit 64d107b @ 分支 fix/search-best-match-ranking）**：ssh-deploy exit 0 + 健康 200 + server chunks 含 bestMatches（新代码上线铁证）+ prod Meili 打分逐项==dev（吕金鉴 0.996/学生 0.332 → 置顶；"吕"高分扎堆 → 不置顶）。分支待合并 main。
