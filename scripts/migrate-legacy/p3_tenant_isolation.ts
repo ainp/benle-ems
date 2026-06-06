@@ -6,7 +6,7 @@
  *
  * 方法（全程单事务，最后强制回滚，零残留）：
  *   1. superuser 视角：查现有 HQ org（必须存在）+ 现有 HQ org 下学生基线数（>0）。
- *   2. superuser 建一条「加盟探针」：WHZN org（type=franchise/franchisee_only，取自 campus-config）
+ *   2. superuser 建一条「加盟探针」：WHZN org（type=franchisee/franchisee_only，取自 campus-config）
  *      + 一条 organizationId=WHZN 的探针 Student（仅 name+orgId，RLS 按 orgId 过滤，campusId 可空）。
  *   3. SET LOCAL ROLE ems_app（切运行时角色，受 RLS 约束）+ enforce_rls=true，
  *      在【两个 org 上下文】各读一次（set_config('app.current_org_id') 事务内可反复切）：
@@ -59,8 +59,8 @@ async function main() {
         select: { id: true, type: true, dataOwnership: true },
       });
       console.log(`建加盟探针 org=${whznOrg.id}（type=${whznOrg.type} / dataOwnership=${whznOrg.dataOwnership}）`);
-      if (whznOrg.type !== "franchise" || whznOrg.dataOwnership !== "franchisee_only") {
-        throw new Error(`加盟 org 配置错误：type=${whznOrg.type} dataOwnership=${whznOrg.dataOwnership}（应 franchise/franchisee_only）`);
+      if (whznOrg.type !== "franchisee" || whznOrg.dataOwnership !== "franchisee_only") {
+        throw new Error(`加盟 org 配置错误：type=${whznOrg.type} dataOwnership=${whznOrg.dataOwnership}（应 franchisee/franchisee_only）`);
       }
       const probe = await tx.student.create({
         data: { name: "__P3_PROBE__", organizationId: whznOrg.id },

@@ -27,8 +27,12 @@ import { toast } from "sonner";
 import { UserPlus } from "lucide-react";
 import {
   UserOrganizationFormDialog,
+  SCOPE_ROLE_LABELS,
   type UserOrganizationRow,
 } from "../_components/user-organization-form-dialog";
+
+// scopeRole → 中文名兜底（未知值回退原始字符串，避免空白）
+const scopeRoleLabel = (v: string) => SCOPE_ROLE_LABELS[v] ?? v;
 
 interface Props {
   orgId: string;
@@ -83,8 +87,8 @@ export function MembersTab({ orgId, orgType }: Props) {
       <div className="shrink-0 flex items-center justify-between">
         <p className="text-sm text-muted-foreground">
           {orgType === "direct"
-            ? "HQ 总部仅可分配 hq_admin / hq_finance / hq_bd 角色"
-            : "加盟商仅可分配 franchisee_owner / franchisee_admin 角色"}
+            ? "总部仅可分配「总部运营总监 / 总部财务总监 / 总部加盟 BD 经理」角色"
+            : "加盟商仅可分配「加盟商所有者 / 加盟商管理员」角色"}
         </p>
         <Button size="sm" onClick={() => setDialogOpen(true)}>
           <UserPlus className="h-4 w-4 mr-1" />
@@ -101,7 +105,7 @@ export function MembersTab({ orgId, orgType }: Props) {
               <TableRow>
                 <TableHead>用户</TableHead>
                 <TableHead>登录名</TableHead>
-                <TableHead>scopeRole</TableHead>
+                <TableHead>成员角色</TableHead>
                 <TableHead>授权时间</TableHead>
                 <TableHead className="text-right">操作</TableHead>
               </TableRow>
@@ -117,7 +121,7 @@ export function MembersTab({ orgId, orgType }: Props) {
                 <TableRow key={m.id}>
                   <TableCell className="font-medium">{m.user?.nickname ?? "（已删除）"}</TableCell>
                   <TableCell className="text-xs text-muted-foreground">{m.user?.username ?? "—"}</TableCell>
-                  <TableCell><Badge variant="secondary" className="font-mono text-xs">{m.scopeRole}</Badge></TableCell>
+                  <TableCell><Badge variant="secondary" className="text-xs">{scopeRoleLabel(m.scopeRole)}</Badge></TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     {new Date(m.createdAt).toISOString().slice(0, 10)}
                   </TableCell>
@@ -151,9 +155,9 @@ export function MembersTab({ orgId, orgType }: Props) {
           <AlertDialogHeader>
             <AlertDialogTitle>撤销「{deleteTarget?.user?.nickname}」的授权？</AlertDialogTitle>
             <AlertDialogDescription>
-              撤销后该用户立即失去 {deleteTarget?.scopeRole} 权限。
+              撤销后该用户立即失去「{deleteTarget ? scopeRoleLabel(deleteTarget.scopeRole) : ""}」权限。
               {deleteTarget?.organization?.code === "HQ" && deleteTarget?.scopeRole === "hq_admin"
-                ? " 若这是 HQ.hq_admin 的最后一条，操作会被拒绝。"
+                ? " 若这是总部运营总监的最后一条，操作会被拒绝。"
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -57,7 +57,7 @@ async function main() {
   // Organization 由 campus-config 提供：
   //  - 直营：orgCode=HQ（平台单例锚点，seed-prod.cjs 是权威源，lessons #212）。本脚本让位于 seed：
   //    update 分支留空 {} 绝不覆盖已存在 HQ（保护 seed 的 hq_only/文案/用户改过的字段）；create 值与 seed 一致。
-  //  - 加盟：orgCode 独立（如 WHZN）。seed 未建 → create 新建独立租户 org（type=franchise/dataOwnership=franchisee_only），
+  //  - 加盟：orgCode 独立（如 WHZN）。seed 未建 → create 新建独立租户 org（type=franchisee/dataOwnership=franchisee_only），
   //    触发新系统多租户 RLS 隔离。update:{} 同样保证重跑不覆盖。
   console.log(`\n📋 Organization（${opts.apply ? "upsert" : "将 upsert"} by code=${cfg.orgCode}，已存在则不覆盖）:`);
   const orgData = {

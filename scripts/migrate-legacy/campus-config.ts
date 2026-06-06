@@ -27,7 +27,7 @@ export interface CampusConfig {
    */
   campusName: string;
   /** Organization.type */
-  orgType: "direct" | "franchise";
+  orgType: "direct" | "franchisee";
   /** 数据归属：直营 hq_only / 加盟 franchisee_only */
   dataOwnership: "hq_only" | "franchisee_only" | "shared";
   /** 校区所在城市（用于 03_students 学校字典 SchoolDict 按城市匹配） */
@@ -62,7 +62,7 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   122: {
     deptId: 122, priceTier: 1, franchise: 1,
     orgCode: "WHZN", orgName: "武汉中南校区", orgShortName: "武汉中南", campusName: "武汉中南",
-    orgType: "franchise", dataOwnership: "franchisee_only", city: "武汉",
+    orgType: "franchisee", dataOwnership: "franchisee_only", city: "武汉",
     // 字典换版（2026-06-04）：旧 1875 富字典 → 官方整理版 3166（幼2106/小722/初338）。旧 reviewed 127 条对新字典全失配，
     // 本轮复核做透：filled 121（58 fullpy/cn_exact 可靠桶 + 12 cn_contains 具体校 + 51 ACCEPT/换版改正）+ discard 35
     //   （cn_contains「武汉」核心词退化误配武汉小学 + 保育院/裸名/培训机构）。
@@ -74,7 +74,7 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   123: {
     deptId: 123, priceTier: 1, franchise: 1,
     orgCode: "XAQJ", orgName: "西安曲江校区", orgShortName: "西安曲江", campusName: "西安曲江",
-    orgType: "franchise", dataOwnership: "franchisee_only", city: "西安",
+    orgType: "franchisee", dataOwnership: "franchisee_only", city: "西安",
     // 官方整理版字典 3644（初372/小1279/幼1993，2026-06-04 UI 导入跳过 0=空库首灌）→ prod→dev 镜像。
     // 待迁 539 学生（去重 536）；校名绝大多数为 QS/ZW 噪声占位 468 条，真实校名仅 ~71、复核做透映射 58。
     // dev 预演命中 58（==filled 27 条 freq 之和），门禁取 52（58×0.9）。复核 filled 27/discard 13，lessons #248
@@ -86,7 +86,7 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   126: {
     deptId: 126, priceTier: 1, franchise: 1,
     orgCode: "YLGX", orgName: "榆林高新校区", orgShortName: "榆林高新", campusName: "榆林高新",
-    orgType: "franchise", dataOwnership: "franchisee_only", city: "榆林",
+    orgType: "franchisee", dataOwnership: "franchisee_only", city: "榆林",
     // 字典扩充后定稿（2026-06-04）：用户补还原 33 条校名（旧库高新区/榆林市序号校拼音码）→ prod 字典 96→129（初41/小45/幼43）。
     // prod→dev 重镜像 + 重跑 03b/复核：dev 命中 42→143（==filled 45 条 freq 之和，精确对账）。真实校名命中 143/145=98.6%。
     // 未命中仅 QS/ZW 噪声 44 + 2 条不可还原拼音码。复核 filled 45/discard 4。门禁取 128（143×0.9）。lessons #249
@@ -101,13 +101,13 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   124: {
     deptId: 124, priceTier: 1, franchise: 1,
     orgCode: "SM", orgName: "神木校区", orgShortName: "神木", campusName: "神木黄庄",
-    orgType: "franchise", dataOwnership: "franchisee_only", city: "神木",
+    orgType: "franchisee", dataOwnership: "franchisee_only", city: "神木",
     minSchoolHits: 0, noiseOnly: true,
   },
   125: {
     deptId: 125, priceTier: 1, franchise: 1,
     orgCode: "SM", orgName: "神木校区", orgShortName: "神木", campusName: "神木新村",
-    orgType: "franchise", dataOwnership: "franchisee_only", city: "神木",
+    orgType: "franchisee", dataOwnership: "franchisee_only", city: "神木",
     minSchoolHits: 0, noiseOnly: true,
   },
   // 斗门井岸（第三校区·大规模性能验证，直营）：同城同体系，挂总部 HQ，sharedB1 复用全局产品目录
@@ -178,7 +178,7 @@ export const CAMPUS_CONFIG: Record<number, CampusConfig> = {
   127: {
     deptId: 127, priceTier: 1, franchise: 1,
     orgCode: "DGXHC", orgName: "东莞星河城校区", orgShortName: "东莞星河城", campusName: "东莞星河城",
-    orgType: "franchise", dataOwnership: "franchisee_only", city: "东莞",
+    orgType: "franchisee", dataOwnership: "franchisee_only", city: "东莞",
     // 复核 filled 5（auto 3：东城虎英小 freq9/机关幼/高埗镇实验幼 + 人工 fix 2：莞师附小→东莞师范学校附属小学/中海未来全拼码）
     // discard 19（QS83+ZW39 噪声 + 民办园字典未收录 16 + 拼音首字母码 DZSGMXX/DZSDCXX + 附小裸名）。
     // dev 预演命中 13（==filled freq 之和 9+1+1+1+1，精确对账）。真实可救校名全数命中。门禁取 11（13×0.9）。lessons #252

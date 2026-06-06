@@ -38,12 +38,21 @@ interface Props {
   lockedOrg?: { id: string; code: string; type: "direct" | "franchisee" };
 }
 
+// 组织域角色（UserOrganization.scopeRole）中文名 — HQ 与加盟商两端共用此单一来源
+export const SCOPE_ROLE_LABELS: Record<string, string> = {
+  hq_admin: "总部运营总监",
+  hq_finance: "总部财务总监",
+  hq_bd: "总部加盟 BD 经理",
+  franchisee_owner: "加盟商所有者",
+  franchisee_admin: "加盟商管理员",
+};
+
 const SCOPE_ROLES = [
-  { value: "hq_admin", label: "hq_admin（HQ 运营总监）", orgType: "direct" as const },
-  { value: "hq_finance", label: "hq_finance（HQ 财务总监）", orgType: "direct" as const },
-  { value: "hq_bd", label: "hq_bd（HQ 加盟 BD 经理）", orgType: "direct" as const },
-  { value: "franchisee_owner", label: "franchisee_owner（加盟商所有者）", orgType: "franchisee" as const },
-  { value: "franchisee_admin", label: "franchisee_admin（加盟商授权管理员）", orgType: "franchisee" as const },
+  { value: "hq_admin", label: SCOPE_ROLE_LABELS.hq_admin, orgType: "direct" as const },
+  { value: "hq_finance", label: SCOPE_ROLE_LABELS.hq_finance, orgType: "direct" as const },
+  { value: "hq_bd", label: SCOPE_ROLE_LABELS.hq_bd, orgType: "direct" as const },
+  { value: "franchisee_owner", label: SCOPE_ROLE_LABELS.franchisee_owner, orgType: "franchisee" as const },
+  { value: "franchisee_admin", label: SCOPE_ROLE_LABELS.franchisee_admin, orgType: "franchisee" as const },
 ];
 
 export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lockedOrg }: Props) {
@@ -110,7 +119,7 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
 
   async function handleSubmit() {
     if (!userId) { toast.error("请选择用户"); return; }
-    if (!scopeRole) { toast.error("请选择 scopeRole"); return; }
+    if (!scopeRole) { toast.error("请选择成员角色"); return; }
     if (!organizationId) { toast.error("请选择主体"); return; }
     const result = await mutate("/api/user-organizations", "POST", {
       userId, organizationId, scopeRole,
@@ -140,9 +149,9 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
             </Select>
           </div>
           <div>
-            <Label>scopeRole <span className="text-red-500">*</span></Label>
+            <Label>成员角色 <span className="text-red-500">*</span></Label>
             <Select value={scopeRole} onValueChange={setScopeRole}>
-              <SelectTrigger><SelectValue placeholder="选择 scopeRole" /></SelectTrigger>
+              <SelectTrigger><SelectValue placeholder="选择成员角色" /></SelectTrigger>
               <SelectContent>
                 {filteredScopeRoles.map((s) => (
                   <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
@@ -154,7 +163,7 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
             <div>
               <Label>主体 <span className="text-red-500">*</span></Label>
               <Select value={organizationId} onValueChange={setOrganizationId} disabled={!scopeRole}>
-                <SelectTrigger><SelectValue placeholder={scopeRole ? "选择主体" : "请先选 scopeRole"} /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder={scopeRole ? "选择主体" : "请先选成员角色"} /></SelectTrigger>
                 <SelectContent>
                   {filteredOrgs.map((o) => (
                     <SelectItem key={o.id} value={o.id}>
