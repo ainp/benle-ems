@@ -37,9 +37,16 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const page = parseInt(sp.get("page") || "1", 10);
     const pageSize = parseInt(sp.get("pageSize") || "20", 10);
     const includeDeleted = sp.get("includeDeleted") === "true";
+    const keyword = sp.get("keyword") || undefined;
+    const roleCode = sp.get("roleCode") || undefined;
+    const statusParam = sp.get("status") || undefined;
+    const STATUS_FILTERS = ["onboard", "active", "disabled", "left", "all"] as const;
+    const statusFilter = STATUS_FILTERS.includes(statusParam as typeof STATUS_FILTERS[number])
+      ? (statusParam as typeof STATUS_FILTERS[number])
+      : undefined;
 
     const scopedCampusIds = isSuperAdmin(ctx.roles) ? undefined : ctx.campusIds;
-    const result = await queryUsers({ campusId, campusIds: scopedCampusIds, page, pageSize, includeDeleted });
+    const result = await queryUsers({ campusId, campusIds: scopedCampusIds, page, pageSize, includeDeleted, keyword, roleCode, statusFilter });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";

@@ -156,6 +156,15 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     router.push(path);
   }, [onOpenChange, openTab, setActive, router]);
 
+  // 员工深链：tab 复用干净的 /settings，URL 带 query 定位到「用户管理」并预填搜索 + 高亮
+  const navigateUser = useCallback((userId: string, username: string) => {
+    onOpenChange(false);
+    const base = "/settings";
+    openTab(base, getTabTitle(base));
+    setActive(base);
+    router.push(`/settings?tab=users&highlight=${encodeURIComponent(userId)}&q=${encodeURIComponent(username)}`);
+  }, [onOpenChange, openTab, setActive, router]);
+
   const hasResults = results && results.totalHits > 0;
   const searched = query.trim().length > 0 && !loading && results !== null;
   const displayCap = RESULTS_PER_INDEX * TOTAL_INDEXES;
@@ -292,7 +301,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
 
                 {renderGroup("users", "员工", results.users, (u: UserDoc) => (
                   <CommandItem key={u.id} value={`users:${u.id}`}
-                    onSelect={() => navigate(`/settings`)}>
+                    onSelect={() => navigateUser(u.id, u.username)}>
                     <UsersIcon className="text-muted-foreground" />
                     <span className="font-medium">{u.nickname}</span>
                     <span className="text-xs text-muted-foreground">@{u.username}</span>

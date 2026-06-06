@@ -1,22 +1,43 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import {
+  Select, SelectTrigger, SelectValue, SelectContent, SelectItem,
+} from "@/components/ui/select";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
-import type { UserRow } from "./settings-types";
+import type { UserRow, RoleRow, CampusRow } from "./settings-types";
 import { UserFormDialog } from "./user-form-dialog";
 import { UserTransferWizard } from "./user-transfer-wizard";
 
-export function UsersTab() {
+// 状态筛选哨兵 + 文案
+const STATUS_OPTIONS = [
+  { value: "onboard", label: "在职" },
+  { value: "active", label: "启用" },
+  { value: "disabled", label: "停用" },
+  { value: "left", label: "离职" },
+  { value: "all", label: "全部" },
+] as const;
+// 角色/校区「全部」哨兵（shadcn SelectItem 不允许空字符串 value）
+const ALL = "__all__";
+
+export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?: string | null; initialKeyword?: string | null } = {}) {
   const { data: users, total, loading, fetchData } = usePaginatedFetch<UserRow>();
   const [page, setPage] = useState(1);
-  const [includeDeleted, setIncludeDeleted] = useState(false);
+  const [inputKeyword, setInputKeyword] = useState(initialKeyword ?? "");
+  const [debouncedKeyword, setDebouncedKeyword] = useState(initialKeyword ?? "");
+  const [roleCode, setRoleCode] = useState<string>(ALL);
+  const [campusFilter, setCampusFilter] = useState<string>(ALL);
+  const [statusFilter, setStatusFilter] = useState<string>("onboard");
+  const [allRoles, setAllRoles] = useState<RoleRow[]>([]);
+  const [allCampuses, setAllCampuses] = useState<CampusRow[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserRow | null>(null);
   // 转岗 / 离职 向导目标（reassign = 仅业务转移，offboard = 离职 + 停用 + 解绑微信）
@@ -25,6 +46,28 @@ export function UsersTab() {
   const { roles, campusIds, isSuperAdmin: isSuper, session } = useAuth();
   const isCampusAdmin = roles.includes("campus_admin");
   const ALLOWED_ROLE_CODES = ["sales", "teacher", "receptionist"];
+  const highlightRowRef = useRef<HTMLTableRowElement | null>(null);
+
+  // 角色 / 校区下拉数据源（与 user-form-dialog 一致）
+  useEffect(() => {
+    fetch("/api/roles").then((r) => r.json()).then((j) => { if (j.success) setAllRoles(j.data); }).catch(() => {});
+    fetch("/api/campuses").then((r) => r.json()).then((j) => { if (j.success) setAllCampuses(j.data); }).catch(() => {});
+  }, []);
+
+  // 深链预填：⌘K 选员工跳转时带 q=<登录名>，同步到搜索框确保目标用户出现在结果
+  useEffect(() => {
+    if (initialKeyword != null) {
+      setInputKeyword(initialKeyword);
+      setDebouncedKeyword(initialKeyword);
+      setPage(1);
+    }
+  }, [initialKeyword]);
+
+  // 关键词防抖 300ms
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedKeyword(inputKeyword); setPage(1); }, 300);
+    return () => clearTimeout(t);
+  }, [inputKeyword]);
 
   function canEditUser(target: UserRow): boolean {
     if (isSuper) return true;
@@ -42,12 +85,22 @@ export function UsersTab() {
   }
 
   const loadUsers = useCallback(() => {
-    const params = new URLSearchParams({ page: String(page), pageSize: "20" });
-    if (includeDeleted) params.set("includeDeleted", "true");
+    const params = new URLSearchParams({ page: String(page), pageSize: "20", status: statusFilter });
+    const kw = debouncedKeyword.trim();
+    if (kw) params.set("keyword", kw);
+    if (roleCode !== ALL) params.set("roleCode", roleCode);
+    if (campusFilter !== ALL) params.set("campusId", campusFilter);
     fetchData(`/api/users?${params.toString()}`);
-  }, [page, includeDeleted, fetchData]);
+  }, [page, statusFilter, debouncedKeyword, roleCode, campusFilter, fetchData]);
 
   useEffect(() => { loadUsers(); }, [loadUsers]);
+
+  // 高亮行自动滚动到可视区
+  useEffect(() => {
+    if (highlightUserId && highlightRowRef.current) {
+      highlightRowRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [highlightUserId, users]);
 
   function openCreate() { setEditingUser(null); setDialogOpen(true); }
   function openEdit(u: UserRow) { setEditingUser(u); setDialogOpen(true); }
@@ -58,22 +111,50 @@ export function UsersTab() {
     else toast.error(lastErrorRef.current ?? "启用失败");
   }
 
+  const hasActiveFilter = debouncedKeyword.trim() !== "" || roleCode !== ALL || campusFilter !== ALL || statusFilter !== "onboard";
+  function resetFilters() {
+    setInputKeyword(""); setDebouncedKeyword("");
+    setRoleCode(ALL); setCampusFilter(ALL); setStatusFilter("onboard");
+    setPage(1);
+  }
+
   return (
     <div className="h-full flex flex-col gap-4">
-      <div className="shrink-0 flex justify-between items-center">
-        <div className="flex items-center gap-3">
-          <p className="text-sm text-muted-foreground">共 {total} 位用户</p>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={includeDeleted}
-              onChange={(e) => { setIncludeDeleted(e.target.checked); setPage(1); }}
-              className="cursor-pointer"
-            />
-            包含已停用 / 已离职
-          </label>
+      {/* 工具栏：搜索 + 角色 + 校区 + 状态 */}
+      <div className="shrink-0 flex flex-wrap items-center gap-2">
+        <Input
+          placeholder="搜索昵称 / 登录名 / 手机号"
+          value={inputKeyword}
+          onChange={(e) => setInputKeyword(e.target.value)}
+          className="h-9 w-56"
+        />
+        <Select value={roleCode} onValueChange={(v) => { setRoleCode(v); setPage(1); }}>
+          <SelectTrigger className="h-9 w-32"><SelectValue placeholder="角色" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>全部角色</SelectItem>
+            {allRoles.map((r) => <SelectItem key={r.id} value={r.code}>{r.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={campusFilter} onValueChange={(v) => { setCampusFilter(v); setPage(1); }}>
+          <SelectTrigger className="h-9 w-40"><SelectValue placeholder="校区" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>全部校区</SelectItem>
+            {allCampuses.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1); }}>
+          <SelectTrigger className="h-9 w-28"><SelectValue placeholder="状态" /></SelectTrigger>
+          <SelectContent>
+            {STATUS_OPTIONS.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {hasActiveFilter && (
+          <Button variant="ghost" size="sm" onClick={resetFilters}>重置</Button>
+        )}
+        <p className="text-sm text-muted-foreground ml-1">共 {total} 位</p>
+        <div className="ml-auto">
+          <Button size="sm" onClick={openCreate}>新增用户</Button>
         </div>
-        <Button size="sm" onClick={openCreate}>新增用户</Button>
       </div>
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
@@ -94,9 +175,15 @@ export function UsersTab() {
             </TableHeader>
             <TableBody>
               {users.length === 0 ? (
-                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">暂无用户</TableCell></TableRow>
-              ) : users.map((u) => (
-                <TableRow key={u.id} className={u.deletedAt ? "bg-muted/40" : ""}>
+                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">{hasActiveFilter ? "没有符合条件的用户" : "暂无用户"}</TableCell></TableRow>
+              ) : users.map((u) => {
+                const isHighlight = highlightUserId === u.id;
+                return (
+                <TableRow
+                  key={u.id}
+                  ref={isHighlight ? highlightRowRef : undefined}
+                  className={`${u.deletedAt ? "bg-muted/40" : ""} ${isHighlight ? "ring-2 ring-primary ring-inset bg-primary/5" : ""}`}
+                >
                   <TableCell className="font-medium">
                     {u.deletedAt ? <span className="line-through text-muted-foreground">{u.nickname}</span> : u.nickname}
                     {u.deletedAt && (
@@ -153,7 +240,8 @@ export function UsersTab() {
                     </div>
                   </TableCell>
                 </TableRow>
-              ))}
+                );
+              })}
             </TableBody>
           </Table>
         </div>

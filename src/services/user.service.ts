@@ -5,15 +5,61 @@ import { upsertUserDoc, deleteUserDoc, fireSearchSync } from "./search.service";
 
 // ========== 用户管理 ==========
 
-export async function queryUsers(params: { campusId?: string; campusIds?: string[]; page: number; pageSize: number; includeDeleted?: boolean }) {
-  const { campusId, campusIds, page, pageSize, includeDeleted } = params;
+/** 状态筛选：onboard=在职(默认) / active=启用 / disabled=停用 / left=离职 / all=全部 */
+export type UserStatusFilter = "onboard" | "active" | "disabled" | "left" | "all";
+
+export async function queryUsers(params: {
+  campusId?: string;
+  campusIds?: string[];
+  page: number;
+  pageSize: number;
+  includeDeleted?: boolean;
+  keyword?: string;
+  roleCode?: string;
+  statusFilter?: UserStatusFilter;
+}) {
+  const { campusId, campusIds, page, pageSize, includeDeleted, keyword, roleCode, statusFilter } = params;
   const where: Record<string, unknown> = {};
-  if (!includeDeleted) where.deletedAt = null;
-  if (campusId) where.campusId = campusId;
-  // 校区范围过滤（campus_admin 只看管辖校区的用户）
-  if (campusIds) {
-    where.userCampuses = { some: { campusId: { in: campusIds } } };
+
+  // 状态筛选：statusFilter 优先；未显式指定时回退到 includeDeleted 老语义（仅看在职）
+  if (statusFilter) {
+    switch (statusFilter) {
+      case "active":   where.deletedAt = null; where.status = 1; break;
+      case "disabled": where.deletedAt = null; where.status = 0; break;
+      case "left":     where.deletedAt = { not: null }; break;
+      case "all":      break; // 不限
+      case "onboard":
+      default:         where.deletedAt = null; break;
+    }
+  } else if (!includeDeleted) {
+    where.deletedAt = null;
   }
+
+  // 校区 scope（campus_admin）与校区筛选都作用于 userCampuses，用 AND 数组求交避免同 key 覆盖
+  const and: Record<string, unknown>[] = [];
+  // 校区范围过滤（campus_admin 只看管辖校区的用户）
+  if (campusIds) and.push({ userCampuses: { some: { campusId: { in: campusIds } } } });
+  // 校区筛选（前端「管理校区」下拉，按 userCampuses 多对多匹配）
+  if (campusId) and.push({ userCampuses: { some: { campusId } } });
+
+  // 关键词：昵称 / 登录名 / 手机号 / 邮箱 模糊匹配（英文大小写不敏感）
+  const kw = keyword?.trim();
+  if (kw) {
+    and.push({
+      OR: [
+        { nickname: { contains: kw, mode: "insensitive" } },
+        { username: { contains: kw, mode: "insensitive" } },
+        { mobile: { contains: kw } },
+        { email: { contains: kw, mode: "insensitive" } },
+      ],
+    });
+  }
+
+  // 角色筛选
+  if (roleCode) and.push({ userRoles: { some: { role: { code: roleCode } } } });
+
+  if (and.length > 0) where.AND = and;
+
   const skip = (page - 1) * pageSize;
 
   const [data, total] = await Promise.all([

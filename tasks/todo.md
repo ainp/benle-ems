@@ -1,5 +1,56 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-05：用户管理 340 人检索难（方案A 服务端搜索/筛选 + 方案B ⌘K 深链）
+
+### 背景
+- 系统设置→用户管理已 340 人（直营+加盟扩张），原页面仅分页无检索，找人需逐页翻。
+- 用户决策：方案A 全维度筛选（关键词+角色+校区+状态）+ 方案B 轻量版（user 已在 Meili 索引，仅补 ⌘K 深链跳转高亮）。
+
+### 实现（5 文件）✅
+- [x] 后端 `user.service.ts:queryUsers` 加 keyword/roleCode/statusFilter；校区 scope 与校区筛选都作用于 userCampuses，用 AND 数组求交避免同 key 覆盖；keyword OR 匹配 昵称/登录名/手机号/邮箱（英文 insensitive）；statusFilter 五态 onboard/active/disabled/left/all，未指定回退 includeDeleted 老语义
+- [x] `api/users/route.ts` handleGet 读 keyword/roleCode/status 透传；status 白名单校验
+- [x] `users-tab.tsx` 工具栏（搜索 Input 300ms 防抖 + 角色/校区/状态 三 Select + 重置）；删 includeDeleted checkbox（并入状态下拉）；highlightUserId 行高亮 ring + scrollIntoView；ALL 哨兵规避 shadcn 空 value
+- [x] `settings/page.tsx` URL 感知 tab/highlight/q（优先级 URL > 持久化 > 默认），透传给 UsersTab
+- [x] `command-palette.tsx` 用户组 onSelect 改 navigateUser → `/settings?tab=users&highlight=<id>&q=<username>`（q 保证目标必出现在结果 + highlight 视觉定位）
+
+### 验证 ✅
+- [x] tsc 0 错
+- [x] dev Playwright `scripts/verify-user-search-dev.mjs` 11/11 全绿（基准动态采集：onboard=340/disabled=117/teacher=115/sales=161/斗门井岸=63）：状态三态 total 精确 + 每行 status=0 + 关键词命中昵称/登录名 + 角色/校区 total 精确 + 分页首行不同 + 组合 sales+校区=30 + 深链高亮行命中
+
+### prod 部署 ✅（2026-06-06）
+- [x] deploy.sh prod ssh-deploy 全绿：No pending migrations（本次无 migration）+ /api/health 200 + ems_app 业务连接生效 + 30s 日志清白
+- [x] prod Playwright `scripts/verify-user-search-prod.mjs` 8/8 全绿（基准 ssh 实采 onboard=340/disabled=117/teacher=115/sales=161）：状态三态 total 精确 + 每行 status=0 + 关键词命中昵称/登录名 + 角色 total 精确 + 深链高亮行命中（莫家豪Moko 东莞星河城校区）
+
+---
+
+
+## 2026-06-05：成员管理 scopeRole 中文化 + 「点不开」修复
+
+### 根因（已确认）
+- DB（dev+prod）`organizations.type` 实际存 `franchise`（5 行），代码侧权威值统一是 `franchisee`（schema 注释 / TS 类型 / 全部 prisma 查询 / dev 夹具 / scopeRole 前缀）。
+- 源头：`scripts/migrate-legacy/campus-config.ts` 的 `orgType: "direct" | "franchise"` 少一个 e，经 `01_org_campus.ts`/`p3_tenant_isolation.ts` 落库。
+- 症状链：成员管理→新增授权→`filteredScopeRoles` 因 `type !== "franchisee"` 落到 `return []`→下拉空→「点不开」。
+- 同一漂移静默打挂：`franchise-dashboard.service.ts:211`（加盟商计数=0）、`franchise-account-deactivator.ts:49`（停用 cron 不命中）。
+- 服务端 `user-organization.service.ts:54` 也判 `type !== "franchisee"`→只改前端无效，必须修数据。
+
+### Fix 1 — 数据漂移修正（根因）✅
+- [x] dev/prod：`UPDATE organizations SET type='franchisee'`（各 5 行，已执行）
+- [x] 修迁移源头 `campus-config.ts`：union + 6 处 `orgType` → `franchisee`
+- [x] 修迁移自检脚本 `p3_tenant_isolation.ts:62` 断言 `type !== "franchise"` → `"franchisee"`（Codex stop-time 拦截：否则跨租户隔离验证一跑就抛「加盟 org 配置错误」）+ `01_org_campus.ts:60` 注释
+- [x] 自证：dev/prod 仅 direct/franchisee；prod 活跃加盟商计数恢复=5
+
+### Fix 2 — scopeRole 全面中文化（HQ + 加盟商同步）✅
+- [x] 抽 `SCOPE_ROLE_LABELS` map；表单 Label/placeholder、列表表头/Badge、说明文案、撤销弹窗全中文化
+
+### 验证 ✅
+- [x] tsc 0 错；dev Playwright 5/5 全绿（A1 数据 + A2 加盟商 2 中文项 + A3 HQ 3 中文项 + A4 真实创建授权通过 + A5 表头中文）；prod 只读 3/3
+
+### 待办（需用户确认）
+- [ ] 部署前端中文标签到 prod（数据修正已使 prod「点不开」当下即好；中文标签需 deploy.sh 上线）
+
+---
+
+
 ## 2026-06-02：手建课程目录被误判「占位」丢失修复（活跃手建 + 下架迁移）
 
 > 用户报告：手建的 rolling/multi-seasonal 18 SKU 双课程体系不见了，只剩迁移的 342 个旧库 SKU 活跃。

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from "@/components/ui/tabs";
@@ -26,7 +27,21 @@ export default function SettingsPage() {
   const isAdmin = isSuperAdmin || roles.includes("campus_admin");
   const hasSettingsRead = can("settings:read");
   const defaultTab = isSuperAdmin ? "campuses" : isAdmin ? "users" : hasSettingsRead ? "roles" : "schools";
-  const [tab, setTab] = useState(() => getPageState(PAGE_KEY, "tab", defaultTab));
+  // 优先级：URL ?tab= > 持久化状态 > 默认（让 ⌘K 深链 /settings?tab=users&highlight=&q= 能直接定位）
+  const searchParams = useSearchParams();
+  const [tab, setTab] = useState(() => searchParams.get("tab") || getPageState(PAGE_KEY, "tab", defaultTab));
+  const [highlightUserId, setHighlightUserId] = useState<string | null>(() => searchParams.get("highlight"));
+  const [usersKeyword, setUsersKeyword] = useState<string | null>(() => searchParams.get("q"));
+
+  // 响应后续深链（已停留在 /settings 时，⌘K 再次跳转需更新定位目标）
+  useEffect(() => {
+    const urlTab = searchParams.get("tab");
+    const hl = searchParams.get("highlight");
+    const q = searchParams.get("q");
+    if (urlTab) setTab(urlTab);
+    if (hl) setHighlightUserId(hl);
+    if (q !== null) setUsersKeyword(q);
+  }, [searchParams]);
 
   const settingsStateRef = useRef({ tab });
   settingsStateRef.current = { tab };
@@ -63,7 +78,7 @@ export default function SettingsPage() {
         {isSuperAdmin && <TabsContent value="discount-policies" className="flex-1 min-h-0"><DiscountPoliciesTab /></TabsContent>}
         {isSuperAdmin && <TabsContent value="holidays" className="flex-1 min-h-0"><HolidaysTab /></TabsContent>}
         <TabsContent value="schools" className="flex-1 min-h-0"><SchoolsTab /></TabsContent>
-        {isAdmin && <TabsContent value="users" className="flex-1 min-h-0"><UsersTab /></TabsContent>}
+        {isAdmin && <TabsContent value="users" className="flex-1 min-h-0"><UsersTab highlightUserId={highlightUserId} initialKeyword={usersKeyword} /></TabsContent>}
         {hasSettingsRead && <TabsContent value="roles" className="flex-1 min-h-0"><RolesTab /></TabsContent>}
         {hasSettingsRead && <TabsContent value="dicts" className="flex-1 min-h-0"><DictsTab /></TabsContent>}
         {isAdmin && <TabsContent value="qr-codes" className="flex-1 min-h-0"><QrCodesTab /></TabsContent>}
