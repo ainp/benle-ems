@@ -119,6 +119,14 @@
   - **业务表**（Phase 3+ 学生/订单/课时等 11 张受 RLS 表）：用 `assertVisibleInTx`（RLS 视角 count，错 org→0→回滚）。
   - **骨架表**（org/campus）：改用「**唯一性 + 归属**」断言——commit 前 `count(name+orgId+deletedAt=null)==1` 防重复 + 重读 `campus.organizationId==org.id` 验归属。
 
+### 4.3b 迁移收尾必跑：重建全局搜索索引（硬门禁）
+- **根因（2026-06-05 诊断）**：迁移走 `DIRECT_URL` 直写，**从不触发 service 层 `upsertXxxDoc` 增量同步** → 新导入的学生/订单/线索/合同/对账/用户**不进 Meilisearch**，全局搜索（⌘K）查不到（实证：吕金鉴等迁移用户搜不到）。
+- **每次对 prod `--apply` 写完后，必须以 super_admin 触发一次全量重建**（跨所有 Organization）：
+  - `POST /api/admin/search/init`（withAuth 注入 bypass + 路由内 `runWithRlsBypass`），或 `/admin/jobs → search-reindex → 手动触发`（handler 已包 bypass）。
+  - 脚本：`BASE=https://ems.ben-le.cn ADMIN_USER=... ADMIN_PASS=... node scripts/reindex-search.mjs`。
+- **验证**：重建后 10 索引 doc 数应 == DB 真实行数（口径见 `scripts/migrate-legacy/_sql/audit_search_counts.sql`）。
+- ⚠️ 切勿用受限用户触发同步：单 org 上下文会让 syncAll 只看到自己 org → 索引被污染成单 org 快照。
+
 ### 4.4 凭证与敏感数据处置
 - `DIRECT_URL`（含 superuser 密码）、`LEGACY_DB_*` **一律从 `.env.production.local`（sops 加密）/ env 读取**，绝不硬编码、绝不写进命令行参数（避免落 shell history）。
 - dump 文件、ETL 中间 JSON、`_idmap/` 含 PII（手机号）+ 密码 hash：

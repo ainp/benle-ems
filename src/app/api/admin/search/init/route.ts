@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { isSuperAdmin } from "@/lib/permissions";
 import { initSearchIndexes, syncAll } from "@/services/search.service";
+import { runWithRlsBypass } from "@/lib/prisma-rls-context";
 import { success, forbidden, serverError } from "@/lib/api-response";
 
 /**
@@ -22,8 +23,12 @@ async function handlePost(_request: NextRequest, ctx: AuthContext) {
 
   const startedAt = Date.now();
   try {
-    await initSearchIndexes();
-    const stats = await syncAll();
+    // Why: super_admin 经 withAuth 已注入 bypass 上下文，此处显式再包一层做防御 —
+    //   保证即便鉴权侧 bypass 推导变化，全量重建仍跨所有 Organization（避免污染成单 org）。
+    const stats = await runWithRlsBypass(async () => {
+      await initSearchIndexes();
+      return syncAll();
+    });
     const elapsedMs = Date.now() - startedAt;
     return success({
       ...stats,

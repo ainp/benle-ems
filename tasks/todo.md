@@ -1,5 +1,46 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-05：全局搜索索引缺失修复（吕金鉴搜不到 + 10 实体核查）
+
+### 诊断结论（已实证）
+索引 = **冻结在上次成功全量同步 2026-06-03 08:13 UTC 的快照**，之后新建/迁移导入的数据全缺。
+
+| 实体 | Meili 索引 | DB 真实 | 状态 |
+|---|---|---|---|
+| students | 6324 | 23239 | ❌ 缺 16915 |
+| leads | 6322 | 23229 | ❌ 缺 16907 |
+| orders | 7317 | 21266 | ❌ 缺 13949 |
+| agreements | 9023 | 12472 | ❌ 缺 3449 |
+| reconciliations | 5672 | 17358 | ❌ 缺 11686 |
+| users | 70 | 340 | ❌ 缺 270（含吕金鉴）|
+| classes | 0 | 0 | ✅ DB 本空（非 bug）|
+| refunds | 0 | 0 | ✅ DB 本空（非 bug）|
+| discount_policies | 11 | 11 | ✅ 一致 |
+| course_skus | 360 | 360 | ✅ 一致 |
+
+证据：students 上次同步前=6324（=索引现值）之后=16915；users 之前=70 之后=270；吕金鉴 createdAt=2026-06-05 00:36（同步后 2 天，迁移直写）；`SET ROLE ems_app` 无上下文实测=0 行。
+
+### 根因（两条叠加）
+1. cron `rebuildAllSearchIndexes` 没包 `runWithRlsBypass` → 阶段7 后 prisma=ems_app（RLS 强制），worker 无 org 上下文 → syncAll 各 RLS 表取 0 行 → `addDocuments([])` 空操作 → 索引冻结。
+2. 迁移/批量导入绕过 service 层增量 upsert。
+
+### 方案（已审批：A 我写脚本现跑 + B 全 4 处）
+- [x] A. 止血：`scripts/reindex-search.mjs` 经 /api/admin/search/init（super_admin bypass）全量重建。
+  - **prod 已跑（13s）**：10 索引 doc 数全部 == DB（students 23239/leads 23229/orders 21266/agreements 12472/users 340/reconciliations 17358）。
+  - **prod 验证**：搜「吕金鉴」「13603079156」均命中吕金鉴本人 ✅
+- [x] B1. `search-reindex.ts` 包 runWithRlsBypass —— dev 受控验证：删吕金鉴 doc → 触发 cron JOB → doc 恢复、搜索命中 ✅
+- [x] B2. `/api/admin/search/init` 显式包 bypass（防御）
+- [x] B3. `/api/search/sync` 收紧 super_admin + bypass
+- [x] B4. 迁移收尾 runbook 加 §4.3b（每次 --apply 后必跑 reindex）
+- [x] tsc 0 错
+- [ ] **待办：commit + ssh-deploy prod（永久修复上线）** —— 止血已解决可见问题；deploy 让今晚起 cron 自动跨 org 全量。
+
+### 副发现（不在本次修复范围，记录待议）
+- syncAll 用 addDocuments 只增不删 → 软删/重迁的旧 ID 文档变孤儿。dev 索引因多次 db-reset 重迁已膨胀（students 索引 31370 > DB 23239）。prod 是追加式迁移无孤儿（索引 ≤ DB），不受影响。彻底洁净需 reindex 前 deleteAllDocuments，但会牺牲"同步失败时索引仍可用"，本次不改。
+
+---
+
+
 ## 2026-06-05：用户管理 340 人检索难（方案A 服务端搜索/筛选 + 方案B ⌘K 深链）
 
 ### 背景
