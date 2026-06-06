@@ -19,18 +19,23 @@ import {
 import {
   User, Target, ShoppingCart, GraduationCap, FileText, Users as UsersIcon,
   RotateCcw, Percent, Package, Banknote, AlertCircle, Loader2,
-  History, X, Trash2,
+  History, X, Trash2, Sparkles,
 } from "lucide-react";
 import { useCampusStore } from "@/hooks/use-campus";
 import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
 import type {
-  GlobalSearchResult,
+  GlobalSearchResult, BestMatch,
   StudentDoc, LeadDoc, OrderDoc, ClassDoc, AgreementDoc,
   UserDoc, RefundDoc, DiscountPolicyDoc, CourseSkuDoc, ReconciliationDoc,
 } from "@/services/search-query.service";
 
 const HISTORY_KEY = "ems_search_history_v1";
 const HISTORY_MAX = 5;
+/** 最佳匹配行尾的类别标签（让用户一眼看清命中的是哪类实体，如"吕金鉴 · 员工"） */
+const BEST_KIND_LABEL: Record<BestMatch["kind"], string> = {
+  students: "学生", leads: "线索", orders: "订单", classes: "班级", agreements: "合同",
+  users: "员工", refunds: "退款", policies: "优惠政策", skus: "课程规格", reconciliations: "对账",
+};
 /** 与 search-query.service `limit:5` × 10 类对齐，用于"共 N 条·展示前 M"文案 */
 const RESULTS_PER_INDEX = 5;
 const TOTAL_INDEXES = 10;
@@ -80,6 +85,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const [results, setResults] = useState<GlobalSearchResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  // cmdk 受控高亮：回车命中此 value（默认 = 全局最佳匹配，否则第一个非空分组首项）
+  const [selectedValue, setSelectedValue] = useState("");
   const [history, setHistory] = useState<HistoryEntry[]>(() => (typeof window !== "undefined" ? readHistory() : []));
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -123,6 +130,26 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
 
   useEffect(() => { doSearch(query); }, [query, doSearch]);
 
+  // 结果更新后重置受控高亮：最佳匹配优先，否则第一个非空分组首项（维持原"首项高亮"语义）
+  useEffect(() => {
+    if (!results) { setSelectedValue(""); return; }
+    if (results.bestMatches.length > 0) {
+      const b = results.bestMatches[0];
+      setSelectedValue(`best:${b.kind}:${b.id}`);
+      return;
+    }
+    const order: Array<[string, Array<{ id: string }>]> = [
+      ["students", results.students], ["leads", results.leads], ["orders", results.orders],
+      ["classes", results.classes], ["agreements", results.agreements], ["users", results.users],
+      ["refunds", results.refunds], ["policies", results.policies], ["skus", results.skus],
+      ["reconciliations", results.reconciliations],
+    ];
+    for (const [kind, arr] of order) {
+      if (arr.length > 0) { setSelectedValue(`${kind}:${arr[0].id}`); return; }
+    }
+    setSelectedValue("");
+  }, [results]);
+
   useEffect(() => {
     if (!open) {
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -165,6 +192,129 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     router.push(`/settings?tab=users&highlight=${encodeURIComponent(userId)}&q=${encodeURIComponent(username)}`);
   }, [onOpenChange, openTab, setActive, router]);
 
+  // 渲染单条"最佳匹配"行（value 用 best: 前缀，避免与下方分类组重复）；按 kind 派发跳转
+  const renderBestMatchItem = (bm: BestMatch) => {
+    if (!results) return null;
+    const v = `best:${bm.kind}:${bm.id}`;
+    const label = BEST_KIND_LABEL[bm.kind];
+    const tail = (text?: string | null) => (
+      <span className="ml-auto text-xs text-muted-foreground">{label}{text ? ` · ${text}` : ""}</span>
+    );
+    switch (bm.kind) {
+      case "students": {
+        const d = results.students.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/students/${d.id}`)}>
+            <User className="text-muted-foreground" />
+            <span className="font-medium">{d.name}</span>
+            {d.mobile ? <span className="text-xs text-muted-foreground">{d.mobile}</span> : null}
+            {tail(d.campusName)}
+          </CommandItem>
+        ) : null;
+      }
+      case "leads": {
+        const d = results.leads.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/marketing/${d.id}`)}>
+            <Target className="text-muted-foreground" />
+            <span className="font-medium">{d.name}</span>
+            {d.mobile ? <span className="text-xs text-muted-foreground">{d.mobile}</span> : null}
+            {tail(d.campusName)}
+          </CommandItem>
+        ) : null;
+      }
+      case "orders": {
+        const d = results.orders.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/orders/${d.id}`)}>
+            <ShoppingCart className="text-muted-foreground" />
+            <span className="font-medium">{d.studentName}</span>
+            <span className="font-mono text-xs text-muted-foreground">{d.no}</span>
+            {tail(d.campusName)}
+          </CommandItem>
+        ) : null;
+      }
+      case "classes": {
+        const d = results.classes.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/classes/${d.id}`)}>
+            <GraduationCap className="text-muted-foreground" />
+            <span className="font-medium">{d.name}</span>
+            {d.courseName ? <span className="text-xs text-muted-foreground">·{d.courseName}</span> : null}
+            {tail(d.campusName)}
+          </CommandItem>
+        ) : null;
+      }
+      case "agreements": {
+        const d = results.agreements.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/orders/${d.orderId}`)}>
+            <FileText className="text-muted-foreground" />
+            <span className="font-medium">{d.studentName ?? d.agreementNo}</span>
+            <span className="font-mono text-xs text-muted-foreground">{d.agreementNo}</span>
+            {tail(d.campusName)}
+          </CommandItem>
+        ) : null;
+      }
+      case "users": {
+        const d = results.users.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigateUser(d.id, d.username)}>
+            <UsersIcon className="text-muted-foreground" />
+            <span className="font-medium">{d.nickname}</span>
+            <span className="text-xs text-muted-foreground">@{d.username}</span>
+            {tail(d.mobile)}
+          </CommandItem>
+        ) : null;
+      }
+      case "refunds": {
+        const d = results.refunds.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/finance?tab=refunds`)}>
+            <RotateCcw className="text-muted-foreground" />
+            <span className="font-medium">{d.studentName ?? d.no}</span>
+            <span className="font-mono text-xs text-muted-foreground">{d.no}</span>
+            {tail(d.campusName)}
+          </CommandItem>
+        ) : null;
+      }
+      case "policies": {
+        const d = results.policies.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/settings`)}>
+            <Percent className="text-muted-foreground" />
+            <span className="font-medium">{d.name}</span>
+            {tail(d.businessType === "renew" ? "续费" : "招新")}
+          </CommandItem>
+        ) : null;
+      }
+      case "skus": {
+        const d = results.skus.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/settings`)}>
+            <Package className="text-muted-foreground" />
+            <span className="font-medium">{d.name ? d.name : `${d.period}课时`}</span>
+            <span className="text-xs text-muted-foreground">·{d.courseName}</span>
+            {tail()}
+          </CommandItem>
+        ) : null;
+      }
+      case "reconciliations": {
+        const d = results.reconciliations.find((x) => x.id === bm.id);
+        return d ? (
+          <CommandItem key={v} value={v} onSelect={() => navigate(`/finance?tab=payments`)}>
+            <Banknote className="text-muted-foreground" />
+            <span className="font-mono text-xs">{d.no}</span>
+            {d.orderNo ? <span className="font-mono text-xs text-muted-foreground">{d.orderNo}</span> : null}
+            {tail(d.campusName)}
+          </CommandItem>
+        ) : null;
+      }
+      default:
+        return null;
+    }
+  };
+
   const hasResults = results && results.totalHits > 0;
   const searched = query.trim().length > 0 && !loading && results !== null;
   const displayCap = RESULTS_PER_INDEX * TOTAL_INDEXES;
@@ -174,7 +324,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       <DialogContent className="overflow-hidden p-0 max-w-2xl gap-0">
         <DialogTitle className="sr-only">全局搜索</DialogTitle>
         <DialogDescription className="sr-only">搜索学生、线索、订单、班级、合同、员工、退款、政策、SKU、对账</DialogDescription>
-        <Command shouldFilter={false} className="rounded-lg">
+        <Command shouldFilter={false} value={selectedValue} onValueChange={setSelectedValue} className="rounded-lg">
           <CommandInput
             placeholder="搜索学生、线索、订单、班级、合同、员工、退款、政策、SKU、对账..."
             value={query}
@@ -247,6 +397,18 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
 
             {!loading && !error && hasResults && (
               <>
+                {results.bestMatches.length > 0 && (
+                  <CommandGroup
+                    heading={
+                      <span className="flex items-center gap-1.5 text-foreground/70">
+                        <Sparkles className="h-3.5 w-3.5" />最佳匹配
+                      </span>
+                    }
+                  >
+                    {results.bestMatches.map(renderBestMatchItem)}
+                  </CommandGroup>
+                )}
+
                 {renderGroup("students", "学生", results.students, (s: StudentDoc) => (
                   <CommandItem key={s.id} value={`students:${s.id}`}
                     onSelect={() => navigate(`/students/${s.id}`)}>

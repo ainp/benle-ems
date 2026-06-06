@@ -3505,3 +3505,10 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] 抽 `replaceIndexDocs(indexName, docs)`：先扫索引现存 id 删孤儿差集（索引有/DB 无）再 upsert → 索引成为 DB 精确镜像；零空窗（孤儿不在最新集，先删不动存量）。`syncAll` 10 个 `syncXxx` 全改用。
 - [x] 安全阀（只留一道）：`docs.length===0 且 indexTotal>0` 拒绝清库（防 RLS deny/连接故障 0 行误清整库，stale 优于搜索全灭）。移除初版比例阀（`docs<索引×0.5`）——它把"重度 bloat 合法 de-bloat"误判为 under-fetch，反噬去孤儿目标（dev users 340<936×0.5 被挡）；真·非零 partial 已被"全入口强制 runWithRlsBypass"架构杜绝。
 - [x] dev 验证 `verify-search-orphan-prune-dev.mjs` 全绿（植入孤儿→init→轮询 404 + 存量无损 + 收敛）+ 10 索引全 == DB（students 31370→23239 / users 936→340 / classes·refunds 合法空表手动清零）。lessons #254 沉淀（含比例阀反噬 + 合法空表盲区 + Meili 异步测试竞态三坑）。
+
+### 全局搜索"精确匹配被埋 + 回车跳错"修复 — 跨索引最佳匹配置顶（2026-06-05）✅
+- [x] 实证根因：纯前端。Meili `_rankingScore` 早已区分（吕金鉴 0.996 vs "吕"前缀 0.33），但 10 索引按固定类别顺序平铺、无跨索引全局排序 → 精确匹配埋在员工组、cmdk 默认高亮首个 DOM 项 → 回车跳错。
+- [x] 后端 `search-query.service.ts`：`.search()` 加 `showRankingScore:true` + `computeBestMatches()`（最高分≥0.9 且 最高分−中位数≥0.25 才产出，避"吕"/"张伟"误置顶）→ 返回 `bestMatches`。`search-types.ts` 加 `BestMatch`/`BestMatchKind` 类型。
+- [x] 前端 `command-palette.tsx`：顶部「⭐ 最佳匹配」组（按 kind 派发，value 前缀 `best:`，行尾类别标签）+ 受控高亮（`<Command value onValueChange>`，默认=最佳匹配，退化=首个非空分组首项）→ 回车直达。
+- [x] 验证：tsc 0 + `verify-search-best-match-dev.mjs` 后端 6 断言 + UI E2E（首组=最佳匹配/首项=吕金鉴·员工/data-selected=true/回车跳 settings?tab=users）全绿。
+- [x] **prod 已部署（2026-06-05，commit 64d107b @ 分支 fix/search-best-match-ranking）**：ssh-deploy exit 0 + 健康 200 + server chunks 含 bestMatches（新代码上线铁证）+ prod Meili 打分逐项==dev（吕金鉴 0.996/学生 0.332 → 置顶；"吕"高分扎堆 → 不置顶）。分支待合并 main。

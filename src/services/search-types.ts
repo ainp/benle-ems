@@ -131,6 +131,25 @@ export interface ReconciliationDoc {
   createdAt: number;
 }
 
+/** 跨索引全局最佳匹配的实体类别（= 前端 GlobalSearchResult 数组键） */
+export type BestMatchKind =
+  | "students" | "leads" | "orders" | "classes" | "agreements" | "users"
+  | "refunds" | "policies" | "skus" | "reconciliations";
+
+/**
+ * 跨索引全局最佳匹配（按 Meilisearch `_rankingScore` 计算）。
+ *
+ * Why: 10 个索引各自取 top5、前端按固定类别顺序平铺渲染，会把精确匹配
+ *      （如员工"吕金鉴" score≈0.996）埋在前置类别的弱匹配（"吕"前缀学生 score≈0.33）之下。
+ *      仅当某项「鹤立鸡群」时产出，供前端置顶 + 受控高亮（回车直达）；
+ *      "吕"/"张伟"这类宽泛查询（高分扎堆、无明显赢家）不产出，保留分组浏览。
+ */
+export interface BestMatch {
+  kind: BestMatchKind;
+  id: string;
+  score: number;
+}
+
 export interface GlobalSearchResult {
   students: StudentDoc[];
   leads: LeadDoc[];
@@ -142,6 +161,8 @@ export interface GlobalSearchResult {
   policies: DiscountPolicyDoc[];
   skus: CourseSkuDoc[];
   reconciliations: ReconciliationDoc[];
+  /** 跨索引全局最佳匹配（鹤立鸡群时非空，最多 3 条；宽泛查询为 []） */
+  bestMatches: BestMatch[];
   totalHits: number;
 }
 
