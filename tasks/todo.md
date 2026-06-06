@@ -1,5 +1,52 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-05：全局搜索索引缺失修复（吕金鉴搜不到 + 10 实体核查）
+
+### 诊断结论（已实证）
+索引 = **冻结在上次成功全量同步 2026-06-03 08:13 UTC 的快照**，之后新建/迁移导入的数据全缺。
+
+| 实体 | Meili 索引 | DB 真实 | 状态 |
+|---|---|---|---|
+| students | 6324 | 23239 | ❌ 缺 16915 |
+| leads | 6322 | 23229 | ❌ 缺 16907 |
+| orders | 7317 | 21266 | ❌ 缺 13949 |
+| agreements | 9023 | 12472 | ❌ 缺 3449 |
+| reconciliations | 5672 | 17358 | ❌ 缺 11686 |
+| users | 70 | 340 | ❌ 缺 270（含吕金鉴）|
+| classes | 0 | 0 | ✅ DB 本空（非 bug）|
+| refunds | 0 | 0 | ✅ DB 本空（非 bug）|
+| discount_policies | 11 | 11 | ✅ 一致 |
+| course_skus | 360 | 360 | ✅ 一致 |
+
+证据：students 上次同步前=6324（=索引现值）之后=16915；users 之前=70 之后=270；吕金鉴 createdAt=2026-06-05 00:36（同步后 2 天，迁移直写）；`SET ROLE ems_app` 无上下文实测=0 行。
+
+### 根因（两条叠加）
+1. cron `rebuildAllSearchIndexes` 没包 `runWithRlsBypass` → 阶段7 后 prisma=ems_app（RLS 强制），worker 无 org 上下文 → syncAll 各 RLS 表取 0 行 → `addDocuments([])` 空操作 → 索引冻结。
+2. 迁移/批量导入绕过 service 层增量 upsert。
+
+### 方案（已审批：A 我写脚本现跑 + B 全 4 处）
+- [x] A. 止血：`scripts/reindex-search.mjs` 经 /api/admin/search/init（super_admin bypass）全量重建。
+  - **prod 已跑（13s）**：10 索引 doc 数全部 == DB（students 23239/leads 23229/orders 21266/agreements 12472/users 340/reconciliations 17358）。
+  - **prod 验证**：搜「吕金鉴」「13603079156」均命中吕金鉴本人 ✅
+- [x] B1. `search-reindex.ts` 包 runWithRlsBypass —— dev 受控验证：删吕金鉴 doc → 触发 cron JOB → doc 恢复、搜索命中 ✅
+- [x] B2. `/api/admin/search/init` 显式包 bypass（防御）
+- [x] B3. `/api/search/sync` 收紧 super_admin + bypass
+- [x] B4. 迁移收尾 runbook 加 §4.3b（每次 --apply 后必跑 reindex）
+- [x] tsc 0 错
+- [x] commit（分支 fix/search-reindex-rls-bypass）+ ssh-deploy prod ✅（exit 0，种子幂等同步 OK、env 完好）
+- [x] **prod 受控 B1 验证（上线后）**：删吕金鉴 doc → 搜不到（复现原 bug）→ 触发上线后 cron JOB → 找回 ✅
+- [x] prod 终态核对：10 索引 doc 数全部 == DB（students 23239/leads 23229/orders 21266/agreements 12472/users 340/reconciliations 17358，classes/refunds=0 本空）✅
+
+### 收尾
+- 代码在分支 `fix/search-reindex-rls-bypass`，prod 已运行此代码。是否合并回 main 待用户定。
+- 今晚 03:00 起 cron search-reindex 自动跨 org 全量保鲜。
+
+### 副发现（不在本次修复范围，记录待议）
+- syncAll 用 addDocuments 只增不删 → 软删/重迁的旧 ID 文档变孤儿。dev 索引因多次 db-reset 重迁已膨胀（students 索引 31370 > DB 23239）。prod 是追加式迁移无孤儿（索引 ≤ DB），不受影响。彻底洁净需 reindex 前 deleteAllDocuments，但会牺牲"同步失败时索引仍可用"，本次不改。
+
+---
+
+
 ## 2026-06-05：用户管理 340 人检索难（方案A 服务端搜索/筛选 + 方案B ⌘K 深链）
 
 ### 背景
@@ -3453,3 +3500,8 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] **126 榆林高新（加盟·独立 org=YLGX·榆林·标准档 priceTier=1，第三加盟·首个四租户 RLS）已迁 prod**（2026-06-04）：旧库 location/company/address 全空，city=榆林 由用户导入字典锁定（00s 核实 name=榆林高新校区）。**字典覆盖缺口救回（本轮主线）**：用户首版字典仅 96（幼儿园 sheet 0 条高新区园 + 小学缺多数高新/榆林市序号校）→ dev 首轮命中仅 42 → 从旧库学生 fullpy 拼音码反建 33 条校名（幼21/小12）写进 `榆林市学校字典.xlsx` → 用户 UI 导入（字典 96→129）→ prod→dev 重镜像 + 重跑 03b/复核（filled 7→45/discard 42→4）+ 重迁 → **命中 42→143（真实校名 143/145=98.6%）**。dev 预演 9 阶段全绿 + 四租户 RLS → prod 一次过：Order 211 / Payment 211 / ClassHour 562 / periodRemains 10120（==旧库）/ 0 违例。学生 320。**四租户隔离 dev+prod 双验**：YLGX 恰见 320·211·211、泄漏 HQ/WHZN/XAQJ=0；WHZN 仍 828、XAQJ 仍 536（零副作用）、泄漏 YLGX=0。未命中仅 44 QS/ZW 噪声 + 2 条不可还原拼音码。lessons #250。**当前 prod：org=4(HQ+WHZN+XAQJ+YLGX) / campus=12（+榆林高新，第三加盟）。**
 - [x] **124 神木黄庄 + 125 神木新村（第四加盟·同一加盟商两校区·共享 org=SM·标准档·首个「一 org 多加盟校区」+ 首个五租户）已迁 prod**（2026-06-05）：① 共享 org 机制——01_org_campus org 按 code upsert + campus 按 name 各建 → 124 建 org=SM+神木黄庄、125 复用同 org+神木新村（零代码改动，类比 HQ 挂多直营校区）。② **全噪声校区**（学生校名 100% QS/ZW 占位、0 真实校名）→ 引入 `campus-config.noiseOnly` flag 跳过 minSchoolHits 门禁（0 命中是真实值），配双不变量自证（①reviewed 必空 ②源头零真实校名）× 三入口（migrate-campus/migrate-all prod 前置守卫 + 03_students 事务内）× 单一真相源 `lib/school-noise.ts`，Codex 7 轮 stop-gate 锤实。prod 一次过：学生 219（黄庄119+新村100）/ Order 238 / Payment 238 / periodRemains 3339+1902==旧库 / 违例 0 / 命中 0。**五租户隔离 dev+prod 双验**：SM 见两校区 219·238·238（distinct campus=2）、泄漏 HQ/WHZN/YLGX=0；WHZN 仍 828、YLGX 仍 320（零副作用）、泄漏 SM=0。lessons #251。**当前 prod：org=5(HQ+WHZN+XAQJ+YLGX+SM) / campus=14（+神木黄庄+神木新村，第四加盟）。**
 - [x] **127 东莞星河城（第五加盟·独立 org=DGXHC·东莞·标准档 priceTier=1，首个六租户）已迁 prod**（2026-06-05）：旧库 `name=东莞星河城校区`+franchise=1，**location/company 空但 address=「东莞市东城街道…星河城…」锁定 city=东莞**（00t 只读核实，纠正旧 todo「无法判定」误判）。**复用 120 东莞直营已导字典 1024 条**（SchoolDict 全局按 city 不分 org）→ 无需用户再导字典（与 123/126/124/125 新城市先导字典的最大区别）。复核做透 filled 5（auto 3 抽查无碰撞：东城虎英小freq9/机关幼/高埗实验幼 + 人工 fix 2：莞师附小→东莞师范学校附属小学、中海未来全拼码还原）/ discard 19（QS83+ZW39 噪声 + 民办园字典确无 16 + 拼音首字母码 + 附小裸名），auto 桶清零（首次 prod 被 #229 守卫拦截→3 auto 回写 filled）→ dev 预演 9 阶段全绿 + 六租户 RLS → prod 一次过：Order 142 / Payment 142 / ClassHour 69 / periodRemains 2206（==旧库）/ 0 违例 / 教室 4。学生 155。**命中 13**（==filled freq 之和 9+1+1+1+1）≥门禁 11。**六租户隔离 dev+prod 双验**：DGXHC 见 155·142·142（distinct org=1）、泄漏 HQ/WHZN/XAQJ/YLGX/SM=0；HQ 仍 21181、SM 仍 219（零副作用）、泄漏 DGXHC=0；无上下文 deny=0。lessons #252。**当前 prod：org=6(HQ+WHZN+XAQJ+YLGX+SM+DGXHC) / campus=15（+东莞星河城，第五加盟）。旧库全部直营+加盟校区迁移完成。**
+
+### 全局搜索 full reindex 权威重建 — 孤儿清理（2026-06-05，承 #253 副发现）✅
+- [x] 抽 `replaceIndexDocs(indexName, docs)`：先扫索引现存 id 删孤儿差集（索引有/DB 无）再 upsert → 索引成为 DB 精确镜像；零空窗（孤儿不在最新集，先删不动存量）。`syncAll` 10 个 `syncXxx` 全改用。
+- [x] 安全阀（只留一道）：`docs.length===0 且 indexTotal>0` 拒绝清库（防 RLS deny/连接故障 0 行误清整库，stale 优于搜索全灭）。移除初版比例阀（`docs<索引×0.5`）——它把"重度 bloat 合法 de-bloat"误判为 under-fetch，反噬去孤儿目标（dev users 340<936×0.5 被挡）；真·非零 partial 已被"全入口强制 runWithRlsBypass"架构杜绝。
+- [x] dev 验证 `verify-search-orphan-prune-dev.mjs` 全绿（植入孤儿→init→轮询 404 + 存量无损 + 收敛）+ 10 索引全 == DB（students 31370→23239 / users 936→340 / classes·refunds 合法空表手动清零）。lessons #254 沉淀（含比例阀反噬 + 合法空表盲区 + Meili 异步测试竞态三坑）。
