@@ -4,7 +4,7 @@ import type { RoleCode } from "@/lib/permissions";
 import type {
   StudentDoc, LeadDoc, OrderDoc, ClassDoc, AgreementDoc, UserDoc,
   RefundDoc, DiscountPolicyDoc, CourseSkuDoc, ReconciliationDoc,
-  GlobalSearchResult,
+  GlobalSearchResult, BestMatch, BestMatchKind,
 } from "./search-types";
 import {
   toStudentDoc, toLeadDoc, toOrderDoc, toClassDoc, toAgreementDoc, toUserDoc,
@@ -14,7 +14,7 @@ import {
 export type {
   StudentDoc, LeadDoc, OrderDoc, ClassDoc, AgreementDoc, UserDoc,
   RefundDoc, DiscountPolicyDoc, CourseSkuDoc, ReconciliationDoc,
-  GlobalSearchResult,
+  GlobalSearchResult, BestMatch, BestMatchKind,
 };
 
 // ========== 角色可见性配置（搜索不得宽于业务读） ==========
@@ -155,6 +155,41 @@ const SEARCH_INDEX_DEFS: Record<IndexKey, IndexDef> = {
   },
 };
 
+// ========== 跨索引全局最佳匹配（鹤立鸡群判定） ==========
+
+/**
+ * 阈值由 dev Meili 实测标定（见 lessons）：
+ *   "吕金鉴"→吕金鉴 0.996 / 其余"吕"前缀 ~0.33（gap 0.66，应置顶）
+ *   "吕金"  →吕金鉴 0.988 / 其余 ~0.49（gap 0.50，应置顶）
+ *   "吕"    →学生 0.995 / 一大片 ~0.87-0.99（中位数高、gap ~0.04，宽泛查询不置顶）
+ *   "张伟"  →张伟* 学生 1.0（已在首组，gap 小、不置顶，维持现状）
+ */
+const BEST_SCORE_FLOOR = 0.9;     // 最佳匹配绝对分下限（near-exact）
+const BEST_DOMINANCE_GAP = 0.25;  // 最高分须高出"中位数"的幅度（鹤立鸡群 vs 高分扎堆）
+const BEST_CLUSTER_BAND = 0.05;   // 与最高分同档的并列项一并纳入（如同名跨类别）
+const BEST_MAX = 3;
+
+interface ScoredHit { kind: BestMatchKind; id: string; score: number }
+
+/**
+ * 从全部命中的打分池中挑出"鹤立鸡群"的最佳匹配。
+ * 仅当 (1) 最高分 ≥ FLOOR 且 (2) 最高分−中位数 ≥ GAP 时才产出，避免宽泛查询误置顶。
+ */
+function computeBestMatches(pool: ScoredHit[]): BestMatch[] {
+  if (pool.length < 2) return [];  // 单条/空：本就是第一项，无需置顶
+  const scores = pool.map((p) => p.score).sort((a, b) => a - b);
+  const topScore = scores[scores.length - 1];
+  if (topScore < BEST_SCORE_FLOOR) return [];
+  const mid = Math.floor(scores.length / 2);
+  const median = scores.length % 2 ? scores[mid] : (scores[mid - 1] + scores[mid]) / 2;
+  if (topScore - median < BEST_DOMINANCE_GAP) return [];  // 高分扎堆（宽泛查询）→ 不置顶
+  return pool
+    .filter((p) => p.score >= topScore - BEST_CLUSTER_BAND)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, BEST_MAX)
+    .map(({ kind, id, score }) => ({ kind, id, score }));
+}
+
 /** 全局搜索（跨索引，支持角色行级 + 多校区并集过滤） */
 export async function globalSearch(query: string, options: SearchOptions = {}): Promise<GlobalSearchResult> {
   const { campusIds = [], roles = [], userId } = options;
@@ -172,6 +207,7 @@ export async function globalSearch(query: string, options: SearchOptions = {}): 
       students: [], leads: [], orders: [],
       classes: [], agreements: [], users: [],
       refunds: [], policies: [], skus: [], reconciliations: [],
+      bestMatches: [],
       totalHits: 0,
     };
   }
@@ -186,6 +222,7 @@ export async function globalSearch(query: string, options: SearchOptions = {}): 
       return meili.index(def.index).search(query, {
         limit: 5,
         filter: def.buildFilter(ctx),
+        showRankingScore: true,  // 供跨索引全局最佳匹配判定
       });
     }),
   );
@@ -193,6 +230,15 @@ export async function globalSearch(query: string, options: SearchOptions = {}): 
     students, leads, orders, classes, agreements, users,
     refunds, policies, skus, reconciliations,
   ] = results;
+
+  // 汇集全部命中的打分（每个 hit 带 _rankingScore），算"鹤立鸡群"的最佳匹配
+  const pool: ScoredHit[] = [];
+  results.forEach((r, i) => {
+    const kind = INDEX_KEYS[i];
+    for (const h of r.hits as Array<{ id: string; _rankingScore?: number }>) {
+      pool.push({ kind, id: h.id, score: h._rankingScore ?? 0 });
+    }
+  });
 
   return {
     students: students.hits as StudentDoc[],
@@ -205,6 +251,7 @@ export async function globalSearch(query: string, options: SearchOptions = {}): 
     policies: policies.hits as DiscountPolicyDoc[],
     skus: skus.hits as CourseSkuDoc[],
     reconciliations: reconciliations.hits as ReconciliationDoc[],
+    bestMatches: computeBestMatches(pool),
     totalHits: results.reduce((s, r) => s + (r.estimatedTotalHits ?? 0), 0),
   };
 }

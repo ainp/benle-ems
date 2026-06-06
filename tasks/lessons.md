@@ -2824,3 +2824,16 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 **踩坑 2 — 合法空表盲区**：`docs.length===0` 这道阀对**真·空表**（dev `classes`/`refunds` DB 真值=0、索引有 176/466 历史孤儿）会误判为异常、清不掉孤儿。但这是 prod 安全的正确取舍（prod 这俩索引本身=0、`indexTotal>0` 为假 → 不触发 → 正常 noop，prod 无 bloat）。dev 这点 bloat 是 db-reset 残留的一次性历史产物，用 `deleteAllDocuments` 手动清零一次即可（清零后 DB 持续=0、add([]) noop，稳定保持 0），**不为 dev 一次性产物削弱护 prod 的安全阀**。
 **踩坑 3 — 测试竞态**：Meili `addDocuments/deleteDocuments` 返回 `EnqueuedTask`（仅入队，非完成），init HTTP 一返回就断言会看到"孤儿还在/总数没降"的假阴性。**验证必须轮询索引状态直到收敛**（或 `tasks.waitForTask`），不能 `sleep` 固定秒数。诊断时直接查 Meili `/tasks?indexUids=students` 看 `documentDeletion providedIds:N` 才是 prune 真跑了的实锤（本次 1972 删 8132 孤儿）。
 **验证**：`scripts/verify-search-orphan-prune-dev.mjs`（植入孤儿→init→轮询确认 404 + 存量无损 + 收敛）全绿；dev 10 索引全 == DB（students 31370→23239、users 936→340、classes/refunds 手动清零）。
+
+### #255 全局搜索"精确匹配被埋 + 回车跳错"：跨索引按 _rankingScore 算全局最佳匹配置顶（2026-06-05）
+**症状**：东莞校区超管搜"吕金鉴"，结果列出所有"吕"姓学生/线索，吕金鉴本人（员工）被挤到视觉第二页；回车跳到第一个显示的"吕悦晨"（学生）而非吕金鉴。
+**根因（纯前端，非数据/非 Meili）**：`globalSearch` 跨 10 个索引各取 top5，前端 `command-palette.tsx` 按**固定类别顺序**（学生→线索→…→员工）平铺渲染——**索引内有相关性排序，跨索引没有全局排序**。精确匹配恰好落在靠后的"员工"组就被前置类别的弱匹配淹没。cmdk 默认高亮第一个 DOM 项 → 回车命中弱匹配。
+**实证（dev Meili `showRankingScore:true`）**：查"吕金鉴"→ 吕金鉴(员工) `_rankingScore=0.996`，其余只命中"吕"单字的学生/线索全是 `~0.33`。**Meili 早就把答案算出来了**，前端没用上分数而已。多查询标定：
+- "吕金鉴" 0.996 vs 0.33（gap 0.66）／"吕金" 0.988 vs 0.49（gap 0.50）→ 应置顶
+- "吕"（单姓）0.995 vs 一大片 0.87~0.99（中位数高、gap ~0.04）→ **宽泛浏览查询，不该置顶**
+- "张伟" 张伟*学生 1.0（已在首组）→ gap 小、不置顶，维持现状
+**方案**：跨索引全局最佳匹配，仅当"鹤立鸡群"才产出。
+- 后端 `search-query.service.ts`：`.search()` 加 `showRankingScore:true`，汇集全部命中 `{kind,id,score}` → `computeBestMatches()`：①最高分≥0.9（near-exact 下限）②最高分−中位数≥0.25（区分鹤立鸡群 vs 高分扎堆）两条都满足才产出，取`≥最高分−0.05`同档项、最多 3 条。返回 `bestMatches: BestMatch[]`。
+- 前端 `command-palette.tsx`：命中时最顶部渲染「⭐ 最佳匹配」组（按 kind 派发渲染+跳转，value 用 `best:` 前缀避免与下方分类组重复键）；行尾标类别标签（"吕金鉴 · 员工"）让用户一眼看清命中实体类型。**受控高亮**：`<Command value onValueChange>` + 结果更新 effect 把 value 设为 `best:kind:id`（无最佳匹配则退化为第一个非空分组首项，维持原"首项高亮"语义）→ 回车必中最佳匹配。
+**关键判别**：不能用纯绝对阈值（"吕"也有 0.995 会误置顶）。**"最高分 − 中位数"的 gap** 才是"鹤立鸡群 vs 高分扎堆"的正确判别量：精确查询命中池里一堆 0.33 噪声 → 中位数低 → gap 大；宽泛单姓查询命中池全是 0.9+ → 中位数高 → gap 小。
+**验证**：`scripts/verify-search-best-match-dev.mjs` 后端契约 6 断言全绿（吕金鉴/吕金置顶、吕不置顶、手机号命中）+ UI E2E（首组="最佳匹配"、首项=吕金鉴·员工、`data-selected=true`、回车跳 `/settings?tab=users`）全绿。dev 容器陷阱同 #141：改代码必须 `docker restart app-claude` 触发 rebuild。
