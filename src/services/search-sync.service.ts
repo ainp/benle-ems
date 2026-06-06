@@ -89,6 +89,72 @@ export async function initSearchIndexes() {
   console.log("[Meilisearch] 索引初始化完成");
 }
 
+// ========== 权威重建工具 ==========
+
+/**
+ * 权威重建单个索引：以 docs 为准把索引做成 DB 的精确镜像。
+ *
+ * Why：`addDocuments` 仅按主键 upsert、**永不删除**孤儿。迁移 DIRECT_URL 直写 / 直接 SQL 硬删 /
+ *   dev db-reset 换 id，都会让「DB 已不存在、索引里却滞留」的旧文档（孤儿）随时间累积，
+ *   污染全局搜索结果（如能搜到已删学员）。full reindex 必须把索引重建成 DB 查询结果的镜像。
+ *
+ * 零空窗：孤儿按定义不在最新 docs 集内，先删孤儿绝不会动到存量与即将写入的文档，
+ *   重建期间搜索结果不会出现空窗。
+ *
+ * 安全阀（防比原 bug 更糟的"误清库"）：
+ *   docs.length===0 且索引现存>0 → 判定取数异常（如 RLS deny-by-default / 连接故障返回 0 行），
+ *   拒绝清库、保持索引冻结（stale 远好于搜索全灭），返回 0 并 console.warn 留痕。
+ *
+ * 为何只用"0 行"这一道阀、不用"DB 远小于索引"的比例阀：RLS deny 是全有或全无
+ *   （无上下文 → 0 行，已被本阀兜住）；唯一的"非零 partial"是错误的单 org 上下文，
+ *   但 full reindex 的全部入口（cron catalog + /api/admin/search/init + /api/search/sync）
+ *   现都强制包 runWithRlsBypass，架构上不可能落入 partial。比例阀既挡不住真异常，
+ *   又会把"重度 bloat 的合法 de-bloat"误判为 under-fetch 而拒绝清理（两者在"DB≪索引"上同形），
+ *   反噬本函数要解决的去孤儿目标，故不采用。
+ */
+async function replaceIndexDocs(
+  indexName: string,
+  docs: Array<{ id: string }>,
+): Promise<number> {
+  const index = meili.index(indexName);
+
+  // 先取索引现存总数（limit:1 即可拿到 total），用于安全阀判定
+  const probe = await index.getDocuments<{ id: string }>({ fields: ["id"], limit: 1 });
+  const indexTotal = probe.total;
+
+  // 安全阀：DB 返回 0 行但索引非空 → 疑似取数异常，拒绝清库
+  if (docs.length === 0 && indexTotal > 0) {
+    console.warn(
+      `[Meilisearch] ${indexName} 跳过重建：DB 返回 0 行但索引现存 ${indexTotal} 条（疑似取数异常，拒绝清库）`,
+    );
+    return 0;
+  }
+
+  // 分页扫描索引内现存全部 id，算出孤儿差集（索引有、DB 无）
+  const freshIds = new Set(docs.map((d) => d.id));
+  const orphanIds: string[] = [];
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await index.getDocuments<{ id: string }>({
+      fields: ["id"],
+      limit: pageSize,
+      offset,
+    });
+    for (const d of page.results) {
+      if (!freshIds.has(d.id)) orphanIds.push(d.id);
+    }
+    if (page.results.length === 0 || offset + page.results.length >= page.total) break;
+  }
+
+  if (orphanIds.length > 0) {
+    await index.deleteDocuments(orphanIds);
+    console.log(`[Meilisearch] ${indexName} 清理孤儿 ${orphanIds.length} 条`);
+  }
+
+  await index.addDocuments(docs, { primaryKey: "id" });
+  return docs.length;
+}
+
 // ========== 数据同步 ==========
 
 /** 全量同步学生数据到 Meilisearch */
@@ -99,8 +165,7 @@ export async function syncStudents() {
   });
   const teacherMap = await computeStudentTeacherUserIdsMap(students.map((s) => s.id));
   const docs = students.map((s) => toStudentDoc(s, teacherMap.get(s.id) ?? []));
-  await meili.index(INDEXES.STUDENTS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.STUDENTS, docs);
 }
 
 /** 全量同步线索数据 */
@@ -113,8 +178,7 @@ export async function syncLeads() {
     },
   });
   const docs = leads.map(toLeadDoc);
-  await meili.index(INDEXES.LEADS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.LEADS, docs);
 }
 
 /** 全量同步订单数据 */
@@ -127,8 +191,7 @@ export async function syncOrders() {
     },
   });
   const docs = orders.map(toOrderDoc);
-  await meili.index(INDEXES.ORDERS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.ORDERS, docs);
 }
 
 /** 全量同步班级数据 */
@@ -142,8 +205,7 @@ export async function syncClasses() {
     },
   });
   const docs = classes.map(toClassDoc);
-  await meili.index(INDEXES.CLASSES).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.CLASSES, docs);
 }
 
 /** 全量同步合同数据 */
@@ -159,8 +221,7 @@ export async function syncAgreements() {
     },
   });
   const docs = agreements.map(toAgreementDoc);
-  await meili.index(INDEXES.AGREEMENTS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.AGREEMENTS, docs);
 }
 
 /** 全量同步用户数据 */
@@ -173,8 +234,7 @@ export async function syncUsers() {
     },
   });
   const docs = users.map(toUserDoc);
-  await meili.index(INDEXES.USERS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.USERS, docs);
 }
 
 /** 全量同步退款数据 */
@@ -191,16 +251,14 @@ export async function syncRefunds() {
     },
   });
   const docs = refunds.map(toRefundDoc);
-  await meili.index(INDEXES.REFUNDS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.REFUNDS, docs);
 }
 
 /** 全量同步优惠政策数据 */
 export async function syncDiscountPolicies() {
   const policies = await prisma.discountPolicy.findMany({});
   const docs = policies.map(toDiscountPolicyDoc);
-  await meili.index(INDEXES.DISCOUNT_POLICIES).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.DISCOUNT_POLICIES, docs);
 }
 
 /** 全量同步课程 SKU 数据 */
@@ -209,8 +267,7 @@ export async function syncCourseSkus() {
     include: { course: { select: { name: true } } },
   });
   const docs = skus.map(toCourseSkuDoc);
-  await meili.index(INDEXES.COURSE_SKUS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.COURSE_SKUS, docs);
 }
 
 /** 全量同步对账数据（仅线下支付：payMethod=offline） */
@@ -228,8 +285,7 @@ export async function syncReconciliations() {
     },
   });
   const docs = payments.map(toReconciliationDoc);
-  await meili.index(INDEXES.RECONCILIATIONS).addDocuments(docs, { primaryKey: "id" });
-  return docs.length;
+  return replaceIndexDocs(INDEXES.RECONCILIATIONS, docs);
 }
 
 /** 全量同步所有索引 */

@@ -2815,3 +2815,12 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 **验证手法（受控 B1 测试）**：dev 删掉目标用户的 Meili doc → 触发 cron JOB（`POST /api/admin/jobs/search-reindex {action:run}`，走 worker 无 withAuth 路径）→ 轮询 doc 恢复 + 搜索命中。这是唯一能证明"worker 路径真的 bypass 了 RLS"的测试（修复前该路径只会 addDocuments([]) 不会恢复）。prod 止血走 /api/admin/search/init（super_admin bypass 本就生效，13s 重建，10 索引全 == DB）。
 **副发现（未修）**：syncAll 用 addDocuments 只增不删 → 软删/重迁旧 ID 文档变孤儿；dev 多次 db-reset 重迁致索引膨胀（students 索引 31370 > DB 23239）。prod 追加式迁移无此问题（索引 ≤ DB）。彻底洁净需 reindex 前 deleteAllDocuments，权衡"同步失败时索引仍可用"后本次不改。
 **通用教训**：① 任何「无请求上下文的后台路径（cron/worker/脚本）跑业务 prisma 查询」在 RLS deny-by-default 下都会静默取 0 行——必须显式 `runWithRlsBypass` 包裹（这是 #211 之后所有后台数据作业的统一铁律）。② 批量/迁移直写绕过 service hook 的副作用要在收尾 runbook 里用"重建/补偿"步骤兜底，别指望增量。③ 对照"应有总量 vs 实际总量"是发现"冻结型"数据漂移的唯一可靠手段，单点抽查会被"老数据正常"误导。
+
+### #254 全局搜索 full reindex 权威重建：孤儿清理 + "0 行不清库"安全阀 + 比例阀反噬（2026-06-05）
+承 #253 副发现。把 `syncAll` 各 `syncXxx` 的 `addDocuments`（只增不删 upsert）统一改走 `replaceIndexDocs(indexName, docs)`：**先扫索引现存全部 id，删「索引有/DB 无」的孤儿差集，再 upsert 最新 docs**，让索引成为 DB 查询结果的精确镜像。
+**零空窗**：孤儿按定义不在最新集内，先删孤儿绝不动到存量与即将写入的文档 → 重建期间搜索不空窗（优于 `deleteAllDocuments+add` 的中间空窗）。
+**安全阀（只留一道）**：`docs.length===0 且 indexTotal>0` → 判定取数异常（RLS deny / 连接故障返回 0 行），拒绝清库、保持冻结（stale 远好于搜索全灭）。
+**踩坑 1 — 比例阀反噬**：初版还加了第二道阀「`docs < indexTotal×0.5` → 疑似 under-fetch，跳过删孤儿」。结果 dev `users`（DB 340 / 索引 936）正好 340<468 命中，**合法 de-bloat 被当异常拒绝**，users 永远清不掉。根因：「重度 bloat 的合法清理」与「异常 under-fetch」在"DB≪索引"上**完全同形**，比例阀分不开。而唯一的真·非零 partial 是错误的单 org 上下文，已被「full reindex 全入口强制 runWithRlsBypass」架构性杜绝（RLS deny 是全有/全无，无上下文=0 行由第一道阀兜）。→ **删掉比例阀**，users 立刻 936→340。
+**踩坑 2 — 合法空表盲区**：`docs.length===0` 这道阀对**真·空表**（dev `classes`/`refunds` DB 真值=0、索引有 176/466 历史孤儿）会误判为异常、清不掉孤儿。但这是 prod 安全的正确取舍（prod 这俩索引本身=0、`indexTotal>0` 为假 → 不触发 → 正常 noop，prod 无 bloat）。dev 这点 bloat 是 db-reset 残留的一次性历史产物，用 `deleteAllDocuments` 手动清零一次即可（清零后 DB 持续=0、add([]) noop，稳定保持 0），**不为 dev 一次性产物削弱护 prod 的安全阀**。
+**踩坑 3 — 测试竞态**：Meili `addDocuments/deleteDocuments` 返回 `EnqueuedTask`（仅入队，非完成），init HTTP 一返回就断言会看到"孤儿还在/总数没降"的假阴性。**验证必须轮询索引状态直到收敛**（或 `tasks.waitForTask`），不能 `sleep` 固定秒数。诊断时直接查 Meili `/tasks?indexUids=students` 看 `documentDeletion providedIds:N` 才是 prune 真跑了的实锤（本次 1972 删 8132 孤儿）。
+**验证**：`scripts/verify-search-orphan-prune-dev.mjs`（植入孤儿→init→轮询确认 404 + 存量无损 + 收敛）全绿；dev 10 索引全 == DB（students 31370→23239、users 936→340、classes/refunds 手动清零）。
