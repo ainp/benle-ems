@@ -268,7 +268,9 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
             )}
             <div className="grid grid-cols-2 gap-2">
               {allRoles.filter((role) => isSuper || ALLOWED_ROLE_CODES.includes(role.code)).map((role) => {
-                const disabled = isRoleDisabled(role.code);
+                // 已勾选的角色永远可取消：互斥逻辑只拦「新增冲突角色」，不锁「移除已有角色」。
+                // 否则旧系统迁移的混合角色用户（管理层+执行层并存）会因全 checkbox 命中禁用条件而死锁，无法修改权限。
+                const disabled = !formRoleIds.includes(role.id) && isRoleDisabled(role.code);
                 return (
                   <label key={role.id} className={`flex items-center gap-2 text-sm ${disabled ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}>
                     <Checkbox checked={formRoleIds.includes(role.id)} onCheckedChange={() => toggleRole(role.id)} disabled={disabled} />

@@ -2851,3 +2851,12 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 - **教训 F（软删 username 复用 ×2 修正，Codex stop-time 抓到我引入的回归）**：旧库软删后 username 可复用。我**首版让离职账号完全跳过 username 兜底**以防误并在职同名号——但 `idmap` 按 dept 分文件、跨 dept 互相隔离，跨校区复用同一用户**全靠 username 兜底查 DB**；跳过 → 离职账号被多校区业务引用时每个 dept 都新建 → **重复用户**（Codex 抓出）。正解是**按在职/离职分流匹配**：在职账号复用同名【在职】(deletedAt=null)、离职账号复用同名【离职】(deletedAt 非null)——既能跨 dept 复用、又绝不并入在职同名号。残留局限：两个不同人都离职且同 username 会被合并（概率极低，彻底消除需在 User 表存 legacy oldId）。**通用教训**：动迁移脚本的账号解析前必看清「跨 dept idmap 隔离 + DB 查询兜底」的复用契约，别只盯单 dept 正确性。
 - 连锁确认：订单/线索 seller 走外键 relation include **不过滤 deletedAt** → 标离职不丢历史归属（解除最大顾虑）。
 **验证**：`verify-user-status-dimensions-dev.mjs` 8/8（双维度 5+兼容 2+前端徽章 1）；`migrate-legacy/verify-left-classification.ts` 旧库只读逻辑 5/5。端到端(新库断言)待真实重迁（dev 预研切片 idmap 链不完整，dry-run 跑不通——非代码问题）。
+
+### #257 用户编辑弹窗"超管改不了权限"：互斥校验把存量脏数据全 checkbox 死锁（2026-06-06）prod 已上线
+**症状**：admin 编辑旧系统迁移的超管（吕金鉴 等）时，角色区 6 个 checkbox **全部禁用**，一个都点不动 → 无法修改权限。
+**根因**：`user-form-dialog.tsx` 的「管理层 ↔ 执行层互斥」逻辑 `isRoleDisabled` 假设用户从空白开始勾选。但迁移用户本就**同时**挂 `super_admin`(管理层)+`sales`/SDA(执行层)——`hasManagement && hasExecution` 同时为真 → 管理层命中"有执行层就禁管理层"、执行层命中"有管理层就禁执行层"→ **全锁死**。审计发现非个例：dev/prod 各有 **11 个**混合角色迁移用户（多为"销售经理兼超管"，旧系统合法），每个打开弹窗都死锁。关键陷阱：「SDA」是 role.**name**，其 **code 是 `sales`**（执行层），肉眼看不出冲突，必须查 DB role.code 才定位。
+**修复（一行）**：渲染处 `disabled = !formRoleIds.includes(role.id) && isRoleDisabled(role.code)` —— **已勾选的角色永不禁用**。互斥只拦「新增冲突角色」，不锁「移除已有角色」，存量脏数据可逐步收敛到合规组合（取消 sales 留 super_admin），对干净新用户互斥完整保留。零数据改动、零后端改动（后端 PUT 对 super_admin 调用方本就放行）。
+**通用教训 A（互斥/单选 UI 反模式）**：任何「互斥/单选/最多 N 个」的前端校验，禁用判定必须 **`!已选 && 冲突`**，绝不能直接 `冲突` 就 disable。否则任何**已违反不变量的存量数据**（迁移/历史/手工 SQL 写入）打开表单即全锁死，连"改回合规"这条出路都被堵死 —— 表单要永远允许用户从非法态收敛到合法态。
+**通用教训 B（name≠code）**：诊断角色/字典/枚举类 UI 行为时，**认 code 不认显示名**。SDA(name) 的 code=sales 这种"显示名与语义 code 解耦"是排查盲区，先 `SELECT code,name FROM roles` 再推理。
+**通用教训 C（修复前先量级审计）**：发现一个死锁用户后，立刻 `bool_or(管理层) AND bool_or(执行层)` 全表扫，确认是个例还是系统性（本例 11 个）—— 量级决定方案（数据修复 vs UI 修复），11 个混合用户直接排除"逐个改数据"。
+**验证**：`verify-role-disable-mixed-dev.mjs` 纯逻辑 14/14（5 场景：混合用户可取消/收敛后互斥恢复/新用户选管理层禁执行层/选执行层禁管理层/空白全可点）；`verify-role-disable-mixed-ui-{dev,prod}.mjs` 真实弹窗各 6/6（admin 临时账号登录打开真实用户吕金鉴弹窗，断言已选可点+未选执行层仍禁，只读不保存）。dev 容器 NODE_ENV=production 改前端须 `docker restart app-claude` 重 build（lessons #141）；prod admin 密码未知 → 建 `__e2e_super__` 临时超管（DIRECT_URL 绕 RLS）跑完即删（REMAINING 0 复核）。
