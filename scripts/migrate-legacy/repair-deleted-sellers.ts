@@ -1,4 +1,10 @@
 /**
+ * @deprecated 2026-06-06 已退役 —— 由 02_users.ts 统一处理离职归属，请勿再运行本脚本。
+ *   背景变更：02_users.ts 现已迁入 deleted=1 用户并标记离职（status=0 + deletedAt=login_date），
+ *   05_orders 的 mapSeller 直接命中其 idmap，历史归属不再落 NULL，本墓碑方案无事可做。
+ *   本脚本墓碑账号用 deletedAt=NULL（与新「离职=deletedAt 非null」语义冲突），切勿再跑以免污染。
+ *   保留文件仅作历史参考。
+ *
  * repair-deleted-sellers - 为「离职员工本部历史归属」建墓碑账号并回补 leads/orders 归属。
  *
  * 背景：02_users 按设计只迁 deleted=0 的在职用户（第 89 行 `WHERE id IN(..) AND deleted=0`）。
@@ -31,6 +37,11 @@ import { getCampusConfig } from "./campus-config";
 const toBool = (v: any) => (Buffer.isBuffer(v) ? v[0] === 1 : Number(v) === 1);
 
 async function main() {
+  // 退役守卫（2026-06-06）：本脚本已被 02_users.ts 的统一离职处理取代，墓碑 deletedAt=NULL 语义已过时。
+  // 误跑会污染数据。如确需运行历史逻辑，须显式 --force-deprecated 并自行承担后果。
+  if (!process.argv.slice(2).includes("--force-deprecated")) {
+    throw new Error("repair-deleted-sellers 已于 2026-06-06 退役（离职归属改由 02_users.ts 统一处理，详见文件头 @deprecated）。请勿运行。");
+  }
   // 防呆：本工具是【独立手跑的 prod 写库脚本】，parseEtlOptions 缺省 deptId=114。
   // 漏 --dept= 会静默回补斗门珠峰(114)。强制显式指定，拒绝隐式默认。
   if (!process.argv.slice(2).some((a) => a.startsWith("--dept="))) {

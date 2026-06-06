@@ -39,14 +39,30 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const includeDeleted = sp.get("includeDeleted") === "true";
     const keyword = sp.get("keyword") || undefined;
     const roleCode = sp.get("roleCode") || undefined;
-    const statusParam = sp.get("status") || undefined;
-    const STATUS_FILTERS = ["onboard", "active", "disabled", "left", "all"] as const;
-    const statusFilter = STATUS_FILTERS.includes(statusParam as typeof STATUS_FILTERS[number])
-      ? (statusParam as typeof STATUS_FILTERS[number])
+    // 两个独立维度：在职状态（employment）+ 账号状态（account）
+    const EMPLOYMENT_FILTERS = ["onboard", "left", "all"] as const;
+    const ACCOUNT_FILTERS = ["active", "disabled", "all"] as const;
+    const employmentParam = sp.get("employment") || undefined;
+    const accountParam = sp.get("account") || undefined;
+    let employmentFilter = EMPLOYMENT_FILTERS.includes(employmentParam as typeof EMPLOYMENT_FILTERS[number])
+      ? (employmentParam as typeof EMPLOYMENT_FILTERS[number])
       : undefined;
+    let accountFilter = ACCOUNT_FILTERS.includes(accountParam as typeof ACCOUNT_FILTERS[number])
+      ? (accountParam as typeof ACCOUNT_FILTERS[number])
+      : undefined;
+    // 向后兼容旧单维度 status= 参数（旧前端/脚本/收藏 URL），映射到新双维度
+    if (!employmentFilter && !accountFilter) {
+      switch (sp.get("status")) {
+        case "onboard":  employmentFilter = "onboard"; break;
+        case "active":   employmentFilter = "onboard"; accountFilter = "active"; break;
+        case "disabled": employmentFilter = "onboard"; accountFilter = "disabled"; break;
+        case "left":     employmentFilter = "left"; break;
+        case "all":      employmentFilter = "all"; break;
+      }
+    }
 
     const scopedCampusIds = isSuperAdmin(ctx.roles) ? undefined : ctx.campusIds;
-    const result = await queryUsers({ campusId, campusIds: scopedCampusIds, page, pageSize, includeDeleted, keyword, roleCode, statusFilter });
+    const result = await queryUsers({ campusId, campusIds: scopedCampusIds, page, pageSize, includeDeleted, keyword, roleCode, employmentFilter, accountFilter });
     return paginated(result.data, result.total, result.page, result.pageSize);
   } catch (e) {
     const message = e instanceof Error ? e.message : "查询失败";

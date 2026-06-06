@@ -1,5 +1,37 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-06：用户管理「状态」混乱修复 + 迁移离职识别
+
+### 背景 / 诊断（已证实）
+- 用户反馈：用户管理状态列「都显示启用」，明显不对。
+- **诊断纠正**：迁移没错。旧库 `system_users.status`(0正常/1停用) 已正确迁成新库 `status`(1启用/0停用)。
+  抽查证据：涂静怡/何荣芳/原梓航 旧库 status=1(停用) → 新库 status=0(停用) ✅。
+- **真正的 bug**：`users-tab.tsx:214-223` 把「停用且可编辑」用户渲染成深色【启用】**操作按钮**，
+  与「已启用」的深色【启用】**徽章** 文字/颜色完全一样 → 肉眼无法区分 → 看起来全是启用。
+- 旧系统（芋道框架）无独立「离职」字段，只有 status(停用)+deleted(软删) 两个信号；新库当前离职(deletedAt) = 0 人。
+
+### 用户决策（已拍板）
+- 旧库 status=1（停用，119人）→ 新系统标记「离职」(deletedAt 软删)
+- 旧库 deleted=1（33人）→ 迁入并标记「离职」
+
+### #1 UI 修复（前后端，立即见效，与迁移解耦）✅ 完成（dev 8/8 验证通过）
+- [x] 后端 `user.service.ts`：`queryUsers` 拆 `employmentFilter`(在职状态) + `accountFilter`(账号状态)
+- [x] API `/api/users/route.ts`：解析 `employment` + `account` 两个参数 + 旧 `status=` 向后兼容映射
+- [x] 前端 `users-tab.tsx`：双筛选下拉 + 状态列只显当前徽章(启用深/停用浅+离职红) + 启停切换移操作列 + 离职守卫 `status===1`→`!deletedAt`
+- [x] tsc 全绿 + dev 重启 + `verify-user-status-dimensions-dev.mjs` 8/8（A 双维度 5 + B 兼容 2 + C 前端徽章 1）
+
+### #2 迁移工具识别离职 ✅ 代码完成（逻辑验证 5/5；端到端待真实重迁）
+- [x] 调研连锁：订单/线索 seller 走外键 relation include **不过滤 deletedAt** → 标离职不丢历史归属
+- [x] 发现冲突：现有 `repair-deleted-sellers.ts` 墓碑方案（deletedAt=NULL）与「离职=deletedAt 非null」相反
+- [x] deletedAt 时间源决策：用户先选 update_time → 实测 67% 被批量刷成迁移日不可靠 → 改 **login_date 优先，无则迁移日**
+- [x] 改 `02_users.ts`：取数去 `deleted=0` 过滤（迁入 deleted=1）+ 离职判定 `status=1∨deleted=1` + 离职账号 `status=0`+`deletedAt=login_date/迁移日` + 统计加离职计数
+- [x] **Codex stop-time 修正**：离职账号 username 兜底从「完全跳过」改为「按在职/离职分流匹配」——跳过会让离职账号在多校区迁移中每 dept 重建造重复用户（idmap 按 dept 隔离、跨 dept 复用靠 DB 查询兜底）
+- [x] `repair-deleted-sellers.ts` 退役：文件头 @deprecated + 运行时硬守卫（需 `--force-deprecated`）
+- [x] `verify-left-classification.ts` 旧库只读逻辑验证 5/5（取数扩大/离职判定/deletedAt 来源/离职 status=0/在职 null）
+- [ ] **待真实迁移环境**：db-reset + 全链重迁后端到端验证新库（dev 预研切片 idmap 链不完整，dry-run 跑不通）
+
+---
+
 ## 2026-06-05：全局搜索索引缺失修复（吕金鉴搜不到 + 10 实体核查）
 
 ### 诊断结论（已实证）

@@ -17,13 +17,18 @@ import type { UserRow, RoleRow, CampusRow } from "./settings-types";
 import { UserFormDialog } from "./user-form-dialog";
 import { UserTransferWizard } from "./user-transfer-wizard";
 
-// 状态筛选哨兵 + 文案
-const STATUS_OPTIONS = [
+// 状态是两个独立维度，分开筛选：
+// 在职状态（deletedAt：是否还是员工）
+const EMPLOYMENT_OPTIONS = [
   { value: "onboard", label: "在职" },
-  { value: "active", label: "启用" },
-  { value: "disabled", label: "停用" },
   { value: "left", label: "离职" },
   { value: "all", label: "全部" },
+] as const;
+// 账号状态（status：账号能否登录）
+const ACCOUNT_OPTIONS = [
+  { value: "all", label: "全部账号" },
+  { value: "active", label: "启用" },
+  { value: "disabled", label: "停用" },
 ] as const;
 // 角色/校区「全部」哨兵（shadcn SelectItem 不允许空字符串 value）
 const ALL = "__all__";
@@ -35,7 +40,8 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
   const [debouncedKeyword, setDebouncedKeyword] = useState(initialKeyword ?? "");
   const [roleCode, setRoleCode] = useState<string>(ALL);
   const [campusFilter, setCampusFilter] = useState<string>(ALL);
-  const [statusFilter, setStatusFilter] = useState<string>("onboard");
+  const [employmentFilter, setEmploymentFilter] = useState<string>("onboard");
+  const [accountFilter, setAccountFilter] = useState<string>("all");
   const [allRoles, setAllRoles] = useState<RoleRow[]>([]);
   const [allCampuses, setAllCampuses] = useState<CampusRow[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -85,13 +91,13 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
   }
 
   const loadUsers = useCallback(() => {
-    const params = new URLSearchParams({ page: String(page), pageSize: "20", status: statusFilter });
+    const params = new URLSearchParams({ page: String(page), pageSize: "20", employment: employmentFilter, account: accountFilter });
     const kw = debouncedKeyword.trim();
     if (kw) params.set("keyword", kw);
     if (roleCode !== ALL) params.set("roleCode", roleCode);
     if (campusFilter !== ALL) params.set("campusId", campusFilter);
     fetchData(`/api/users?${params.toString()}`);
-  }, [page, statusFilter, debouncedKeyword, roleCode, campusFilter, fetchData]);
+  }, [page, employmentFilter, accountFilter, debouncedKeyword, roleCode, campusFilter, fetchData]);
 
   useEffect(() => { loadUsers(); }, [loadUsers]);
 
@@ -105,16 +111,19 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
   function openCreate() { setEditingUser(null); setDialogOpen(true); }
   function openEdit(u: UserRow) { setEditingUser(u); setDialogOpen(true); }
 
-  async function handleEnable(u: UserRow) {
-    const result = await mutate("/api/users", "PUT", { id: u.id, status: 1 });
-    if (result) { toast.success("已启用"); loadUsers(); }
-    else toast.error(lastErrorRef.current ?? "启用失败");
+  // 账号启停切换（status：1=启用 0=停用），仅影响能否登录，不动在职状态
+  async function handleSetStatus(u: UserRow, status: 0 | 1) {
+    const result = await mutate("/api/users", "PUT", { id: u.id, status });
+    if (result) { toast.success(status === 1 ? "已启用账号" : "已停用账号"); loadUsers(); }
+    else toast.error(lastErrorRef.current ?? "操作失败");
   }
 
-  const hasActiveFilter = debouncedKeyword.trim() !== "" || roleCode !== ALL || campusFilter !== ALL || statusFilter !== "onboard";
+  const hasActiveFilter = debouncedKeyword.trim() !== "" || roleCode !== ALL || campusFilter !== ALL
+    || employmentFilter !== "onboard" || accountFilter !== "all";
   function resetFilters() {
     setInputKeyword(""); setDebouncedKeyword("");
-    setRoleCode(ALL); setCampusFilter(ALL); setStatusFilter("onboard");
+    setRoleCode(ALL); setCampusFilter(ALL);
+    setEmploymentFilter("onboard"); setAccountFilter("all");
     setPage(1);
   }
 
@@ -142,10 +151,16 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
             {allCampuses.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1); }}>
-          <SelectTrigger className="h-9 w-28"><SelectValue placeholder="状态" /></SelectTrigger>
+        <Select value={employmentFilter} onValueChange={(v) => { setEmploymentFilter(v); setPage(1); }}>
+          <SelectTrigger className="h-9 w-28"><SelectValue placeholder="在职状态" /></SelectTrigger>
           <SelectContent>
-            {STATUS_OPTIONS.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+            {EMPLOYMENT_OPTIONS.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={accountFilter} onValueChange={(v) => { setAccountFilter(v); setPage(1); }}>
+          <SelectTrigger className="h-9 w-28"><SelectValue placeholder="账号状态" /></SelectTrigger>
+          <SelectContent>
+            {ACCOUNT_OPTIONS.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
           </SelectContent>
         </Select>
         {hasActiveFilter && (
@@ -212,20 +227,31 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
                     </Badge>
                   </TableCell>
                   <TableCell>
-                    {canEditUser(u) && u.status === 0 ? (
-                      <Button variant="default" size="sm" className="text-xs h-6 px-2"
-                        disabled={u.id === session?.user?.id}
-                        onClick={() => handleEnable(u)}>
-                        启用
-                      </Button>
-                    ) : (
-                      <Badge variant={u.status === 1 ? "default" : "secondary"}>{u.status === 1 ? "启用" : "停用"}</Badge>
-                    )}
+                    {/* 状态列只展示「当前状态」，不再把启用动作伪装成状态：深色=启用、浅灰=停用，一眼可辨 */}
+                    <div className="flex flex-col items-start gap-1">
+                      <Badge variant={u.status === 1 ? "default" : "secondary"} className="text-xs">
+                        {u.status === 1 ? "启用" : "停用"}
+                      </Badge>
+                      {u.deletedAt && (
+                        <Badge variant="outline" className="text-xs border-amber-300 text-amber-600">已离职</Badge>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell>
-                    <div className="flex gap-1">
+                    <div className="flex gap-1 flex-wrap">
                       {canEditUser(u) && <Button variant="ghost" size="sm" onClick={() => openEdit(u)}>编辑</Button>}
-                      {canDeleteUser(u) && u.status === 1 && (
+                      {/* 账号启停切换：仅在职、非自己；启停只影响能否登录，不改在职状态 */}
+                      {canEditUser(u) && !u.deletedAt && u.id !== session?.user?.id && (
+                        u.status === 1 ? (
+                          <Button variant="ghost" size="sm" className="text-amber-600 hover:text-amber-600"
+                            onClick={() => handleSetStatus(u, 0)}>停用</Button>
+                        ) : (
+                          <Button variant="ghost" size="sm" className="text-primary"
+                            onClick={() => handleSetStatus(u, 1)}>启用</Button>
+                        )
+                      )}
+                      {/* 转岗 / 离职：仅对未离职用户开放（守卫用 !deletedAt，不再用 status===1 当在职代理，否则停用的人无法被标离职）*/}
+                      {canDeleteUser(u) && !u.deletedAt && (
                         <>
                           <Button variant="ghost" size="sm"
                             onClick={() => setTransferTarget({ user: u, action: "reassign" })}>

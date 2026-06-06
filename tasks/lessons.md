@@ -2837,3 +2837,17 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 - 前端 `command-palette.tsx`：命中时最顶部渲染「⭐ 最佳匹配」组（按 kind 派发渲染+跳转，value 用 `best:` 前缀避免与下方分类组重复键）；行尾标类别标签（"吕金鉴 · 员工"）让用户一眼看清命中实体类型。**受控高亮**：`<Command value onValueChange>` + 结果更新 effect 把 value 设为 `best:kind:id`（无最佳匹配则退化为第一个非空分组首项，维持原"首项高亮"语义）→ 回车必中最佳匹配。
 **关键判别**：不能用纯绝对阈值（"吕"也有 0.995 会误置顶）。**"最高分 − 中位数"的 gap** 才是"鹤立鸡群 vs 高分扎堆"的正确判别量：精确查询命中池里一堆 0.33 噪声 → 中位数低 → gap 大；宽泛单姓查询命中池全是 0.9+ → 中位数高 → gap 小。
 **验证**：`scripts/verify-search-best-match-dev.mjs` 后端契约 6 断言全绿（吕金鉴/吕金置顶、吕不置顶、手机号命中）+ UI E2E（首组="最佳匹配"、首项=吕金鉴·员工、`data-selected=true`、回车跳 `/settings?tab=users`）全绿。dev 容器陷阱同 #141：改代码必须 `docker restart app-claude` 触发 rebuild。
+
+### #256 用户管理"状态全是启用"：诊断反转（迁移没错·UI 把停用渲染成启用按钮）+ 旧库离职识别迁入（2026-06-06）
+**症状**：用户管理状态列肉眼看"全是启用"，用户直觉"明显不对"。
+**诊断反转（我第一轮结论是错的）**：第一轮我凭 `mapStatus` 默认值推断"迁移导致全是启用"，**错**。抽查旧库(MySQL)+新库(PG)同一批人对照才发现：涂静怡/何荣芳/原梓航 旧库 `status=1`(停用) → 新库 `status=0`(停用) ✅ **迁移完全正确**。真 bug 在前端 `users-tab.tsx`：`canEditUser && status===0` 时把停用用户渲染成深色【启用】**操作按钮**（点击=启用动作），与已启用用户的深色【启用】**徽章** 文案/颜色完全同构 → 无法区分 → 看着全是启用。
+**教训 A（诊断纪律）**：症状归因前**先抽查真实数据双向对照**（源库 vs 目标库），别从代码默认值/直觉推测。我的错误结论差点导致"修迁移"白费功夫，真因是 UI。
+**教训 B（UI 反模式）**：**状态标签与操作按钮绝不可视觉同构**。同文案("启用")+同色(default 深色) 让"当前状态=启用"和"点此启用"无法区分。修复：状态列只显当前状态徽章（启用深/停用浅灰/离职红 amber），启停动作移操作列且文案为反向动作（启用的人显示"停用"按钮）。
+**教训 C（隐藏守卫 bug）**：离职/转岗按钮原守卫 `status===1` 拿"启用"当"在职"的代理 → 停用的人无法被标离职。改 `!deletedAt`（真·在职维度）。状态是**两个正交维度**：账号(status 能否登录) × 在职(deletedAt 是否员工)，UI 必须拆两个独立筛选器 + 后端拆 `accountFilter`/`employmentFilter`（旧单 `status=` 参数保留向后兼容映射，零破坏旧脚本/URL）。
+**离职识别迁入（02_users.ts，取代 repair-deleted-sellers 墓碑方案）**：
+- 用户决策：旧库 `status=1`(停用) 或 `deleted=1`(软删) → 新系统离职(`deletedAt` 非null)。取数去 `deleted=0` 过滤迁入 deleted=1。
+- **教训 D（迁移时间源验真伪）**：deletedAt 用户先选 `update_time`，实测全库 67%(239/359) 被批量刷成迁移日(镜像导出 touch)，不反映真实离职。**迁移字段语义不可假设可靠，必查分布**。改 `login_date`(末次登录，未被刷) 优先、无则迁移运行日回退。
+- **教训 E（离职账号一致性）**：`deleted=1` 旧 `status=0` 经 `mapStatus` 会误成新 `status=1`(启用)，产生"启用+已离职"矛盾态。离职账号一律 `status=0`（对齐前端 offboard"离职+停用"；auth.ts:113 双查 `status!==1||deletedAt` 故安全无虞，但语义/UI 一致性需 status=0）。
+- **教训 F（软删 username 复用 ×2 修正，Codex stop-time 抓到我引入的回归）**：旧库软删后 username 可复用。我**首版让离职账号完全跳过 username 兜底**以防误并在职同名号——但 `idmap` 按 dept 分文件、跨 dept 互相隔离，跨校区复用同一用户**全靠 username 兜底查 DB**；跳过 → 离职账号被多校区业务引用时每个 dept 都新建 → **重复用户**（Codex 抓出）。正解是**按在职/离职分流匹配**：在职账号复用同名【在职】(deletedAt=null)、离职账号复用同名【离职】(deletedAt 非null)——既能跨 dept 复用、又绝不并入在职同名号。残留局限：两个不同人都离职且同 username 会被合并（概率极低，彻底消除需在 User 表存 legacy oldId）。**通用教训**：动迁移脚本的账号解析前必看清「跨 dept idmap 隔离 + DB 查询兜底」的复用契约，别只盯单 dept 正确性。
+- 连锁确认：订单/线索 seller 走外键 relation include **不过滤 deletedAt** → 标离职不丢历史归属（解除最大顾虑）。
+**验证**：`verify-user-status-dimensions-dev.mjs` 8/8（双维度 5+兼容 2+前端徽章 1）；`migrate-legacy/verify-left-classification.ts` 旧库只读逻辑 5/5。端到端(新库断言)待真实重迁（dev 预研切片 idmap 链不完整，dry-run 跑不通——非代码问题）。

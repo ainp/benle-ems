@@ -12,6 +12,11 @@
  *   · 借用且账号尚不存在 → 临时建（主校区=当前），待其本营迁移时认领自愈。
  * 角色一律 union（非校区维度，多校区同一人按各校区业务累计）。重跑/跨 dept 顺序均幂等、永不 clobber 借用账号。
  *
+ * 离职处理（用户决策 2026-06-06，取代旧 repair-deleted-sellers.ts 墓碑方案）：
+ *   旧库「停用」(status=1) 或「已删除」(deleted=1) → 新系统「离职」(deletedAt=旧库 login_date，无则迁移运行日)。
+ *   取数不再过滤 deleted=0（deleted=1 一并迁入），离职账号回补历史归属（orders.sellerId/leads 等 mapSeller 可命中）。
+ *   离职账号绝不走 username 兜底解析（防止软删后 username 复用，误并进同名在职账号）。
+ *
  *   npx tsx scripts/migrate-legacy/02_users.ts                 # dry-run + dev
  *   npx tsx scripts/migrate-legacy/02_users.ts --prod --apply  # 写 prod（先开隧道+设 PROD_DIRECT_URL）
  */
@@ -23,7 +28,12 @@ import { getCampusConfig } from "./campus-config";
 import type { Connection } from "mysql2/promise";
 
 // DEPT 改由 main 内 opts.deptId 提供（--dept 参数化）
-const mapStatus = (s: number) => (Number(s) === 0 ? 1 : 0); // 旧 0正常→新 1启用
+const mapStatus = (s: number) => (Number(s) === 0 ? 1 : 0); // 旧 0正常→新 1启用，旧 1停用→新 0停用
+// 离职判定（用户决策 2026-06-06）：旧库「停用」(status=1) 或「已删除」(deleted=1) 一律视为新系统「离职」(deletedAt 非null)。
+// deletedAt 时间源 = 旧库 login_date（末次登录，最接近离职前最后活跃；未登录过则回退迁移运行日）。
+//   旧库 update_time 实测 67% 被批量刷成迁移日，不反映真实离职，已弃用；deletedAt 仅审计意义，业务只用其非null性。
+// 取代旧 repair-deleted-sellers.ts 墓碑方案（deletedAt=NULL），由本脚本统一处理所有离职归属。
+const isLeftUser = (u: { status: unknown; deleted: unknown }) => Number(u.status) === 1 || Number(u.deleted) === 1;
 
 
 /** 查一列 bigint id 集合 */
@@ -68,7 +78,8 @@ async function main() {
 
   // ---- 2. 并集用户集合 ----
   const idSet = new Set<number>();
-  (await queryIds(legacy, `SELECT id uid FROM system_users WHERE dept_id=${DEPT} AND tenant_id=1 AND deleted=0`)).forEach((i) => idSet.add(i));
+  // 本 dept 全部用户：去掉 deleted=0 过滤，deleted=1（已离职）也纳入迁移（用户决策：迁入并标记离职）
+  (await queryIds(legacy, `SELECT id uid FROM system_users WHERE dept_id=${DEPT} AND tenant_id=1`)).forEach((i) => idSet.add(i));
   [...teacherIds, ...salesIds, ...receptionistIds].forEach((i) => idSet.add(i));
   if (leaderId) idSet.add(leaderId);
   console.log(`\n并集用户数 = ${idSet.size}（dept${DEPT} ∪ 业务引用 ∪ 校区负责人）`);
@@ -86,9 +97,11 @@ async function main() {
   // ---- 3. 拉取用户完整记录 ----
   const ids = [...idSet].join(",");
   const [users] = await legacy.query<any[]>(
-    `SELECT id, username, password, nickname, email, mobile, avatar, status, dept_id
-     FROM system_users WHERE id IN (${ids}) AND deleted=0 ORDER BY id`);
+    `SELECT id, username, password, nickname, email, mobile, avatar, status, dept_id, (deleted+0) deleted, login_date
+     FROM system_users WHERE id IN (${ids}) ORDER BY id`);
   await legacy.end();
+  // 离职时间回退值：旧库无末次登录(login_date)时统一用迁移运行日（单次取值，全批一致）
+  const migratedAt = new Date();
 
   // 角色分布预览
   const roleCount: Record<string, number> = {};
@@ -101,7 +114,7 @@ async function main() {
   console.log("角色反推分布:", JSON.stringify(roleCount), `| 无角色 ${noRole} 人`);
 
   const prisma = getPrisma(opts);
-  const stats = { created: 0, updated: 0, attached: 0, protectedSkip: 0, userRoles: 0, userCampuses: 0 };
+  const stats = { created: 0, updated: 0, attached: 0, protectedSkip: 0, userRoles: 0, userCampuses: 0, left: 0 };
   const conflicts: string[] = [];
   try {
     // 新系统 Role code→id
@@ -136,8 +149,17 @@ async function main() {
 
         let userId = idmap.get("user", oldId);
         // 解析现有账号（idmap 优先；username 兜底——更早校区因业务引用先把同 username 建过号）。
+        // idmap 按 dept 分文件、跨 dept 互相隔离，跨校区复用同一用户**全靠此 DB 查询**，离职账号也必须能复用，否则每个
+        // 引用它的校区都新建 → 重复用户。按在职/离职分流匹配，避免互相误并：
+        //  · 在职账号 → 只复用同名【在职】账号（deletedAt=null）
+        //  · 离职账号 → 只复用同名【离职】账号（deletedAt 非null）：绝不并入在职同名账号（旧库软删后 username 可复用，
+        //    findFirst(deletedAt:null) 会把两个不同的人合并），同时保证离职账号跨 dept 复用、不重复建。
+        //    残留局限：两个不同人若都离职且同 username 会被合并（username 兜底固有局限，概率极低且仅限离职账号；
+        //    彻底消除需在 User 表存 legacy oldId，留待真实迁移前评估）。
         if (!userId) {
-          const existing = await tx.user.findFirst({ where: { username, deletedAt: null }, select: { id: true } });
+          const existing = isLeftUser(u)
+            ? await tx.user.findFirst({ where: { username, deletedAt: { not: null } }, select: { id: true } })
+            : await tx.user.findFirst({ where: { username, deletedAt: null }, select: { id: true } });
           if (existing) userId = existing.id;
         }
         const exists = !!userId;
@@ -151,6 +173,8 @@ async function main() {
           continue;
         }
 
+        // 离职判定：停用(status=1) 或 已删除(deleted=1) → deletedAt=login_date(无则迁移日)；在职(status=0,deleted=0) → null
+        const left = isLeftUser(u);
         const data = {
           username,
           passwordHash: String(u.password), // $2a$ 原样
@@ -159,7 +183,9 @@ async function main() {
           email: (u.email as string) || null,
           mobile: (u.mobile as string) || null,
           campusId, // 主校区=当前校区
-          status: mapStatus(u.status),
+          // 离职账号一律停用（对齐前端 offboard「离职+停用」语义；否则 deleted=1 旧 status=0 经 mapStatus 会误成启用，UI 显示「启用+已离职」矛盾态）
+          status: left ? 0 : mapStatus(u.status),
+          deletedAt: left ? (u.login_date ? new Date(u.login_date) : migratedAt) : null,
         };
 
         // 是否写核心字段，由【本 dept 是否拥有该用户】= isHome 决定，**不**看 idmap 是否已有
@@ -174,10 +200,12 @@ async function main() {
         } else if (exists) {
           await tx.user.update({ where: { id: userId! }, data });
           stats.updated++;
+          if (left) stats.left++;
         } else {
           const created = await tx.user.create({ data });
           userId = created.id;
           stats.created++;
+          if (left) stats.left++;
         }
         idmap.set("user", oldId, userId!);
 
@@ -219,7 +247,7 @@ async function main() {
       }
     });
 
-    console.log(`\n统计: 新建 ${stats.created} / 更新(含本营认领) ${stats.updated} / 跨校区复用 ${stats.attached} / 系统账号保护跳过 ${stats.protectedSkip} | UserRole ${stats.userRoles} / UserCampus ${stats.userCampuses}`);
+    console.log(`\n统计: 新建 ${stats.created} / 更新(含本营认领) ${stats.updated} / 跨校区复用 ${stats.attached} / 系统账号保护跳过 ${stats.protectedSkip} | 其中标记离职 ${stats.left} 人（旧库 status=1 或 deleted=1）| UserRole ${stats.userRoles} / UserCampus ${stats.userCampuses}`);
     if (conflicts.length) {
       console.log(`\nℹ 跨校区借用账号 → 复用（已补 idmap/UserCampus/角色；核心字段与主校区不动，由其本营校区维护）:`);
       conflicts.forEach((c) => console.log(`   - ${c}`));

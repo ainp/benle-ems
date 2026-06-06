@@ -5,8 +5,13 @@ import { upsertUserDoc, deleteUserDoc, fireSearchSync } from "./search.service";
 
 // ========== 用户管理 ==========
 
-/** 状态筛选：onboard=在职(默认) / active=启用 / disabled=停用 / left=离职 / all=全部 */
-export type UserStatusFilter = "onboard" | "active" | "disabled" | "left" | "all";
+/**
+ * 用户状态是两个彼此独立的维度，不可混为一谈：
+ *  - 在职状态（deletedAt）：onboard=在职(默认) / left=离职(软删) / all=全部
+ *  - 账号状态（status）：    active=启用 / disabled=停用 / all=全部(默认)
+ */
+export type EmploymentFilter = "onboard" | "left" | "all";
+export type AccountFilter = "active" | "disabled" | "all";
 
 export async function queryUsers(params: {
   campusId?: string;
@@ -16,23 +21,25 @@ export async function queryUsers(params: {
   includeDeleted?: boolean;
   keyword?: string;
   roleCode?: string;
-  statusFilter?: UserStatusFilter;
+  employmentFilter?: EmploymentFilter;
+  accountFilter?: AccountFilter;
 }) {
-  const { campusId, campusIds, page, pageSize, includeDeleted, keyword, roleCode, statusFilter } = params;
+  const { campusId, campusIds, page, pageSize, includeDeleted, keyword, roleCode, employmentFilter, accountFilter } = params;
   const where: Record<string, unknown> = {};
 
-  // 状态筛选：statusFilter 优先；未显式指定时回退到 includeDeleted 老语义（仅看在职）
-  if (statusFilter) {
-    switch (statusFilter) {
-      case "active":   where.deletedAt = null; where.status = 1; break;
-      case "disabled": where.deletedAt = null; where.status = 0; break;
-      case "left":     where.deletedAt = { not: null }; break;
-      case "all":      break; // 不限
-      case "onboard":
-      default:         where.deletedAt = null; break;
-    }
-  } else if (!includeDeleted) {
-    where.deletedAt = null;
+  // 维度一：在职状态（deletedAt）。默认仅看在职；未显式指定时兼容旧 includeDeleted 语义。
+  switch (employmentFilter) {
+    case "left": where.deletedAt = { not: null }; break;
+    case "all":  break; // 不限
+    case "onboard": where.deletedAt = null; break;
+    default: if (!includeDeleted) where.deletedAt = null; break;
+  }
+  // 维度二：账号状态（status）。默认不限（启用+停用都看）。
+  switch (accountFilter) {
+    case "active":   where.status = 1; break;
+    case "disabled": where.status = 0; break;
+    case "all":
+    default: break; // 不限
   }
 
   // 校区 scope（campus_admin）与校区筛选都作用于 userCampuses，用 AND 数组求交避免同 key 覆盖
