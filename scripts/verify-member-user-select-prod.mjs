@@ -30,15 +30,20 @@ function psqlRemote(sql) {
   return execSync(`ssh -p ${VPS_PORT} ${VPS_USER}@${VPS_HOST} ${JSON.stringify(dockerCmd)}`, { encoding: "utf8" }).trim();
 }
 
-const TEST_ORG_ID = `t_msel_prod_${Date.now()}`;
-const TEST_ORG_CODE = `T_MSEL_${Date.now()}`;
+const TS = Date.now();
+const TEST_ORG_ID = `t_msel_prod_${TS}`;
+const TEST_ORG_CODE = `T_MSEL_${TS}`;
+const userHQId = `t_user_hq_prod_${TS}`;   // 纯 hq_admin scopeRole（无 super_admin 角色），验证投影门禁不误挡
+const userHQLogin = `tselhqp${TS}`;
 let createdUoId = null;
 
 function cleanup() {
   try {
     if (createdUoId) { psqlRemote(`DELETE FROM user_organizations WHERE id = '${createdUoId}'`); note(`cleanup: 删测试授权 ${createdUoId}`); }
+    psqlRemote(`DELETE FROM user_organizations WHERE "userId" = '${userHQId}'`);
+    psqlRemote(`DELETE FROM users WHERE id = '${userHQId}'`);
     psqlRemote(`DELETE FROM organizations WHERE id = '${TEST_ORG_ID}'`);
-    note("cleanup: 删临时 franchisee 主体");
+    note("cleanup: 删临时 franchisee 主体 + 临时 hq_admin 用户");
   } catch (e) { console.error("[cleanup]", e.message); }
 }
 
@@ -53,6 +58,9 @@ function cleanup() {
 
   // 临时 franchisee 主体（仅 1 行，测守卫用）
   psqlRemote(`INSERT INTO organizations (id, code, name, type, status, "dataOwnership", "createdAt", "updatedAt") VALUES ('${TEST_ORG_ID}', '${TEST_ORG_CODE}', '临时验证加盟商', 'franchisee', 1, 'shared', NOW(), NOW())`);
+  // 临时纯 hq_admin 用户：复用 admin 的 passwordHash（INSERT...SELECT 避 shell $ 展开损坏）+ hq_admin scopeRole（无 super_admin RBAC 角色）
+  psqlRemote(`INSERT INTO users (id, username, "passwordHash", nickname, status, "mustChangePassword", "createdAt", "updatedAt") SELECT '${userHQId}', '${userHQLogin}', "passwordHash", '临时总部验证${TS}', 1, false, NOW(), NOW() FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
+  psqlRemote(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('t_uo_hqp_${TS}', '${userHQId}', '${hqId}', 'hq_admin', NOW())`);
 
   const browser = await chromium.launch({ headless: true });
   try {
@@ -123,6 +131,26 @@ function cleanup() {
     } else {
       fail(`Case5 ❌ 通用模式泄露敏感字段：${JSON.stringify(s5)}`);
     }
+
+    // ===== Case 6: 投影门禁不误挡 — 纯 hq_admin scopeRole（无 super_admin 角色）调成员模式 → 200 且非空 =====
+    const hqCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+    const hqPage = await hqCtx.newPage();
+    await hqPage.goto(`${BASE}/login`);
+    await hqPage.fill('input[name="username"], input[type="text"]', userHQLogin);
+    await hqPage.fill('input[type="password"]', ADMIN_PASS);
+    await hqPage.click('button[type="submit"]');
+    await hqPage.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    const c6 = await hqPage.evaluate(async (orgId) => {
+      const r = await fetch(`/api/users?simple=true&organizationId=${orgId}`);
+      return { status: r.status, json: await r.json().catch(() => null) };
+    }, hqId);
+    const r6 = c6.json?.data ?? [];
+    if (c6.status === 200 && r6.length > 0 && "username" in r6[0]) {
+      ok(`Case6 投影门禁正确：hq_admin scopeRole（无 super_admin 角色）调成员模式 200 且看到 ${r6.length} 候选（org 级非空）`);
+    } else {
+      fail(`Case6 ❌ 误挡 hq_admin：status=${c6.status} 候选数=${r6.length} ${JSON.stringify(c6.json?.error ?? r6[0])}`);
+    }
+    await hqCtx.close();
 
   } finally {
     await browser.close();

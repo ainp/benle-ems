@@ -29,6 +29,11 @@
 - [x] dev `verify-member-user-select-dev.mjs` 升级 14/14 全绿（新增 Case12 通用模式无敏感字段 + Case13 teacher 调成员模式 403 + Case14 teacher 通用 simple 无回归；临时无权用户用 INSERT...SELECT 复制 admin hash 避开 shell `$` 展开损坏）+ prod smoke 5/5（加 Case5 通用模式不泄露 PII）；二次 ssh-deploy exit 0 + 健康门禁通过。
 - 注：仓库内既存多个 prod 脚本（backfill-schoolin/diagnose-homework-images 等）仍硬编码 `abc123abc` —— 历史遗留，本次未扩大改动范围，建议后续统一收口（轮换 prod 密码 + 全量改 env）。
 
+### Codex stop-time review 第三轮修复（2026-06-07，三次上线）—— 投影门禁误挡 hq_admin
+- [x] **门禁绕过投影**：新加的 `if (memberMode && !hasPermission(ctx.roles, "franchise:write"))` 用了**原始** `ctx.roles`，而 `franchise:write` 矩阵只列 super_admin、`hq_admin` 是 `UserOrganization.scopeRole` 靠 `getEffectiveRoles` 投影命中（withAuth 第 72 行正是这么做）。后果：纯 hq_admin（总部运营总监，无 super_admin RBAC 角色）调成员模式被误挡 403。修复：门禁改 `hasPermission(getEffectiveRoles(ctx.roles, ctx.scopeRoles), "franchise:write")`，与 withAuth 一致。
+- [x] **校区过滤同源误挡**：同一 `isSuper=isSuperAdmin(ctx.roles)`（原始角色）还驱动 `if (!isSuper) where.userCampuses=...` 校区范围过滤 → 纯 hq_admin（无校区）即便过了门禁也被限到空校区集 → 看到 0 候选。修复：成员管理模式不施加校区过滤（已有 franchise:write 闸门 + orgMembershipWhere 控范围）：`if (!memberMode && !isSuper) ...`。
+- [x] dev 15/15（新增 Case15：纯 hq_admin scopeRole 用户调成员模式 200 且看到 100 候选 org 级非空）+ prod smoke 6/6（新增 Case6：prod 临时 hq_admin 用户 200 + 100 候选）。三次 ssh-deploy exit 0 + 健康门禁通过。lessons #259 补通用教训 D。
+
 ## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
 
 ### 根因（已证实，dev 复现）

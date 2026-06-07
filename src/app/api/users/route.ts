@@ -3,7 +3,7 @@ import { queryUsers, createUser, updateUser, deleteUser } from "@/services/setti
 import { success, paginated, error, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
-import { isSuperAdmin, hasPermission } from "@/lib/permissions";
+import { isSuperAdmin, hasPermission, getEffectiveRoles } from "@/lib/permissions";
 import { scanUserActiveDependencies, formatDependencySummary } from "@/services/user-dependencies.service";
 import { orgMembershipWhere } from "@/services/user-organization.service";
 
@@ -25,11 +25,17 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       // 暴露面，必须 franchise:write 把关 —— 否则任意登录用户都能借 simple 收集全员
       // 登录名/手机号/校区分配（越权 PII 收集）。通用模式保持历史投影与上限不变。
       const memberMode = !!organizationId;
-      if (memberMode && !hasPermission(ctx.roles, "franchise:write")) {
+      // ⚠️ 必须经 getEffectiveRoles 投影 scopeRole（与 withAuth 权限校验一致）：franchise:write
+      // 矩阵只显式列 super_admin，但 hq_admin 是 UserOrganization.scopeRole（非 RBAC role），
+      // 靠投影命中。直接判 ctx.roles 会误挡「仅 hq_admin scopeRole、无 super_admin 角色」的总部运营总监。
+      if (memberMode && !hasPermission(getEffectiveRoles(ctx.roles, ctx.scopeRoles), "franchise:write")) {
         return forbidden("无权限: franchise:write");
       }
       const where: Record<string, unknown> = { status: 1, deletedAt: null };
-      if (!isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
+      // 通用模式：非超管限本人校区。成员管理模式不施加此过滤——operator 已过 franchise:write 闸门
+      // （super_admin 或经投影的 hq_admin，对主体内成员是 org 级管辖），范围交由 orgMembershipWhere 控制；
+      // 否则纯 hq_admin（无 super_admin 角色、无校区）的 isSuper=false 会被限到空校区集 → 看到空列表。
+      if (!memberMode && !isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
       if (campusId) where.userCampuses = { some: { campusId } };
       if (roleCode) where.userRoles = { some: { role: { code: roleCode } } };
       // 组织归属过滤与关键词都用 OR；同时存在时用 AND 合并避免互相覆盖

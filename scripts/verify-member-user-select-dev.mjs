@@ -41,6 +41,8 @@ const userFName = `测试游离Free${TS}`;
 const userFLogin = `tselfree${TS}`;
 const userNPId = `t_user_np_${TS}`;      // 无 franchise:write 的普通用户（教师），测越权门禁
 const userNPLogin = `tselnp${TS}`;
+const userHQId = `t_user_hq_${TS}`;      // 纯 hq_admin scopeRole（无 super_admin RBAC 角色），测投影门禁不误挡
+const userHQLogin = `tselhq${TS}`;
 
 function setupFixtures() {
   psql(`INSERT INTO organizations (id, code, name, type, status, "dataOwnership", "createdAt", "updatedAt") VALUES ('${orgAId}', 'T_A_${TS}', '测试加盟商A', 'franchisee', 1, 'shared', NOW(), NOW()), ('${orgBId}', 'T_B_${TS}', '测试加盟商B', 'franchisee', 1, 'shared', NOW(), NOW())`);
@@ -62,10 +64,10 @@ function setupFixtures() {
 
 function cleanup() {
   try {
-    psql(`DELETE FROM user_organizations WHERE "userId" IN ('${userBId}','${userFId}','${userNPId}')`);
+    psql(`DELETE FROM user_organizations WHERE "userId" IN ('${userBId}','${userFId}','${userNPId}','${userHQId}')`);
     psql(`DELETE FROM user_roles WHERE "userId" = '${userNPId}'`);
     psql(`DELETE FROM user_campuses WHERE "userId" IN ('${userBId}','${userFId}')`);
-    psql(`DELETE FROM users WHERE id IN ('${userBId}','${userFId}','${userNPId}')`);
+    psql(`DELETE FROM users WHERE id IN ('${userBId}','${userFId}','${userNPId}','${userHQId}')`);
     psql(`DELETE FROM campuses WHERE id IN ('${campusAId}','${campusBId}')`);
     psql(`DELETE FROM organizations WHERE id IN ('${orgAId}','${orgBId}')`);
     note("cleanup 完成");
@@ -77,6 +79,13 @@ function cleanup() {
 (async () => {
   const npReady = setupFixtures();
   const hqId = psql(`SELECT id FROM organizations WHERE code = 'HQ'`);
+  // 纯 hq_admin scopeRole 夹具（无 super_admin RBAC 角色）——验证投影门禁不误挡总部运营总监
+  let hqAdminReady = false;
+  if (hqId && psql(`SELECT 1 FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`)) {
+    psql(`INSERT INTO users (id, username, "passwordHash", nickname, status, "mustChangePassword", "createdAt", "updatedAt") SELECT '${userHQId}', '${userHQLogin}', "passwordHash", '测试总部${TS}', 1, false, NOW(), NOW() FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
+    psql(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('t_uo_hq_${TS}', '${userHQId}', '${hqId}', 'hq_admin', NOW())`);
+    hqAdminReady = true;
+  }
   const hqCampusId = psql(`SELECT id FROM campuses WHERE "organizationId" = '${hqId}' AND "deletedAt" IS NULL AND status = 1 LIMIT 1`);
   note(`orgA=${orgAId} orgB=${orgBId} HQ=${hqId} hqCampus=${hqCampusId || "(无)"}`);
 
@@ -204,6 +213,31 @@ function cleanup() {
       await npCtx.close();
     } else {
       note("Case13/14 临时无权用户夹具缺失（admin hash/teacher role 未取到），跳过");
+    }
+
+    // ===== Case 15: 投影门禁不误挡 — 纯 hq_admin scopeRole（无 super_admin 角色）调成员管理模式 → 200 =====
+    if (hqAdminReady) {
+      const hqCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const hqPage = await hqCtx.newPage();
+      await hqPage.goto(`${BASE}/login`);
+      await hqPage.fill('input[name="username"], input[type="text"]', userHQLogin);
+      await hqPage.fill('input[type="password"]', ADMIN_PASS);
+      await hqPage.click('button[type="submit"]');
+      await hqPage.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+      const c15 = await hqPage.evaluate(async (orgId) => {
+        const r = await fetch(`/api/users?simple=true&organizationId=${orgId}`);
+        return { status: r.status, json: await r.json().catch(() => null) };
+      }, hqId);
+      const r15 = c15.json?.data ?? [];
+      // 不仅要 200，还要真能看到 org 级候选（验证校区范围过滤在成员模式下被正确豁免，非空且含敏感字段）
+      if (c15.status === 200 && r15.length > 0 && "username" in r15[0]) {
+        ok(`Case15 投影门禁正确：hq_admin scopeRole（无 super_admin 角色、无校区）调成员模式通过 200 且看到 ${r15.length} 候选（org 级，非空）`);
+      } else {
+        fail(`Case15 ❌ 误挡 hq_admin：status=${c15.status} 候选数=${r15.length} ${JSON.stringify(c15.json?.error ?? r15[0])}`);
+      }
+      await hqCtx.close();
+    } else {
+      note("Case15 hq_admin 夹具缺失，跳过");
     }
 
   } finally {
