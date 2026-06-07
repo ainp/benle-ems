@@ -34,6 +34,12 @@
 - [x] **校区过滤同源误挡**：同一 `isSuper=isSuperAdmin(ctx.roles)`（原始角色）还驱动 `if (!isSuper) where.userCampuses=...` 校区范围过滤 → 纯 hq_admin（无校区）即便过了门禁也被限到空校区集 → 看到 0 候选。修复：成员管理模式不施加校区过滤（已有 franchise:write 闸门 + orgMembershipWhere 控范围）：`if (!memberMode && !isSuper) ...`。
 - [x] dev 15/15（新增 Case15：纯 hq_admin scopeRole 用户调成员模式 200 且看到 100 候选 org 级非空）+ prod smoke 6/6（新增 Case6：prod 临时 hq_admin 用户 200 + 100 候选）。三次 ssh-deploy exit 0 + 健康门禁通过。lessons #259 补通用教训 D。
 
+### Codex stop-time review 第四轮修复（2026-06-07）—— prod smoke 可能遗留临时 hq_admin 幽灵账号
+- [x] **隐患**：prod/dev 脚本的临时账号创建（复用 admin passwordHash → admin 密码即可登录）在 `try{}` **之外**，若某条 INSERT 抛错或 `chromium.launch` 失败，`finally` 的 cleanup 不执行 → prod 遗留「admin 密码可登录 + hq_admin 投影 super_admin」的幽灵账号（安全隐患）。
+- [x] **修复**：① 把「建夹具 + 浏览器」全纳入 `try`，`browser` 改可空、`finally` 必跑 cleanup；② cleanup 每条 DELETE 独立 `tryDel`（前一条失败不连累删幽灵账号那条）+ 优先 user_organizations→users 顺序；③ cleanup 末尾**二次校验**复用 admin hash 的临时账号 0 残留，残留即 `process.exitCode=1` 报红。
+- [x] dev 15/15 + prod smoke 6/6 全绿（cleanup 均打印「临时账号已彻底清除（二次校验 0 残留）」）；ssh 扫 prod 确认 `t_user_hq_prod_%`/`T_MSEL_%`/`t_uo_hqp_%` 三类**零遗留**。本轮仅改验证脚本（无 app 代码改动，无需重新部署）。lessons #259 补通用教训 E。
+- 过程小坑：dev 反复登录后偶发 401（lessons #141 chunk 漂移），`docker restart app-claude` 重建即恢复。
+
 ## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
 
 ### 根因（已证实，dev 复现）

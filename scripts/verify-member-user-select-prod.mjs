@@ -37,14 +37,23 @@ const userHQId = `t_user_hq_prod_${TS}`;   // 纯 hq_admin scopeRole（无 super
 const userHQLogin = `tselhqp${TS}`;
 let createdUoId = null;
 
+// 每条 DELETE 独立容错：某条失败不能连累后面，尤其「删幽灵 hq_admin 账号」绝不能因前一条抛错被跳过。
+function tryDel(sql, label) {
+  try { psqlRemote(sql); }
+  catch (e) { console.error(`[cleanup] ${label} 失败（请手动核查）:`, e.message); process.exitCode = 1; }
+}
 function cleanup() {
+  if (createdUoId) tryDel(`DELETE FROM user_organizations WHERE id = '${createdUoId}'`, "删测试授权");
+  // 先删 user_organizations（FK）再删 users，确保幽灵账号（admin 密码可登录）一定被清掉
+  tryDel(`DELETE FROM user_organizations WHERE "userId" = '${userHQId}'`, "删临时 hq_admin 关系");
+  tryDel(`DELETE FROM users WHERE id = '${userHQId}'`, "删临时 hq_admin 用户");
+  tryDel(`DELETE FROM organizations WHERE id = '${TEST_ORG_ID}'`, "删临时 franchisee 主体");
+  // 二次校验：确认幽灵账号真的不存在了（残留即 prod 安全隐患，立即报红）
   try {
-    if (createdUoId) { psqlRemote(`DELETE FROM user_organizations WHERE id = '${createdUoId}'`); note(`cleanup: 删测试授权 ${createdUoId}`); }
-    psqlRemote(`DELETE FROM user_organizations WHERE "userId" = '${userHQId}'`);
-    psqlRemote(`DELETE FROM users WHERE id = '${userHQId}'`);
-    psqlRemote(`DELETE FROM organizations WHERE id = '${TEST_ORG_ID}'`);
-    note("cleanup: 删临时 franchisee 主体 + 临时 hq_admin 用户");
-  } catch (e) { console.error("[cleanup]", e.message); }
+    const left = psqlRemote(`SELECT count(*) FROM users WHERE id = '${userHQId}'`);
+    if (left === "0") note("cleanup: 临时账号已彻底清除（二次校验 0 残留）");
+    else { console.error(`❌ cleanup 后仍残留临时 hq_admin 账号 ${userHQId}（count=${left}），请立即手动删除！`); process.exitCode = 1; }
+  } catch (e) { console.error("[cleanup] 残留校验失败:", e.message); process.exitCode = 1; }
 }
 
 (async () => {
@@ -56,14 +65,18 @@ function cleanup() {
   const [hqUserId, hqUserNick] = hqUserRow.split("|");
   note(`prod HQ=${hqId} hqUser=${hqUserId}(${hqUserNick}) hqCampus=${hqCampusId}`);
 
-  // 临时 franchisee 主体（仅 1 行，测守卫用）
-  psqlRemote(`INSERT INTO organizations (id, code, name, type, status, "dataOwnership", "createdAt", "updatedAt") VALUES ('${TEST_ORG_ID}', '${TEST_ORG_CODE}', '临时验证加盟商', 'franchisee', 1, 'shared', NOW(), NOW())`);
-  // 临时纯 hq_admin 用户：复用 admin 的 passwordHash（INSERT...SELECT 避 shell $ 展开损坏）+ hq_admin scopeRole（无 super_admin RBAC 角色）
-  psqlRemote(`INSERT INTO users (id, username, "passwordHash", nickname, status, "mustChangePassword", "createdAt", "updatedAt") SELECT '${userHQId}', '${userHQLogin}', "passwordHash", '临时总部验证${TS}', 1, false, NOW(), NOW() FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
-  psqlRemote(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('t_uo_hqp_${TS}', '${userHQId}', '${hqId}', 'hq_admin', NOW())`);
-
-  const browser = await chromium.launch({ headless: true });
+  // ⚠️ fixture 创建必须在 try 内：临时 hq_admin 复用 admin 的 passwordHash（admin 密码即可登录），
+  // 一旦 INSERT 抛错或 chromium.launch 失败而 cleanup 未跑，prod 就遗留一个「admin 密码可登录 +
+  // hq_admin 投影 super_admin」的幽灵账号。把建夹具 + 浏览器全纳入 try/finally，finally 必清理。
+  let browser;
   try {
+    // 临时 franchisee 主体（仅 1 行，测守卫用）
+    psqlRemote(`INSERT INTO organizations (id, code, name, type, status, "dataOwnership", "createdAt", "updatedAt") VALUES ('${TEST_ORG_ID}', '${TEST_ORG_CODE}', '临时验证加盟商', 'franchisee', 1, 'shared', NOW(), NOW())`);
+    // 临时纯 hq_admin 用户：复用 admin 的 passwordHash（INSERT...SELECT 避 shell $ 展开损坏）+ hq_admin scopeRole（无 super_admin RBAC 角色）
+    psqlRemote(`INSERT INTO users (id, username, "passwordHash", nickname, status, "mustChangePassword", "createdAt", "updatedAt") SELECT '${userHQId}', '${userHQLogin}', "passwordHash", '临时总部验证${TS}', 1, false, NOW(), NOW() FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
+    psqlRemote(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('t_uo_hqp_${TS}', '${userHQId}', '${hqId}', 'hq_admin', NOW())`);
+
+    browser = await chromium.launch({ headless: true });
     const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, ignoreHTTPSErrors: true });
     const page = await ctx.newPage();
     await page.goto(`${BASE}/login`);
@@ -153,7 +166,7 @@ function cleanup() {
     await hqCtx.close();
 
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
     cleanup();
   }
 

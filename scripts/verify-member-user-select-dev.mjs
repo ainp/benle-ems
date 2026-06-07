@@ -62,35 +62,46 @@ function setupFixtures() {
   return false;
 }
 
+// 每条 DELETE 独立容错：某条失败不连累后面，确保复用 admin hash 的临时用户（可登录）一定被清掉
+function tryDel(sql, label) {
+  try { psql(sql); }
+  catch (e) { console.error(`[cleanup] ${label} 失败（请手动核查）:`, e.message); process.exitCode = 1; }
+}
 function cleanup() {
+  tryDel(`DELETE FROM user_organizations WHERE "userId" IN ('${userBId}','${userFId}','${userNPId}','${userHQId}')`, "删授权关系");
+  tryDel(`DELETE FROM user_roles WHERE "userId" = '${userNPId}'`, "删角色关系");
+  tryDel(`DELETE FROM user_campuses WHERE "userId" IN ('${userBId}','${userFId}')`, "删校区关系");
+  tryDel(`DELETE FROM users WHERE id IN ('${userBId}','${userFId}','${userNPId}','${userHQId}')`, "删临时用户");
+  tryDel(`DELETE FROM campuses WHERE id IN ('${campusAId}','${campusBId}')`, "删临时校区");
+  tryDel(`DELETE FROM organizations WHERE id IN ('${orgAId}','${orgBId}')`, "删临时主体");
+  // 二次校验：复用 admin hash 的临时账号（userNPId/userHQId）必须 0 残留
   try {
-    psql(`DELETE FROM user_organizations WHERE "userId" IN ('${userBId}','${userFId}','${userNPId}','${userHQId}')`);
-    psql(`DELETE FROM user_roles WHERE "userId" = '${userNPId}'`);
-    psql(`DELETE FROM user_campuses WHERE "userId" IN ('${userBId}','${userFId}')`);
-    psql(`DELETE FROM users WHERE id IN ('${userBId}','${userFId}','${userNPId}','${userHQId}')`);
-    psql(`DELETE FROM campuses WHERE id IN ('${campusAId}','${campusBId}')`);
-    psql(`DELETE FROM organizations WHERE id IN ('${orgAId}','${orgBId}')`);
-    note("cleanup 完成");
-  } catch (e) {
-    console.error("[cleanup error]", e.message);
-  }
+    const left = psql(`SELECT count(*) FROM users WHERE id IN ('${userNPId}','${userHQId}')`);
+    if (left === "0") note("cleanup 完成（二次校验：可登录临时账号 0 残留）");
+    else { console.error(`❌ cleanup 后仍残留可登录临时账号（count=${left}），请手动删除！`); process.exitCode = 1; }
+  } catch (e) { console.error("[cleanup] 残留校验失败:", e.message); process.exitCode = 1; }
 }
 
 (async () => {
-  const npReady = setupFixtures();
-  const hqId = psql(`SELECT id FROM organizations WHERE code = 'HQ'`);
-  // 纯 hq_admin scopeRole 夹具（无 super_admin RBAC 角色）——验证投影门禁不误挡总部运营总监
+  // 夹具创建 + 浏览器全纳入 try/finally：临时用户复用 admin hash（admin 密码可登录），
+  // 任一步抛错都必须经 finally→cleanup 清理，否则遗留可登录幽灵账号。
+  let browser;
+  let npReady = false;
   let hqAdminReady = false;
-  if (hqId && psql(`SELECT 1 FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`)) {
-    psql(`INSERT INTO users (id, username, "passwordHash", nickname, status, "mustChangePassword", "createdAt", "updatedAt") SELECT '${userHQId}', '${userHQLogin}', "passwordHash", '测试总部${TS}', 1, false, NOW(), NOW() FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
-    psql(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('t_uo_hq_${TS}', '${userHQId}', '${hqId}', 'hq_admin', NOW())`);
-    hqAdminReady = true;
-  }
-  const hqCampusId = psql(`SELECT id FROM campuses WHERE "organizationId" = '${hqId}' AND "deletedAt" IS NULL AND status = 1 LIMIT 1`);
-  note(`orgA=${orgAId} orgB=${orgBId} HQ=${hqId} hqCampus=${hqCampusId || "(无)"}`);
-
-  const browser = await chromium.launch({ headless: true });
+  let hqId, hqCampusId;
   try {
+    npReady = setupFixtures();
+    hqId = psql(`SELECT id FROM organizations WHERE code = 'HQ'`);
+    // 纯 hq_admin scopeRole 夹具（无 super_admin RBAC 角色）——验证投影门禁不误挡总部运营总监
+    if (hqId && psql(`SELECT 1 FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`)) {
+      psql(`INSERT INTO users (id, username, "passwordHash", nickname, status, "mustChangePassword", "createdAt", "updatedAt") SELECT '${userHQId}', '${userHQLogin}', "passwordHash", '测试总部${TS}', 1, false, NOW(), NOW() FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
+      psql(`INSERT INTO user_organizations (id, "userId", "organizationId", "scopeRole", "createdAt") VALUES ('t_uo_hq_${TS}', '${userHQId}', '${hqId}', 'hq_admin', NOW())`);
+      hqAdminReady = true;
+    }
+    hqCampusId = psql(`SELECT id FROM campuses WHERE "organizationId" = '${hqId}' AND "deletedAt" IS NULL AND status = 1 LIMIT 1`);
+    note(`orgA=${orgAId} orgB=${orgBId} HQ=${hqId} hqCampus=${hqCampusId || "(无)"}`);
+
+    browser = await chromium.launch({ headless: true });
     const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     const page = await ctx.newPage();
     await page.goto(`${BASE}/login`);
@@ -241,7 +252,7 @@ function cleanup() {
     }
 
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
     cleanup();
   }
 
