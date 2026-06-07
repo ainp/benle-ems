@@ -1,5 +1,19 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-07：prod 凭据泄漏彻底收口（轮换密码 + 凭据集中 + pre-commit 防护）
+
+### 背景
+- 仓库 ~115 文件硬编码真实 prod admin 密码、~130 文件含 dev 默认密码，散落 git 历史几百 commit。光改当前文件不能消除历史泄漏。
+- 用户决策：① 现在轮换 prod 密码（让泄漏作废）② 不批量改存量（靠轮换 + 防护防新增）。
+
+### 执行（已完成）
+- [x] **① 轮换 prod + dev admin 密码**：生成强随机密码（base64url 24 位）→ bcrypt → psql 经 stdin 更新 passwordHash + credentialVersion+1（强制重登）。**用 bcrypt.compare 硬核验**（不信被污染的 stdout）：新密码匹配 ✅、旧默认密码作废 ✅、credentialVersion 自增。密码只存 gitignored `.env.test.local`。
+  - ⚠️ 首次轮换看似成功实则未持久化（stdout 乱码误导），靠 bcrypt.compare 复核才发现 → 重做 + 核验。教训沉淀 lessons #260。
+- [x] **② 凭据集中**：新建 `scripts/lib/test-creds.mjs`（先 env、后 gitignored .env.test.local，缺失报错；绝不硬编码）+ `.env.test.local.example` 模板 + `.env.test.local` 入 .gitignore。两个新 smoke 脚本接入 helper（不再 require env）。
+- [x] **③ 防再入库**：`.githooks/pre-commit` + `scripts/check-secrets.mjs`（仅扫暂存新增；规则 A 拦 .env*.local 真凭据文件、规则 B 拦硬编码密码/密钥赋值，排除 process.env/选择器/模板）+ `git config core.hooksPath .githooks` + package.json `prepare` 自动启用。三场景测试全过（拦文件/拦硬编码/不误伤）。
+- [x] dev + prod smoke 经 helper 新密码端到端全绿。
+- 存量 240 文件字面量按用户决策保留（轮换后已是死字符串；pre-commit 仅防新增）。git 历史未清洗（轮换后旧密码已死，filter-repo 成本高收益低）。
+
 ## 2026-06-06：加盟商/总部 成员管理 用户选择器（归属过滤 + 可搜索 + HQ 校区筛选）
 
 ### 背景与根因

@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "prepare": "git config core.hooksPath .githooks || true",
     "prebuild": "node scripts/check-cron-catalog-sync.mjs",
     "build": "next build",
     "start": "next start",

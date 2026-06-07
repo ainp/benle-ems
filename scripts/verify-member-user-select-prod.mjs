@@ -9,12 +9,12 @@
 
 import { chromium } from "playwright";
 import { execSync } from "node:child_process";
+import { adminPass } from "./lib/test-creds.mjs";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-// 不硬编码 prod 密码（硬编码=入库泄漏）。从 env 读取：ADMIN_PASS=*** node scripts/verify-member-user-select-prod.mjs
-const ADMIN_PASS = process.env.ADMIN_PASS;
-if (!ADMIN_PASS) { console.error("❌ 需设置环境变量 ADMIN_PASS（prod admin 登录密码）"); process.exit(2); }
+// 密码不硬编码：经 helper 从 ADMIN_PASS env 或 gitignored .env.test.local 读
+const ADMIN_PASS = adminPass();
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";
 const VPS_USER = process.env.VPS_USER ?? "deploy";
 const VPS_PORT = process.env.VPS_PORT ?? "22";

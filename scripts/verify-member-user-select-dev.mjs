@@ -8,13 +8,12 @@
 
 import { chromium } from "playwright";
 import { execSync } from "node:child_process";
+import { adminPass } from "./lib/test-creds.mjs";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-// 不硬编码密码（dev 为 prod 完整镜像，密码即 prod 凭据，硬编码=入库泄漏）。从 env 读取：
-//   ADMIN_PASS=*** node scripts/verify-member-user-select-dev.mjs
-const ADMIN_PASS = process.env.ADMIN_PASS;
-if (!ADMIN_PASS) { console.error("❌ 需设置环境变量 ADMIN_PASS（admin 登录密码）"); process.exit(2); }
+// 密码不硬编码（dev 为 prod 完整镜像，密码即 prod 凭据）：经 helper 从 ADMIN_PASS env 或 gitignored .env.test.local 读
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

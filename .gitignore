@@ -11,6 +11,7 @@ out/
 .env.development.local
 .env.production.local
 .env.production.local.*
+.env.test.local
 .env.*.bak
 .env.*.bak.*
 # 例外：sops + age 加密版本可提交 Git（W6）
