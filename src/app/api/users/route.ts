@@ -18,16 +18,23 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     if (simple) {
       const isSuper = isSuperAdmin(ctx.roles);
       const roleCode = sp.get("roleCode") || undefined;
-      // 成员管理用：按被编辑主体过滤归属（属于该 org ∪ 游离）+ 关键词搜索（昵称/登录名/手机号）
       const organizationId = sp.get("organizationId") || undefined;
       const keyword = sp.get("keyword")?.trim() || undefined;
+      // 成员管理模式（带 organizationId）：按被编辑主体过滤归属 + 关键词搜索，并返回
+      // 登录名/手机号/校区等敏感字段。这些字段超出通用 simple 选择器（仅 id+nickname）的
+      // 暴露面，必须 franchise:write 把关 —— 否则任意登录用户都能借 simple 收集全员
+      // 登录名/手机号/校区分配（越权 PII 收集）。通用模式保持历史投影与上限不变。
+      const memberMode = !!organizationId;
+      if (memberMode && !hasPermission(ctx.roles, "franchise:write")) {
+        return forbidden("无权限: franchise:write");
+      }
       const where: Record<string, unknown> = { status: 1, deletedAt: null };
       if (!isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
       if (campusId) where.userCampuses = { some: { campusId } };
       if (roleCode) where.userRoles = { some: { role: { code: roleCode } } };
       // 组织归属过滤与关键词都用 OR；同时存在时用 AND 合并避免互相覆盖
       const andClauses: Record<string, unknown>[] = [];
-      if (organizationId) andClauses.push({ OR: orgMembershipWhere(organizationId) });
+      if (memberMode) andClauses.push({ OR: orgMembershipWhere(organizationId!) });
       if (keyword) {
         andClauses.push({
           OR: [
@@ -40,12 +47,17 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (andClauses.length) where.AND = andClauses;
       const users = await prisma.user.findMany({
         where,
-        select: {
-          id: true, nickname: true, username: true, mobile: true,
-          userCampuses: { select: { campus: { select: { id: true, name: true } } } },
-        },
+        // 通用模式仅暴露 id+nickname（与历史一致，不向普通登录用户泄露 PII）；
+        // 成员管理模式才返回敏感字段
+        select: memberMode
+          ? {
+              id: true, nickname: true, username: true, mobile: true,
+              userCampuses: { select: { campus: { select: { id: true, name: true } } } },
+            }
+          : { id: true, nickname: true },
         orderBy: { nickname: "asc" },
-        take: keyword ? 50 : 100,
+        // 通用模式保持历史 take:200（避免 discount-policy 等调用方候选被截断回归）
+        take: memberMode ? (keyword ? 50 : 100) : 200,
       });
       return success(users);
     }

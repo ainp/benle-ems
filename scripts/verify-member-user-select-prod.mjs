@@ -12,7 +12,9 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+// 不硬编码 prod 密码（硬编码=入库泄漏）。从 env 读取：ADMIN_PASS=*** node scripts/verify-member-user-select-prod.mjs
+const ADMIN_PASS = process.env.ADMIN_PASS;
+if (!ADMIN_PASS) { console.error("❌ 需设置环境变量 ADMIN_PASS（prod admin 登录密码）"); process.exit(2); }
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";
 const VPS_USER = process.env.VPS_USER ?? "deploy";
 const VPS_PORT = process.env.VPS_PORT ?? "22";
@@ -111,6 +113,15 @@ function cleanup() {
     } else {
       fail("Case4 ❌ 归属守卫未部署：HQ 员工被授权进 franchisee");
       createdUoId = c4.json?.data?.id ?? null;
+    }
+
+    // ===== Case 5: 通用模式（无 organizationId）只返回 id+nickname，不泄露 username/mobile/userCampuses =====
+    const c5 = await getUsers(`simple=true&roleCode=teacher`);
+    const s5 = (c5.json?.data ?? [])[0];
+    if (s5 && !("username" in s5) && !("mobile" in s5) && !("userCampuses" in s5)) {
+      ok("Case5 通用 simple 模式仅 id+nickname（不向普通调用方泄露 PII）");
+    } else {
+      fail(`Case5 ❌ 通用模式泄露敏感字段：${JSON.stringify(s5)}`);
     }
 
   } finally {

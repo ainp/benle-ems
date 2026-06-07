@@ -11,7 +11,10 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc"; // dev 为 prod 完整镜像，密码同 prod
+// 不硬编码密码（dev 为 prod 完整镜像，密码即 prod 凭据，硬编码=入库泄漏）。从 env 读取：
+//   ADMIN_PASS=*** node scripts/verify-member-user-select-dev.mjs
+const ADMIN_PASS = process.env.ADMIN_PASS;
+if (!ADMIN_PASS) { console.error("❌ 需设置环境变量 ADMIN_PASS（admin 登录密码）"); process.exit(2); }
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
@@ -36,6 +39,8 @@ const userBLogin = `tselbob${TS}`;
 const userBMobile = `1390000${String(TS).slice(-4)}`;
 const userFName = `测试游离Free${TS}`;
 const userFLogin = `tselfree${TS}`;
+const userNPId = `t_user_np_${TS}`;      // 无 franchise:write 的普通用户（教师），测越权门禁
+const userNPLogin = `tselnp${TS}`;
 
 function setupFixtures() {
   psql(`INSERT INTO organizations (id, code, name, type, status, "dataOwnership", "createdAt", "updatedAt") VALUES ('${orgAId}', 'T_A_${TS}', '测试加盟商A', 'franchisee', 1, 'shared', NOW(), NOW()), ('${orgBId}', 'T_B_${TS}', '测试加盟商B', 'franchisee', 1, 'shared', NOW(), NOW())`);
@@ -43,13 +48,24 @@ function setupFixtures() {
   // userB：仅挂 B 校区；userF：游离无校区
   psql(`INSERT INTO users (id, username, "passwordHash", nickname, mobile, status, "createdAt", "updatedAt") VALUES ('${userBId}', '${userBLogin}', 'x', '${userBName}', '${userBMobile}', 1, NOW(), NOW()), ('${userFId}', '${userFLogin}', 'x', '${userFName}', NULL, 1, NOW(), NOW())`);
   psql(`INSERT INTO user_campuses (id, "userId", "campusId", "createdAt") VALUES ('t_uc_${TS}', '${userBId}', '${campusBId}', NOW())`);
+  // 临时无权用户：复用 admin 的 passwordHash（同 ADMIN_PASS 可登录）+ teacher 角色（无 franchise:write）
+  // ⚠️ hash 含 $2a$12$… 经 docker exec 双引号传参会被 shell 当变量展开而损坏 → 用 INSERT...SELECT 让 hash 不出 SQL
+  const teacherRoleId = psql(`SELECT id FROM roles WHERE code = 'teacher' LIMIT 1`);
+  const adminExists = psql(`SELECT 1 FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
+  if (teacherRoleId && adminExists) {
+    psql(`INSERT INTO users (id, username, "passwordHash", nickname, status, "mustChangePassword", "createdAt", "updatedAt") SELECT '${userNPId}', '${userNPLogin}', "passwordHash", '测试无权${TS}', 1, false, NOW(), NOW() FROM users WHERE username = 'admin' AND "deletedAt" IS NULL LIMIT 1`);
+    psql(`INSERT INTO user_roles (id, "userId", "roleId", "createdAt") VALUES ('t_ur_${TS}', '${userNPId}', '${teacherRoleId}', NOW())`);
+    return true;
+  }
+  return false;
 }
 
 function cleanup() {
   try {
-    psql(`DELETE FROM user_organizations WHERE "userId" IN ('${userBId}','${userFId}')`);
+    psql(`DELETE FROM user_organizations WHERE "userId" IN ('${userBId}','${userFId}','${userNPId}')`);
+    psql(`DELETE FROM user_roles WHERE "userId" = '${userNPId}'`);
     psql(`DELETE FROM user_campuses WHERE "userId" IN ('${userBId}','${userFId}')`);
-    psql(`DELETE FROM users WHERE id IN ('${userBId}','${userFId}')`);
+    psql(`DELETE FROM users WHERE id IN ('${userBId}','${userFId}','${userNPId}')`);
     psql(`DELETE FROM campuses WHERE id IN ('${campusAId}','${campusBId}')`);
     psql(`DELETE FROM organizations WHERE id IN ('${orgAId}','${orgBId}')`);
     note("cleanup 完成");
@@ -59,7 +75,7 @@ function cleanup() {
 }
 
 (async () => {
-  setupFixtures();
+  const npReady = setupFixtures();
   const hqId = psql(`SELECT id FROM organizations WHERE code = 'HQ'`);
   const hqCampusId = psql(`SELECT id FROM campuses WHERE "organizationId" = '${hqId}' AND "deletedAt" IS NULL AND status = 1 LIMIT 1`);
   note(`orgA=${orgAId} orgB=${orgBId} HQ=${hqId} hqCampus=${hqCampusId || "(无)"}`);
@@ -152,6 +168,42 @@ function cleanup() {
       else fail("Case11 ❌ 校区筛选返回了不属于该校区的用户");
     } else {
       note("Case11 无 HQ 校区夹具，跳过");
+    }
+
+    // ===== Case 12: 通用模式（无 organizationId）只返回 id+nickname，不泄露 username/mobile/userCampuses =====
+    const c12 = await getUsers(`simple=true&roleCode=teacher`);
+    const sample = (c12.json?.data ?? [])[0];
+    if (sample && !("username" in sample) && !("mobile" in sample) && !("userCampuses" in sample)) {
+      ok("Case12 通用 simple 模式仅 id+nickname（不向普通调用方泄露 PII）");
+    } else {
+      fail(`Case12 ❌ 通用模式泄露敏感字段：${JSON.stringify(sample)}`);
+    }
+
+    // ===== Case 13: 越权门禁 — 无 franchise:write 的用户调成员管理模式 → 403 =====
+    if (npReady) {
+      const npCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const npPage = await npCtx.newPage();
+      await npPage.goto(`${BASE}/login`);
+      await npPage.fill('input[name="username"], input[type="text"]', userNPLogin);
+      await npPage.fill('input[type="password"]', ADMIN_PASS);
+      await npPage.click('button[type="submit"]');
+      await npPage.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+      const c13 = await npPage.evaluate(async (orgId) => {
+        const r = await fetch(`/api/users?simple=true&organizationId=${orgId}`);
+        return { status: r.status, json: await r.json().catch(() => null) };
+      }, orgBId);
+      // 也确认该用户仍能用通用 simple（教师选择器场景不受影响）
+      const c13b = await npPage.evaluate(async () => {
+        const r = await fetch(`/api/users?simple=true&roleCode=teacher`);
+        return { status: r.status };
+      });
+      if (c13.status === 403) ok(`Case13 越权门禁：teacher 调成员管理模式被拒 403（${c13.json?.error?.message ?? "—"}）`);
+      else fail(`Case13 ❌ 应 403，实际 ${c13.status}：${JSON.stringify(c13.json)}`);
+      if (c13b.status === 200) ok("Case14 teacher 仍可用通用 simple 选择器（无回归）");
+      else fail(`Case14 ❌ 通用 simple 对 teacher 回归：${c13b.status}`);
+      await npCtx.close();
+    } else {
+      note("Case13/14 临时无权用户夹具缺失（admin hash/teacher role 未取到），跳过");
     }
 
   } finally {

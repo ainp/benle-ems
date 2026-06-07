@@ -23,6 +23,12 @@
 - [x] tsc 0 错
 - [x] **prod 已上线 (2026-06-07)**：ssh-deploy exit 0 + 5 容器健康门禁通过 + ems_app 业务连接稳定 + BullMQ 日志清白 + 种子幂等；prod smoke `verify-member-user-select-prod.mjs` 4/4 全绿（字段契约 100 候选含 username/mobile/userCampuses + keyword 命中 + HQ 校区筛选 18 人 + 归属守卫拒绝 HQ 员工授权进异主体，临时 franchisee 写后即删）
 
+### Codex stop-time review 修复（2026-06-07，二次上线）
+- [x] **越权 PII 暴露**：simple 投影加 username/mobile/userCampuses 时未分模式 → 任意登录用户（教师/销售）借 simple（仅需登录、无权限点）即可收集全员登录名/手机号/校区分配。修复：拆「成员管理模式（带 organizationId）」vs「通用模式」——成员管理模式要求 `franchise:write`（仅 super_admin/hq_admin，恰为成员管理页准入门槛，零误伤）且独享敏感字段投影 + keyword?50:100；通用模式恢复历史 `{id,nickname}` + take:200（所有 teacher/sales 选择器调用方零回归零暴露）。
+- [x] **凭据泄漏**：两个 verify 脚本硬编码 prod admin 密码 `abc123abc`（dev 为 prod 镜像，密码即 prod 凭据）。改为强制从 `ADMIN_PASS` env 读取，缺失即 exit 2。
+- [x] dev `verify-member-user-select-dev.mjs` 升级 14/14 全绿（新增 Case12 通用模式无敏感字段 + Case13 teacher 调成员模式 403 + Case14 teacher 通用 simple 无回归；临时无权用户用 INSERT...SELECT 复制 admin hash 避开 shell `$` 展开损坏）+ prod smoke 5/5（加 Case5 通用模式不泄露 PII）；二次 ssh-deploy exit 0 + 健康门禁通过。
+- 注：仓库内既存多个 prod 脚本（backfill-schoolin/diagnose-homework-images 等）仍硬编码 `abc123abc` —— 历史遗留，本次未扩大改动范围，建议后续统一收口（轮换 prod 密码 + 全量改 env）。
+
 ## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
 
 ### 根因（已证实，dev 复现）
