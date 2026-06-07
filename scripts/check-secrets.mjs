@@ -1,7 +1,7 @@
 // pre-commit 密钥扫描：只看【本次暂存的新增内容】，不碰存量历史（存量字面量留作历史噪音，见 lessons #259）。
-// 两条规则，低误报：
+// 两条规则：
 //   A. 禁止把真凭据文件（.env*.local，非 .enc）加入提交。
-//   B. 禁止新增行硬编码密码/密钥（password/secret/token/api_key = "明文"），排除 process.env / 选择器 / 模板占位。
+//   B. 禁止硬编码明文密码（覆盖 fallback / 直接赋值 / fill 内联三类写法，见下方 DETECTORS）。
 // 应急绕过：git commit --no-verify（仅在确认无密钥时）。
 import { execSync } from "node:child_process";
 
@@ -16,22 +16,37 @@ for (const f of stagedFiles) {
   }
 }
 
-// ── 规则 B：新增行硬编码密码/密钥 ──
-// 匹配 key = "value(≥6)"；排除从 env 读取、UI 选择器、模板占位等明显非密钥场景
-// 密钥词作为 LHS 标识符尾部即可命中（捕获 ADMIN_PASS / DB_PASSWORD / apiKey 等，含下划线）。
-// 不收 bare key/token，避免 monkey/broken/tokenize 等误报；api_key/access_token 等显式组合仍收。
-const SECRET_RE = /(password|passwd|pwd|pass|secret|api_?key|access_?token|auth_?token|secret_?key|credential)\s*[:=]\s*[`'"][^`'"\n]{6,}[`'"]/i;
-const SAFE_RE = /(process\.env|import\.meta\.env|input\[type=|placeholder|\.example|<password>|xxx+|\$\{|REDACTED|your[_-]?password|example\.com)/i;
+// ── 规则 B：硬编码明文密码（多写法）──
+// 覆盖仓库实际出现的写法（lessons #260 教训 D）：① KEY = process.env.X ?? "明文"（fallback，旧 hook 漏检）
+// ② KEY = "明文" / key: "明文"  ③ page.fill('..password..', "明文")（内联第二参数，旧 hook 漏检）。
+// 豁免按【引号内的值】判定（占位/示例），而非「整行含安全词就豁免」——后者正是旧 hook 漏掉 ①③ 的根因
+// （`?? "明文"` 行含 process.env、`fill('input[type=password]', "明文")` 行含选择器，都被整行豁免了）。
+const KEY = "pass(word|wd)?|pwd|secret|api_?key|access_?token|auth_?token|secret_?key|credential";
+const Q = "[`'\"]([^`'\"\\n]{4,})[`'\"]"; // 捕获组 = 引号内明文（≥4 字符）
+const DETECTORS = [
+  new RegExp(`(${KEY})\\w*\\s*=[^;\\n]*\\?\\?\\s*${Q}`, "i"), // ① ?? "明文" fallback
+  new RegExp(`(${KEY})\\s*[:=]\\s*${Q}`, "i"),               // ② KEY = / key: "明文"
+  new RegExp(`\\.fill\\([^)]*(password|passwd|pwd)[^,)]*,\\s*${Q}\\s*\\)`, "i"), // ③ fill('..pwd..', "明文")
+];
+// 判的是「引号内的值本身」是否占位/示例，而非整行
+const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false)$/i;
 
 let diff = "";
-try { diff = sh("git diff --cached --unified=0 --diff-filter=ACM -- '*.ts' '*.tsx' '*.js' '*.mjs' '*.cjs' '*.sh' '*.json' '*.yml' '*.yaml'"); } catch { /* 无匹配文件 */ }
+try { diff = sh("git diff --cached --unified=0 --diff-filter=ACM"); } catch { /* 无暂存 */ }
 let curFile = "";
 for (const line of diff.split("\n")) {
   if (line.startsWith("+++ b/")) { curFile = line.slice(6); continue; }
   if (!line.startsWith("+") || line.startsWith("+++")) continue;
   const added = line.slice(1);
-  if (SECRET_RE.test(added) && !SAFE_RE.test(added)) {
-    fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);
+  for (const re of DETECTORS) {
+    const m = re.exec(added);
+    if (m) {
+      const val = (m[m.length - 1] || "").trim(); // 最后一个捕获组 = 引号内明文
+      if (val && !PLACEHOLDER.test(val)) {
+        fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);
+        break;
+      }
+    }
   }
 }
 
