@@ -252,7 +252,8 @@ function cleanup() {
     }
 
   } finally {
-    if (browser) await browser.close();
+    // browser.close 独立容错：它抛错（浏览器崩溃/超时）绝不能阻断 cleanup（清幽灵账号是第一要务）
+    try { if (browser) await browser.close(); } catch (e) { console.error("[browser.close]", e.message); }
     cleanup();
   }
 

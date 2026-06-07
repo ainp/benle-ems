@@ -40,6 +40,11 @@
 - [x] dev 15/15 + prod smoke 6/6 全绿（cleanup 均打印「临时账号已彻底清除（二次校验 0 残留）」）；ssh 扫 prod 确认 `t_user_hq_prod_%`/`T_MSEL_%`/`t_uo_hqp_%` 三类**零遗留**。本轮仅改验证脚本（无 app 代码改动，无需重新部署）。lessons #259 补通用教训 E。
 - 过程小坑：dev 反复登录后偶发 401（lessons #141 chunk 漂移），`docker restart app-claude` 重建即恢复。
 
+### Codex stop-time review 第五轮修复（2026-06-07）—— cleanup 仍可能被 browser.close 阻断
+- [x] **隐患**：`finally{ if(browser) await browser.close(); cleanup(); }` 中 `browser.close()` 在 cleanup **之前**，若它抛错（浏览器崩溃/超时）会中断 finally → cleanup 不执行 → 仍遗留幽灵账号。
+- [x] **修复**：`browser.close()` 包独立 `try/catch`（吞错只打日志），cleanup 紧随其后必跑（cleanup 是 DB 清理、不依赖 browser）。两脚本同改。
+- [x] dev 15/15 + prod smoke 6/6 全绿，cleanup 均 0 残留。本轮仅改验证脚本（无 app 代码改动）。lessons #259 教训 E 补「browser.close 须独立容错」。
+
 ## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
 
 ### 根因（已证实，dev 复现）
