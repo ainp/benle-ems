@@ -37,9 +37,12 @@ const TOKEN = /['"]([A-Za-z0-9._\-!@#$%^&*+=/]{6,})['"]/g;
 //     这样把弱口令直接赋给 secret 变量这类真硬编码不会被放行。
 const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*)$/i;
 // CLI 长选项 kebab 名如 --password / --no-smoke。【大小写敏感】（独立于 PLACEHOLDER 的 /i）：必须双破折号 +
-// 纯【小写】字母/连字符。带数字/大写/符号者（真实强密码特征，如 --Ab3xy / --SecretPass）不豁免，仍会被拦
-// （Codex stop-gate：旧版混进 PLACEHOLDER 的 /i 使 [a-z] 大小写不敏感，漏放 --大写 密码）。
+// 纯【小写】字母/连字符。带数字/大写/符号者（真实强密码特征，如 --Ab3xy / --SecretPass）不豁免，仍会被拦。
+// 仅形状还不够——纯小写 --supersecret 形如 flag 却可能是硬编码密钥（Codex stop-gate）。故再加【位置】条件：
+// 只有当该字面量紧跟在 arg 解析调用（getOpt(/indexOf(/argv… ）之后才豁免；赋值/属性值/密钥 sink（hash(/login(）
+// 位置一律不豁免。两者皆满足才认定为 flag 名。
 const CLI_FLAG = /^--[a-z][a-z-]*$/;
+const ARG_PARSER_BEFORE = /(?:get_?opt|get_?arg|get_?option|index_?of|includes|has_?flag|get_?flag|argv|args)\s*\(\s*$/i;
 // DOM 属性名：紧跟在 token 左引号前的这些属性（type="password" / name="..." 等）是字段标识，非密钥 → 跳过。
 const DOM_ATTR_BEFORE = /(?:type|name|id|class|placeholder|role|for|aria-[\w-]+|data-[\w-]+)\s*=\s*$/i;
 // 已轮换死密码：任何写法/注释出现即拦（防 copy 旧脚本）。拼接构造，避免本文件源码出现连续字面量而自拦。
@@ -63,11 +66,12 @@ for (const line of diff.split("\n")) {
     let m;
     while ((m = TOKEN.exec(added)) !== null) {
       const val = m[1].trim();
-      // 位置豁免：左引号前紧跟 DOM 属性名（type="password" 等）→ 是字段标识不是密钥，跳过。
+      const before = added.slice(0, m.index); // 该字面量左引号之前的内容（用于位置判定）
+      // 位置豁免①：左引号前紧跟 DOM 属性名（type="password" 等）→ 是字段标识不是密钥，跳过。
       // 用位置而非值，避免误伤把弱口令直接赋给 secret 变量这类真硬编码（Codex stop-gate）。
-      if (DOM_ATTR_BEFORE.test(added.slice(0, m.index))) continue;
-      // CLI 长选项名（大小写敏感纯小写 kebab）跳过；--大写/--含数字 的串不在此列，照常进入下方拦截。
-      if (CLI_FLAG.test(val)) continue;
+      if (DOM_ATTR_BEFORE.test(before)) continue;
+      // 位置豁免②：纯小写 kebab【且】紧跟 arg 解析调用 → CLI flag 名。纯小写 --串在赋值/sink 位置不豁免，仍拦。
+      if (CLI_FLAG.test(val) && ARG_PARSER_BEFORE.test(before)) continue;
       // 须含 ≥1 字母数字（排除 "------" / "======" 等纯符号分隔线/装饰）
       if (val && /[A-Za-z0-9]/.test(val) && !PLACEHOLDER.test(val)) {
         fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);
