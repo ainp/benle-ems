@@ -32,13 +32,15 @@ const CTX = [
 // !@#$%^&* 等开头（旧版强制首字符字母数字，漏掉 "!Secret123" 这类，Codex 第十轮）；纯符号串（如 "------"）
 // 由下方「须含 ≥1 字母数字」过滤。不含 backtick：避免 markdown/注释内联代码 `a.b.c` 误报。
 const TOKEN = /['"]([A-Za-z0-9._\-!@#$%^&*+=/]{6,})['"]/g;
-// 占位/非密码字面量豁免。新增豁免【刻意收窄】，避免漏掉真实密码（Codex stop-gate）：
-//   • --[a-z][a-z0-9-]* —— CLI 长选项 kebab 名如 --password / --no-smoke。【双】破折号约定：
-//     单破折号开头的随机串（如以 - 起头的 base64url 强密码）不在此列，仍会被拦。短选项 -p
-//     仅 2 字符 < TOKEN 6 字符下限，本就不会被 token 化，无需豁免。
-//   • password —— 仅这一个字段名词（input[type="password"] 选择器误报）。不放行 pwd/passwd/username
-//     等未在本仓 CTX 行出现的词，避免无谓扩大豁免面。
-const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*|--[a-z][a-z0-9-]*|password)$/i;
+// 占位/非密码字面量豁免。豁免【刻意收窄】，避免漏掉真实密码（Codex stop-gate）：
+//   • --[a-z][a-z-]* —— CLI 长选项 kebab 名如 --password / --no-smoke：【双】破折号 + 纯小写字母/连字符。
+//     带数字/大写/符号（即真实强密码特征，如 base64url 生成的 --Ab3xy）一律不在此列，仍会被拦；
+//     单破折号串、短选项 -p（2 字符 < TOKEN 6 下限，本就不 token 化）亦不豁免。
+//   • DOM 属性值（type="password" 等选择器里的 password）不靠值豁免，而靠【位置】跳过（见下方 token 循环），
+//     这样把弱口令直接赋给 secret 变量这类真硬编码不会被放行。
+const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*|--[a-z][a-z-]*)$/i;
+// DOM 属性名：紧跟在 token 左引号前的这些属性（type="password" / name="..." 等）是字段标识，非密钥 → 跳过。
+const DOM_ATTR_BEFORE = /(?:type|name|id|class|placeholder|role|for|aria-[\w-]+|data-[\w-]+)\s*=\s*$/i;
 // 已轮换死密码：任何写法/注释出现即拦（防 copy 旧脚本）。拼接构造，避免本文件源码出现连续字面量而自拦。
 const DEAD_LITERALS = [new RegExp("abc" + "123abc")];
 
@@ -60,6 +62,9 @@ for (const line of diff.split("\n")) {
     let m;
     while ((m = TOKEN.exec(added)) !== null) {
       const val = m[1].trim();
+      // 位置豁免：左引号前紧跟 DOM 属性名（type="password" 等）→ 是字段标识不是密钥，跳过。
+      // 用位置而非值，避免误伤把弱口令直接赋给 secret 变量这类真硬编码（Codex stop-gate）。
+      if (DOM_ATTR_BEFORE.test(added.slice(0, m.index))) continue;
       // 须含 ≥1 字母数字（排除 "------" / "======" 等纯符号分隔线/装饰）
       if (val && /[A-Za-z0-9]/.test(val) && !PLACEHOLDER.test(val)) {
         fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);
