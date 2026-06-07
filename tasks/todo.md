@@ -45,6 +45,11 @@
 - [x] **修复**：`browser.close()` 包独立 `try/catch`（吞错只打日志），cleanup 紧随其后必跑（cleanup 是 DB 清理、不依赖 browser）。两脚本同改。
 - [x] dev 15/15 + prod smoke 6/6 全绿，cleanup 均 0 残留。本轮仅改验证脚本（无 app 代码改动）。lessons #259 教训 E 补「browser.close 须独立容错」。
 
+### Codex stop-time review 第六轮修复（2026-06-07）—— browser.close 挂起(hang)仍能阻塞 cleanup
+- [x] **隐患**：第五轮的 `try{ await browser.close() }catch{}` 只能捕获**抛出的错误**，但 close **挂起永不返回**（浏览器僵死）时 `await` 无限阻塞、catch 永远等不到 → cleanup 仍跑不到。
+- [x] **修复**：finally 内 **cleanup() 同步前置**（execSync、不依赖 browser，绝不被 close 阻塞）；browser.close 移到其后并加 `Promise.race([close, setTimeout(res,5000)])` 超时兜底（resolve 不 reject），超时即放弃等待让进程退出。两脚本同改。
+- [x] dev 15/15 + prod smoke 6/6 全绿，cleanup 均 0 残留。本轮仅改验证脚本。lessons #259 教训 E 补「await 可能 hang，关键清理须前置 + 超时兜底」。
+
 ## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
 
 ### 根因（已证实，dev 复现）

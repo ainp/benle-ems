@@ -166,9 +166,13 @@ function cleanup() {
     await hqCtx.close();
 
   } finally {
-    // browser.close 独立容错：它抛错（浏览器崩溃/超时）绝不能阻断 cleanup（清幽灵账号是第一要务）
-    try { if (browser) await browser.close(); } catch (e) { console.error("[browser.close]", e.message); }
+    // cleanup 第一优先、同步先行：它是 execSync DB 清理、不依赖 browser。browser.close 排在它后面，
+    // 这样 close 即便抛错或【挂起永不返回】（浏览器僵死，try/catch 也救不了 hang）都不阻塞清幽灵账号。
     cleanup();
+    // close 加超时兜底（resolve 不 reject）：超时即放弃等待让进程退出，chromium 随 node 退出被回收。
+    try {
+      if (browser) await Promise.race([browser.close(), new Promise((res) => setTimeout(res, 5000))]);
+    } catch (e) { console.error("[browser.close]", e.message); }
   }
 
   if (process.exitCode === 1) console.log("\n❌ prod smoke 存在失败项");
