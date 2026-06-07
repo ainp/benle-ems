@@ -39,13 +39,11 @@ const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|
 // CLI 长选项 kebab 名如 --password / --no-smoke。【大小写敏感】（独立于 PLACEHOLDER 的 /i）：必须双破折号 +
 // 纯【小写】字母/连字符。带数字/大写/符号者（真实强密码特征，如 --Ab3xy / --SecretPass）不豁免，仍会被拦。
 // 仅形状还不够——纯小写 --supersecret 形如 flag 却可能是硬编码密钥（Codex stop-gate）。故再加【位置】条件：
-// 只有当该字面量紧跟在 arg 解析位置之后才豁免；赋值/属性值/密钥 sink（hash(/login(）位置一律不豁免。
-// 解析位置仅认两类（不认裸 .includes(/.indexOf(——通用方法会放行 foo.includes("--lowerpw")，Codex stop-gate）：
-//   ① 显式 flag getter：getOpt(/getArg(/getOption(/getFlag(/hasFlag(
-//   ② 挂在 argv 上的成员调用：argv.includes( / argv.indexOf(（含 process.argv）
+// 只有当该字面量紧跟在【显式 flag getter】（语义无歧义、取 flag 名字面量）之后才豁免；赋值/属性值/密钥 sink
+// （hash(/login(）/ 通用方法（foo.includes(）/ 任意对象的 .argv 成员 等位置一律不豁免，仍按密钥拦截。
+//   不认 argv.includes(/argv.indexOf(——本仓 argv 调用全传变量不传字面量，该豁免用不到却扩大攻击面（Codex stop-gate）。
 const CLI_FLAG = /^--[a-z][a-z-]*$/;
 const FLAG_GETTER_BEFORE = /(?:get_?opt|get_?arg|get_?option|get_?flag|has_?flag)\s*\(\s*$/i;
-const ARGV_MEMBER_BEFORE = /\bargv\s*\.\s*(?:includes|indexOf)\s*\(\s*$/i;
 // DOM 属性名：紧跟在 token 左引号前的这些属性（type="password" / name="..." 等）是字段标识，非密钥 → 跳过。
 const DOM_ATTR_BEFORE = /(?:type|name|id|class|placeholder|role|for|aria-[\w-]+|data-[\w-]+)\s*=\s*$/i;
 // 已轮换死密码：任何写法/注释出现即拦（防 copy 旧脚本）。拼接构造，避免本文件源码出现连续字面量而自拦。
@@ -73,9 +71,9 @@ for (const line of diff.split("\n")) {
       // 位置豁免①：左引号前紧跟 DOM 属性名（type="password" 等）→ 是字段标识不是密钥，跳过。
       // 用位置而非值，避免误伤把弱口令直接赋给 secret 变量这类真硬编码（Codex stop-gate）。
       if (DOM_ATTR_BEFORE.test(before)) continue;
-      // 位置豁免②：纯小写 kebab【且】紧跟 flag getter 或 argv 成员调用 → CLI flag 名。
-      // 纯小写 --串在赋值/sink/裸通用方法位置不豁免，仍拦。
-      if (CLI_FLAG.test(val) && (FLAG_GETTER_BEFORE.test(before) || ARGV_MEMBER_BEFORE.test(before))) continue;
+      // 位置豁免②：纯小写 kebab【且】紧跟显式 flag getter（getOpt( 等）→ CLI flag 名。
+      // 纯小写 --串在赋值/sink/通用方法/argv 成员等其它位置不豁免，仍拦。
+      if (CLI_FLAG.test(val) && FLAG_GETTER_BEFORE.test(before)) continue;
       // 须含 ≥1 字母数字（排除 "------" / "======" 等纯符号分隔线/装饰）
       if (val && /[A-Za-z0-9]/.test(val) && !PLACEHOLDER.test(val)) {
         fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);
