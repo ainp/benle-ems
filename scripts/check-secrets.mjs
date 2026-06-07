@@ -1,7 +1,9 @@
-// pre-commit 密钥扫描：只看【本次暂存的新增内容】，不碰存量历史（存量字面量留作历史噪音，见 lessons #259）。
-// 两条规则：
-//   A. 禁止把真凭据文件（.env*.local，非 .enc）加入提交。
-//   B. 禁止硬编码明文密码（覆盖 fallback / 直接赋值 / fill 内联三类写法，见下方 DETECTORS）。
+// pre-commit 密钥扫描：只看【本次暂存的新增内容】，不碰存量历史（lessons #259/#260）。
+// 规则 A：禁止把真凭据文件（.env*.local，非 .enc）加入提交。
+// 规则 B：禁止硬编码明文密码。基于「对仓库现有 314 行 abc123* 的覆盖率实测」补全真实写法
+//   （lessons #260 教训 D/E）：① KEY 赋值/?? 兜底/三元 含明文 ② password 选择器/标签同行 fill 明文
+//   ③ login/signIn/authenticate 等辅助函数的引号明文实参 ④ hash()/bcrypt 传明文 ⑤ 已轮换死密码字面量兜底。
+//   明文「值」用 token 化字符集（无空格/无 CJK）判定 + 占位豁免，避免 UI 标签/中文文案误报。
 // 应急绕过：git commit --no-verify（仅在确认无密钥时）。
 import { execSync } from "node:child_process";
 
@@ -9,27 +11,29 @@ const sh = (c) => execSync(c, { encoding: "utf8" });
 const fail = [];
 
 // ── 规则 A：暂存的真凭据文件 ──
-const stagedFiles = sh("git diff --cached --name-only --diff-filter=ACM").split("\n").filter(Boolean);
-for (const f of stagedFiles) {
+for (const f of sh("git diff --cached --name-only --diff-filter=ACM").split("\n").filter(Boolean)) {
   if (/(^|\/)\.env(\.[^./]+)?\.local$/.test(f)) {
-    fail.push(`【真凭据文件入库】${f} —— .env*.local 含明文密钥，绝不可提交（应在 .gitignore 中）`);
+    fail.push(`【真凭据文件入库】${f} —— .env*.local 含明文密钥，绝不可提交`);
   }
 }
 
-// ── 规则 B：硬编码明文密码（多写法）──
-// 覆盖仓库实际出现的写法（lessons #260 教训 D）：① KEY = process.env.X ?? "明文"（fallback，旧 hook 漏检）
-// ② KEY = "明文" / key: "明文"  ③ page.fill('..password..', "明文")（内联第二参数，旧 hook 漏检）。
-// 豁免按【引号内的值】判定（占位/示例），而非「整行含安全词就豁免」——后者正是旧 hook 漏掉 ①③ 的根因
-// （`?? "明文"` 行含 process.env、`fill('input[type=password]', "明文")` 行含选择器，都被整行豁免了）。
+// ── 规则 B：硬编码明文密码 ──
+// 思路（lessons #260 教训 E/F）：先判「这行是不是密钥上下文」（CTX），再扫该行【所有】引号 token 字面量，
+// 任一非占位即拦。比「单 detector 一次捕获」稳——后者会被多字面量行（如 login(page,"user","pw")）的
+// 第一个 token（用户名）带偏而漏掉真正的密码，也不依赖选择器/fill 的语序。
 const KEY = "pass(word|wd)?|pwd|secret|api_?key|access_?token|auth_?token|secret_?key|credential";
-const Q = "[`'\"]([^`'\"\\n]{4,})[`'\"]"; // 捕获组 = 引号内明文（≥4 字符）
-const DETECTORS = [
-  new RegExp(`(${KEY})\\w*\\s*=[^;\\n]*\\?\\?\\s*${Q}`, "i"), // ① ?? "明文" fallback
-  new RegExp(`(${KEY})\\s*[:=]\\s*${Q}`, "i"),               // ② KEY = / key: "明文"
-  new RegExp(`\\.fill\\([^)]*(password|passwd|pwd)[^,)]*,\\s*${Q}\\s*\\)`, "i"), // ③ fill('..pwd..', "明文")
+const CTX = [
+  new RegExp(`(${KEY})\\w*\\s*[:=]`, "i"),                            // KEY 赋值/对象键/默认参数
+  /\b(login|sign_?in|authenticate|log_?in_?as|do_?login)\w*\(/i,      // 登录辅助函数调用
+  /\b(hash|hash_?sync|bcrypt)\w*\s*\(/i,                              // hash()/bcrypt
+  /(type=\W{0,2}password|name=\W{0,2}password|密码)/i,                // 密码字段选择器/标签（含中文“密码”）
 ];
-// 判的是「引号内的值本身」是否占位/示例，而非整行
-const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false)$/i;
+// token 化字面量：'/" 引号包裹、字母数字+常见符号、≥6 字符（无空格/无中文 → 像密码而非 UI 文案）。
+// 不含 backtick：硬编码密码几乎都用 '/"，而 backtick 会把 markdown/注释里的内联代码 `a.b.c` 当 token 误报。
+const TOKEN = /['"]([A-Za-z0-9][A-Za-z0-9._\-!@#$%^&*+=/]{5,})['"]/g;
+const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*)$/i;
+// 已轮换死密码：任何写法/注释出现即拦（防 copy 旧脚本）。拼接构造，避免本文件源码出现连续字面量而自拦。
+const DEAD_LITERALS = [new RegExp("abc" + "123abc")];
 
 let diff = "";
 try { diff = sh("git diff --cached --unified=0 --diff-filter=ACM"); } catch { /* 无暂存 */ }
@@ -38,10 +42,17 @@ for (const line of diff.split("\n")) {
   if (line.startsWith("+++ b/")) { curFile = line.slice(6); continue; }
   if (!line.startsWith("+") || line.startsWith("+++")) continue;
   const added = line.slice(1);
-  for (const re of DETECTORS) {
-    const m = re.exec(added);
-    if (m) {
-      const val = (m[m.length - 1] || "").trim(); // 最后一个捕获组 = 引号内明文
+  // ⑤ 死密码字面量兜底
+  if (DEAD_LITERALS.some((re) => re.test(added))) {
+    fail.push(`【已轮换死密码字面量】${curFile}: ${added.trim().slice(0, 100)}`);
+    continue;
+  }
+  // 上下文判定 → 扫全行 token，任一非占位即拦
+  if (CTX.some((re) => re.test(added))) {
+    TOKEN.lastIndex = 0;
+    let m;
+    while ((m = TOKEN.exec(added)) !== null) {
+      const val = m[1].trim();
       if (val && !PLACEHOLDER.test(val)) {
         fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);
         break;
