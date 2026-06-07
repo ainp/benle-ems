@@ -1,5 +1,28 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-06：加盟商/总部 成员管理 用户选择器（归属过滤 + 可搜索 + HQ 校区筛选）
+
+### 背景与根因
+- 加盟商详情→成员管理→新增成员，「用户」下拉来自 `GET /api/users?simple=true`，**不带任何 org 参数** → 候选取决于「操作者」而非「被编辑主体」：super_admin（franchise:write 实际持有者）看到全公司所有在职用户（横跨总部+所有加盟商）。
+- 三层缺陷：① 跨租户串号（可把加盟商 B 的人设成加盟商 A 所有者）② `createUserOrganization` 只校验 scopeRole×org.type，**完全不校验 user 归属** → API 越权 ③ simple 分支写死 `take:200` + 只 `select:{id,nickname}`（空括号 bug；总部 339 人时下拉不可用）。
+
+### 已确认设计决策（用户拍板）
+1. 候选限制为「被编辑主体自己的员工」，**前后端都改**；HQ 与加盟商同一机制。
+2. 归属口径 = `UserCampus → Campus.organizationId`（多校区更全）。
+3. 首个 owner 鸡生蛋 → 候选 = 该 org 员工 **∪ 尚未归属任何 org 的「游离」用户**。
+4. 交互：搜索（昵称/登录名/手机号）+ **仅 HQ** 加「校区」筛选（参考系统设置→用户管理）；加盟商员工少，简单列表即可。
+
+### 实施清单
+- [x] service helper `orgMembershipWhere(organizationId)` —— 返回 OR 数组（属于该 org ∪ 游离），前后端单一来源
+- [x] 后端 `GET /api/users` simple 分支扩展（向后兼容）：新增 `organizationId`（归属过滤）+ `keyword`（nickname/username/mobile LIKE）；select 补 `username`+`mobile`+`userCampuses{campus:{id,name}}`；take = keyword?50:100
+- [x] 后端 `GET /api/campuses` simple 分支新增 `organizationId` 参数（HQ 校区筛选下拉数据源）
+- [x] 后端 `createUserOrganization` 加归属硬校验（user 必须属于该 org 或游离），用同一 helper
+- [x] 前端新组件 `_components/member-user-select.tsx`：搜索框(防抖300ms) +（HQ）校区 Select + 可滚动结果列表（昵称·登录名·手机号·校区，点选高亮）；服务端搜索
+- [x] `user-organization-form-dialog.tsx`「用户」Select → MemberUserSelect，传 organizationId + orgType
+- [x] dev 验证脚本 `verify-member-user-select-dev.mjs` 11/11 全绿（归属过滤/游离可见/跨租户隔离/keyword 昵称+登录名+手机号/HQ 校区筛选 18 人/归属守卫拒跨租户/游离可授权）
+- [x] tsc 0 错
+- [x] **prod 已上线 (2026-06-07)**：ssh-deploy exit 0 + 5 容器健康门禁通过 + ems_app 业务连接稳定 + BullMQ 日志清白 + 种子幂等；prod smoke `verify-member-user-select-prod.mjs` 4/4 全绿（字段契约 100 候选含 username/mobile/userCampuses + keyword 命中 + HQ 校区筛选 18 人 + 归属守卫拒绝 HQ 员工授权进异主体，临时 franchisee 写后即删）
+
 ## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
 
 ### 根因（已证实，dev 复现）

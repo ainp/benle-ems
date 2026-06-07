@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/select";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
+import { MemberUserSelect } from "./member-user-select";
 
 export interface UserOrganizationRow {
   id: string;
@@ -22,7 +23,6 @@ export interface UserOrganizationRow {
   organization?: { id: string; code: string; name: string; type: "direct" | "franchisee"; status: number };
 }
 
-interface UserOption { id: string; username: string; nickname: string }
 interface OrgOption { id: string; code: string; name: string; type: "direct" | "franchisee" }
 
 const HQ_CODE = "HQ"; // hq_* scopeRole 仅能挂这一个主体（service 强校验）
@@ -56,7 +56,6 @@ const SCOPE_ROLES = [
 ];
 
 export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lockedOrg }: Props) {
-  const [users, setUsers] = useState<UserOption[]>([]);
   const [orgs, setOrgs] = useState<OrgOption[]>([]);
   const [userId, setUserId] = useState("");
   const [organizationId, setOrganizationId] = useState("");
@@ -68,17 +67,6 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
     setUserId(""); setScopeRole("");
     // lockedOrg 模式：组织 id 锁死，无需拉 org 列表
     setOrganizationId(lockedOrg?.id ?? "");
-    // 拉用户列表（settings:read 已对所有 super_admin/hq_admin 开放）
-    fetch("/api/users?simple=true")
-      .then((r) => r.json())
-      .then((j) => {
-        if (j.success && Array.isArray(j.data)) {
-          setUsers(j.data.map((u: { id: string; username: string; nickname: string }) => ({
-            id: u.id, username: u.username, nickname: u.nickname,
-          })));
-        }
-      })
-      .catch(() => {});
     if (!lockedOrg) {
       fetch("/api/organizations")
         .then((r) => r.json())
@@ -117,6 +105,10 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
     if (!filteredOrgs.find((o) => o.id === organizationId)) setOrganizationId("");
   }, [lockedOrg, scopeRole, filteredOrgs, organizationId]);
 
+  // 用户选择器需要 org.type 决定是否显示校区筛选：lockedOrg 直取，否则从已选主体推导
+  const selectorOrgType: "direct" | "franchisee" =
+    lockedOrg?.type ?? orgs.find((o) => o.id === organizationId)?.type ?? "franchisee";
+
   async function handleSubmit() {
     if (!userId) { toast.error("请选择用户"); return; }
     if (!scopeRole) { toast.error("请选择成员角色"); return; }
@@ -137,16 +129,16 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
         <div className="space-y-4">
           <div>
             <Label>用户 <span className="text-red-500">*</span></Label>
-            <Select value={userId} onValueChange={setUserId}>
-              <SelectTrigger><SelectValue placeholder="选择用户" /></SelectTrigger>
-              <SelectContent>
-                {users.map((u) => (
-                  <SelectItem key={u.id} value={u.id}>
-                    {u.nickname} <span className="text-xs text-muted-foreground">（{u.username}）</span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {organizationId ? (
+              <MemberUserSelect
+                organizationId={organizationId}
+                orgType={selectorOrgType}
+                value={userId}
+                onChange={setUserId}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground py-2">请先选择主体</p>
+            )}
           </div>
           <div>
             <Label>成员角色 <span className="text-red-500">*</span></Label>

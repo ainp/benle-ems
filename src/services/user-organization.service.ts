@@ -17,6 +17,24 @@ import type { CreateUserOrganizationInput } from "@/schemas/user-organization";
  *      自我守卫：HQ.hq_admin 至少保留 1 条（避免清空导致 super_admin 失去全局 scope）
  */
 
+/**
+ * 「用户归属某主体」判定 — 前后端单一来源（候选过滤 + 授权守卫共用）
+ *
+ * 归属口径（用户拍板）：UserCampus → Campus.organizationId
+ *   ① 属于该 org：名下任一校区挂在该 org 下
+ *   ② 游离用户：不属于任何 org（名下无任何「已归属某 org」的校区，含完全没挂校区的新建账号）
+ *      —— 解决「新加盟商首个 owner 账号尚未挂校区，否则候选为空无法授权」的鸡生蛋
+ *
+ * 返回可直接塞进 prisma User where 的 OR 数组。注意 `organizationId: { not: null }`
+ * 走 PG `IS NOT NULL`（明确二值），`none` 对空集为 true，无 lessons #155 三值逻辑陷阱。
+ */
+export function orgMembershipWhere(organizationId: string) {
+  return [
+    { userCampuses: { some: { campus: { organizationId } } } },
+    { userCampuses: { none: { campus: { organizationId: { not: null } } } } },
+  ];
+}
+
 export async function listUserOrganizations(filter?: { organizationId?: string }) {
   return prisma.userOrganization.findMany({
     where: filter?.organizationId ? { organizationId: filter.organizationId } : undefined,
@@ -53,6 +71,16 @@ export async function createUserOrganization(input: CreateUserOrganizationInput)
   }
   if (isFranchiseeRole && org.type !== "franchisee") {
     throw new Error(`${scopeRole} 仅能挂到加盟商主体`);
+  }
+
+  // 归属硬校验（安全边界）：仅可授权「该主体名下校区员工」或「尚未归属任何主体的游离用户」。
+  // 否则绕过前端下拉直接 POST 仍能跨租户授权（把加盟商 B 的人设成加盟商 A 所有者）。
+  const eligible = await prisma.user.findFirst({
+    where: { id: userId, OR: orgMembershipWhere(organizationId) },
+    select: { id: true },
+  });
+  if (!eligible) {
+    throw new Error("该用户不属于此主体，仅可授权本主体名下校区员工或尚未归属任何主体的用户");
   }
 
   return prisma.userOrganization.create({

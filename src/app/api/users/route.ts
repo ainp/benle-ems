@@ -5,6 +5,7 @@ import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
 import { isSuperAdmin, hasPermission } from "@/lib/permissions";
 import { scanUserActiveDependencies, formatDependencySummary } from "@/services/user-dependencies.service";
+import { orgMembershipWhere } from "@/services/user-organization.service";
 
 const CAMPUS_ADMIN_ALLOWED_ROLES = ["sales", "teacher", "receptionist"];
 
@@ -17,15 +18,34 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     if (simple) {
       const isSuper = isSuperAdmin(ctx.roles);
       const roleCode = sp.get("roleCode") || undefined;
+      // 成员管理用：按被编辑主体过滤归属（属于该 org ∪ 游离）+ 关键词搜索（昵称/登录名/手机号）
+      const organizationId = sp.get("organizationId") || undefined;
+      const keyword = sp.get("keyword")?.trim() || undefined;
       const where: Record<string, unknown> = { status: 1, deletedAt: null };
       if (!isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
       if (campusId) where.userCampuses = { some: { campusId } };
       if (roleCode) where.userRoles = { some: { role: { code: roleCode } } };
+      // 组织归属过滤与关键词都用 OR；同时存在时用 AND 合并避免互相覆盖
+      const andClauses: Record<string, unknown>[] = [];
+      if (organizationId) andClauses.push({ OR: orgMembershipWhere(organizationId) });
+      if (keyword) {
+        andClauses.push({
+          OR: [
+            { nickname: { contains: keyword, mode: "insensitive" } },
+            { username: { contains: keyword, mode: "insensitive" } },
+            { mobile: { contains: keyword } },
+          ],
+        });
+      }
+      if (andClauses.length) where.AND = andClauses;
       const users = await prisma.user.findMany({
         where,
-        select: { id: true, nickname: true },
+        select: {
+          id: true, nickname: true, username: true, mobile: true,
+          userCampuses: { select: { campus: { select: { id: true, name: true } } } },
+        },
         orderBy: { nickname: "asc" },
-        take: 200,
+        take: keyword ? 50 : 100,
       });
       return success(users);
     }

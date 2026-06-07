@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// 验证（dev）：成员管理用户选择器 — 归属过滤 + 游离用户 + 关键词搜索 + HQ 校区筛选 + 授权归属守卫
+//
+// 夹具：两个 franchisee 主体 A/B 各一校区；userB 仅挂 B 校区；userF 游离（无校区）。
+// 断言候选按 org 过滤（A 看不到 B 的人、看得到游离）、keyword 三字段搜索、createUserOrganization 归属守卫。
+//
+// 跑法：node scripts/verify-member-user-select-dev.mjs
+
+import { chromium } from "playwright";
+import { execSync } from "node:child_process";
+
+const BASE = process.env.BASE ?? "http://localhost:20300";
+const ADMIN_USER = "admin";
+const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc"; // dev 为 prod 完整镜像，密码同 prod
+
+const ok = (m) => console.log(`✅ ${m}`);
+const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
+const note = (m) => console.log(`ℹ️  ${m}`);
+
+function psql(sql) {
+  return execSync(
+    `docker exec postgres-claude psql -U ems -d ems -t -A -c ${JSON.stringify(sql)}`,
+    { encoding: "utf8" }
+  ).trim();
+}
+
+const TS = Date.now();
+const orgAId = `t_org_a_${TS}`;
+const orgBId = `t_org_b_${TS}`;
+const campusAId = `t_camp_a_${TS}`;
+const campusBId = `t_camp_b_${TS}`;
+const userBId = `t_user_b_${TS}`;
+const userFId = `t_user_f_${TS}`;
+const userBName = `测试乙Bob${TS}`;
+const userBLogin = `tselbob${TS}`;
+const userBMobile = `1390000${String(TS).slice(-4)}`;
+const userFName = `测试游离Free${TS}`;
+const userFLogin = `tselfree${TS}`;
+
+function setupFixtures() {
+  psql(`INSERT INTO organizations (id, code, name, type, status, "dataOwnership", "createdAt", "updatedAt") VALUES ('${orgAId}', 'T_A_${TS}', '测试加盟商A', 'franchisee', 1, 'shared', NOW(), NOW()), ('${orgBId}', 'T_B_${TS}', '测试加盟商B', 'franchisee', 1, 'shared', NOW(), NOW())`);
+  psql(`INSERT INTO campuses (id, name, status, sort, "priceTier", city, district, "organizationId", "createdAt", "updatedAt") VALUES ('${campusAId}', '测试校区A', 1, 0, 1, '', '', '${orgAId}', NOW(), NOW()), ('${campusBId}', '测试校区B', 1, 0, 1, '', '', '${orgBId}', NOW(), NOW())`);
+  // userB：仅挂 B 校区；userF：游离无校区
+  psql(`INSERT INTO users (id, username, "passwordHash", nickname, mobile, status, "createdAt", "updatedAt") VALUES ('${userBId}', '${userBLogin}', 'x', '${userBName}', '${userBMobile}', 1, NOW(), NOW()), ('${userFId}', '${userFLogin}', 'x', '${userFName}', NULL, 1, NOW(), NOW())`);
+  psql(`INSERT INTO user_campuses (id, "userId", "campusId", "createdAt") VALUES ('t_uc_${TS}', '${userBId}', '${campusBId}', NOW())`);
+}
+
+function cleanup() {
+  try {
+    psql(`DELETE FROM user_organizations WHERE "userId" IN ('${userBId}','${userFId}')`);
+    psql(`DELETE FROM user_campuses WHERE "userId" IN ('${userBId}','${userFId}')`);
+    psql(`DELETE FROM users WHERE id IN ('${userBId}','${userFId}')`);
+    psql(`DELETE FROM campuses WHERE id IN ('${campusAId}','${campusBId}')`);
+    psql(`DELETE FROM organizations WHERE id IN ('${orgAId}','${orgBId}')`);
+    note("cleanup 完成");
+  } catch (e) {
+    console.error("[cleanup error]", e.message);
+  }
+}
+
+(async () => {
+  setupFixtures();
+  const hqId = psql(`SELECT id FROM organizations WHERE code = 'HQ'`);
+  const hqCampusId = psql(`SELECT id FROM campuses WHERE "organizationId" = '${hqId}' AND "deletedAt" IS NULL AND status = 1 LIMIT 1`);
+  note(`orgA=${orgAId} orgB=${orgBId} HQ=${hqId} hqCampus=${hqCampusId || "(无)"}`);
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    const page = await ctx.newPage();
+    await page.goto(`${BASE}/login`);
+    await page.fill('input[name="username"], input[type="text"]', ADMIN_USER);
+    await page.fill('input[type="password"]', ADMIN_PASS);
+    await page.click('button[type="submit"]');
+    await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+    const meCheck = await page.evaluate(async () => (await fetch("/api/organizations")).status);
+    if (meCheck !== 200) { fail(`session 未就绪：${meCheck}`); return; }
+    ok(`登录 ${ADMIN_USER}`);
+
+    const getUsers = (qs) => page.evaluate(async (q) => {
+      const r = await fetch(`/api/users?${q}`);
+      return { status: r.status, json: await r.json() };
+    }, qs);
+
+    // ===== Case 1: orgB 候选含 userB（归属）+ userF（游离），字段含 username/mobile =====
+    const c1 = await getUsers(`simple=true&organizationId=${orgBId}`);
+    const dataB = c1.json?.data ?? [];
+    const rowB = dataB.find((u) => u.id === userBId);
+    if (rowB && dataB.some((u) => u.id === userFId)) ok("Case1 orgB 候选含归属 userB + 游离 userF");
+    else fail(`Case1 orgB 候选缺失：userB=${!!rowB} userF=${dataB.some((u)=>u.id===userFId)}`);
+    if (rowB && rowB.username === userBLogin && rowB.mobile === userBMobile && Array.isArray(rowB.userCampuses)) {
+      ok("Case2 simple 返回 username+mobile+userCampuses（空括号 bug 已修）");
+    } else {
+      fail(`Case2 字段缺失：${JSON.stringify(rowB)}`);
+    }
+
+    // ===== Case 3: orgA 候选不含 userB（跨租户隔离），含 userF（游离） =====
+    const c3 = await getUsers(`simple=true&organizationId=${orgAId}`);
+    const dataA = c3.json?.data ?? [];
+    if (!dataA.some((u) => u.id === userBId)) ok("Case3 跨租户隔离：orgA 候选不含 B 加盟商专属员工 userB");
+    else fail("Case3 ❌ 跨租户泄露：orgA 居然能看到 userB");
+    if (dataA.some((u) => u.id === userFId)) ok("Case4 orgA 候选含游离 userF（首个 owner 可授权）");
+    else fail("Case4 orgA 候选应含游离 userF");
+
+    // ===== Case 5/6/7: 关键词搜索 昵称/登录名/手机号 =====
+    const byNick = await getUsers(`simple=true&organizationId=${orgBId}&keyword=${encodeURIComponent(userBName)}`);
+    if ((byNick.json?.data ?? []).some((u) => u.id === userBId)) ok("Case5 关键词搜昵称命中 userB");
+    else fail(`Case5 昵称搜索未命中：${JSON.stringify(byNick.json?.data)}`);
+    const byLogin = await getUsers(`simple=true&organizationId=${orgBId}&keyword=${userBLogin}`);
+    if ((byLogin.json?.data ?? []).some((u) => u.id === userBId)) ok("Case6 关键词搜登录名命中 userB");
+    else fail("Case6 登录名搜索未命中");
+    const byMobile = await getUsers(`simple=true&organizationId=${orgBId}&keyword=${userBMobile}`);
+    if ((byMobile.json?.data ?? []).some((u) => u.id === userBId)) ok("Case7 关键词搜手机号命中 userB");
+    else fail("Case7 手机号搜索未命中");
+    // 关键词不匹配项应被过滤（userF 无此手机号 → 不出现）
+    if (!(byMobile.json?.data ?? []).some((u) => u.id === userFId)) ok("Case8 关键词过滤生效（userF 不在手机号结果里）");
+    else fail("Case8 关键词过滤失效");
+
+    // ===== Case 9: 授权归属守卫 — userB（仅属 B）授权进 orgA → 拒 =====
+    const c9 = await page.evaluate(async ({ userId, organizationId }) => {
+      const r = await fetch("/api/user-organizations", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ userId, organizationId, scopeRole: "franchisee_owner" }),
+      });
+      return { status: r.status, json: await r.json() };
+    }, { userId: userBId, organizationId: orgAId });
+    if (c9.status !== 200 || !c9.json?.success) {
+      ok(`Case9 归属守卫：拒绝把 B 的员工授权进 A（${c9.json?.error?.message ?? "—"}）`);
+    } else {
+      fail("Case9 ❌ 归属守卫失效：B 的员工被授权进 A");
+      psql(`DELETE FROM user_organizations WHERE id = '${c9.json.data.id}'`);
+    }
+
+    // ===== Case 10: 游离 userF 授权进 orgA → 成功（鸡生蛋解法） =====
+    const c10 = await page.evaluate(async ({ userId, organizationId }) => {
+      const r = await fetch("/api/user-organizations", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ userId, organizationId, scopeRole: "franchisee_owner" }),
+      });
+      return { status: r.status, json: await r.json() };
+    }, { userId: userFId, organizationId: orgAId });
+    if (c10.status === 200 && c10.json?.success) ok("Case10 游离 userF 可授权进 orgA（首个 owner 场景）");
+    else fail(`Case10 游离用户授权应成功：${JSON.stringify(c10)}`);
+
+    // ===== Case 11: HQ 校区筛选（campusId 参数）—— 返回项均含该校区 =====
+    if (hqCampusId) {
+      const c11 = await getUsers(`simple=true&organizationId=${hqId}&campusId=${hqCampusId}`);
+      const rows = c11.json?.data ?? [];
+      const allInCampus = rows.length > 0 && rows.every((u) => (u.userCampuses ?? []).some((uc) => uc.campus.id === hqCampusId));
+      if (allInCampus) ok(`Case11 HQ 校区筛选生效（${rows.length} 人均属该校区）`);
+      else if (rows.length === 0) note("Case11 该 HQ 校区无在职用户，跳过");
+      else fail("Case11 ❌ 校区筛选返回了不属于该校区的用户");
+    } else {
+      note("Case11 无 HQ 校区夹具，跳过");
+    }
+
+  } finally {
+    await browser.close();
+    cleanup();
+  }
+
+  if (process.exitCode === 1) console.log("\n❌ 存在失败项");
+  else console.log("\n🎉 成员管理用户选择器 dev 全部断言通过");
+})();

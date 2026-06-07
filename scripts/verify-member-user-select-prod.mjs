@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+// 验证（prod smoke）：成员管理用户选择器部署后生效
+//
+// 只读契约（零写入）：simple&organizationId 字段契约（username/mobile/userCampuses）、
+// keyword 搜索、HQ 校区筛选。归属守卫：用真实 HQ 在职用户（非游离）尝试授权进
+// 临时 franchisee 主体 → 应被拒（写 1 行 organizations，写后即删；不触碰 HQ 现状）。
+//
+// 跑法：node scripts/verify-member-user-select-prod.mjs
+
+import { chromium } from "playwright";
+import { execSync } from "node:child_process";
+
+const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
+const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
+const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";
+const VPS_USER = process.env.VPS_USER ?? "deploy";
+const VPS_PORT = process.env.VPS_PORT ?? "22";
+const PG_USER = process.env.PG_USER ?? "ems_prod";
+const PG_DB = process.env.PG_DB ?? "ems";
+
+const ok = (m) => console.log(`✅ ${m}`);
+const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
+const note = (m) => console.log(`ℹ️  ${m}`);
+
+function psqlRemote(sql) {
+  const dockerCmd = `docker exec postgres-claude psql -U ${PG_USER} -d ${PG_DB} -t -A -c ${JSON.stringify(sql)}`;
+  return execSync(`ssh -p ${VPS_PORT} ${VPS_USER}@${VPS_HOST} ${JSON.stringify(dockerCmd)}`, { encoding: "utf8" }).trim();
+}
+
+const TEST_ORG_ID = `t_msel_prod_${Date.now()}`;
+const TEST_ORG_CODE = `T_MSEL_${Date.now()}`;
+let createdUoId = null;
+
+function cleanup() {
+  try {
+    if (createdUoId) { psqlRemote(`DELETE FROM user_organizations WHERE id = '${createdUoId}'`); note(`cleanup: 删测试授权 ${createdUoId}`); }
+    psqlRemote(`DELETE FROM organizations WHERE id = '${TEST_ORG_ID}'`);
+    note("cleanup: 删临时 franchisee 主体");
+  } catch (e) { console.error("[cleanup]", e.message); }
+}
+
+(async () => {
+  const hqId = psqlRemote(`SELECT id FROM organizations WHERE code = 'HQ'`);
+  // 真实 HQ 在职用户（非游离：名下有挂在 HQ 的校区）+ 一个 HQ 校区
+  const hqUserRow = psqlRemote(`SELECT u.id || '|' || u.nickname FROM users u WHERE u."deletedAt" IS NULL AND u.status = 1 AND EXISTS (SELECT 1 FROM user_campuses uc JOIN campuses c ON c.id = uc."campusId" WHERE uc."userId" = u.id AND c."organizationId" = '${hqId}') LIMIT 1`);
+  const hqCampusId = psqlRemote(`SELECT id FROM campuses WHERE "organizationId" = '${hqId}' AND "deletedAt" IS NULL AND status = 1 LIMIT 1`);
+  if (!hqId || !hqUserRow || !hqCampusId) { fail(`prod 夹具缺失：HQ=${hqId} hqUser=${hqUserRow} hqCampus=${hqCampusId}`); return; }
+  const [hqUserId, hqUserNick] = hqUserRow.split("|");
+  note(`prod HQ=${hqId} hqUser=${hqUserId}(${hqUserNick}) hqCampus=${hqCampusId}`);
+
+  // 临时 franchisee 主体（仅 1 行，测守卫用）
+  psqlRemote(`INSERT INTO organizations (id, code, name, type, status, "dataOwnership", "createdAt", "updatedAt") VALUES ('${TEST_ORG_ID}', '${TEST_ORG_CODE}', '临时验证加盟商', 'franchisee', 1, 'shared', NOW(), NOW())`);
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, ignoreHTTPSErrors: true });
+    const page = await ctx.newPage();
+    await page.goto(`${BASE}/login`);
+    await page.fill('input[name="username"], input[type="text"]', ADMIN_USER);
+    await page.fill('input[type="password"]', ADMIN_PASS);
+    await page.click('button[type="submit"]');
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    const meStatus = await page.evaluate(async () => (await fetch("/api/organizations")).status);
+    if (meStatus !== 200) { fail(`prod session 未就绪：${meStatus}`); return; }
+    ok("prod 登录 admin");
+
+    const getUsers = (qs) => page.evaluate(async (q) => {
+      const r = await fetch(`/api/users?${q}`);
+      return { status: r.status, json: await r.json() };
+    }, qs);
+
+    // ===== Case 1: simple&organizationId=HQ 字段契约（username/mobile/userCampuses） =====
+    // 注：不依赖某个特定用户出现在前 N（无 keyword 时 take:100 按昵称排序），校验返回行的字段形状即可
+    const c1 = await getUsers(`simple=true&organizationId=${hqId}`);
+    const rows = c1.json?.data ?? [];
+    const sample = rows[0];
+    if (sample && typeof sample.username === "string" && "mobile" in sample && Array.isArray(sample.userCampuses)) {
+      ok(`Case1 字段契约 OK（${rows.length} 候选，含 username/mobile/userCampuses，空括号 bug 已修）`);
+    } else {
+      fail(`Case1 字段契约失败：${JSON.stringify(sample)}`);
+    }
+
+    // ===== Case 2: keyword 搜索命中真实 HQ 用户 =====
+    const kw = hqUserNick.slice(0, 2);
+    const c2 = await getUsers(`simple=true&organizationId=${hqId}&keyword=${encodeURIComponent(kw)}`);
+    if ((c2.json?.data ?? []).some((u) => u.id === hqUserId)) ok(`Case2 keyword「${kw}」命中 HQ 用户 ${hqUserNick}`);
+    else fail(`Case2 keyword 未命中：${JSON.stringify((c2.json?.data ?? []).slice(0, 3))}`);
+
+    // ===== Case 3: HQ 校区筛选 campusId → 返回项均含该校区 =====
+    const c3 = await getUsers(`simple=true&organizationId=${hqId}&campusId=${hqCampusId}`);
+    const r3 = c3.json?.data ?? [];
+    if (r3.length > 0 && r3.every((u) => (u.userCampuses ?? []).some((uc) => uc.campus.id === hqCampusId))) {
+      ok(`Case3 HQ 校区筛选生效（${r3.length} 人均属该校区）`);
+    } else if (r3.length === 0) {
+      note("Case3 该 HQ 校区无在职用户，跳过");
+    } else {
+      fail("Case3 ❌ 校区筛选返回了不属于该校区的用户");
+    }
+
+    // ===== Case 4: 归属守卫 — 真实 HQ 用户（非游离）授权进临时 franchisee → 拒 =====
+    const c4 = await page.evaluate(async ({ userId, organizationId }) => {
+      const r = await fetch("/api/user-organizations", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ userId, organizationId, scopeRole: "franchisee_owner" }),
+      });
+      return { status: r.status, json: await r.json() };
+    }, { userId: hqUserId, organizationId: TEST_ORG_ID });
+    if (c4.status !== 200 || !c4.json?.success) {
+      ok(`Case4 归属守卫生效：拒绝 HQ 员工授权进异主体（${c4.json?.error?.message ?? "—"}）`);
+    } else {
+      fail("Case4 ❌ 归属守卫未部署：HQ 员工被授权进 franchisee");
+      createdUoId = c4.json?.data?.id ?? null;
+    }
+
+  } finally {
+    await browser.close();
+    cleanup();
+  }
+
+  if (process.exitCode === 1) console.log("\n❌ prod smoke 存在失败项");
+  else console.log("\n🎉 成员管理用户选择器 prod smoke 全部通过");
+})();

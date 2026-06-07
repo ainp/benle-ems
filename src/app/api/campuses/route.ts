@@ -17,6 +17,9 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       if (!ctx.isSuperAdmin && ctx.campusIds.length > 0) {
         where.id = { in: ctx.campusIds };
       }
+      // 成员管理「校区筛选」用：限定某运营主体名下校区
+      const organizationId = sp.get("organizationId");
+      if (organizationId) where.organizationId = organizationId;
       const campuses = await prisma.campus.findMany({
         where,
         select: { id: true, name: true, shortName: true, priceTier: true, city: true },
