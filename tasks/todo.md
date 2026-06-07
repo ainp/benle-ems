@@ -1,5 +1,28 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
+
+### 根因（已证实，dev 复现）
+- 现象：给迁移来的 0 业务依赖用户办离职，红 toast 直吐 `Foreign key constraint violated on the constraint: users_successorUserId_fkey`，离职被挡（赖逸阳 Nick prod deletedAt 仍为 null）。
+- dev 实测：`UPDATE users SET "successorUserId"=''` 精确触发该 FK（无 id='' 的用户）→ 元凶是**空字符串**被写进 successorUserId。
+- **① 前端诱因** `user-transfer-wizard.tsx`：重置 effect(L71) 无条件 `mode="single"`；纠正 `mode→disable_only` 的 effect(L109) 依赖 `[noDependency, action]`，连续办多个 0 依赖用户时该数组不变 → 不触发 → `mode` 残留 `single`、`singleTo=""`，弹窗仍显示「无业务转移」(由 noDependency 驱动) → 提交 `{mode:"single", toUserId:""}`。
+- **② 后端缺口** `user-transfer.service.ts`：validatePlan single 分支因 0 依赖跳过校验 + targets 空集提前 return（`""` falsy 不收集）；`computePrimarySuccessor` 用 `?? null` 拦不住 `""` → 写入 `successorUserId=""` → FK 违反。
+
+### 修复清单
+- [x] 后端：executeTransfer 入口 `normalizePlan` —— trim toUserId / perType 值，空白→undefined（根治，客户端不可信）
+- [x] 后端：executeTransfer 退化 —— 0 业务 + 无接收人时 single/per_type 强制 disable_only（兜底陈旧客户端）
+- [x] 后端：computePrimarySuccessor / resolveSuccessor 二次加固空白→null（normalizeUserId 取代 ?? null）
+- [x] 前端：handleSubmit 以当前 noDependency 权威推导 effectiveMode；打开向导重置 data=null
+- [x] 路由：transfer route prisma 错误走 serverError 收口（业务校验错误仍 422 回显，lessons #139）
+- [x] dev 验证脚本 verify-offboard-empty-successor-dev.mjs：A/B/C API + D UI 连续离职 = 4/4 全绿
+- [x] tsc 0 错 + dev DB 无残留测试用户、无空串脏数据
+- [x] **prod 已部署 (2026-06-06)**：ssh-deploy exit 0 + 5 容器 healthy + /api/health 200 + 0 认证失败；prod smoke verify-offboard-empty-successor-prod.mjs 2/2 全绿（临时用户打崩溃载荷退化成功 successorUserId=NULL + 清理）；prod 无残留/无空串脏数据；赖逸阳 Nick 等迁移用户保持在职、现可正常离职
+- [x] **越权缺口修复 (Codex stop-time review #1)**：接收人 ID 归一化提到路由权限校验【之前】（normalizePlan 导出，路由解析 body 后即归一化）——堵住「带空格 ID 让 campus_admin 校区边界校验空跑放行、executeTransfer 再 trim 出真实用户」的越权。回归 verify-offboard-campus-bypass-dev.mjs 2/2。lessons #258 通用教训 D 沉淀
+- [x] **连续有依赖用户 mode 卡死修复 (Codex stop-time review #2)**：纠正 effect 对 offboard 两分支都给有效 mode（无依赖→disable_only / 有依赖→single），不再卡在残留 disable_only。回归 verify-offboard-consecutive-deps-dev.mjs 3/3（F1/F2 连续有依赖进第2步 single 选择器立即出现 + F3 有依赖单转 PromotionCode 改派）。lessons #258 通用教训 E 沉淀
+- [x] **三轮 prod 部署全绿**：最终 ssh-deploy exit 0 + 容器 healthy + 0 认证失败 + smoke 2/2；dev 三脚本合计 9/9（连续有依赖 3 + 越权 2 + 0依赖 4）；tsc 0 错
+
+---
+
 ## 2026-06-06：用户管理「状态」混乱修复 + 迁移离职识别
 
 ### 背景 / 诊断（已证实）
@@ -14,7 +37,7 @@
 - 旧库 status=1（停用，119人）→ 新系统标记「离职」(deletedAt 软删)
 - 旧库 deleted=1（33人）→ 迁入并标记「离职」
 
-### #1 UI 修复（前后端，立即见效，与迁移解耦）✅ 完成（dev 8/8 验证通过）
+### #1 UI 修复（前后端）✅ 完成 + **prod 已部署**（dev 8/8 + prod 6/6 全绿，2026-06-06）
 - [x] 后端 `user.service.ts`：`queryUsers` 拆 `employmentFilter`(在职状态) + `accountFilter`(账号状态)
 - [x] API `/api/users/route.ts`：解析 `employment` + `account` 两个参数 + 旧 `status=` 向后兼容映射
 - [x] 前端 `users-tab.tsx`：双筛选下拉 + 状态列只显当前徽章(启用深/停用浅+离职红) + 启停切换移操作列 + 离职守卫 `status===1`→`!deletedAt`

@@ -39,6 +39,34 @@ const ROLES_FOR_DEP: Record<DepKey, string[]> = {
   policies: ["super_admin", "campus_admin"],
 };
 
+/**
+ * 归一化用户 ID：trim 后空串视为「未指定」(undefined)。
+ * 客户端不可信——空字符串绝不能流入 successorUserId（会触发 users_successorUserId_fkey）。
+ */
+function normalizeUserId(v: string | undefined | null): string | undefined {
+  const t = v?.trim();
+  return t ? t : undefined;
+}
+
+/**
+ * 归一化整个 plan：toUserId / perType 各值的空白串统一抹成 undefined，下游逻辑只需判 undefined。
+ * 【必须在路由权限校验之前调用】——否则路由用未 trim 的带空格 ID 做 campus_admin 校区边界校验，
+ * findMany 查不到（id 带空格不匹配）→ 校验空跑放行，而 executeTransfer 再 trim 出真实用户 →
+ * 绕过校区边界把业务转给管辖外的人（Codex stop-time review）。
+ */
+export function normalizePlan(plan: TransferPlan): TransferPlan {
+  const next: TransferPlan = { ...plan, toUserId: normalizeUserId(plan.toUserId) };
+  if (plan.perType) {
+    const cleaned: Partial<Record<DepKey, string>> = {};
+    for (const [k, v] of Object.entries(plan.perType) as [DepKey, string | undefined][]) {
+      const id = normalizeUserId(v);
+      if (id) cleaned[k] = id;
+    }
+    next.perType = cleaned;
+  }
+  return next;
+}
+
 export type TransferDetail = { toUserId: string; count: number };
 
 export type TransferResult = {
@@ -129,6 +157,8 @@ async function validatePlan(
   }
 
   if (plan.mode === "single") {
+    // plan 已归一化（空白 toUserId → undefined），且 executeTransfer 已对「无业务+无接收人」
+    // 的 single/per_type 退化为 disable_only。走到这里仍是 single 即代表确有接收人或确有业务。
     if (counts.total > 0 && !plan.toUserId) {
       throw new Error("single 模式必须指定 toUserId");
     }
@@ -200,12 +230,14 @@ function computePrimarySuccessor(
   plan: TransferPlan,
   details: Partial<Record<DepKey, TransferDetail>>,
 ): string | null {
-  if (plan.mode === "single") return plan.toUserId ?? null;
+  // 用 normalizeUserId 收口空白串：?? 拦不住 ""，曾导致 successorUserId="" 触发 FK。
+  if (plan.mode === "single") return normalizeUserId(plan.toUserId) ?? null;
   if (plan.mode === "disable_only") return null;
   // per_type：取出现次数最多的接收人
   const tally: Record<string, number> = {};
   for (const d of Object.values(details)) {
-    if (d) tally[d.toUserId] = (tally[d.toUserId] ?? 0) + 1;
+    const id = normalizeUserId(d?.toUserId);
+    if (id) tally[id] = (tally[id] ?? 0) + 1;
   }
   const sorted = Object.entries(tally).sort((a, b) => b[1] - a[1]);
   return sorted[0]?.[0] ?? null;
@@ -216,10 +248,25 @@ function computePrimarySuccessor(
  */
 export async function executeTransfer(
   fromUserId: string,
-  plan: TransferPlan,
+  rawPlan: TransferPlan,
   operatorId: string,
 ): Promise<TransferResult> {
   const counts = await scanUserActiveDependencies(fromUserId);
+
+  // 归一化：把客户端可能传来的空白接收人统一抹成 undefined。
+  let plan = normalizePlan(rawPlan);
+  // 退化：无业务可转 + 未指定任何接收人时，single/per_type 一律退化为 disable_only。
+  // 这是防御陈旧/异常客户端发来 {mode:"single", toUserId:""} 的兜底——既不写空串触发
+  // users_successorUserId_fkey，也不报错挡住本就该成功的「无业务离职」（与弹窗「无业务转移」语义一致）。
+  if (
+    counts.total === 0 &&
+    plan.mode !== "disable_only" &&
+    !plan.toUserId &&
+    Object.keys(plan.perType ?? {}).length === 0
+  ) {
+    plan = { ...plan, mode: "disable_only" };
+  }
+
   await validatePlan(fromUserId, plan, counts);
 
   // M2.6 阶段 3：跨 org 转岗事务（updateMany 扫全租户）。bypass 由入口 route 注入，

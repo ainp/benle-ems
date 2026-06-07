@@ -67,7 +67,8 @@ export function UserTransferWizard({ open, onOpenChange, user, action, onSuccess
   /** 跨角色：勾选后接收人不再受角色限制（service 层 force=true） */
   const [crossRole, setCrossRole] = useState(false);
 
-  // 进入向导时重置状态
+  // 进入向导时重置状态。必须连 data 一起清空：否则上一个用户的依赖结果残留，
+  // noDependency 会用陈旧值参与「纠正 mode」effect 的依赖比对，导致 mode 残留 single（见 lessons）。
   useEffect(() => {
     if (open && user) {
       setStep(1);
@@ -75,6 +76,7 @@ export function UserTransferWizard({ open, onOpenChange, user, action, onSuccess
       setSingleTo("");
       setPerType({});
       setCrossRole(false);
+      setData(null);
     }
   }, [open, user]);
 
@@ -105,10 +107,16 @@ export function UserTransferWizard({ open, onOpenChange, user, action, onSuccess
 
   const noDependency = (counts?.total ?? 0) === 0;
 
-  // 离职：无依赖时走 disable_only；转岗：必须有依赖（前一步会拦截）
+  // 依赖加载完成后回正 mode：offboard 无依赖→disable_only，有依赖→single（有效默认）；
+  // 转岗恒 single。两个分支都必须给出【有效】mode——否则有依赖用户加载后会卡在上一轮残留的
+  // disable_only（对有依赖无效，第 2 步无模式选中），连续办有依赖用户时尤甚（Codex stop-time review）。
+  // 仅在 [noDependency, action] 变化时触发，不会覆盖用户在第 2 步手动选的 per_type（加载后这两者不再变）。
   useEffect(() => {
-    if (action === "offboard" && noDependency) setMode("disable_only");
-    else if (action === "reassign") setMode("single");
+    if (action === "reassign") {
+      setMode("single");
+    } else {
+      setMode(noDependency ? "disable_only" : "single");
+    }
   }, [noDependency, action]);
 
   function canGoToStep3(): boolean {
@@ -121,9 +129,14 @@ export function UserTransferWizard({ open, onOpenChange, user, action, onSuccess
 
   async function handleSubmit() {
     if (!user) return;
-    const body: { action: TransferAction; mode: TransferMode; toUserId?: string; perType?: Partial<Record<DepKey, string>>; force?: boolean } = { action, mode };
-    if (mode === "single") body.toUserId = singleTo;
-    if (mode === "per_type") body.perType = perType;
+    // 以当前 noDependency 为权威推导有效 mode：离职且无业务时强制 disable_only，
+    // 不信任可能残留为 "single" 的 mode state（连续办多个 0 依赖用户时纠正 effect 不重触发，
+    // 会留下 mode="single" + singleTo="" → 提交空接收人触发 users_successorUserId_fkey）。
+    const effectiveMode: TransferMode =
+      action === "offboard" && noDependency ? "disable_only" : mode;
+    const body: { action: TransferAction; mode: TransferMode; toUserId?: string; perType?: Partial<Record<DepKey, string>>; force?: boolean } = { action, mode: effectiveMode };
+    if (effectiveMode === "single") body.toUserId = singleTo;
+    if (effectiveMode === "per_type") body.perType = perType;
     if (crossRole) body.force = true;
 
     const result = await mutate(`/api/users/${user.id}/transfer`, "POST", body);
