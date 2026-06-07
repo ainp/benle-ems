@@ -28,9 +28,10 @@ const CTX = [
   /\b(hash|hash_?sync|bcrypt)\w*\s*\(/i,                              // hash()/bcrypt
   /(type=\W{0,2}password|name=\W{0,2}password|密码)/i,                // 密码字段选择器/标签（含中文“密码”）
 ];
-// token 化字面量：'/" 引号包裹、字母数字+常见符号、≥6 字符（无空格/无中文 → 像密码而非 UI 文案）。
-// 不含 backtick：硬编码密码几乎都用 '/"，而 backtick 会把 markdown/注释里的内联代码 `a.b.c` 当 token 误报。
-const TOKEN = /['"]([A-Za-z0-9][A-Za-z0-9._\-!@#$%^&*+=/]{5,})['"]/g;
+// token 化字面量：'/" 引号包裹、≥6 字符、字符集=字母数字+常见密码符号。首字符【允许符号】——强密码常以
+// !@#$%^&* 等开头（旧版强制首字符字母数字，漏掉 "!Secret123" 这类，Codex 第十轮）；纯符号串（如 "------"）
+// 由下方「须含 ≥1 字母数字」过滤。不含 backtick：避免 markdown/注释内联代码 `a.b.c` 误报。
+const TOKEN = /['"]([A-Za-z0-9._\-!@#$%^&*+=/]{6,})['"]/g;
 const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*)$/i;
 // 已轮换死密码：任何写法/注释出现即拦（防 copy 旧脚本）。拼接构造，避免本文件源码出现连续字面量而自拦。
 const DEAD_LITERALS = [new RegExp("abc" + "123abc")];
@@ -53,7 +54,8 @@ for (const line of diff.split("\n")) {
     let m;
     while ((m = TOKEN.exec(added)) !== null) {
       const val = m[1].trim();
-      if (val && !PLACEHOLDER.test(val)) {
+      // 须含 ≥1 字母数字（排除 "------" / "======" 等纯符号分隔线/装饰）
+      if (val && /[A-Za-z0-9]/.test(val) && !PLACEHOLDER.test(val)) {
         fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);
         break;
       }
