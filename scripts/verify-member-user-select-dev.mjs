@@ -9,6 +9,7 @@
 import { chromium } from "playwright";
 import { execSync } from "node:child_process";
 import { adminPass } from "./lib/test-creds.mjs";
+import { loginAs } from "./lib/playwright-login.mjs"; // 共享登录流程，与轮换工具同源
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
@@ -103,11 +104,7 @@ function cleanup() {
     browser = await chromium.launch({ headless: true });
     const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     const page = await ctx.newPage();
-    await page.goto(`${BASE}/login`);
-    await page.fill('input[name="username"], input[type="text"]', ADMIN_USER);
-    await page.fill('input[type="password"]', ADMIN_PASS);
-    await page.click('button[type="submit"]');
-    await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+    await loginAs(page, { base: BASE, username: ADMIN_USER, password: ADMIN_PASS, timeout: 8000 });
     const meCheck = await page.evaluate(async () => (await fetch("/api/organizations")).status);
     if (meCheck !== 200) { fail(`session 未就绪：${meCheck}`); return; }
     ok(`登录 ${ADMIN_USER}`);
@@ -202,11 +199,7 @@ function cleanup() {
     if (npReady) {
       const npCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const npPage = await npCtx.newPage();
-      await npPage.goto(`${BASE}/login`);
-      await npPage.fill('input[name="username"], input[type="text"]', userNPLogin);
-      await npPage.fill('input[type="password"]', ADMIN_PASS);
-      await npPage.click('button[type="submit"]');
-      await npPage.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+      await loginAs(npPage, { base: BASE, username: userNPLogin, password: ADMIN_PASS, timeout: 8000 });
       const c13 = await npPage.evaluate(async (orgId) => {
         const r = await fetch(`/api/users?simple=true&organizationId=${orgId}`);
         return { status: r.status, json: await r.json().catch(() => null) };
@@ -230,11 +223,7 @@ function cleanup() {
     if (hqAdminReady) {
       const hqCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const hqPage = await hqCtx.newPage();
-      await hqPage.goto(`${BASE}/login`);
-      await hqPage.fill('input[name="username"], input[type="text"]', userHQLogin);
-      await hqPage.fill('input[type="password"]', ADMIN_PASS);
-      await hqPage.click('button[type="submit"]');
-      await hqPage.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+      await loginAs(hqPage, { base: BASE, username: userHQLogin, password: ADMIN_PASS, timeout: 8000 });
       const c15 = await hqPage.evaluate(async (orgId) => {
         const r = await fetch(`/api/users?simple=true&organizationId=${orgId}`);
         return { status: r.status, json: await r.json().catch(() => null) };

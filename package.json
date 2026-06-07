@@ -10,6 +10,7 @@
     "start": "next start",
     "lint": "next lint",
     "check:cron-catalog": "node scripts/check-cron-catalog-sync.mjs",
+    "rotate:admin": "node scripts/rotate-admin-password.mjs",
     "db:generate": "prisma generate",
     "db:push": "echo '⚠️  db:push 已禁用（lessons #139 漂移防御）— 请用 db:migrate 生成 migration' && exit 1",
     "db:push:force": "prisma db push",

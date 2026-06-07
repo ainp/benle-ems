@@ -32,7 +32,13 @@ const CTX = [
 // !@#$%^&* 等开头（旧版强制首字符字母数字，漏掉 "!Secret123" 这类，Codex 第十轮）；纯符号串（如 "------"）
 // 由下方「须含 ≥1 字母数字」过滤。不含 backtick：避免 markdown/注释内联代码 `a.b.c` 误报。
 const TOKEN = /['"]([A-Za-z0-9._\-!@#$%^&*+=/]{6,})['"]/g;
-const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*)$/i;
+// 占位/非密码字面量豁免。新增豁免【刻意收窄】，避免漏掉真实密码（Codex stop-gate）：
+//   • --[a-z][a-z0-9-]* —— CLI 长选项 kebab 名如 --password / --no-smoke。【双】破折号约定：
+//     单破折号开头的随机串（如以 - 起头的 base64url 强密码）不在此列，仍会被拦。短选项 -p
+//     仅 2 字符 < TOKEN 6 字符下限，本就不会被 token 化，无需豁免。
+//   • password —— 仅这一个字段名词（input[type="password"] 选择器误报）。不放行 pwd/passwd/username
+//     等未在本仓 CTX 行出现的词，避免无谓扩大豁免面。
+const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*|--[a-z][a-z0-9-]*|password)$/i;
 // 已轮换死密码：任何写法/注释出现即拦（防 copy 旧脚本）。拼接构造，避免本文件源码出现连续字面量而自拦。
 const DEAD_LITERALS = [new RegExp("abc" + "123abc")];
 

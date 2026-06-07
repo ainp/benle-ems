@@ -10,6 +10,7 @@
 import { chromium } from "playwright";
 import { execSync } from "node:child_process";
 import { adminPass } from "./lib/test-creds.mjs";
+import { loginAs } from "./lib/playwright-login.mjs"; // 共享登录流程，与轮换工具同源
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
@@ -79,11 +80,7 @@ function cleanup() {
     browser = await chromium.launch({ headless: true });
     const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, ignoreHTTPSErrors: true });
     const page = await ctx.newPage();
-    await page.goto(`${BASE}/login`);
-    await page.fill('input[name="username"], input[type="text"]', ADMIN_USER);
-    await page.fill('input[type="password"]', ADMIN_PASS);
-    await page.click('button[type="submit"]');
-    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    await loginAs(page, { base: BASE, username: ADMIN_USER, password: ADMIN_PASS, timeout: 10000 });
     const meStatus = await page.evaluate(async () => (await fetch("/api/organizations")).status);
     if (meStatus !== 200) { fail(`prod session 未就绪：${meStatus}`); return; }
     ok("prod 登录 admin");
@@ -148,11 +145,7 @@ function cleanup() {
     // ===== Case 6: 投影门禁不误挡 — 纯 hq_admin scopeRole（无 super_admin 角色）调成员模式 → 200 且非空 =====
     const hqCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
     const hqPage = await hqCtx.newPage();
-    await hqPage.goto(`${BASE}/login`);
-    await hqPage.fill('input[name="username"], input[type="text"]', userHQLogin);
-    await hqPage.fill('input[type="password"]', ADMIN_PASS);
-    await hqPage.click('button[type="submit"]');
-    await hqPage.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    await loginAs(hqPage, { base: BASE, username: userHQLogin, password: ADMIN_PASS, timeout: 10000 });
     const c6 = await hqPage.evaluate(async (orgId) => {
       const r = await fetch(`/api/users?simple=true&organizationId=${orgId}`);
       return { status: r.status, json: await r.json().catch(() => null) };
