@@ -221,7 +221,8 @@ function cleanup() {
       else fail(`Case13 ❌ 应 403，实际 ${c13.status}：${JSON.stringify(c13.json)}`);
       if (c13b.status === 200) ok("Case14 teacher 仍可用通用 simple 选择器（无回归）");
       else fail(`Case14 ❌ 通用 simple 对 teacher 回归：${c13b.status}`);
-      await npCtx.close();
+      // 不在此 await npCtx.close()：context.close() 无超时，挂起会卡死 try 体让 finally/cleanup 跑不到。
+      // 子 context 统一由 finally 的 browser.close()（带超时兜底）回收。
     } else {
       note("Case13/14 临时无权用户夹具缺失（admin hash/teacher role 未取到），跳过");
     }
@@ -246,7 +247,7 @@ function cleanup() {
       } else {
         fail(`Case15 ❌ 误挡 hq_admin：status=${c15.status} 候选数=${r15.length} ${JSON.stringify(c15.json?.error ?? r15[0])}`);
       }
-      await hqCtx.close();
+      // 子 context 不在此 await close（无超时会挂死 try 体）；由 finally 的 browser.close() 统一回收。
     } else {
       note("Case15 hq_admin 夹具缺失，跳过");
     }

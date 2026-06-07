@@ -163,7 +163,8 @@ function cleanup() {
     } else {
       fail(`Case6 ❌ 误挡 hq_admin：status=${c6.status} 候选数=${r6.length} ${JSON.stringify(c6.json?.error ?? r6[0])}`);
     }
-    await hqCtx.close();
+    // 不在此 await hqCtx.close()：context.close() 无超时，挂起会卡死 try 体让 finally/cleanup 跑不到。
+    // 子 context 统一由 finally 的 browser.close()（带超时兜底）回收。
 
   } finally {
     // cleanup 第一优先、同步先行：它是 execSync DB 清理、不依赖 browser。browser.close 排在它后面，

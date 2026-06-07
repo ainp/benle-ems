@@ -50,6 +50,11 @@
 - [x] **修复**：finally 内 **cleanup() 同步前置**（execSync、不依赖 browser，绝不被 close 阻塞）；browser.close 移到其后并加 `Promise.race([close, setTimeout(res,5000)])` 超时兜底（resolve 不 reject），超时即放弃等待让进程退出。两脚本同改。
 - [x] dev 15/15 + prod smoke 6/6 全绿，cleanup 均 0 残留。本轮仅改验证脚本。lessons #259 教训 E 补「await 可能 hang，关键清理须前置 + 超时兜底」。
 
+### Codex stop-time review 第七轮修复（2026-06-07）—— try 体内 *Ctx.close() 挂起仍能阻断到达 finally
+- [x] **隐患**：finally 已做对（cleanup 前置 + close 超时），但 `try{}` **体内**子 context 用完处还有裸 `await npCtx.close()`/`await hqCtx.close()`（dev 2 处 + prod 1 处）。`context.close()` 无默认超时，若挂起则卡死 try 体、根本到不了 finally → cleanup 不执行。
+- [x] **修复**：删除 try 内所有子 context 显式 `await close`，统一由 finally 的 `browser.close()`（已带 5s 超时兜底）回收所有 context（关 browser 自动关其下全部 context）。try 内不再有无超时保护的可挂起 close。
+- [x] dev 15/15 + prod smoke 6/6 全绿，cleanup 均 0 残留。本轮仅改验证脚本。lessons #259 教训 E 补「try 体内的资源 close 同样会挡到达 finally，子资源交由父级统一超时回收」。
+
 ## 2026-06-06：离职「0 业务依赖用户」FK 报错修复（users_successorUserId_fkey）
 
 ### 根因（已证实，dev 复现）
