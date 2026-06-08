@@ -1,5 +1,53 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-08：补迁总部(dept 100)缺失员工
+
+### 根因
+- 旧系统 李建芬Fun(id=193) 等总部员工迁移后新库查不到。
+- 迁移按校区(dept)增量做，**dept 100「本乐戏剧」总部从不在配置里**；这些人又无任何业务引用 → 没被任何已迁校区的业务并集捞进去 → 漏迁。
+- **非撞号**：李建芬真实号 137****3302；新库 137****3359=苏琼琳(另一人)，仅前缀巧合。无数据被覆盖。
+
+### 范围(用户拍板)
+- dept 100 在职 16 人 - 2 个测试占位号 = 14 实人；其中 7 已存在(不动) → 真缺失 7 人补迁。
+- 旧库 super_admin(5)：梁佩树/魏玲玉/徐洁芝/李建芬/李祎 → **super_admin**
+- 王丽英(HCD)/杨乐盈(无) → **总部管理员** = campus_admin + 9 个 HQ 直营校区 UserCampus
+
+### 设计验证(无副作用)
+- [x] campus_admin → scope "campus" 按 campusIds 并集；挂 9 HQ 校区=跨 9 直营可见
+- [x] orgIds 由所挂校区推导=[HQ]，RLS 屏蔽加盟商
+- [x] super_admin 切换器走 else 看全部校区，挂 UserCampus 无害(为降级预留)
+- [x] 密码沿用旧库 bcrypt $2a$ 原样；主校区=斗门珠峰(可空，仅默认)
+
+### 步骤
+- [x] 写 `02e_emit_hq_admins_sql.ts`(读旧库→幂等自守卫 SQL，role/campus 按自然键解析，dev/prod 通用)
+- [x] dev 跑 + 验证：建 7 人(5 super_admin+2 campus_admin)，各 9 直营校区/0 加盟；重跑幂等；存量 David/Carrie/Lena 零触碰
+- [x] prod 备份(3 表快照 premig_02e_hq_admins_20260608_142920)后跑 SQL
+- [x] **prod 边界踩坑**：赖逸阳Nick 在 prod 是「离职」记录，旧守卫只排在职 → 多建一条在职重复。已删除多建记录(cmq4ty0gw7sr2naeoz28d，cascade 清子表)；守卫改为排除【任何】同名记录(含离职)，prod 重跑确认 DELETE 14/建 0 幂等
+- [x] prod 最终验证：7 人角色/校区正确、李建芬(137****3302)在职可搜、0 孤儿数据、0 加盟可见
+- [x] 清理临时探查脚本 + 含哈希 SQL(_sql 已 gitignore，仍删除最小化落盘)
+
+### 遗留(独立人事决策，待用户定)
+- 赖逸阳Nick(137****5270)：旧库在职(status=0)，但新库于 2026-06-06 被标记离职。若实际仍在职，应**复职现有记录**(清 deletedAt)而非新建。本次未动，保持离职态。
+- 主校区统一为斗门珠峰(可空字段仅 UI 默认)，如需改可调。
+- 这 7 人沿用旧库 bcrypt 密码，可正常登录；如需强制首登改密可设 mustChangePassword。
+
+### 遗留(Codex stop-time 提的 UserOrganization — 经核实为「设计意图 vs prod 未回填」，本次不动)
+- **判定**：新增 5 个 super_admin 缺 HQ `UserOrganization`，对照 **prod 真实基线无问题**——
+  prod `user_organizations` 整表 0 行(M2.5 backfill 从未在 prod 执行)，存量 super_admin(吕金鉴等)也全 0 条；
+  且 `auth.ts: orgScopeAll = roles.includes("super_admin") || …` 让 super_admin **不依赖** UserOrganization 即拿全 org 权限
+  (RLS bypass / 加盟结算 `franchise-settlement-scope:33` / HQ 财务 `isHqFinance` / `notify-hq-finance` 收件人均按 super_admin 角色直驱)。
+  → 我的新 super_admin 与存量 super_admin **能力字节级等价**，不加是对的；给 campus_admin 加 `hq_admin` 反而会赋 orgScopeAll=看全加盟，**破坏「总部管理员=看直营不看加盟」**。
+- **M2.5 是什么**：加盟多租户应用层(plan_franchise.md)。`UserOrganization(userId, organizationId, scopeRole∈{hq_admin/hq_finance/hq_bd/franchisee_owner/franchisee_admin})`
+  表达用户↔主体；查询 wrap `withOrgScope`；super_admin 重定义为「平台超管」、总部运营用 hq_admin。
+- **将来铺开 M2.5 时的统一动作(不属本次)**：跑 `POST /api/admin/backfill-user-organization`——其查询条件
+  `super_admin 角色 AND 未挂 HQ UserOrganization` 会**自动覆盖我这 5 人 + 全体存量 super_admin**，无需对补迁的人特殊处理。
+
+### 迁移工具结构说明 + 02e 定位
+- 现有工具=**按校区(dept)增量流水线**：`campus-config.ts`(配置源)→ `migrate-campus.ts`(编排器 `--dept=N`)→ 10 写库阶段(01_org_campus…06m_class_hours)+ `lib/etl.ts`(dry-run/idmap/RLS门禁/pg_dump)。全部以「一个校区」为单位。
+- **02e 必须独立**：总部 dept 100 **不是校区**(org 根 parent_id=0)，campus-config 装不下、`--dept=N` 模型表达不了无校区归属的总部员工。同类一次性脚本：`repair-deleted-sellers.ts` / `07b_link_shared_staff_campus.ts` / 各 `backfill-*` admin API。**不并入统一流水线**(会扭曲 dept 语义；且这是一次性补迁非可重复阶段)。
+- **02e 待向框架对齐的两点(未来真迁移)**：① 当前用「生成 SQL + psql.sh」而非框架标准的 prisma+idmap+pg_dump 路径(本次为避 prod 隧道/sops 摩擦的务实取舍)；② 未登记进 README 阶段 DAG / SOP_campus_migration。如要产品化，建议把「总部员工补迁」作为独立于校区流水线的一个登记在册的一次性步骤。
+
+
 ## 2026-06-07：prod 凭据泄漏彻底收口（轮换密码 + 凭据集中 + pre-commit 防护）
 
 ### 背景
