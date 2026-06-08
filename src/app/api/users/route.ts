@@ -35,8 +35,17 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
       // 通用模式：非超管限本人校区。成员管理模式不施加此过滤——operator 已过 franchise:write 闸门
       // （super_admin 或经投影的 hq_admin，对主体内成员是 org 级管辖），范围交由 orgMembershipWhere 控制；
       // 否则纯 hq_admin（无 super_admin 角色、无校区）的 isSuper=false 会被限到空校区集 → 看到空列表。
-      if (!memberMode && !isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
-      if (campusId) where.userCampuses = { some: { campusId } };
+      const scopeToOwnCampuses = !memberMode && !isSuper;
+      if (campusId) {
+        // 显式 campusId 过滤。⚠️ 非超管通用模式必须把它夹在本人管辖校区内：否则任意登录用户
+        // 都能用 ?simple=true&campusId=<任意校区> 覆盖本人校区限制，越权枚举他校区员工
+        // （去掉 take 上限后更可无界枚举）。越权校区收窄到空集（in:[] 匹配 0 行）。
+        where.userCampuses = scopeToOwnCampuses && !ctx.campusIds.includes(campusId)
+          ? { some: { campusId: { in: [] } } }
+          : { some: { campusId } };
+      } else if (scopeToOwnCampuses) {
+        where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
+      }
       if (roleCode) where.userRoles = { some: { role: { code: roleCode } } };
       // 组织归属过滤与关键词都用 OR；同时存在时用 AND 合并避免互相覆盖
       const andClauses: Record<string, unknown>[] = [];
@@ -62,8 +71,12 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
             }
           : { id: true, nickname: true },
         orderBy: { nickname: "asc" },
-        // 通用模式保持历史 take:200（避免 discount-policy 等调用方候选被截断回归）
-        take: memberMode ? (keyword ? 50 : 100) : 200,
+        // 两种模式都不设条数上限，必须列全所有符合条件的员工：
+        // - 成员管理模式：候选 = 本主体名下校区员工 ∪ 游离用户（HQ 直营约百余人，加盟商更少）；
+        //   旧 take:100 会静默截断（HQ 134 人只露前 100，每个校区都缺几人），导致「成员看着不全」。
+        // - 通用模式：仅返回 id+昵称（无 PII）、非超管已按本人校区收窄，在职用户总量可控；
+        //   旧 take:200 同样会截断（如审批人下拉，活跃用户 200+ 时丢人）。
+        // 规模始终受 where（status=1 + 校区/角色/归属过滤）约束，不会无界扫描。
       });
       return success(users);
     }

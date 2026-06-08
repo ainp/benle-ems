@@ -2897,3 +2897,26 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 **通用教训 D（密钥扫描的「整行豁免」会放过最常见写法，Codex 第八轮）**：第一版 hook 用「整行含 process.env / 选择器 / 模板词 就豁免该行」来降误报，结果放过了仓库里最主流的两类泄漏——env 读取后用双问号兜底的明文默认值（行里含 process.env 被整行豁免）、以及给密码输入框传明文的 fill 第二参数（行里含选择器被整行豁免）。**铁律：豁免必须按【引号内捕获到的值】判定（是否占位/示例），绝不能因为「整行出现了某个安全词」就放过整行**——因为同一行既可含安全词又可含真实明文密钥。改法：多 detector（fallback / 直接赋值 / fill 内联三类）各自捕获引号内的值，仅当该值是占位（全 x、<...>、${...}、test/dummy 等）才放过。教训本质同 #260 教训 A：先写的「降误报」捷径常常正好盖住要防的目标，必须用真实泄漏样本回归（B1 fallback、B3 fill 内联都要进测试集）。
 **通用教训 E（密钥扫描要按「上下文 + 全行 token 扫描」，别靠单 detector 一次捕获，Codex 第八/九轮）**：手写正则逐个补「写法」是打地鼠——对仓库 314 行真实样本实测覆盖率才发现连补两轮仍漏 49→9。两类反复踩的坑：① 单 `regex.exec` 只取第一个捕获，遇到 `login(page, "user", "pw")` 这种多字面量行会被第一个 token（用户名，命中占位白名单）带偏而漏掉真正的密码；② 依赖「选择器在前、fill 在后」的语序，遇到 `fill('input[type=password]', "pw")`（选择器在 fill 参数内）就漏。**正解：先判「这行是不是密钥上下文」（变量名/对象键含 pass·secret、login()/authenticate()、hash()/bcrypt()、password 选择器或中文“密码”），命中后扫【整行所有】引号 token 字面量，任一非占位即拦。** token 用 ASCII 化字符集（≥6、无空格无 CJK）天然排除 UI 文案/中文标签误报；用户名/test_*/sales_* 进占位白名单。**方法论（教训 F）：安全规则别凭感觉，要对「仓库现有真实样本」跑覆盖率脚本量化漏检，把漏检样本当回归用例**——这才是从打地鼠收敛到工程化的关键。另：兜底死密码字面量的正则别让源码出现连续明文（把字面量分两段用字符串 concat 构造 RegExp），否则扫描脚本提交时会被自己拦——本条 lesson 初稿就因写了带引号的 6 位示例 token 被 hook 当场拦下，恰是规则生效的实证。
 **教训 G（token 正则别强制首字符字母数字，Codex 第十轮）**：`[A-Za-z0-9][...]{5,}` 会漏掉以符号开头的强密码（叹号/at/井号/美元号 等起头），而这恰是强密码的常见形态。改为首字符也允许符号、整体 ≥6，再在代码侧要求「含至少一个字母数字」以排除纯符号分隔线（连串短横/等号）。仍用「读文件精确字节 + 端到端 staging」核验，屏显正则在本会话不可信（一度把单类版本显示成真实内容，实际文件是双类强制首位字母数字）。
+
+### #261 去掉分页上限放大既有越权：`campusId` 参数覆盖了校区限制，IDOR 从「截断 200」变「无界枚举」（2026-06-07 Codex stop-time review，dev 已修）
+**场景**：加盟商/总部「成员管理」新增授权下拉「看着不是全部员工」。诊断分两层：① **表层（用户报告）**：候选范围本身正确（HQ 直营 9 校区 134 人 ∪ 2 游离全在候选集），但 `/api/users?simple=true` 的 `take:100`（成员管理）/`take:200`（通用）**静默截断**——HQ 134 人只露前 100，每个校区都缺几人 → 误判「员工不全」。按用户要求两模式都去掉 take 上限（in-flight where 仍受 `status=1`+校区/角色/归属约束，最大 223 在职用户，不会无界扫描）。② **深层（Codex stop-time 拦截）**：去 take 前，通用模式有一个**既有 IDOR**没修就放大了暴露面。
+**根因（两个 filter 写同一个 where key，后者覆盖前者）**：
+```ts
+if (!memberMode && !isSuper) where.userCampuses = { some: { campusId: { in: ctx.campusIds } } }; // 本人校区限制
+if (campusId) where.userCampuses = { some: { campusId } }; // ⚠️ 直接覆盖上一行！
+```
+任意登录用户（含 sales/teacher/receptionist）传 `?simple=true&campusId=<任意校区>` 即覆盖本人校区限制，越权枚举他校区员工的 id+昵称。**`take` 上限原本是这个 IDOR 的隐性「blast-radius 封顶」（最多漏 200 行）；去掉 take = 把「跨校区截断枚举」升级成「跨校区无界枚举」。** 这就是「去掉 take 前未修正越权」——单看 take 改动无害，但它与既有漏洞叠加才放大危害。
+**修法**：把 `campusId` 夹在本人管辖范围内，而非覆盖：
+```ts
+const scopeToOwnCampuses = !memberMode && !isSuper;
+if (campusId) {
+  where.userCampuses = scopeToOwnCampuses && !ctx.campusIds.includes(campusId)
+    ? { some: { campusId: { in: [] } } }   // 越权校区 → 空集（Prisma in:[] 匹配 0 行）
+    : { some: { campusId } };
+} else if (scopeToOwnCampuses) {
+  where.userCampuses = { some: { campusId: { in: ctx.campusIds } } };
+}
+```
+**验证（数据层对比，免搭 NextAuth 会话）**：非超管管辖东莞、传 `campusId=印象城` → 旧 where 泄露 31 人，新 where `in:[]` → 0 行；合法传本人东莞 → 18 人不变。**先确认无合法调用方会传「越权 campusId」**：5 个通用调用方的 campusId 都来自 `/api/campuses?simple=true`（非超管只返回 `id ∈ ctx.campusIds`），含跨校区的转校区目标也被这层收窄 → 修复不误伤。
+**通用教训 A（去分页/上限 = 安全审计触发器）**：移除 `take`/`limit`/分页前，必须复查该端点的授权过滤是否真的收窄到「调用者有权看的行」。很多 IDOR 平时被分页上限掩盖成「只漏一页」，一旦放开就变成全量拉取。**改动本身无害 ≠ 与现状叠加无害。**
+**通用教训 B（同一 where key 被多个 if 赋值 = 覆盖 bug 温床）**：`where.x = A; if(cond) where.x = B;` 这种顺序赋值里，后写的静默吃掉前面的约束——尤其当前者是**安全边界**、后者是**用户可控参数**时就是越权。要么用 AND 合并，要么显式把用户参数夹进边界（clamp），绝不能让用户参数直接覆盖授权过滤。
