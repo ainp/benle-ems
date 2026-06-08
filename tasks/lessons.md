@@ -972,7 +972,7 @@
     - 关联：lessons #146（七牛迁移配套）+ #9（举一反三：修一处必扫全仓同模式）
 
 148. **schema unique 约束阻碍业务多对多需求 — User/MemberUser 设计不对称是源头**
-    - 触发：用户用同微信号绑过员工身份后，切到「家长登录」输入手机号 19210366418 报错 `Invalid prisma.memberUser.update() invocation: Unique constraint failed on the fields: (wechatMiniOpenId)`。**且这个手机号在 prod 有 4 条 memberUser 记录**，其中 1 条已绑了同 OpenId
+    - 触发：用户用同微信号绑过员工身份后，切到「家长登录」输入手机号 192****6418 报错 `Invalid prisma.memberUser.update() invocation: Unique constraint failed on the fields: (wechatMiniOpenId)`。**且这个手机号在 prod 有 4 条 memberUser 记录**，其中 1 条已绑了同 OpenId
     - **根因**：schema 设计不对称。`User.wechatMiniOpenId` 没 unique（注释「同一微信可绑定多个用户」），但 `MemberUser.wechatMpOpenId / wechatMiniOpenId` 都有 `@unique`——**业务规则其实是"手机号 + 微信号都允许多对多"**（一家长可能多孩子、家长可能兼员工、测试需要反复绑）。`User` 侧对了，`MemberUser` 侧违反业务规则，是历史遗留
     - **附加：parent-binduser 路由 `prisma.memberUser.findFirst({ where: { mobile, status: 1 } })` 没指定 orderBy**，默认 natural order 取最早插入那条（OpenId 为空），update 时撞到已绑同 OpenId 的另一条 memberUser → unique 失败。**双重 bug 叠加**
     - **修复（中等修复方案）**：
@@ -2806,7 +2806,7 @@ Codex stop-time review 第 13 轮提「runScopedTx 化后仍有事务内 RLS 表
 - **连锁修：city 修正后 idmap 丢失兜底失效（Codex 第二轮揪出）**：`01_org_campus` 的幂等兜底（idmap 文件丢失时用 DB 自然键查已存在校区、防重复插入）原 where 含 `name+org+city+district`。**city 从"location 解析值"改成"cfg.city"后变成可被修正的值**：若 idmap 丢失重跑、且 DB 存的是修正前旧 city（空/「陕西省神木市」），新 cfg.city 与之不等 → `findFirst` 查不到 → 误判校区不存在 → 走 create **重复插入**（兜底反而制造它要防的问题）。修复：兜底自然键去掉 city/district，只留 `name+organizationId+deletedAt`——与下方 commit 前 dupCheck（`name+org` 唯一性断言）**同口径**。验证：dev 删 idmap 重跑 → 走兜底「复用」同一 campusId、city=东莞、恰 1 条不重复、重建 idmap 与原文件字节一致。**教训：把"可变字段"放进幂等自然键 = 自然键不稳定 → 值一改兜底就失效；自然键只能用业务唯一且不变的列（name+org），且必须与同模块其它唯一性校验口径一致。**
 
 ### #253 全局搜索索引冻结：cron 重建漏 runWithRlsBypass + 迁移直写绕过增量同步（2026-06-05）
-**症状**：用户报「吕金鉴/13603079156 搜不到」。核查 prod 10 索引 vs DB：students 索引 6324/DB 23239、users 70/340、leads/orders/agreements/reconciliations 全部严重缺失，仅 classes/refunds（DB 本空）、policies/skus（小配置表）一致。
+**症状**：用户报「吕金鉴/136****9156 搜不到」。核查 prod 10 索引 vs DB：students 索引 6324/DB 23239、users 70/340、leads/orders/agreements/reconciliations 全部严重缺失，仅 classes/refunds（DB 本空）、policies/skus（小配置表）一致。
 **根因（两条叠加）**：
 1. **cron `rebuildAllSearchIndexes` 调 syncAll() 未包 `runWithRlsBypass()`**。M2.6 阶段7 后 `prisma`=ems_app（非 superuser、RLS 强制）。worker 无请求上下文 → deny-by-default → `prisma.student.findMany` 取 **0 行**（`SET ROLE ems_app` 无上下文实测=0 实锤）→ `addDocuments([])` 空操作 → 索引**冻结在最后一次"有上下文"的快照**（06-03 那次是 super_admin 走 /api/admin/search/init，withAuth 注入 bypass 才成功）。陈旧度实证完美吻合：students「上次同步前创建」=6324（=索引现值），users=70。
 2. **迁移脚本走 DIRECT_URL 直写、从不触发 service 层 `upsertXxxDoc` 增量同步** → 新导入行不进 Meili。吕金鉴 createdAt 在上次同步后 2 天、username=手机号 mobile 空 = 典型迁移直写。
@@ -2926,3 +2926,10 @@ if (campusId) {
 **修法**：写 `02e_emit_hq_admins_sql.ts` 生成「dev/prod 通用幂等自守卫 SQL」——14 候选灌 temp 表 → `DELETE` 掉目标库已存在的 username → 剩下才是真缺失 → 三个 INSERT 全 JOIN temp 表。role/campus 的 id **全在 SQL 内按自然键解析**(role.code / org.code+type / campus.name) → 同一份 SQL 两环境通用、且**绝不触碰存量账号**（区别于按 username 逐条 upsert：那会给已存在的 teacher 账号误加 campus_admin+9 校区）。
 **踩坑（dev 全绿、prod 才暴露的边界）**：自守卫 DELETE 初版写 `WHERE username IN (SELECT username FROM users WHERE "deletedAt" IS NULL)`——**只排在职**。dev 的赖逸阳是在职 → 被正确排除；prod 的赖逸阳是**离职**(deletedAt 已设) → 没被排除 → 又建一条在职记录 → 同名一离职一在职**重复**。根因：username 唯一约束是 **partial**(`WHERE deletedAt IS NULL`)，离职+在职同名合法共存，所以「已存在判定」**必须查全部记录、不能只查在职**。已删多建记录(UserRole/UserCampus onDelete:Cascade 自动清子表)，守卫改 `IN (SELECT username FROM users)`(任何记录)，prod 重跑 DELETE 14/建 0 验幂等。
 **通用教训（partial unique 下的「存在性判定」）**：凡用 username/手机号等做「已存在则跳过」的幂等去重，若该列的唯一约束是 `WHERE deletedAt IS NULL` 这类 **partial**，存在性子查询**必须覆盖软删行**，否则对「已离职同名实体」会绕过约束新建重复。**dev 数据状态≠prod**：同一逻辑 dev 全绿不代表 prod 安全，软删/离职这类「状态位差异」是 dev 最容易缺的样本——prod 跑前先想「目标库有没有 dev 没有的软删/历史态行」。另：补迁脚本对「旧库在职但新库已离职」的人(赖逸阳)**不自作主张复职**，留作独立人事决策。
+
+### #263 存量 PII/凭证清理按「四类性质」分治，绝不一把梭全仓 sed（2026-06-08）
+**场景**：上一提交被 Codex 拦下「真实手机号写进可提交文档」后，全仓扫存量 PII（手机号/身份证/明文密码）。一眼看去想全仓 `git grep -lE '1[3-9]\d{9}' | xargs sed` 一把替换——**错**：会改坏 `prisma/seed.ts` 测试数据（铁律禁动）+ 断掉 ~200 个 `verify-*.mjs`/e2e 的本地登录。
+**正解（按性质分四类，处置各异）**：① **自撰文档** 里的示例/历史 PII → 掩码（手机号 `前3****后4`、身份证 `前6********后4` 留行政区码+校验位）。② **逆向抓包产物**（`output/network_logs/` 92 文件含 1874 手机号+68 身份证+7 处旧系统 prod 明文密码）→ `git rm -r --cached` + gitignore（schema 已蒸馏进 research 文档，原始报文仅本地参考；**不删本地文件**）。③ **一次性逆向脚本**（硬编码线上旧系统账号密码）→ 同 ② 移除跟踪。④ **活跃测试 helper**（AB 对比测试还在引用、不能删）→ 凭证改 `process.env.*` 读取 + 缺失抛错 + 真值写进 gitignored `.env.development.local`。**坑（Codex stop-gate 抓出）**：守卫的 `throw` **绝不能放模块顶层**——Playwright 收集阶段会 import 每个 spec（含 import 本 helper 的 ab spec），顶层 throw 会在没配 env 时**拖垮整个 e2e 收集**（连非 AB 用例一起挂）。正解：把 env 读取+守卫包进 `getLegacyCreds()` 惰性函数，只在真正发起 legacy 登录时才校验抛错；用 `npx tsx -e "import(...)"` 无 env 验证 import 不抛。**通用**：测试 helper 的环境/凭证校验要惰性化到「执行时」，别放「导入时」副作用。
+**关键辨析（同一字符串、上下文定性质）**：`abc123` 既是旧系统 prod 真密码、又恰好被 dev seed 沿用为测试密码——**靠它打的是 `ems.beloveddrama.com`(prod 泄露) 还是 `localhost`/`ben-le.net`(dev 测试) 区分**，不能按字面一律清。同理 `prisma/seed.ts` 的 `13800001xxx` 是编造顺号假数据（非真 PII），不在清理范围。
+**两个工程坑**：① **zsh 不对未加引号变量分词** —— `FILES="a b c"; sed -i '' ... $FILES` 整串被当一个文件名报 `No such file or directory`，必须 `${=FILES}` 或显式列文件。② **`git grep -vE '\.md$'` 漏掉中文名文件** —— git 给含非 ASCII 的路径**加引号输出**（`"tasks/...\346....md"`），尾部 `.md"` 带引号 → `\.md$` 不匹配 → 该 md 漏过滤。核对要看 git 实际输出形态。
+**遗留（必说不默认做）**：`git rm --cached`/掩码只净化**当前快照+未来提交**，git **历史**旧 commit 仍含明文。彻底抹除要 filter-repo/BFG + force-push 已推送的 main（重写公共历史、协作者需重克隆），属高风险独立决策——发现即上报，等用户拍板，绝不自行 force-push。

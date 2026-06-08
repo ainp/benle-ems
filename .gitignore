@@ -65,5 +65,13 @@ scripts/migrate-legacy/**/*.sql
 *.sql.gz
 *.dump
 
+# 逆向抓包产物含真实客户 PII（手机号/身份证）+ 管理员明文密码，绝不提交
+# schema 已蒸馏进 research_*.md（已脱敏），原始报文仅本地参考（2026-06-08 从 git 移除跟踪）
+output/network_logs/
+# 逆向探索脚本：硬编码旧系统 prod 凭证（账号/密码/域名），一次性产物，仅本地参考
+scripts/[0-9][0-9]*_*.js
+scripts/explore-contract*.ts
+tests/explore/
+
 # Claude Code
 .claude/

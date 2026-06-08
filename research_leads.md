@@ -239,7 +239,7 @@ GET /marketing/leads/page?
 | faceVerifyImage | string? | 人脸验证图片 | null |
 | twins | boolean | 是否双胞胎 | false |
 | customAvatar | boolean | 是否自定义头像 | false |
-| mobile | string | 手机号 | "13603079998" |
+| mobile | string | 手机号 | "136****9998" |
 | mobileRelation | string | 手机号与学生关系 | "dad" |
 | subMobileList | array? | 副手机号列表 | null |
 | idNo | string? | 身份证号 | null |
@@ -406,7 +406,7 @@ GET /marketing/leads/page?
 
 1. **线索与学生是 1:1 关系**：每创建一条线索，系统会同时创建一个对应的 `StudentInfo` 记录。线索是销售视角，学生是教务视角。
 
-2. **同一手机号可对应多条线索**：观察到同一手机号 `13728168135` 关联了两条不同线索（莫镇宇和莫镇同），说明系统允许一个家长为多个孩子创建线索。共享 `userId` 但有不同的 `studentId`。
+2. **同一手机号可对应多条线索**：观察到同一手机号 `137****8135` 关联了两条不同线索（莫镇宇和莫镇同），说明系统允许一个家长为多个孩子创建线索。共享 `userId` 但有不同的 `studentId`。
 
 3. **校区作为数据隔离维度**：列表查询必须先选择校区（`campusIds`），校区是最核心的数据分区维度。
 

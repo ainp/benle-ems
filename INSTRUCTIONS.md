@@ -15,7 +15,7 @@
 
 ## 3. 目标凭据与运行环境 (Target Credentials & Environment)
 - **旧系统 URL**: `https://ems.beloveddrama.com`
-- **初始账号**: `13603079156`
+- **初始账号**: `136****9156`
 - **初始密码**: `abc123`
 - **探测技术要求 (Tech Stack)**: 必须使用本地 **Playwright (Python/JS) + Chrome** (根据需要进行 Headless/Headed 切换) 进行自动化探测。
 - **分析重点**: 强依赖于监听网络请求 (Network Interception)、解析 DOM 结构，并据此推断数据类型和后端逻辑。

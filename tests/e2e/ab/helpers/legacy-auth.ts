@@ -8,8 +8,23 @@ import { BrowserContext, Page } from "@playwright/test";
 export const LEGACY_URL = "https://ems.beloveddrama.com";
 export const LEGACY_API = "https://api.beloveddrama.com/admin-api";
 export const TENANT_ID = "1";
-const USERNAME = "13603079156";
-const PASSWORD = "abc123";
+
+/**
+ * 旧系统 prod 登录凭证：禁止硬编码，从 env 读取（沿用 LEGACY_DB_* 约定）。
+ * 跑 AB 对比测试前需在 .env.development.local（已 gitignore）配置 LEGACY_USERNAME / LEGACY_PASSWORD。
+ * ⚠️ 惰性解析：仅在实际发起登录时才校验/抛错，绝不在模块顶层抛——
+ *    否则 Playwright 收集阶段 import 本模块即崩，会拖垮整个 e2e（含非 AB 用例）。
+ */
+function getLegacyCreds(): { username: string; password: string } {
+  const username = process.env.LEGACY_USERNAME;
+  const password = process.env.LEGACY_PASSWORD;
+  if (!username || !password) {
+    throw new Error(
+      "缺少旧系统登录凭证：请在 .env.development.local 配置 LEGACY_USERNAME / LEGACY_PASSWORD（AB 对比测试用，绝不硬编码进仓库）",
+    );
+  }
+  return { username, password };
+}
 
 /**
  * 检查当前页面是否在登录页
@@ -25,6 +40,7 @@ async function isOnLoginPage(page: Page): Promise<boolean> {
  * POST 登录接口获取 token → 注入 localStorage → 导航验证
  */
 export async function loginLegacyViaApi(page: Page): Promise<void> {
+  const { username, password } = getLegacyCreds();
   // 先访问旧系统页面以建立 origin（localStorage 需要同源）
   await page.goto(LEGACY_URL, { waitUntil: "domcontentloaded" });
 
@@ -34,7 +50,7 @@ export async function loginLegacyViaApi(page: Page): Promise<void> {
       "tenant-id": TENANT_ID,
       "Content-Type": "application/json",
     },
-    data: { username: USERNAME, password: PASSWORD },
+    data: { username, password },
   });
 
   if (!response.ok()) {
@@ -82,6 +98,7 @@ export async function loginLegacyViaApi(page: Page): Promise<void> {
  * 注：lessons.md #1 说 Playwright 中滑块验证码可能被跳过
  */
 export async function loginLegacyViaUI(page: Page): Promise<void> {
+  const { username, password } = getLegacyCreds();
   // 如果不在登录页，先导航过去
   if (!(await isOnLoginPage(page))) {
     await page.goto(LEGACY_URL, { waitUntil: "networkidle" });
@@ -92,8 +109,8 @@ export async function loginLegacyViaUI(page: Page): Promise<void> {
   const usernameInput = page.locator('input[placeholder="请输入用户名"]');
   const passwordInput = page.locator('input[placeholder="请输入密码"]');
 
-  await usernameInput.fill(USERNAME);
-  await passwordInput.fill(PASSWORD);
+  await usernameInput.fill(username);
+  await passwordInput.fill(password);
 
   // 点击登录按钮
   await page.locator("button").filter({ hasText: "登录" }).click();

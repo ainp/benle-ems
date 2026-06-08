@@ -199,7 +199,7 @@
 ### 方案（已审批：A 我写脚本现跑 + B 全 4 处）
 - [x] A. 止血：`scripts/reindex-search.mjs` 经 /api/admin/search/init（super_admin bypass）全量重建。
   - **prod 已跑（13s）**：10 索引 doc 数全部 == DB（students 23239/leads 23229/orders 21266/agreements 12472/users 340/reconciliations 17358）。
-  - **prod 验证**：搜「吕金鉴」「13603079156」均命中吕金鉴本人 ✅
+  - **prod 验证**：搜「吕金鉴」「136****9156」均命中吕金鉴本人 ✅
 - [x] B1. `search-reindex.ts` 包 runWithRlsBypass —— dev 受控验证：删吕金鉴 doc → 触发 cron JOB → doc 恢复、搜索命中 ✅
 - [x] B2. `/api/admin/search/init` 显式包 bypass（防御）
 - [x] B3. `/api/search/sync` 收紧 super_admin + bypass
@@ -3684,3 +3684,12 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] 前端 `command-palette.tsx`：顶部「⭐ 最佳匹配」组（按 kind 派发，value 前缀 `best:`，行尾类别标签）+ 受控高亮（`<Command value onValueChange>`，默认=最佳匹配，退化=首个非空分组首项）→ 回车直达。
 - [x] 验证：tsc 0 + `verify-search-best-match-dev.mjs` 后端 6 断言 + UI E2E（首组=最佳匹配/首项=吕金鉴·员工/data-selected=true/回车跳 settings?tab=users）全绿。
 - [x] **prod 已部署（2026-06-05，commit 64d107b @ 分支 fix/search-best-match-ranking）**：ssh-deploy exit 0 + 健康 200 + server chunks 含 bestMatches（新代码上线铁证）+ prod Meili 打分逐项==dev（吕金鉴 0.996/学生 0.332 → 置顶；"吕"高分扎堆 → 不置顶）。分支待合并 main。
+
+### 存量 PII / 凭证清理（2026-06-08）✅
+承「补迁总部员工」提交时 Codex stop-gate 对手机号入文档的拦截，全仓扫历史存量 PII，分类处置：
+- [x] **① 自撰文档手机号/身份证掩码**（6 文件 15 处）：INSTRUCTIONS.md / research_finance.md / research_leads.md / tasks/research_contract.md / tasks/lessons.md / tasks/todo.md。手机号 `前3****后4`、身份证 `前6********后4`（保留行政区码+校验位、抹出生日期）。纯文档示例/历史记录，无逻辑依赖。MEMORY.md 同步掩码（本地记忆，非 repo）。
+- [x] **② 逆向抓包产物移除跟踪**（`output/network_logs/` 94 文件：1874 手机号 + 68 身份证 + 7 处管理员明文密码 `abc123`）：`git rm -r --cached` + gitignore。schema 已蒸馏进 research_*.md（已脱敏），原始报文仅本地参考。
+- [x] **③ 逆向探索脚本移除跟踪**（32 文件 `scripts/0~16*.js` + `explore-contract*.ts` + `tests/explore/`：硬编码旧系统 prod 凭证 `136****9156`/`abc123`/`ems.beloveddrama.com`）：`git rm --cached` + gitignore 三模式（`scripts/[0-9][0-9]*_*.js` / `scripts/explore-contract*.ts` / `tests/explore/`）。一次性产物，本地保留。
+- [x] **④ 活跃 AB 测试 helper 凭证 env 化**（`tests/e2e/ab/helpers/legacy-auth.ts`）：硬编码 `USERNAME`/`PASSWORD` 改 `process.env.LEGACY_USERNAME`/`LEGACY_PASSWORD`（沿用既有 `LEGACY_DB_*` 约定）+ 缺失即抛错；凭证写进 `.env.development.local`（已 gitignore）。`LEGACY_URL`/`LEGACY_API` 是公开 API 基址（research 文档已记载）非凭证，保留。tsc 0 错。
+- [x] **不碰（铁律）**：`prisma/seed.ts`（51 手机号是 `13800001xxx` 编造顺号假数据 + `abc123` dev 密码）；`tests/**` + `verify-*.mjs` 约 200 文件的 `abc123`（是本地 dev seed 账号密码、非 prod 凭证，改即破测试套件）。
+- 遗留：git **历史**旧 commit 仍含上述明文 —— 彻底抹除需 filter-repo/BFG + force-push main（重写已推送历史，风险大），单独决策、未默认执行。lessons #263。
