@@ -10,6 +10,9 @@ import {
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import {
+  Popover, PopoverTrigger, PopoverContent,
+} from "@/components/ui/popover";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
@@ -210,16 +213,18 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
                   <TableCell className="font-mono text-xs">{u.username}</TableCell>
                   <TableCell>{u.mobile ?? "-"}</TableCell>
                   <TableCell>
-                    <div className="flex gap-1 flex-wrap">
-                      {u.userRoles.map((ur) => <Badge key={ur.role.id} variant="outline" className="text-xs">{ur.role.name}</Badge>)}
-                      {u.userRoles.length === 0 && <span className="text-xs text-muted-foreground">无</span>}
-                    </div>
+                    <BadgeGroup
+                      items={u.userRoles.map((ur) => ({ id: ur.role.id, name: ur.role.name }))}
+                      variant="outline"
+                      emptyText="无"
+                    />
                   </TableCell>
                   <TableCell>
-                    <div className="flex gap-1 flex-wrap">
-                      {u.userCampuses.map((uc) => <Badge key={uc.campus.id} variant="secondary" className="text-xs">{uc.campus.name}</Badge>)}
-                      {u.userCampuses.length === 0 && <span className="text-xs text-muted-foreground">-</span>}
-                    </div>
+                    <BadgeGroup
+                      items={u.userCampuses.map((uc) => ({ id: uc.campus.id, name: uc.campus.name }))}
+                      variant="secondary"
+                      emptyText="-"
+                    />
                   </TableCell>
                   <TableCell>
                     <Badge variant={u.wechatMpOpenId ? "default" : "secondary"} className="text-xs">
@@ -289,6 +294,68 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
         action={transferTarget?.action ?? "offboard"}
         onSuccess={loadUsers}
       />
+    </div>
+  );
+}
+
+// 角色 / 校区列折叠展示：单行只显示前 maxVisible 个 badge，其余收成「+N」徽标，
+// 确保多校区用户不会把整行撑高、表格行高保持统一。
+// 「+N」用可聚焦 button 触发 Popover：点击（触屏）、Enter/Space（键盘）、hover（鼠标）
+// 三种输入都能展开全部，满足无障碍要求（不只依赖鼠标悬停）。
+function BadgeGroup({
+  items,
+  variant,
+  maxVisible = 2,
+  emptyText = "-",
+}: {
+  items: { id: string; name: string }[];
+  variant: "secondary" | "outline";
+  maxVisible?: number;
+  emptyText?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelClose = () => { if (closeTimer.current) clearTimeout(closeTimer.current); };
+  const scheduleClose = () => { cancelClose(); closeTimer.current = setTimeout(() => setOpen(false), 120); };
+  useEffect(() => () => cancelClose(), []);
+
+  if (items.length === 0) {
+    return <span className="text-xs text-muted-foreground">{emptyText}</span>;
+  }
+  const visible = items.slice(0, maxVisible);
+  const hiddenCount = items.length - visible.length;
+  return (
+    <div className="flex items-center gap-1">
+      {visible.map((it) => (
+        <Badge key={it.id} variant={variant} className="text-xs whitespace-nowrap">{it.name}</Badge>
+      ))}
+      {hiddenCount > 0 && (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label={`另有 ${hiddenCount} 个，展开查看全部`}
+              onMouseEnter={() => { cancelClose(); setOpen(true); }}
+              onMouseLeave={scheduleClose}
+              className="inline-flex items-center whitespace-nowrap rounded-md border bg-background px-2 py-0.5 text-xs font-semibold text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              +{hiddenCount}
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            className="w-auto max-w-xs p-2"
+            onMouseEnter={cancelClose}
+            onMouseLeave={scheduleClose}
+          >
+            <div className="flex flex-wrap gap-1">
+              {items.map((it) => (
+                <Badge key={it.id} variant={variant} className="text-xs">{it.name}</Badge>
+              ))}
+            </div>
+          </PopoverContent>
+        </Popover>
+      )}
     </div>
   );
 }
