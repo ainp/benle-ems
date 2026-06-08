@@ -1,4 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
+import { config as loadEnv } from "dotenv";
+
+// AB 对比测试需旧系统 prod 凭证（LEGACY_USERNAME / LEGACY_PASSWORD）。
+// 从 gitignored 的本地 env 文件加载进 process.env——必须在 defineConfig 之前、
+// worker 进程 fork 之前注入，子进程才能继承（凭证绝不硬编码进仓库）。
+loadEnv({ path: ".env.development.local" });
 
 export default defineConfig({
   testDir: "./tests/e2e",

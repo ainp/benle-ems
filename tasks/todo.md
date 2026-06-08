@@ -3688,8 +3688,8 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 ### 存量 PII / 凭证清理（2026-06-08）✅
 承「补迁总部员工」提交时 Codex stop-gate 对手机号入文档的拦截，全仓扫历史存量 PII，分类处置：
 - [x] **① 自撰文档手机号/身份证掩码**（6 文件 15 处）：INSTRUCTIONS.md / research_finance.md / research_leads.md / tasks/research_contract.md / tasks/lessons.md / tasks/todo.md。手机号 `前3****后4`、身份证 `前6********后4`（保留行政区码+校验位、抹出生日期）。纯文档示例/历史记录，无逻辑依赖。MEMORY.md 同步掩码（本地记忆，非 repo）。
-- [x] **② 逆向抓包产物移除跟踪**（`output/network_logs/` 94 文件：1874 手机号 + 68 身份证 + 7 处管理员明文密码 `abc123`）：`git rm -r --cached` + gitignore。schema 已蒸馏进 research_*.md（已脱敏），原始报文仅本地参考。
-- [x] **③ 逆向探索脚本移除跟踪**（32 文件 `scripts/0~16*.js` + `explore-contract*.ts` + `tests/explore/`：硬编码旧系统 prod 凭证 `136****9156`/`abc123`/`ems.beloveddrama.com`）：`git rm --cached` + gitignore 三模式（`scripts/[0-9][0-9]*_*.js` / `scripts/explore-contract*.ts` / `tests/explore/`）。一次性产物，本地保留。
-- [x] **④ 活跃 AB 测试 helper 凭证 env 化**（`tests/e2e/ab/helpers/legacy-auth.ts`）：硬编码 `USERNAME`/`PASSWORD` 改 `process.env.LEGACY_USERNAME`/`LEGACY_PASSWORD`（沿用既有 `LEGACY_DB_*` 约定）+ 缺失即抛错；凭证写进 `.env.development.local`（已 gitignore）。`LEGACY_URL`/`LEGACY_API` 是公开 API 基址（research 文档已记载）非凭证，保留。tsc 0 错。
-- [x] **不碰（铁律）**：`prisma/seed.ts`（51 手机号是 `13800001xxx` 编造顺号假数据 + `abc123` dev 密码）；`tests/**` + `verify-*.mjs` 约 200 文件的 `abc123`（是本地 dev seed 账号密码、非 prod 凭证，改即破测试套件）。
+- [x] **② 逆向抓包产物移除跟踪**（`output/network_logs/` 94 文件：1874 手机号 + 68 身份证 + 7 处管理员明文密码）：`git rm -r --cached` + gitignore。schema 已蒸馏进 research_*.md（已脱敏），原始报文仅本地参考。
+- [x] **③ 逆向探索脚本移除跟踪**（32 文件 `scripts/0~16*.js` + `explore-contract*.ts` + `tests/explore/`：硬编码旧系统 prod 账号/密码/域名）：`git rm --cached` + gitignore 三模式（`scripts/[0-9][0-9]*_*.js` / `scripts/explore-contract*.ts` / `tests/explore/`）。一次性产物，本地保留。
+- [x] **④ 活跃 AB 测试 helper 凭证 env 化**（`tests/e2e/ab/helpers/legacy-auth.ts`）：硬编码账号/密码改 `process.env.LEGACY_USERNAME`/`LEGACY_PASSWORD`（沿用既有 `LEGACY_DB_*` 约定）+ 惰性守卫（仅登录时校验抛错，不在模块顶层）；凭证写进 `.env.development.local`（已 gitignore）+ `playwright.config.ts` 用 dotenv 加载该文件供 AB 测试。`LEGACY_URL`/`LEGACY_API` 是公开 API 基址（research 文档已记载）非凭证，保留。tsc 0 错。
+- [x] **不碰（铁律）**：`prisma/seed.ts`（51 手机号是 `13800001xxx` 编造顺号假数据 + 固定 dev 密码）；`tests/**` + `verify-*.mjs` 约 200 文件的 dev seed 登录密码（打本地 dev、非 prod 凭证，改即破测试套件）。
 - 遗留：git **历史**旧 commit 仍含上述明文 —— 彻底抹除需 filter-repo/BFG + force-push main（重写已推送历史，风险大），单独决策、未默认执行。lessons #263。
