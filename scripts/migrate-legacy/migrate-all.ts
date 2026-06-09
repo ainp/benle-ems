@@ -23,6 +23,9 @@
  *    其余 dept 透传顶层 --skip-backup（migrate-campus 据此连首阶段也跳过）。pg_dump 整库，
  *    任一时点快照都是有效回滚点；中途失败用 --from-dept=N 续跑（其首个 dept 会补一次快照）。
  *  - 失败即停：首个非 0 退出码立即中止，打印 --from-dept 续跑提示（不静默跳过）。
+ *  - 跨校区借读 sweep（lessons #267）：逐 dept 跑完整链时，前序 dept 的 08b/08e/08f 看不到后序
+ *    dept 的 03 idmap → 借读生（班在 A、学籍挂后序 B）被漏。故全部主链跑完后，统一对已迁 dept
+ *    跑 08b/08e/08f --orphans-only 纯增量补迁（全局 idmap 此刻齐备，幂等只补漏不碰存量）。仅 apply 执行。
  */
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -282,8 +285,46 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
     firstDept = false;
   }
 
+  // ========== 跨校区借读「全局兜底」补迁 sweep（lessons #267，Codex stop-time 二修）==========
+  // 根因：08b/08e/08f 用【全局】03_students idmap 解析「借读生」（班级在 dept A、学籍挂 dept B，
+  //   本校区 idmap 无该生→连到其所属 dept 已建 Student）。但本编排器【逐 dept 跑完整链】——
+  //   dept A 的 08b 执行时，排在其后的 dept B 的 03 idmap 尚未生成，全局兜底命中不了 →
+  //   A 班里学籍挂【后序】dept 的借读生被 skip = 永久丢数据（仅"最后一个 dept"能看到全部 idmap）。
+  // 修复：全部 dept 主链跑完（所有 03 idmap 齐备）后，对【已迁全部 dept】统一跑 08b/08e/08f
+  //   --orphans-only 纯增量补迁——此时全局 idmap 完整，借读关系全部解析；--orphans-only 幂等
+  //   （08b 已存在跳过 / 08e no@unique 去重只插缺失 / 08f updateMany(classId:null) 只填未选班期），
+  //   只补漏、不碰存量、跳过 #266 破坏性守卫。对【全量首迁】与【增量加 dept】两种场景的双向遗漏都兜底。
+  // 范围=注册表中 08a+03 idmap 双双落库的 dept（本次∪历史已迁；未迁 dept 缺 idmap 自动排除不报错）。
+  if (apply) {
+    const idmapFile = (phase: string, d: number) =>
+      join(IDMAP_DIR, `${phase}.${target}${d === CATALOG_BUILDER_DEPT ? "" : `.d${d}`}.json`);
+    const sweepDepts = allDepts.filter(
+      (d) => existsSync(idmapFile("08a_classes", d)) && existsSync(idmapFile("03_students", d))
+    );
+    const SWEEP_STAGES = ["08b_class_students", "08e_attendances", "08f_backfill_period_classid"];
+    console.log(`\n${"█".repeat(76)}`);
+    console.log(`  🔁 跨校区借读全局兜底补迁 sweep（lessons #267）`);
+    console.log(`     对 ${sweepDepts.length} 个已迁 dept 跑 08b/08e/08f --orphans-only（全局 idmap 已齐备，补逐 dept 顺序遗漏的借读关系/考勤/期）`);
+    console.log(`${"█".repeat(76)}`);
+    for (const dept of sweepDepts) {
+      const cfg = getCampusConfig(dept);
+      for (const stage of SWEEP_STAGES) {
+        const sargs = ["tsx", `scripts/migrate-legacy/${stage}.ts`, `--dept=${dept}`, "--apply", "--orphans-only"];
+        if (prod) sargs.push("--prod", "--skip-backup"); // 主链首 dept 已整库 pg_dump，sweep 复用
+        const sr = spawnSync("npx", sargs, { stdio: "inherit", encoding: "utf8" });
+        if (sr.status !== 0) {
+          console.error(`\n❌ 借读补迁 sweep 失败：dept=${dept}（${cfg.campusName}）${stage}（退出码 ${sr.status}），中止。`);
+          console.error(`   sweep 幂等可重跑：修复后重新执行 migrate-all（主链 --force-rerun 守卫拦重复主迁，sweep 段自动跳过已补部分）。`);
+          printSummary(results);
+          process.exit(1);
+        }
+      }
+    }
+    console.log(`\n✅ 借读补迁 sweep 完成：${sweepDepts.length} 个 dept × 3 阶段（08b/08e/08f）--orphans-only。`);
+  }
+
   printSummary(results);
-  console.log(`\n✅ 一键全迁完成：${results.filter((r) => r.status === "ok").length}/${depts.length} 校区${apply ? "已写库" : "（dry-run 未落库）"}。`);
+  console.log(`\n✅ 一键全迁完成：${results.filter((r) => r.status === "ok").length}/${depts.length} 校区${apply ? "已写库" : "（dry-run 未落库；借读 sweep 仅 apply 执行）"}。`);
 })();
 
 function printSummary(rs: Result[]) {
