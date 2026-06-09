@@ -312,21 +312,35 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
   //   --orphans-only 纯增量补迁——此时全局 idmap 完整，借读关系全部解析；--orphans-only 幂等
   //   （08b 已存在跳过 / 08e no@unique 去重只插缺失 / 08f updateMany(classId:null) 只填未选班期），
   //   只补漏、不碰存量、跳过 #266 破坏性守卫。对【全量首迁】与【增量加 dept】两种场景的双向遗漏都兜底。
-  // 范围=注册表中 08a+03 idmap 双双落库的 dept（本次∪历史已迁；未迁 dept 缺 idmap 自动排除不报错）。
   // 执行条件：apply（正常全迁的收口段）或 sweep-only（独立补迁/失败续跑）。dry-run 全迁不跑（无本轮 idmap）。
   if (apply || sweepOnly) {
     const idmapFile = (phase: string, d: number) =>
       join(IDMAP_DIR, `${phase}.${target}${d === CATALOG_BUILDER_DEPT ? "" : `.d${d}`}.json`);
-    const sweepDepts = allDepts.filter(
-      (d) => existsSync(idmapFile("08a_classes", d)) && existsSync(idmapFile("03_students", d))
-    );
+    const hasIdmaps = (d: number) =>
+      existsSync(idmapFile("08a_classes", d)) && existsSync(idmapFile("03_students", d));
+    // sweep 范围的两种语义（保证「计划 == 实际执行」）：
+    //   · sweep-only：尊重【本次解析的校区范围】depts（--depts/--from-dept 过滤后的集合），用户显式控制扫哪些。
+    //   · 正常全迁收口：用 allDepts——因为 --from-dept 续跑时 depts 只含续跑切片（如 [121..127]），
+    //     而前序 114-120 是失败前原始运行迁的、从没跑到收口 sweep；只扫 depts 会漏它们 →
+    //     正常模式必须扫【全部已迁 dept】做全局收口（双向借读 + 续跑前序 dept 都覆盖）。
+    // 二者都再过滤 08a+03 idmap 双落库（未迁 dept 自动排除不报错）。
+    const sweepBase = sweepOnly ? depts : allDepts;
+    const sweepDepts = sweepBase.filter(hasIdmaps);
     const SWEEP_STAGES = ["08b_class_students", "08e_attendances", "08f_backfill_period_classid"];
     console.log(`\n${"█".repeat(76)}`);
     console.log(`  🔁 跨校区借读全局兜底补迁 sweep（lessons #267）${sweepOnly ? " — SWEEP-ONLY 独立运行" : ""}`);
-    console.log(`     对 ${sweepDepts.length} 个已迁 dept 跑 08b/08e/08f --orphans-only（全局 idmap 已齐备，补逐 dept 顺序遗漏的借读关系/考勤/期）`);
+    if (sweepOnly) {
+      console.log(`     范围=本次解析的校区中已迁的 ${sweepDepts.length} 个：${sweepDepts.join(", ")}（08b/08e/08f --orphans-only）`);
+      // 请求了但未迁移（缺 idmap）的 dept 显式告警，绝不静默吞掉（防用户以为扫了实际没扫）
+      const dropped = depts.filter((d) => !hasIdmaps(d));
+      if (dropped.length) console.warn(`     ⚠️ 跳过未迁移（缺 08a/03 idmap）的请求 dept：${dropped.join(", ")}`);
+      console.log(`     ℹ️ 默认（不带 --depts/--from-dept）扫全部已迁 dept = 完整双向收口；带范围则仅扫该范围（你自负完整性）。`);
+    } else {
+      console.log(`     对【全部已迁 ${sweepDepts.length} 个 dept】跑 08b/08e/08f --orphans-only（全局收口：含本次迁移范围外/续跑前序的已迁校区，确保双向借读完整）`);
+    }
     console.log(`${"█".repeat(76)}`);
     if (sweepDepts.length === 0) {
-      console.error(`\n❌ sweep 范围为空：未发现任何 08a+03 idmap 双双落库的 dept。${sweepOnly ? "sweep-only 需在主迁移完成后运行。" : ""}`);
+      console.error(`\n❌ sweep 范围为空：本次范围内无 08a+03 idmap 双双落库的 dept。${sweepOnly ? "sweep-only 需在目标 dept 主迁移完成后运行。" : ""}`);
       if (sweepOnly) process.exit(1);
     }
     // --sweep-only --list：仅打印将补迁的 dept，不执行
@@ -351,7 +365,8 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
         if (sr.status !== 0) {
           console.error(`\n❌ 借读补迁 sweep 失败：dept=${dept}（${cfg.campusName}）${stage}（退出码 ${sr.status}），中止。`);
           console.error(`   ✅ 安全续跑（纯增量幂等、不碰主迁移、已补部分自动跳过）：`);
-          console.error(`      npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --apply${prod ? " --prod" : ""}`);
+          console.error(`      全量续跑：npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --apply${prod ? " --prod" : ""}`);
+          console.error(`      从失败处续：npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --from-dept=${dept} --apply${prod ? " --prod" : ""}（跳过前序已补 dept）`);
           console.error(`   ⚠️ 切勿用「重跑整个 migrate-all」重试 sweep：不带 --force-rerun 会被 08a #266 守卫拦在主链；带 --force-rerun 会破坏性重迁全部 dept。`);
           if (!sweepOnly) printSummary(results);
           process.exit(1);
