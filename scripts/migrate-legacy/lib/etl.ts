@@ -250,6 +250,34 @@ export class IdMapStore {
   fileName(): string {
     return `_idmap/${this.phase}.${this.target}${this.deptSuffix()}.json`;
   }
+
+  /**
+   * 跨 dept 全局学生映射：合并 _idmap 下所有 03_students.<target>[.d<dept>].json 的 student 表。
+   *
+   * 用途：教务层（08b/08e/08f）解析「跨校区借读」学生——班级在 dept A、学生学籍挂他 dept B，
+   * 本校区 03 idmap 无该生映射，但他已在所属 dept B 迁入 Student（有新 id）。借读关系/考勤应连到
+   * B 已建的那个 Student（学生不在 A 重建，仅复用），ClassStudent 经 classId 归 A、考勤 organizationId 归 A。
+   *
+   * 量化（07k 探查）证明借读生恰好关联 1 个其它 dept → 全局 newId 唯一、无冲突；仍对潜在冲突告警并取
+   * 字典序首个保证可复现。仅作「本校区 03 idmap 未命中」时的兜底，不改变本校区命中学生的解析。
+   */
+  loadGlobalStudentMap(): Record<string, string> {
+    if (!existsSync(IDMAP_DIR)) return {};
+    const re = new RegExp(`^03_students\\.${this.target}(\\.d\\d+)?\\.json$`);
+    const files = readdirSync(IDMAP_DIR).filter((n) => re.test(n)).sort();
+    const merged: Record<string, string> = {};
+    let conflicts = 0;
+    for (const f of files) {
+      const data = JSON.parse(readFileSync(join(IDMAP_DIR, f), "utf8")) as IdMapData;
+      for (const [legacyId, newId] of Object.entries(data.student ?? {})) {
+        if (merged[legacyId] !== undefined && merged[legacyId] !== newId) { conflicts++; continue; }
+        merged[legacyId] = newId;
+      }
+    }
+    if (conflicts > 0)
+      console.warn(`⚠️ 全局学生映射 ${conflicts} 条 legacyId 跨 dept 出现多 newId（已取字典序首个；借读生本应唯一，请复核 07k 量化）`);
+    return merged;
+  }
 }
 
 // ========== 写 prod 前强制 pg_dump 备份门禁（§4.1）==========

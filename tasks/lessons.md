@@ -2983,3 +2983,21 @@ if (campusId) {
 
 **🔴 修正（Codex 第二轮 stop-time）：守卫只加 08e/08f 不够，08a-08d 在它们之前就先覆盖。**
 初版只守 08e/08f（误判 08a-08d「upsert-by-自然键只动自己 key 的行=重跑安全」）。**错**：upsert 的 update 分支会把已存在行的**全部字段覆盖为旧库值**——08a 覆盖班级名/状态/起止时间/教师配额，08b 覆盖学员状态（退课/复课被回退），08c 覆盖教师配置，08d 覆盖排课日期/时间/教师/教室/状态。而 full-chain 重跑顺序 08a→…→08d→08e→08f，**08a-08d 在 08e/08f 守卫触发前就已经把运营编辑覆盖掉**。教训：**「不删除」≠「不破坏」——update 覆盖同样销毁运营数据**。修复：守卫覆盖**全部 6 阶段**（抽 `assertNotLiveRerun(opts, existingCount, noun, risk)` 共用），链在 08a 即 fail-fast（守卫在 runInTx 前，零写入）；`--force-rerun` 经全部 08 阶段 boolFlags + 编排器透传打通。判据修正：**凡对「目标已有数据」做 update/delete/reset 的幂等阶段都要守卫**，不论 upsert 还是先删后插——只要重跑会改写已存在行，上线后就危险。
+
+---
+
+### #267 跨校区「借读」班级关系/考勤被逐 dept 迁移永久跳过——全局 idmap 兜底解析（Phase 8 收尾，Codex stop-time，2026-06-09）
+
+**症状**：Phase 8 教务层迁移逐 dept 跑（08b 班级学生 / 08e 考勤 / 08f 期↔班回填），每 dept 用**本校区** `03_students.<target>.d<dept>.json` idmap 解析学生。验证脚本「全绿」，但绿是因为期望值也用同一本校区 idmap 算——**把丢失的孤儿排除在期望之外，自证了个寂寞**。
+
+**数据丢失机理（借读 borrowed-study）**：班级归属 `classes_info.dept_id`（dept A），学生学籍在 `student_student_dept`（多对多，可挂 dept B）。当 dept A 的某班里有个学生学籍只在 dept B：① dept A 迁移时该生不在 A 的本校区 studentMap → `skipNoStudent` 跳过其班级关系/考勤；② dept B 迁移时只迁 B 的班级，根本不碰 A 的班 → **这条借读关系/考勤被任何一个 dept 的迁移都覆盖不到 = 永久丢失**。量化（07k 探针只读旧库）：迁移范围(113-127) 333 条班级学生 + 7100 条考勤孤儿；全部 234 个孤儿学生恰好关联 1 个其它 dept（→ 全局兜底唯一无歧义）。
+
+**为何教师无此问题（关键不对称）**：`02_users` 早已设计为「拉取本校区班级引用的教师」（`SELECT DISTINCT ct.user_id FROM classes_teacher JOIN classes_info WHERE ci.dept_id=DEPT`），借读教师本就进了本 dept idmap。所以 08c 班级教师**零改动**。修复范围据此收窄到 08b/08e/08f + verify。**教训**：动手前先确认问题边界——同样是「跨校区引用」，学生（学籍多对多）会丢、教师（按班反查）不会，源于上游 idmap 构建口径不同。
+
+**修复路线选型**：路线1=改 03_students 把借读生也在 dept A 重建 Student（❌ 触碰已上线的核心阶段 + 阶段顺序依赖 + campusId 归属歧义）；**路线2（采用）**=08b/08e/08f 解析学生时「本校区 idmap 优先，未命中走**全局** idmap 兜底」——连到该生在**所属 dept B 已建的那个 Student**（不在 A 重建，仅复用）。语义正确性：学生学籍在 B，借读 A 的班，关系数据归 A（`ClassStudent` 经 classId→A 隔离、无 campusId 字段；`Attendance.organizationId`→A 借读校区）。新增 `IdMapStore.loadGlobalStudentMap()`：glob `_idmap` 下所有 `03_students.<target>[.d<dept>].json` 合并 student 表，跨 dept 冲突告警取字典序首个（实测 0 冲突）。
+
+**verify 必须同口径修**：期望值的学生集合从「单 dept idmap」改「全局 idmap」（`loadGlobalStudentKeys()`），否则修了数据但期望没跟上，借读关系会被验证误判为「多迁了」而报错。教师期望仍用本 dept idmap（02_users 无孤儿）。修完 dev 15 dept 全 19/19（班级学生数从「本校区」涨到「本校区+借读」全覆盖），prod 同。
+
+**已上线 prod 的纯增量补迁（`--orphans-only`）**：dev 走普通 `--force-rerun` 全链重迁（普通模式已含借读兜底）；prod 已运营，**绝不能** reset/先删后插（见 #266）。新增 `--orphans-only` 模式：① 只处理本校区 idmap 未命中、全局命中的借读行（`if (orphansOnly && !isCross) skipLocal`）② 跳过 #266 的 `assertNotLiveRerun` 破坏性守卫 ③ 08b 已存在则跳过绝不 update；08e 用 `no @unique` 去重只插 DB 缺失的；08f `updateMany(where:{classId:null})` 只填未选班的期（classId 已非空=运营已选班，自然跳过不覆盖）。prod 一次 pg_dump + 全 15 dept `--orphans-only --apply --skip-backup`：补 333 班级学生 + 7090 考勤 + 134 期 classId，每 dept RLS 可见性实际==期望，「已选班跳过 0」（无运营冲突），prod verify 15/15 全绿。
+
+**通用教训**：① **逐分片迁移 + 跨分片引用 = 边界孤儿陷阱**。任何「按 A 维度分片迁移、但实体可被多个 A 引用」的场景（学生被多校区班级引用），都要问「分片 X 的数据里，有没有引用了不属于 X 的实体？那这条引用谁来迁？」——答案常是「谁都没迁」。② **验证脚本的期望值若和被验代码共用同一个有 bug 的口径，会串通一气自证全绿**。期望值要独立推导（这里：期望用全局 idmap，落库逻辑也用全局，但两者独立实现，且和旧库原始行数对账）。③ 已上线系统的「补历史遗漏」必须是**纯增量**（只 insert 缺失、只填 null 空位），与「首次迁移」的破坏性幂等（reset/先删后插）用不同 code path 隔离，靠 flag 显式区分。

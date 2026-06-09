@@ -16,7 +16,7 @@
  *   - 不变量（硬）：onUnpaid=0 / consumedHours≤periodHours / 已结课期≥80%有消耗 / 排课↔考勤关联 / 班级详情闭环 / org 一致
  */
 import { config } from "dotenv";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import mysql from "mysql2/promise";
 import { PrismaClient } from "@prisma/client";
@@ -37,11 +37,29 @@ const cfg = getCampusConfig(dept);
 const target = isProd ? "prod" : "dev";
 const sfx = dept === 114 ? "" : `.d${dept}`; // 114 无后缀（模板校区），与 etl.ts/编排器一致
 
+const IDMAP_DIR = join(process.cwd(), "scripts", "migrate-legacy", "_idmap");
+
 /** 加载某阶段 idmap 的内层映射（旧 id → 新 id），返回旧 id 字符串 Set */
 function loadIdmapKeys(phase: string, inner: string): Set<string> {
-  const file = join(process.cwd(), "scripts", "migrate-legacy", "_idmap", `${phase}.${target}${sfx}.json`);
+  const file = join(IDMAP_DIR, `${phase}.${target}${sfx}.json`);
   const obj = JSON.parse(readFileSync(file, "utf8"));
   return new Set(Object.keys(obj[inner] ?? obj));
+}
+
+/**
+ * 跨 dept 全局学生 idmap 旧 id Set：合并 _idmap 下所有 03_students.<target>[.d<dept>].json 的 student 键。
+ * 与 etl.IdMapStore.loadGlobalStudentMap 同口径 —— 08b/08e/08f 用全局兜底解析「跨校区借读」学生，
+ * 故学生/考勤期望值须用全局集合（本校区 ∪ 借读生）而非单 dept，否则会把已正确迁入的借读关系误判为缺失。
+ */
+function loadGlobalStudentKeys(): Set<string> {
+  const merged = new Set<string>();
+  if (!existsSync(IDMAP_DIR)) return merged;
+  const re = new RegExp(`^03_students\\.${target}(\\.d\\d+)?\\.json$`);
+  for (const f of readdirSync(IDMAP_DIR).filter((n) => re.test(n))) {
+    const obj = JSON.parse(readFileSync(join(IDMAP_DIR, f), "utf8"));
+    for (const k of Object.keys(obj.student ?? {})) merged.add(k);
+  }
+  return merged;
 }
 
 let pass = 0, fail = 0;
@@ -70,9 +88,11 @@ const ok = (c: boolean, m: string) => { if (c) { pass++; console.log(`  ✅ ${m}
     `SELECT season_tag FROM classes_info WHERE deleted=0 AND dept_id=?`, [dept])) as [Array<{ season_tag: string | null }>, unknown];
   const expNullSeason = tagRows.filter((r) => parseSeasonTag(r.season_tag).season === null).length;
 
-  // 学生/教师/考勤：用迁移自身 idmap（03_students/02_users）精确预测可迁集合（== 08b/08c/08e 落库逻辑），
-  // 跨校区映射跳过（student_id/user_id 不在本 dept idmap = 在别校区已迁）与孤儿排课均被精确扣除。
-  const stuIds = loadIdmapKeys("03_students", "student");
+  // 学生/教师/考勤：用迁移自身 idmap 精确预测可迁集合（== 08b/08c/08e 落库逻辑）。
+  //   学生用**全局** idmap（本校区 ∪ 跨校区借读）——08b/08e/08f 已用全局兜底解析借读生，期望须同口径；
+  //   仅「全局也无」（学籍 dept 不在迁移范围）才真正跳过。教师用本 dept idmap 即可（02_users 设计上
+  //   已把本校区班级引用的借读教师纳入本 dept idmap，无孤儿问题）。
+  const stuIds = loadGlobalStudentKeys();
   const usrIds = loadIdmapKeys("02_users", "user");
   const [stuRows] = (await legacy.query(
     `SELECT cs.classes_id cid, cs.student_id sid FROM classes_student cs JOIN classes_info ci ON ci.id=cs.classes_id
@@ -91,8 +111,9 @@ const ok = (c: boolean, m: string) => { if (c) { pass++; console.log(`  ✅ ${m}
   const expStu = new Set(stuRows.filter((r) => stuIds.has(String(r.sid))).map((r) => `${r.cid}|${r.sid}`)).size;
   const expTea = new Set(teaRows.filter((r) => usrIds.has(String(r.uid))).map((r) => `${r.cid}|${r.uid}`)).size;
   const expAtt = attRows.filter((r) => stuIds.has(String(r.sid))).length;
-  const stuSkipXcampus = new Set(stuRows.filter((r) => !stuIds.has(String(r.sid))).map((r) => String(r.sid))).size;
-  const attMigratable = attRows.length; // 排课存活的考勤总数（含跨校区学生）
+  // 全局 idmap 也无 = 学籍 dept 不在迁移范围（真正无法迁，非借读）；借读生已被全局集合纳入期望。
+  const stuSkipOutOfRange = new Set(stuRows.filter((r) => !stuIds.has(String(r.sid))).map((r) => String(r.sid))).size;
+  const attMigratable = attRows.length; // 排课存活的考勤总数（含全局无法解析的学生）
   const exp = { cls: expCls, ended: expEnded, sch: expSch, stu: expStu, tea: expTea, att: expAtt };
 
   // ========== ② 目标库连接 ==========
@@ -117,7 +138,7 @@ const ok = (c: boolean, m: string) => { if (c) { pass++; console.log(`  ✅ ${m}
     }
     console.log(`${isProd ? "PROD" : "DEV"} 校区: ${campus.name}  org=${campus.organization?.code}（${cfg.orgName} / ${isDirect(cfg) ? "直营·HQ" : "加盟·RLS"}）`);
     console.log(`旧库 idmap 精确期望: 班级 ${exp.cls}（已结课 ${exp.ended} / 全年班 ${expNullSeason}）· 学生 ${exp.stu} · 教师 ${exp.tea} · 排课 ${exp.sch} · 考勤 ${exp.att}`);
-    console.log(`  （跨校区学生跳过 ${stuSkipXcampus} 人；其考勤 ${attMigratable - exp.att} 条在别校区已迁，本校区不计）\n`);
+    console.log(`  （学生用全局 idmap 含跨校区借读；学籍 dept 不在迁移范围的 ${stuSkipOutOfRange} 人无法迁，其考勤 ${attMigratable - exp.att} 条同步不计）\n`);
 
     const cId = campus.id;
 
