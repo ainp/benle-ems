@@ -50,7 +50,7 @@ const target: "dev" | "prod" = prod ? "prod" : "dev";
 // 陷阱 2：取值参数取首个=之后的【全部】内容（slice，非 split("=")[1]），否则 --depts=114=115 会被截成 114 静默吞掉 115。
 // 陷阱 3：同一取值参数重复传（--depts=114 --depts=113）→ 拒绝，不用 argv.find 静默取首个丢其余。
 // 故：任何 -- 开头但不在白名单 / 裸位置参数 / 重复取值参数，一律 fail-fast；取值再过 /^\d+$/ 强校验。
-const KNOWN_FLAGS = new Set(["--apply", "--prod", "--list"]);
+const KNOWN_FLAGS = new Set(["--apply", "--prod", "--list", "--force-rerun"]);
 const KNOWN_PREFIXES = ["--depts=", "--from-dept="];
 const unknownArgs = argv.filter((a) => !KNOWN_FLAGS.has(a) && !KNOWN_PREFIXES.some((p) => a.startsWith(p)));
 if (unknownArgs.length) {
@@ -250,6 +250,7 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
     const args = ["tsx", "scripts/migrate-legacy/migrate-campus.ts", `--dept=${dept}`];
     if (apply) args.push("--apply");
     if (prod) args.push("--prod");
+    if (argv.includes("--force-rerun")) args.push("--force-rerun"); // 透传给 migrate-campus（再传给 08e/08f）
     // catalog：本次首个执行 dept 且 catalog idmap 缺失 → 建目录（建完置 needCatalog=false，后续 dept 复用）
     if (firstDept && needCatalog) {
       args.push("--include-products");

@@ -271,6 +271,32 @@ const VPS = {
  */
 export const SEED_PROTECTED_USERNAMES = new Set(["admin"]);
 
+/**
+ * 已上线防误重跑守卫（Phase 8 教务层 08a-08f 共用，lessons #266）。
+ *
+ * 教务层各阶段为支持断点续跑/改代码重迁做了幂等：08a-08d upsert-by-自然键会 **update 覆盖** 已迁行的字段，
+ * 08e 先删后插、08f reset 后重算。这些在「首次迁移、目标无运营数据」时安全——但校区**上线后**，
+ * 运营数据进来（改班级名/状态/时间、调整学员/教师、新点的名、选班/改班/消耗），此时误重跑（如手滑
+ * `migrate-campus --from=08a` 重扫全 08 链）会把这些运营变更覆盖/删除，且 **08a-08d 在 08e/08f 之前就先动手**。
+ *
+ * 故每个教务阶段在写任何库（含 runInTx）**之前**调用本守卫：apply 模式下若目标已有本阶段数据且未显式
+ * `--force-rerun`，立即抛错中止（链在 08a 即 fail-fast，零写入）。首次迁移初始为 0、不触发，全链一把过零摩擦。
+ *
+ * @param existingCount 目标库本校区本阶段已有的数据条数（08a 班级数 / 08b 班级学生 / … / 08f 已回填期）
+ * @param noun 中文量词短语（如「个班级」「条考勤」），用于报错文案
+ * @param risk 重跑会造成的破坏（如「用旧库值覆盖已迁班级字段，回退上线后的改名/改时间/换教师」）
+ */
+export function assertNotLiveRerun(opts: EtlOptions, existingCount: number, noun: string, risk: string) {
+  if (!opts.apply) return;                                  // dry-run 不落库（08a-08d 在 runInTx 内回滚），无需守卫
+  if (existingCount === 0) return;                          // 首次迁移：本阶段尚无数据
+  if (process.argv.includes("--force-rerun")) return;       // 操作者显式承认要覆盖/丢弃现有数据
+  throw new Error(
+    `🛑 拒绝破坏性重跑：本校区已有 ${existingCount} ${noun}。重跑会${risk}。\n` +
+    `   · 首次迁移不会触发此守卫（初始为 0）；触发说明该校区已迁入/已上线，重跑将覆盖/删除上线后的运营数据。\n` +
+    `   · 确需重迁并丢弃现有数据（含运营变更），请显式加 --force-rerun（编排器 migrate-campus/migrate-all 同名透传给全部 08 阶段）。`
+  );
+}
+
 export function ensureProdBackup(opts: EtlOptions) {
   if (!(opts.apply && opts.target === "prod")) return; // 仅 prod+apply 强制
   if (opts.skipBackup) {

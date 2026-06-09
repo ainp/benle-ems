@@ -28,7 +28,7 @@
 **每校区迁入层**（A 类全自动 + B 类人工备料，见 §3）：组织/校区 → 用户角色（业务反推）→
 学生+学校关联 → 营销线索/跟进/到访 → 转介绍 → 产品目录（全局，仅首迁建）→ 教室 →
 订单/期/合同 → 支付/定金 → 课时余额（作期初）。
-**不迁**：班级/排课/考勤（投产后校管在新系统重建）；家长 member_user 微信绑定（投产后家长自绑）。
+**第一轮不迁、Phase 8（2026-06）已补迁**：班级/排课/考勤（新增 08a-08f 六阶段，全 15 校区 prod 上线，见 plan_p8_teaching.md）。**仍不迁**：家长 member_user 微信绑定（投产后家长自绑）。
 
 **端到端验证**：每校区编排器内置门禁（归属/唯一性/RLS 可见性/金额不变量/periodRemains 对账）
 全绿；加盟校区另跑 `p3_tenant_isolation.ts` 验跨租户双向不可见。
@@ -124,7 +124,7 @@ npx tsx scripts/migrate-legacy/migrate-campus.ts --dept=N --prod --apply    # �
 
 - **数据新鲜度**：旧库仍在运营（first-round 时旧库 orders 到 ~6-01）。真正迁移时旧库会有更新数据，
   脚本幂等（idmap + DB 自然键 + commit 唯一性断言）支持重跑增量，但需确认增量语义（update vs skip）。
-- **教务层**（Phase 7：班级/排课/考勤）——第一轮决策不迁，由校管投产后重建。若未来要迁需新建阶段。
+- **教务层**（班级/排课/考勤）——第一轮决策不迁；**Phase 8（2026-06）已推翻并补迁**：新增 08a-08f 六阶段，全 15 校区 prod 上线（详见 plan_p8_teaching.md / research_teaching_migration.md）。
 - **家长 member_user**——第一轮未迁，投产后家长自绑。批量迁移见 `wechat-parent-notify-migration` 备忘。
 - **测试单处置**——第一轮决策「原样钳制迁入」（textbookPaid=min(raw,payPrice)）；真正迁移可重评是否过滤。
 - **大规模性能**——井岸 113（5240 学生）已验单校区可承载；全量批跑可循环 `for dept`，需加进度/分批日志。

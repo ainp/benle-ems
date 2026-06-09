@@ -54,6 +54,13 @@ const PHASES: PhaseDef[] = [
   { id: "05_orders",       desc: "订单/订单项/期",          deps: ["01_org_campus", "02_users", "03_students", "04_marketing", "06_products"] },
   { id: "06_payments",     desc: "支付/定金",              deps: ["01_org_campus", "03_students", "05_orders"] },
   { id: "06m_class_hours", desc: "课时账户（解学生余额）",    deps: ["01_org_campus", "03_students", "05_orders"] },
+  // ===== Phase 8 教务层（班级/排课/考勤 + 订单期↔班级回填）=====
+  { id: "08a_classes",                 desc: "班级",            deps: ["01_org_campus", "02_users", "06_products", "06c_classrooms"] },
+  { id: "08b_class_students",          desc: "班级学生",        deps: ["08a_classes", "03_students"] },
+  { id: "08c_class_teachers",          desc: "班级教师",        deps: ["08a_classes", "02_users"] },
+  { id: "08d_schedules",               desc: "排课",            deps: ["08a_classes", "01_org_campus", "02_users", "06c_classrooms"] },
+  { id: "08e_attendances",             desc: "考勤",            deps: ["08d_schedules", "03_students", "01_org_campus"] },
+  { id: "08f_backfill_period_classid", desc: "回填订单期↔班级", deps: ["08a_classes", "03_students", "06_products", "05_orders"] },
 ];
 
 // ========== 参数 ==========
@@ -64,6 +71,13 @@ const list = argv.includes("--list");
 // 顶层透传：migrate-all 已在更早 dept 做过整库 pg_dump（全程一次快照）→ 本 dept 整体跳过自备份。
 // 单独跑 migrate-campus 时不传此 flag，仍由首阶段做一次 pg_dump（行为不变）。
 const skipBackupTop = argv.includes("--skip-backup");
+// --force-rerun：透传给全部教务层阶段（08a-08f 都有「已上线防误重跑」守卫——08a-08d upsert 覆盖、
+// 08e 先删后插、08f reset）。非教务阶段（01-06m）不认此 flag（parseEtlOptions 严格模式会报未识别），故只附加给 08*。
+const forceRerun = argv.includes("--force-rerun");
+const FORCE_RERUN_PHASES = new Set([
+  "08a_classes", "08b_class_students", "08c_class_teachers",
+  "08d_schedules", "08e_attendances", "08f_backfill_period_classid",
+]);
 const target: "dev" | "prod" = prod ? "prod" : "dev";
 const deptArg = argv.find((a) => a.startsWith("--dept="));
 const deptId = deptArg ? parseInt(deptArg.split("=")[1], 10) : NaN;
@@ -337,6 +351,7 @@ type Result = { id: string; status: "ok" | "fail" | "skipped"; ms: number };
     const args = ["tsx", `${SCRIPT_DIR}/${p.id}.ts`, `--dept=${deptId}`];
     if (apply) args.push("--apply");
     if (prod) args.push("--prod");
+    if (forceRerun && FORCE_RERUN_PHASES.has(p.id)) args.push("--force-rerun");
     // prod+apply：首阶段统一备份，其余跳过（pg_dump 整库，一次足够）
     if (prod && apply) {
       if (firstApplyRun) firstApplyRun = false;

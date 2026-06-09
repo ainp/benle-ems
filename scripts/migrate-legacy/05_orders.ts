@@ -26,20 +26,10 @@ import {
   ensureProdBackup, runInTx, assertVisibleInTx,
 } from "./lib/etl";
 import { getCampusConfig } from "./campus-config";
+import { parseSeasonTag } from "./lib/season"; // 季节口径单一真相源（08a/08f 共用，杜绝副本漂移）
 import type { Prisma } from "@prisma/client";
 
 // TARGET_DEPT/HQ_CODE 改由 main 内 opts.deptId + cfg.orgCode 提供（--dept 参数化）
-
-/** spu.season_tag → {season, year}（与 06_products 同逻辑，保持季节口径一致） */
-function parseSeasonTag(tag: string | null): { season: string | null; year: number | null } {
-  if (!tag) return { season: null, year: null };
-  const m = String(tag).match(/(\d{4})/);
-  const year = m ? parseInt(m[1]) : null;
-  const sm = String(tag).toLowerCase().match(/(spring|summer|autumn|fall|winter)/) ||
-    (/[春]/.test(tag) ? ["", "spring"] : /[夏暑]/.test(tag) ? ["", "summer"] : /[秋]/.test(tag) ? ["", "autumn"] : /[冬寒]/.test(tag) ? ["", "winter"] : null);
-  const season = sm ? (sm[1] === "fall" ? "autumn" : sm[1]) : null;
-  return { season, year };
-}
 
 /** 旧 status + cancel_time → 新 Order.status（决策 C） */
 function mapOrderStatus(status: number, cancelTime: unknown): number {

@@ -2933,3 +2933,53 @@ if (campusId) {
 **关键辨析（同一字符串、上下文定性质）**：旧系统 prod 真密码恰**与 dev seed 测试密码同值**（一字符串两身份）——**靠它打的是线上旧域名(prod 泄露) 还是 `localhost`/`ben-le.net`(dev 测试) 区分**，不能按字面一律清；prod 那处必须 env 化，dev 测试 fixture 那处保留。**写文档时也别把该密码明文写进去**（Codex 第三轮拦截：「记录清理过程」≠「可以复述被清理的密码」——描述用「旧系统 prod 明文密码」指代，绝不落字面值）。同理 `prisma/seed.ts` 的 `13800001xxx` 是编造顺号假数据（非真 PII），不在清理范围。
 **两个工程坑**：① **zsh 不对未加引号变量分词** —— `FILES="a b c"; sed -i '' ... $FILES` 整串被当一个文件名报 `No such file or directory`，必须 `${=FILES}` 或显式列文件。② **`git grep -vE '\.md$'` 漏掉中文名文件** —— git 给含非 ASCII 的路径**加引号输出**（`"tasks/...\346....md"`），尾部 `.md"` 带引号 → `\.md$` 不匹配 → 该 md 漏过滤。核对要看 git 实际输出形态。
 **遗留（必说不默认做）**：`git rm --cached`/掩码只净化**当前快照+未来提交**，git **历史**旧 commit 仍含明文。彻底抹除要 filter-repo/BFG + force-push 已推送的 main（重写公共历史、协作者需重克隆），属高风险独立决策——发现即上报，等用户拍板，绝不自行 force-push。
+
+### #264 迁移回填「关联键」必须连带同步「该关联的派生消耗状态」，否则新系统按派生态误判 → 资损（2026-06-08 Codex stop-time review，dev 已修）
+**场景**：教务层迁移 Phase 8 的 08f，用业务键（student+course+season）反向匹配把旧 `classes_student` 重建成新 `OrderItemPeriod.classId`（订单期↔班级关联，旧库无 order_item_id 桥接键故只能反向重建）。第一版**只回填 classId 一个字段**。
+**问题（Codex 抓住）**：`OrderItemPeriod.consumedHours`（已消耗课时）没同步，仍是 05_orders 建期时的默认 0。后果是**历史已结课班**（status=3，占 71%）的期在新系统显示「已选班 X + consumedHours=0 + 剩余=periodHours（满额）」——与现实（课已上完、ClassHour 余额已扣减）**直接矛盾**。而 `consumedHours` 是一堆关键逻辑的判据：① `order-refund-dialog` 按 `consumedHours>0 ? 按未消耗折算 : 整额退` → 0 会**整额退已上完的课 = 资损**；② `order-item-periods/[id]/route.ts:62` `consumedHours>0` 才禁止改班 → 0 允许改已结课班；③ 转期 `consumedHours>0?"拆期转":"转期"` → 0 走整期转。
+**正解**：回填 classId 时**同步** `consumedHours = min(round(旧 classes_student.deducted_period), pick.periodHours)`。`deducted_period`（该班已耗课时，NOTNULL 有值）就是这一期的真实消耗。验证：已结课班 891/891 期 `consumedHours>0`，样本期剩余 0/30（完全消耗）。
+**三个连带工程坑**：① **幂等重置**——改了 consumedHours 后想重跑修存量，但上一版已把 957 期的 classId 填成非 null，`where classId:null` 的候选**不再包含它们** → consumedHours 永远修不到。必须 apply 前先 `updateMany({where:{classId:{in 本校区班}}, data:{classId:null, consumedHours:0}})` 恢复初始态再重算（安全前提：迁移环境首次迁入、无新系统真实上课，consumedHours 全由本脚本写）。② **dry-run/apply 口径漂移**——reset 只在 apply 跑，dry-run 不 reset → 两者候选集不同 → 预览命中数和实际不符。解法：候选 `where OR:[{classId:null},{classId:{in 本校区班}}]`，让 dry-run（DB 仍有上轮回填）与 apply（已 reset）看到同一全集，命中数恒一致。③ **clamp 必须**——`deducted_period` 可能 > 匹配期的 `periodHours`（旧库超额消耗/跨期），不 clamp 会写出 `consumedHours>periodHours` 的负剩余非法态；`min(_, periodHours)` 兜底（dev 实测 121 条触发 clamp）。
+**通用铁律**：迁移**反向重建一个关联**时，别只填外键——要问「这个关联在源系统还隐含了什么状态量（消耗/进度/余额/计数）」，一并同步；否则新系统拿派生态做分支判断（退费/改班/转期/可见性）会**静默走错路径**，且往往是资损方向。回填脚本的幂等必须支持「字段补写」——即重置已回填记录到初始态再重算，不能只认 `外键 IS NULL` 当未处理标志。
+**补（Codex 第二轮 stop-time）：reset + 逐条回填必须同一事务（原子）**——`updateMany` 清本校区 + N 条 `update` 若不包事务，中途失败留「重置完只回填一半」脏态（旧成果被清、新的没填全，比没跑还糟）。修复包进 `runInTx`。**但单事务内别做 N 次 findMany**——1540 次逐条查候选经 prod 隧道会撑爆交互式事务 timeout(600s)。正解三段式：**①事务外预加载**（一次 findMany 拉本校区学生全部候选期）→ **②纯内存匹配**收集回填计划 → **③事务内只 reset + 按计划批量 update**，把事务内查询从 ~2500 压到 ~958。另：**内存匹配的歧义 tie-break 必须加次级确定排序**（`a.seqNo-b.seqNo || a.id.localeCompare(b.id)`）——同 seqNo 多候选（跨多笔订单各有 seqNo=1）时若只按 seqNo 排，选谁取决于 DB 返回顺序 → 重跑结果漂移（dev 实测消耗总量在 36080↔35982 间跳）。迁移脚本要可复现，任何「多候选选一」都要有确定的全序。
+**补2（Codex 第三轮 stop-time）：反向回填只认源的「业务有效态」**——08f 匹配候选**没过滤订单状态** → 把**待支付订单**（status=0）的期也回填 classId+consumedHours，违反新系统「未支付无课时禁止选班」（route.ts:47）+ 没付钱却显示「已消耗」。修复：候选 where 加 `order.status∈{5,10,20}`（准已支付待对账/已支付/已对账；排除 0待支付/30取消/40退费）。**意外大收益**：歧义从 263 骤降到 115——原来学生常有「已支付期 + 待支付重复期」双候选，近一半歧义是待支付期的**干扰**，过滤后匹配精度大增、且杜绝误选到待支付期。**教训**：反向重建关联时，候选集要**先按目标系统的业务有效状态过滤**（已支付/未退费/未取消），否则会把本是「无效/草稿态」的记录误「激活」成有效关联，既违规又制造歧义噪声。dev 旁证：斗门珠峰订单 {0待支付:256, 10已支付:1678}，确有 256 笔待支付被正确排除。
+
+---
+
+### #265 验证驱动迁移：用迁移自身 idmap 做"精确可迁集合"断言 + 跳过双因子分解 + 隧道瞬断幂等续跑（Phase 8 教务层 14 校区 prod 铺开，2026-06-09）
+
+把 114 模板铺到其余 14 校区，核心是把"数量验证"从**容差**做成**精确**，避免误判。
+
+**1. verify 期望值别用旧库原始计数 + 百分比地板——用迁移自身 idmap 精确预测"可迁集合"。**
+初版 verify 用「旧库 deleted=0 计数 × 90%~95% 地板」做考勤/学生/教师断言，结果吉大考勤迁入只占旧库 80%，触发"失败"。逐层定位发现**两个独立的正当跳过因子**，都不是 bug：
+- **孤儿排课**：考勤行 `ca.deleted=0` 但其指向的排课 `sc.deleted=1`（旧库软删排课、考勤没跟着删）。08d 只迁 `sc.deleted=0`，新系统 `Attendance.scheduleId` 必填 → 这些考勤**无排课可挂、不可迁**（吉大 8805 条）。
+- **跨校区学生**：考勤/班级学生的 `student_id` 不在**本校区** `03_students` idmap（该生 home 校区在别处、已在别校区迁移）。08b/08e 按本 dept idmap 映射 → 跳过（本校区不计，别校区已迁，零丢失）。
+**正解**：verify 期望直接复用迁移的 idmap 文件（`03_students.{target}.dN.json` 的 student、`02_users` 的 user）+ 旧库 JOIN，**精确算出"可迁集合"**：考勤 = `JOIN classes_schedule sc ON sc.deleted=0` 且 `student_id ∈ studentIdmap`；班级学生/教师 = 旧库行 `∈ idmap` 后**按 `@@unique` 键去重**（08b `[classId,studentId]`/08c `[classId,userId]`，08e 不去重按行）。实测 idmap 算出的期望与迁入数**逐 dept 完全相等**（== 断言，无地板）。**通用教训**：验证一个"有跳过逻辑"的迁移阶段，期望值要**复刻该阶段的落库判定**（同源 idmap + 同 JOIN/去重口径），而不是拿上游原始计数打折——打折地板既会漏掉真问题（地板下的数据丢失看不出），又会误报正常跳过。idmap 是迁移已产出的"哪些能迁"权威集，拿来当验证基准既精确又非循环（idmap 由上游 03/02 阶段产出，不是被测的 08 阶段）。
+
+**2. 闭环/抽样类断言要对"边角数据形态"降级，别硬编码"必有进行中数据"。**
+班级详情闭环原断言"样本班在读学员有非零剩余课时"（复现截图）。神木新村 6 班**全已结课**、学员课时**已消耗完** → 找不到进行中班 / 剩余全 0 → 硬失败。但这不是迁移错。改为：样本班三级降级（进行中+在读 → 任意在读 → 任意有学员），断言收紧到**真正的不变量**「getClassStudents 取数链通=学员能关联到该课程 ClassHour 账户」（命中即证课程/学员映射正确），剩余课时多少**是数据本身**不作 pass/fail。**教训**：验证脚本写"必有 X 形态数据"的断言前，先想"最小/已毕业/空态校区"会不会天然没有 X——把断言对准迁移正确性的不变量，把数据 happenstance（余额非零、有进行中班）降级为信息打印。
+
+**3. 长事务经 SSH 隧道会 `Connection lost`——幂等阶段直接断点续跑，别从头重来。**
+126 榆林 08f 回填经隧道遇 `Connection lost: The server closed the connection`（prod PG 关闭了长连接 / 隧道瞬断），08a-08e 已成功只 08f 挂。因 08f 设计为**幂等**（先 `reset classId=null+consumedHours=0` 再单事务重算，见 #264），直接 `migrate-campus --from=08f_backfill_period_classid --skip-backup` 续跑即恢复，无需回滚重迁。**教训**：跨网络的批量迁移，① 每个写阶段都应幂等（重跑=覆盖而非追加）② 编排器要支持 `--from` 断点续跑 ③ 整库 pg_dump 一次兜底（`--skip-backup` 让后续 dept 复用首个快照），任一 dept 任一阶段失败都能从断点恢复而不丢已迁数据。瞬断是常态，不是异常——基础设施要假设它发生。
+
+**4. zsh `source` 相对路径要带 `./`。** `set -a; . .env.production.local` 在 zsh 下报 `no such file or directory`（zsh 的 `.` 不搜 cwd 除非在 PATH）→ 凭证没加载 → `PROD_DIRECT_URL` 空 → 写库前 `User was denied access`（幸亏在写任何数据前就拒了，prod 干净）。用 `source ./.env.production.local` + **空凭证守卫**（`[ -z "$POSTGRES_USER" ] && exit 1`）防止空 URL 静默连错/写错。
+
+---
+
+### #266 已上线后迁移阶段的「破坏性幂等重跑」必须加守卫（Phase 8 收尾，Codex stop-time，2026-06-09）
+
+迁移阶段为支持「断点续跑 / 改代码重迁」常做幂等设计，两种破坏性幂等：**先删后插**（08e 考勤：`deleteMany(scheduleId∈本校区已迁排课)` 再 createMany）和 **reset 后重算**（08f：`updateMany(classId∈本校区班, {classId:null, consumedHours:0})` 再回填）。这类设计在**首次迁移、目标库无运营数据**时安全（脚本注释甚至写明了「安全前提：迁移环境无新系统真实上课」）——但**没有守卫强制这个前提**。
+
+**风险**：校区**上线后**，运营数据进来——老师在新系统点名（新 `Attendance`，落在已迁排课上）、员工选班/改班（写 `OrderItemPeriod.classId`）、上课消耗（`consumedHours` 变化）。此时若**误重跑**（如手滑 `migrate-campus --from=08a` 重跑全 08 链、或 migrate-all 重扫），08e 会把新点的名连同迁入考勤一起 `deleteMany` 删掉，08f 会把运营选班/消耗 reset 归零再按旧库覆盖——**静默销毁运营数据**，且方向不可逆（pg_dump 能救但要发现得了）。
+
+**根因辨识**：幂等 ≠ 安全重跑。幂等只保证「重跑结果 = 单跑结果」**对迁移源而言**；但当目标库混入了**非迁移来源的数据**（运营产生），"先删后插/reset重算"会把这些数据当作"上一轮迁移残留"一并清掉。**判据**：一个幂等阶段是否对「目标已有数据」做 `delete`/`reset` 全集操作？是 → 上线后重跑即破坏。
+
+**修复（最小且正确）**：给破坏性阶段加「目标已有本阶段数据 → 拒绝执行，除非显式 `--force-rerun`」守卫。
+- 检测用「本阶段数据是否已存在」（08e：本校区已迁排课上的考勤数 >0；08f：classId∈本校区班的期数 >0），**非时间/来源启发式**——干净、零误判。
+- **首次迁移初始为 0、不触发**（正常全链一把过零摩擦）；**任何重跑都触发**，逼操作者显式 `--force-rerun` 承认"我知道会删/重置现有数据含运营变更"。
+- 守卫放在 `delete`/`reset` **之前** throw，确保拦截时数据零改动（实测：已迁校区重跑被拦，verify 仍 19/19）。
+- `--force-rerun` 经 `parseEtlOptions({boolFlags})` 注册（严格模式否则报未识别），并由 migrate-campus（仅透传给 08e/08f，其它阶段不认）+ migrate-all（KNOWN_FLAGS 加入 + 透传）端到端打通，使「有意重迁」仍可行。
+
+**通用教训**：① 任何"先删后插/reset重算/upsert-update"的幂等阶段，上线前必须问「目标库会不会有非本阶段来源的数据」，有则加 run-once 守卫 + 显式覆盖 flag。② 幂等阶段的注释里写「安全前提=无运营数据」是**不够的**——前提要用**代码守卫强制**，不能靠操作者记得。
+
+**🔴 修正（Codex 第二轮 stop-time）：守卫只加 08e/08f 不够，08a-08d 在它们之前就先覆盖。**
+初版只守 08e/08f（误判 08a-08d「upsert-by-自然键只动自己 key 的行=重跑安全」）。**错**：upsert 的 update 分支会把已存在行的**全部字段覆盖为旧库值**——08a 覆盖班级名/状态/起止时间/教师配额，08b 覆盖学员状态（退课/复课被回退），08c 覆盖教师配置，08d 覆盖排课日期/时间/教师/教室/状态。而 full-chain 重跑顺序 08a→…→08d→08e→08f，**08a-08d 在 08e/08f 守卫触发前就已经把运营编辑覆盖掉**。教训：**「不删除」≠「不破坏」——update 覆盖同样销毁运营数据**。修复：守卫覆盖**全部 6 阶段**（抽 `assertNotLiveRerun(opts, existingCount, noun, risk)` 共用），链在 08a 即 fail-fast（守卫在 runInTx 前，零写入）；`--force-rerun` 经全部 08 阶段 boolFlags + 编排器透传打通。判据修正：**凡对「目标已有数据」做 update/delete/reset 的幂等阶段都要守卫**，不论 upsert 还是先删后插——只要重跑会改写已存在行，上线后就危险。
