@@ -10,6 +10,7 @@
  *   npx tsx scripts/migrate-legacy/migrate-all.ts --depts=114 --apply      # 仅 114 apply（dev）
  *   npx tsx scripts/migrate-legacy/migrate-all.ts --apply --prod           # 全量 apply（prod，自动 pg_dump）
  *   npx tsx scripts/migrate-legacy/migrate-all.ts --from-dept=121 --apply  # 从 121 断点续跑
+ *   npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --apply     # 仅跑借读补迁 sweep（失败续跑/增量补齐）
  *
  * 设计要点：
  *  - 复用而非重写：每个 dept 仍 spawn `migrate-campus.ts --dept=N`，10 阶段 DAG / idmap 衔接 /
@@ -26,6 +27,11 @@
  *  - 跨校区借读 sweep（lessons #267）：逐 dept 跑完整链时，前序 dept 的 08b/08e/08f 看不到后序
  *    dept 的 03 idmap → 借读生（班在 A、学籍挂后序 B）被漏。故全部主链跑完后，统一对已迁 dept
  *    跑 08b/08e/08f --orphans-only 纯增量补迁（全局 idmap 此刻齐备，幂等只补漏不碰存量）。仅 apply 执行。
+ *  - sweep 失败的安全恢复：sweep 是 45 次 spawn 串行（prod 易遇隧道瞬断 #264）。失败后【绝不能】
+ *    靠重跑整个 migrate-all 重试——不带 --force-rerun 会被 08a #266 守卫拦死、带 --force-rerun 会
+ *    破坏性重迁全部 dept。故提供 --sweep-only：跳过主链、仅跑 sweep（纯增量幂等、已补部分自动跳过），
+ *    既是失败续跑入口、也是「增量加 dept 后单独补齐借读」入口。sweep-only --prod --apply 时首个
+ *    spawn 自做整库 pg_dump（独立运行无主链快照兜底）。
  */
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -45,6 +51,11 @@ const argv = process.argv.slice(2);
 const apply = argv.includes("--apply");
 const prod = argv.includes("--prod");
 const list = argv.includes("--list");
+// --sweep-only：跳过主迁移链，仅跑「跨校区借读全局兜底补迁 sweep」（08b/08e/08f --orphans-only）。
+//   用途：① sweep 段中途失败（如 prod 隧道瞬断 #264）后的【独立安全续跑】——纯增量幂等、不碰主迁移、
+//   已补部分自动跳过；② 增量新增 dept 后单独补齐借读关系。绝不能用「重跑整个 migrate-all」来重试 sweep
+//   （不带 --force-rerun 会被 08a 的 #266 守卫拦在主链；带 --force-rerun 会破坏性重迁全部 dept）。
+const sweepOnly = argv.includes("--sweep-only");
 const target: "dev" | "prod" = prod ? "prod" : "dev";
 
 // ========== 严格参数校验（拒绝静默接受非法参数/值 → 防迁移范围被误改）==========
@@ -53,7 +64,7 @@ const target: "dev" | "prod" = prod ? "prod" : "dev";
 // 陷阱 2：取值参数取首个=之后的【全部】内容（slice，非 split("=")[1]），否则 --depts=114=115 会被截成 114 静默吞掉 115。
 // 陷阱 3：同一取值参数重复传（--depts=114 --depts=113）→ 拒绝，不用 argv.find 静默取首个丢其余。
 // 故：任何 -- 开头但不在白名单 / 裸位置参数 / 重复取值参数，一律 fail-fast；取值再过 /^\d+$/ 强校验。
-const KNOWN_FLAGS = new Set(["--apply", "--prod", "--list", "--force-rerun"]);
+const KNOWN_FLAGS = new Set(["--apply", "--prod", "--list", "--force-rerun", "--sweep-only"]);
 const KNOWN_PREFIXES = ["--depts=", "--from-dept="];
 const unknownArgs = argv.filter((a) => !KNOWN_FLAGS.has(a) && !KNOWN_PREFIXES.some((p) => a.startsWith(p)));
 if (unknownArgs.length) {
@@ -140,29 +151,33 @@ let needCatalog = !catalogIdmapExists;
 
 // ========== 打印总计划 ==========
 console.log("█".repeat(76));
-console.log(`  一键全迁编排器  目标库=${target.toUpperCase()}  模式=${apply ? "🔴 APPLY" : "🟢 DRY-RUN"}`);
+console.log(`  一键全迁编排器  目标库=${target.toUpperCase()}  模式=${apply ? "🔴 APPLY" : "🟢 DRY-RUN"}${sweepOnly ? "  🔁 SWEEP-ONLY（仅借读补迁，跳过主迁移链）" : ""}`);
 console.log(`  本次校区（${depts.length}）：${depts.join(", ")}${fromDeptArg ? `  断点续跑 from=${fromDeptArg.split("=")[1]}` : ""}`);
-console.log(
-  `  catalog：` +
-    (catalogIdmapExists
-      ? `06_products.${target}.json 已存在 → 全部 dept 复用（不重建目录）`
-      : `06_products.${target}.json 不存在 → 首个执行 dept 将 --include-products 建 342 历史目录 + idmap（seed 18 活跃 SKU 不动）`)
-);
 console.log("█".repeat(76));
 
 let firstDept = true;
-console.log(`\n📋 dept 执行计划：`);
-for (const dept of depts) {
-  const cfg = getCampusConfig(dept);
-  const buildsCatalog = firstDept && needCatalog;
-  const skipBackup = prod && apply && !firstDept;
+if (sweepOnly) {
+  console.log(`\n🔁 sweep-only：不跑主迁移链；待全部 dept 的 03/08a idmap 齐备后，对已迁 dept 跑 08b/08e/08f --orphans-only 补借读（纯增量幂等）。`);
+} else {
   console.log(
-    `   ${firstDept ? "▶ 首迁" : "▷ 续迁"}  dept=${String(dept).padEnd(4)} ${cfg.orgName} / ` +
-      `${isDirect(cfg) ? "直营·HQ" : `加盟·${cfg.orgCode}`}  «${cfg.campusName}»` +
-      `${buildsCatalog ? "  [建 catalog --include-products]" : ""}` +
-      `${skipBackup ? "  [复用前序快照 --skip-backup]" : prod && apply ? "  [本 dept 做整库 pg_dump]" : ""}`
+    `  catalog：` +
+      (catalogIdmapExists
+        ? `06_products.${target}.json 已存在 → 全部 dept 复用（不重建目录）`
+        : `06_products.${target}.json 不存在 → 首个执行 dept 将 --include-products 建 342 历史目录 + idmap（seed 18 活跃 SKU 不动）`)
   );
-  firstDept = false;
+  console.log(`\n📋 dept 执行计划：`);
+  for (const dept of depts) {
+    const cfg = getCampusConfig(dept);
+    const buildsCatalog = firstDept && needCatalog;
+    const skipBackup = prod && apply && !firstDept;
+    console.log(
+      `   ${firstDept ? "▶ 首迁" : "▷ 续迁"}  dept=${String(dept).padEnd(4)} ${cfg.orgName} / ` +
+        `${isDirect(cfg) ? "直营·HQ" : `加盟·${cfg.orgCode}`}  «${cfg.campusName}»` +
+        `${buildsCatalog ? "  [建 catalog --include-products]" : ""}` +
+        `${skipBackup ? "  [复用前序快照 --skip-backup]" : prod && apply ? "  [本 dept 做整库 pg_dump]" : ""}`
+    );
+    firstDept = false;
+  }
 }
 
 // ========== prod 批量前置守卫 + 逐 dept spawn（async：④ SchoolDict 就绪检查需查目标库）==========
@@ -173,7 +188,10 @@ for (const dept of depts) {
 type Result = { dept: number; status: "ok" | "fail"; ms: number };
 
 (async () => {
-  if (apply && prod) {
+  const results: Result[] = [];
+
+  // sweep-only：跳过 03_students 前置守卫（SchoolDict/别名表那套是给学生迁移用的，与借读补迁无关）
+  if (!sweepOnly && apply && prod) {
     const batchErrors: string[] = [];
     // ④ SchoolDict 就绪需连 prod；--list 且未开隧道则跳过 dict 检查（①②③ 文件静态检查不受影响）
     const skipDictByList = list && !process.env.PROD_DIRECT_URL;
@@ -240,49 +258,49 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
     }
   }
 
-  if (list) {
+  if (list && !sweepOnly) {
     console.log(`\n（--list 仅打印计划，未执行）`);
     process.exit(0);
   }
 
-  // ========== 逐 dept spawn migrate-campus ==========
-  const results: Result[] = [];
-  firstDept = true;
+  // ========== 逐 dept spawn migrate-campus（sweep-only 跳过整个主迁移链）==========
+  if (!sweepOnly) {
+    firstDept = true;
+    for (const dept of depts) {
+      const args = ["tsx", "scripts/migrate-legacy/migrate-campus.ts", `--dept=${dept}`];
+      if (apply) args.push("--apply");
+      if (prod) args.push("--prod");
+      if (argv.includes("--force-rerun")) args.push("--force-rerun"); // 透传给 migrate-campus（再传给 08e/08f）
+      // catalog：本次首个执行 dept 且 catalog idmap 缺失 → 建目录（建完置 needCatalog=false，后续 dept 复用）
+      if (firstDept && needCatalog) {
+        args.push("--include-products");
+        needCatalog = false;
+      }
+      // 全程一次 pg_dump：首个 dept 让 migrate-campus 自备份，其余 dept 透传 --skip-backup（连首阶段也跳过）
+      if (prod && apply && !firstDept) args.push("--skip-backup");
 
-  for (const dept of depts) {
-    const args = ["tsx", "scripts/migrate-legacy/migrate-campus.ts", `--dept=${dept}`];
-    if (apply) args.push("--apply");
-    if (prod) args.push("--prod");
-    if (argv.includes("--force-rerun")) args.push("--force-rerun"); // 透传给 migrate-campus（再传给 08e/08f）
-    // catalog：本次首个执行 dept 且 catalog idmap 缺失 → 建目录（建完置 needCatalog=false，后续 dept 复用）
-    if (firstDept && needCatalog) {
-      args.push("--include-products");
-      needCatalog = false;
+      const cfg = getCampusConfig(dept);
+      console.log(`\n${"▓".repeat(76)}`);
+      console.log(`▓▓ dept=${dept}  ${cfg.orgName} «${cfg.campusName}»   (${results.length + 1}/${depts.length})`);
+      console.log(`${"▓".repeat(76)}`);
+
+      const t0 = Date.now();
+      const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
+      const ms = Date.now() - t0;
+
+      if (r.status !== 0) {
+        results.push({ dept, status: "fail", ms });
+        console.error(`\n❌ dept=${dept} 迁移失败（退出码 ${r.status}），一键全迁中止。`);
+        console.error(
+          `   修复后断点续跑：npx tsx scripts/migrate-legacy/migrate-all.ts --from-dept=${dept}` +
+            `${apply ? " --apply" : ""}${prod ? " --prod" : ""}`
+        );
+        printSummary(results);
+        process.exit(1);
+      }
+      results.push({ dept, status: "ok", ms });
+      firstDept = false;
     }
-    // 全程一次 pg_dump：首个 dept 让 migrate-campus 自备份，其余 dept 透传 --skip-backup（连首阶段也跳过）
-    if (prod && apply && !firstDept) args.push("--skip-backup");
-
-    const cfg = getCampusConfig(dept);
-    console.log(`\n${"▓".repeat(76)}`);
-    console.log(`▓▓ dept=${dept}  ${cfg.orgName} «${cfg.campusName}»   (${results.length + 1}/${depts.length})`);
-    console.log(`${"▓".repeat(76)}`);
-
-    const t0 = Date.now();
-    const r = spawnSync("npx", args, { stdio: "inherit", encoding: "utf8" });
-    const ms = Date.now() - t0;
-
-    if (r.status !== 0) {
-      results.push({ dept, status: "fail", ms });
-      console.error(`\n❌ dept=${dept} 迁移失败（退出码 ${r.status}），一键全迁中止。`);
-      console.error(
-        `   修复后断点续跑：npx tsx scripts/migrate-legacy/migrate-all.ts --from-dept=${dept}` +
-          `${apply ? " --apply" : ""}${prod ? " --prod" : ""}`
-      );
-      printSummary(results);
-      process.exit(1);
-    }
-    results.push({ dept, status: "ok", ms });
-    firstDept = false;
   }
 
   // ========== 跨校区借读「全局兜底」补迁 sweep（lessons #267，Codex stop-time 二修）==========
@@ -295,7 +313,8 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
   //   （08b 已存在跳过 / 08e no@unique 去重只插缺失 / 08f updateMany(classId:null) 只填未选班期），
   //   只补漏、不碰存量、跳过 #266 破坏性守卫。对【全量首迁】与【增量加 dept】两种场景的双向遗漏都兜底。
   // 范围=注册表中 08a+03 idmap 双双落库的 dept（本次∪历史已迁；未迁 dept 缺 idmap 自动排除不报错）。
-  if (apply) {
+  // 执行条件：apply（正常全迁的收口段）或 sweep-only（独立补迁/失败续跑）。dry-run 全迁不跑（无本轮 idmap）。
+  if (apply || sweepOnly) {
     const idmapFile = (phase: string, d: number) =>
       join(IDMAP_DIR, `${phase}.${target}${d === CATALOG_BUILDER_DEPT ? "" : `.d${d}`}.json`);
     const sweepDepts = allDepts.filter(
@@ -303,28 +322,51 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
     );
     const SWEEP_STAGES = ["08b_class_students", "08e_attendances", "08f_backfill_period_classid"];
     console.log(`\n${"█".repeat(76)}`);
-    console.log(`  🔁 跨校区借读全局兜底补迁 sweep（lessons #267）`);
+    console.log(`  🔁 跨校区借读全局兜底补迁 sweep（lessons #267）${sweepOnly ? " — SWEEP-ONLY 独立运行" : ""}`);
     console.log(`     对 ${sweepDepts.length} 个已迁 dept 跑 08b/08e/08f --orphans-only（全局 idmap 已齐备，补逐 dept 顺序遗漏的借读关系/考勤/期）`);
     console.log(`${"█".repeat(76)}`);
+    if (sweepDepts.length === 0) {
+      console.error(`\n❌ sweep 范围为空：未发现任何 08a+03 idmap 双双落库的 dept。${sweepOnly ? "sweep-only 需在主迁移完成后运行。" : ""}`);
+      if (sweepOnly) process.exit(1);
+    }
+    // --sweep-only --list：仅打印将补迁的 dept，不执行
+    if (sweepOnly && list) {
+      console.log(`\n（--list 仅打印 sweep 计划，未执行）将补迁 dept：${sweepDepts.join(", ")}`);
+      process.exit(0);
+    }
+    // pg_dump：正常全迁的 sweep 段——主链首 dept 已整库快照，全部 --skip-backup 复用。
+    //   sweep-only --prod --apply——本轮无主链快照，让【首个】sweep spawn 自做整库 pg_dump（其余 --skip-backup）。
+    let sweepNeedsOwnBackup = sweepOnly && prod && apply;
     for (const dept of sweepDepts) {
       const cfg = getCampusConfig(dept);
       for (const stage of SWEEP_STAGES) {
-        const sargs = ["tsx", `scripts/migrate-legacy/${stage}.ts`, `--dept=${dept}`, "--apply", "--orphans-only"];
-        if (prod) sargs.push("--prod", "--skip-backup"); // 主链首 dept 已整库 pg_dump，sweep 复用
+        const sargs = ["tsx", `scripts/migrate-legacy/${stage}.ts`, `--dept=${dept}`, "--orphans-only"];
+        if (apply) sargs.push("--apply"); // sweep-only dry-run 则各脚本走预览（不写库）
+        if (prod) sargs.push("--prod");
+        if (prod && apply) {
+          if (sweepNeedsOwnBackup) sweepNeedsOwnBackup = false; // 首个 spawn 不加 --skip-backup → 自建快照
+          else sargs.push("--skip-backup");
+        }
         const sr = spawnSync("npx", sargs, { stdio: "inherit", encoding: "utf8" });
         if (sr.status !== 0) {
           console.error(`\n❌ 借读补迁 sweep 失败：dept=${dept}（${cfg.campusName}）${stage}（退出码 ${sr.status}），中止。`);
-          console.error(`   sweep 幂等可重跑：修复后重新执行 migrate-all（主链 --force-rerun 守卫拦重复主迁，sweep 段自动跳过已补部分）。`);
-          printSummary(results);
+          console.error(`   ✅ 安全续跑（纯增量幂等、不碰主迁移、已补部分自动跳过）：`);
+          console.error(`      npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --apply${prod ? " --prod" : ""}`);
+          console.error(`   ⚠️ 切勿用「重跑整个 migrate-all」重试 sweep：不带 --force-rerun 会被 08a #266 守卫拦在主链；带 --force-rerun 会破坏性重迁全部 dept。`);
+          if (!sweepOnly) printSummary(results);
           process.exit(1);
         }
       }
     }
-    console.log(`\n✅ 借读补迁 sweep 完成：${sweepDepts.length} 个 dept × 3 阶段（08b/08e/08f）--orphans-only。`);
+    console.log(`\n✅ 借读补迁 sweep 完成：${sweepDepts.length} 个 dept × 3 阶段（08b/08e/08f）${apply ? "--orphans-only" : "--orphans-only（dry-run 预览）"}。`);
   }
 
-  printSummary(results);
-  console.log(`\n✅ 一键全迁完成：${results.filter((r) => r.status === "ok").length}/${depts.length} 校区${apply ? "已写库" : "（dry-run 未落库；借读 sweep 仅 apply 执行）"}。`);
+  if (sweepOnly) {
+    console.log(`\n✅ sweep-only 完成（未跑主迁移链）：借读关系/考勤/期已${apply ? "补齐" : "预览（dry-run 未写库）"}。`);
+  } else {
+    printSummary(results);
+    console.log(`\n✅ 一键全迁完成：${results.filter((r) => r.status === "ok").length}/${depts.length} 校区${apply ? "已写库" : "（dry-run 未落库；借读 sweep 仅 apply 执行）"}。`);
+  }
 })();
 
 function printSummary(rs: Result[]) {
