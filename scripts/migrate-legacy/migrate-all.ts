@@ -363,10 +363,13 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
         }
         const sr = spawnSync("npx", sargs, { stdio: "inherit", encoding: "utf8" });
         if (sr.status !== 0) {
+          // 续跑范围 = 本次 sweepDepts 中【失败 dept 起的剩余切片】，严格不超出本次范围（绝不用 --from-dept
+          // 或裸 --sweep-only——前者按 allDepts 切片、后者扩成全部，都会突破用户用 --depts 限定的范围）。
+          const resumeDepts = sweepDepts.slice(sweepDepts.indexOf(dept));
           console.error(`\n❌ 借读补迁 sweep 失败：dept=${dept}（${cfg.campusName}）${stage}（退出码 ${sr.status}），中止。`);
-          console.error(`   ✅ 安全续跑（纯增量幂等、不碰主迁移、已补部分自动跳过）：`);
-          console.error(`      全量续跑：npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --apply${prod ? " --prod" : ""}`);
-          console.error(`      从失败处续：npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --from-dept=${dept} --apply${prod ? " --prod" : ""}（跳过前序已补 dept）`);
+          console.error(`   ✅ 安全续跑（纯增量幂等、不碰主迁移、已补部分自动跳过、严格落在本次范围内）：`);
+          console.error(`      npx tsx scripts/migrate-legacy/migrate-all.ts --sweep-only --depts=${resumeDepts.join(",")} --apply${prod ? " --prod" : ""}`);
+          console.error(`      （本次范围剩余 ${resumeDepts.length} 个 dept；幂等，重跑已补的只会被跳过）`);
           console.error(`   ⚠️ 切勿用「重跑整个 migrate-all」重试 sweep：不带 --force-rerun 会被 08a #266 守卫拦在主链；带 --force-rerun 会破坏性重迁全部 dept。`);
           if (!sweepOnly) printSummary(results);
           process.exit(1);
