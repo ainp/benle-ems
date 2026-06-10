@@ -22,6 +22,33 @@ function isQiniuConfigured(needCdn = true): boolean {
   return needCdn ? Boolean(QINIU_CDN_URL) : true;
 }
 
+/**
+ * 校验七牛上传回调的合法性（P3-5）。
+ *
+ * 七牛回调会在 Authorization 头带 `QBox <sign>`，用 SDK 的 isQiniuCallback 以 AK/SK 验签，
+ * 防止任意人伪造回调 POST 污染日志/触发副作用。
+ *
+ * @param requestURI 完整回调 URL（含 scheme+host+path+query），即七牛配置的 callbackUrl
+ * @param reqBody    原始请求体字符串
+ * @param authHeader 请求的 Authorization 头
+ */
+export function verifyQiniuCallback(
+  requestURI: string,
+  reqBody: string | null,
+  authHeader: string | null,
+  contentType = "application/json",
+): boolean {
+  if (!authHeader) return false;
+  try {
+    return qiniu.util.isQiniuCallback(mac, requestURI, reqBody, authHeader, {
+      reqMethod: "POST",
+      reqContentType: contentType,
+    });
+  } catch {
+    return false;
+  }
+}
+
 /* ───── Token 生成 ───── */
 
 interface TokenOptions {

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
+import { withMiniAuth, assertParentOwnsStudent, type MiniAuthContext } from "@/lib/mini-auth";
 import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { queryHomeworks, getStudentHomeworks } from "@/services/homework.service";
 import { paginated, error } from "@/lib/api-response";
@@ -24,6 +24,9 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
     }
 
     if (studentId) {
+      // 家长视角：studentId 必须属于本家长（防越权读他人孩子作业）。
+      const denied = assertParentOwnsStudent(ctx, studentId);
+      if (denied) return denied;
       const result = await getStudentHomeworks(studentId, page, pageSize);
       return paginated(result.data, result.total, result.page, result.pageSize);
     }

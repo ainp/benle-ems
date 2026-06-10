@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { isPrivilegedForRowFilter } from "@/lib/permissions";
 import { gradeSubmissionSchema } from "@/schemas/homework";
-import { gradeSubmission } from "@/services/homework.service";
-import { success, error } from "@/lib/api-response";
+import { gradeSubmission, assertTeacherOwnsHomework } from "@/services/homework.service";
+import { success, error, forbidden } from "@/lib/api-response";
 
 type RouteParams = { params: Promise<{ id: string; studentId: string }> };
 
@@ -13,6 +14,12 @@ async function handlePut(request: NextRequest, ctx: AuthContext, { params }: Rou
     const body = await request.json();
     const parsed = gradeSubmissionSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
+
+    // 非特权角色（teacher）须校验拥有该作业的班级（与 annotate 同款行级守卫）。
+    if (!isPrivilegedForRowFilter(ctx.roles)) {
+      try { await assertTeacherOwnsHomework(id, ctx.userId); }
+      catch { return forbidden("非本班教师，无权批改该作业"); }
+    }
 
     const result = await gradeSubmission(id, studentId, parsed.data, ctx.userId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     return success(result);

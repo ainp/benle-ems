@@ -9,10 +9,12 @@ import { unauthorized, forbidden } from "./api-response";
 import { runWithRlsContext } from "./prisma-rls-context";
 import { ENABLE_RLS } from "./prisma-rls";
 import { getMiniOrgScope } from "./mini-org-scope";
+import { env } from "./env";
+import { prisma } from "./prisma";
 
-const JWT_SECRET_KEY = new TextEncoder().encode(
-  process.env.AUTH_SECRET || "fallback-secret-key"
-);
+// 用 env.AUTH_SECRET（启动期 zod 已强校验 min 16）。删去 "fallback-secret-key" 兜底——
+// 一旦该兜底在某 misconfig 下生效，全部 mini token 可被任意伪造（P3-3）。
+const JWT_SECRET_KEY = new TextEncoder().encode(env.AUTH_SECRET);
 
 /** JWT payload 结构 */
 export interface MiniTokenPayload {
@@ -94,6 +96,11 @@ export function withMiniAuth(
         studentIds: payload.studentIds,
       };
 
+      // 撤销复查（P3-4）：mini token 7 天自包含、不回查 DB，停用/删除的员工或注销的家长会有最长
+      // 7 天访问窗口。这里加一次 PK 状态复查（停用即拒），关掉该窗口。一次索引主键查询，开销可忽略。
+      const active = await assertMiniUserActive(ctx);
+      if (!active) return unauthorized("账号状态已变更，请重新登录");
+
       // M2.6 阶段 1：派生并存入 RLS 上下文。
       // flag-off 时跳过派生（避免给所有 mini 读路径加一次 DB query），run bypass 占位（无消费者）。
       let rlsCtx: { orgId: string | null; bypass: boolean } = { orgId: null, bypass: true };
@@ -131,6 +138,24 @@ export function withMiniAuth(
   };
 }
 
+/** Mini 撤销复查：员工查 User.status=1 且未删除；家长查 MemberUser.status=1。
+ *  停用/删除/注销 → 返回 false（路由层据此拒绝），消除 7 天 token 的撤销盲窗（P3-4）。
+ */
+async function assertMiniUserActive(ctx: MiniAuthContext): Promise<boolean> {
+  if (ctx.userType === "parent") {
+    const m = await prisma.memberUser.findUnique({
+      where: { id: ctx.userId },
+      select: { status: true },
+    });
+    return !!m && m.status === 1;
+  }
+  const u = await prisma.user.findUnique({
+    where: { id: ctx.userId },
+    select: { status: true, deletedAt: true },
+  });
+  return !!u && u.status === 1 && !u.deletedAt;
+}
+
 /** 校英 SchoolIn 角色守卫：仅允许 staff + sales/super_admin/campus_admin
  *  PC 端走 permission=schoolin:read，Mini 端没有 permission 系统所以直接检查 roles
  */
@@ -148,6 +173,24 @@ export function assertMarketingRole(ctx: MiniAuthContext): NextResponse | null {
   if (ctx.userType !== "staff") return forbidden("仅员工可访问销售线索");
   const allowed = ["sales", "super_admin", "campus_admin", "receptionist"];
   if (!ctx.roles.some((r) => allowed.includes(r))) return forbidden("您的角色无权访问销售线索");
+  return null;
+}
+
+/** 家长归属校验：家长访问/提交某 studentId 的数据时，studentId 必须在其 JWT 的 studentIds 内。
+ *  防止家长传任意 studentId 越权读写他人孩子作业（IDOR）。
+ *
+ *  设计：仅约束 userType=parent；staff 由各端点自己的 staff/owns-class 守卫管理，此处直通返回 null。
+ *  家长 getMiniOrgScope 返回 orgScopeAll=true，service 层 org 守卫对家长形同虚设，
+ *  故家长侧的行级隔离必须在路由层用本守卫显式兜底（与 approvals/annotate 同款思路）。
+ */
+export function assertParentOwnsStudent(
+  ctx: MiniAuthContext,
+  studentId: string,
+): NextResponse | null {
+  if (ctx.userType !== "parent") return null;
+  if (!ctx.studentIds?.includes(studentId)) {
+    return forbidden("无权访问该学生数据");
+  }
   return null;
 }
 

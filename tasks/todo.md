@@ -1,5 +1,66 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-09：全仓彻底代码审查（分模块多轮深审）
+
+### 范围（用户拍板）
+四维度全选：安全与权限 / 资金与状态机正确性 / 架构与技术债 / 测试覆盖与验证体系。
+执行方式：分模块多轮深审，每轮产出独立报告到 `tasks/review_<模块>.md`。
+
+### 轮次计划
+- [x] **R1 安全与权限基座**：完成，报告见 `tasks/review_r1_security.md`。发现 1×P1（家长作业端点 IDOR+整班隐私泄露）+ 1×P2（教师批改不校验拥有班级）+ 2×P3（upload callback 无鉴权 / mini 绑定无限流）+ 观察点（mini JWT fallback secret、7天无撤销）
+- [x] **R2 资金与状态机**：完成 `tasks/review_r2_money_statemachine.md`。1×P2 真 bug（confirmRefund 退款金额双算）+ 2×P3 防御缺口（回调金额校验、回调乐观锁）。状态机整体质量最高。
+- [x] **R3 教务域** + **R4 小程序 API 面**：合并报告 `tasks/review_r3_r4_teaching_mini.md`。确认 teacher-owns-class 校验未贯彻到 grade/submissions（PC+mini）；submissions 缺 userType 守卫并入 P1。
+- [x] **R5 架构与技术债** + **R6 验证体系**：合并报告 `tasks/review_r5_r6_arch_tests.md`。架构健康无阻塞；验证体系有"反向越权断言"系统性盲区（越权漏洞逃过 verify 的根因）。
+- [x] 汇总风险地图见下方「全仓审查汇总」。等用户拍板修复批次。
+
+## 全仓代码审查汇总（2026-06-09）— 风险地图与修复批次
+
+### ✅ 第一批修复完成（2026-06-09 dev 已验证，7/7 + 逻辑验证全绿）
+
+**P1 — 家长越权 + 整班隐私泄露（已修）**
+- 新增 `mini-auth.ts:assertParentOwnsStudent(ctx, studentId)` 守卫
+- `wechat/mini/homeworks/route.ts`（studentId 分支）+ `.../[id]/student/[studentId]` GET/POST 加家长归属校验
+- `.../[id]/submissions` 加 `userType=staff` 守卫 + owns-class
+- 验证：`verify-mini-homework-authz-dev.mjs` 7/7 全绿（3 越权 403 + submissions 403 + 正向 200 + 教师 owns-class 403）
+
+**P2 — confirmRefund 双算（已修）**
+- `finance-refund.service.ts:1671` aggregate 加 `id:{not:refundId}`
+- 纯逻辑验证：修复前 total=12000 误置全额退；修复后 total=8000 正确不置 ✅
+
+**P2 — grade 缺 teacher-owns-class（已修）**
+- 新增 `homework.service.ts:assertTeacherOwnsHomework(homeworkId, userId)`
+- PC + mini `homeworks/[id]/grade/[studentId]` + mini submissions 都接入（非特权角色校验，失败返回 403）
+- tsc 0 错
+
+### ✅ 第二批 P3 防御加固完成（2026-06-09 dev 已验证）
+- **P3-1 支付回调金额一致性校验**：handleWechat/AlipayNotify 加 amount vs payment.price 比对，不符→不推进+写 Outbox `payment.amount_mismatch` 通知财务。
+  ⚠️ 验证边界：金额比对逻辑纯逻辑验证通过（支付宝元字符串→分换算 + 微信整数分），但**未做真实回调端到端**（dev 无法伪造有效微信/支付宝验签）。tsc + 代码审查 + 逻辑断言为证。
+- **P3-2 回调乐观锁**：normal-path `tx.payment.update` → `updateMany({where:{id,status:{not:10}}})` + count=0 跳过，关并发双处理窗口。
+- **P3-3 mini JWT fallback secret**：删 `"fallback-secret-key"` 改 `env.AUTH_SECRET`（启动期已强校验）。authz 脚本用真实 env secret 签名 200/403 正常=隐式验证。
+- **P3-4 mini token 撤销复查**：withMiniAuth 加 `assertMiniUserActive`（员工 User.status=1+未删 / 家长 MemberUser.status=1），停用即 401。验证：在职 200 / 停用 401 ✅
+- **P3-5 七牛回调验签**：`qiniu.ts:verifyQiniuCallback`（isQiniuCallback AK/SK 验签）+ callback 路由接入。验证：无签名/伪造签名 401 ✅
+- **P3-6 binduser 限流**：新增 `lib/rate-limit.ts`（Redis 滑动窗口，fail-open）+ binduser ip+username 5次/5分钟。验证：第6次 429 ✅
+- 验证脚本：`verify-p3-hardening-dev.mjs`（P3-4/5/6 + P3-1 逻辑）；`verify-mini-homework-authz-dev.mjs` 已适配 P3-4（建临时 active 家长）回归全绿。
+
+### ✅ Codex stop-time 交叉复审补修（2026-06-09 dev 已回归全绿）
+Codex 独立 diff review 发现「修复贯彻不彻底」的残留（正是 lessons #268 反模式自身复现）：
+- **P1-A 家长缺 homework-class 范围校验（已补）**：`assertParentOwnsStudent` 只验"学生属于我"，没验"学生在该作业班级"→ 家长知任意 homeworkId 可读非本班作业内容 + 给孩子注入跨班提交。新增 `homework.service.ts:assertStudentInHomeworkClass`，GET/POST detail 路由接入（classStudent.status=1 校验）。
+- **P1-C 取消晚到回调分支缺乐观锁（已补）**：status=30 分支也改 `updateMany({status:{notIn:[10,20]}})`+count 守卫（微信+支付宝），防重复写 OrderStatusLog/Outbox。
+- **P2-E 限流 key 横向枚举（已补）**：改双桶——全局 IP 桶 20次/5min + IP+SHA256(username) 桶 5次/5min（防换 username 绕过 + username PII 不落 Redis 明文）。
+- **P2-D 金额缺字段 fail-open 监控（已补）**：amount 不可解析时 console.warn 留痕，不静默。
+- **未采纳**：P1-B gradeSubmission 加 class-student 校验——`update`(非 upsert)要求行已存在，P1-A 堵注入后即闭合；加 status=1 会误伤已离班学生历史作业批改。P2-F 七牛 URL 反代不一致——端点仅 log + fail-closed 安全，记观察点。
+- 回归：authz 7/7 + P3 全绿，tsc 0 错。
+
+### ⚠️ 待办（提交前/提交后）
+- [ ] 统一提交（用户要求 P1+P2+P3 一起提交）
+- [ ] prod 验证 + 部署（本批仅 dev；P3-1/P3-2 money 路径 prod 上线后建议构造真实小额回调 smoke）
+- [ ] 观察点：mini 全量 IDOR 审计（my-classes/notifications/leads 本次未触及，Codex 建议）；七牛回调反代 URL 一致性（若启用 callbackUrl）
+
+### 观察点（待业务确认，非漏洞）
+- classes 入班 teacher 跨班权限范围
+- OrderStatusLog fromStatus 硬编码（审计准确性）
+- finance service >1500 行可按退费类型拆分
+
 ## 2026-06-08：补迁总部(dept 100)缺失员工
 
 ### 根因

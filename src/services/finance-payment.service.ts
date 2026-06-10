@@ -1249,12 +1249,42 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
       return;
     }
 
+    // 金额一致性校验（P3-1）：回调金额 ≠ 下单金额 → 不推进状态/不生成课时，记异常通知财务。
+    // 支付宝 total_amount 为「元」字符串，换算成整数分与 payment.price 比对。
+    const alipayCents = Math.round(parseFloat(notifyData.total_amount) * 100);
+    if (Number.isFinite(alipayCents) && alipayCents !== payment.price) {
+      await tx.outboxEvent.create({
+        data: {
+          topic: "payment.amount_mismatch",
+          payload: {
+            paymentId: payment.id,
+            orderId: payment.orderId,
+            payMethod: "alipay",
+            channelOrderNo: trade_no,
+            expectedCents: payment.price,
+            notifyCents: alipayCents,
+            occurredAt: new Date().toISOString(),
+          },
+        },
+      });
+      console.error(
+        `[支付宝回调] 金额不符，拒绝推进: ${out_trade_no} 期望¥${(payment.price / 100).toFixed(2)} 实收¥${notifyData.total_amount}`,
+      );
+      return;
+    }
+    if (!Number.isFinite(alipayCents)) {
+      // 金额字段缺失/非法：保留原幂等推进（不误拒正常支付），但记监控避免静默 fail-open（Codex P2）。
+      console.warn(`[支付宝回调] total_amount 不可解析，跳过金额校验: ${out_trade_no} raw=${notifyData.total_amount}`);
+    }
+
     // 防御：取消后晚到的回调（订单已 status=30），不复活订单
     if (payment.orderId) {
       const order = await tx.order.findUnique({ where: { id: payment.orderId } });
       if (order?.status === 30) {
-        await tx.payment.update({
-          where: { id: payment.id },
+        // 乐观并发守卫（Codex P1）：取消分支也用 updateMany 带条件，count=0 说明另一并发回调
+        // 已把 payment 推到 10/20 → 跳过，避免重复写 OrderStatusLog/Outbox 通知财务两次。
+        const cancelUpd = await tx.payment.updateMany({
+          where: { id: payment.id, status: { notIn: [10, 20] } },
           data: {
             status: 20, // 已退款（待财务介入）
             channelCode: "alipay_precreate",
@@ -1262,6 +1292,10 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
             successTime: gmt_payment ? new Date(gmt_payment) : new Date(),
           },
         });
+        if (cancelUpd.count === 0) {
+          console.log(`[支付宝回调] 取消分支并发已处理，跳过: ${out_trade_no}`);
+          return;
+        }
         await tx.orderStatusLog.create({
           data: {
             orderId: payment.orderId,
@@ -1291,8 +1325,10 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
     }
 
     // 正常路径：Payment.status=10 + reviewStatus=1（待对账）
-    await tx.payment.update({
-      where: { id: payment.id },
+    // 乐观并发守卫（P3-2）：updateMany 带 status!=10 条件；count=0 说明另一并发回调已处理 → 跳过，
+    // 关掉「两个回调都通过上面幂等读、都推进+重复生成课时」的并发窗口（默认 ReadCommitted 下存在）。
+    const upd = await tx.payment.updateMany({
+      where: { id: payment.id, status: { not: 10 } },
       data: {
         status: 10,
         reviewStatus: 1, // 已收款，财务对账中（T+1 结算到银行）
@@ -1301,6 +1337,10 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
         successTime: gmt_payment ? new Date(gmt_payment) : new Date(),
       },
     });
+    if (upd.count === 0) {
+      console.log(`[支付宝回调] 并发已被其它回调处理，跳过: ${out_trade_no}`);
+      return;
+    }
 
     if (payment.bizType === "deposit" && payment.depositId) {
       // 定金不走 Order 状态机，直接置为可用
@@ -1368,12 +1408,42 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
       return;
     }
 
+    // 金额一致性校验（P3-1）：回调金额 ≠ 下单金额 → 不推进状态/不生成课时，记异常通知财务。
+    // 微信 amount.total 已是整数分，直接与 payment.price 比对。
+    const wechatCents = notifyData.amount?.total;
+    if (typeof wechatCents === "number" && wechatCents !== payment.price) {
+      await tx.outboxEvent.create({
+        data: {
+          topic: "payment.amount_mismatch",
+          payload: {
+            paymentId: payment.id,
+            orderId: payment.orderId,
+            payMethod: "wechat",
+            channelOrderNo: transaction_id,
+            expectedCents: payment.price,
+            notifyCents: wechatCents,
+            occurredAt: new Date().toISOString(),
+          },
+        },
+      });
+      console.error(
+        `[微信支付回调] 金额不符，拒绝推进: ${out_trade_no} 期望¥${(payment.price / 100).toFixed(2)} 实收¥${(wechatCents / 100).toFixed(2)}`,
+      );
+      return;
+    }
+    if (typeof wechatCents !== "number") {
+      // 金额字段缺失：保留原幂等推进（不误拒正常支付），但记监控避免静默 fail-open（Codex P2）。
+      console.warn(`[微信支付回调] amount.total 缺失，跳过金额校验: ${out_trade_no}`);
+    }
+
     // 防御：取消后晚到的回调（订单已 status=30），不复活订单
     if (payment.orderId) {
       const order = await tx.order.findUnique({ where: { id: payment.orderId } });
       if (order?.status === 30) {
-        await tx.payment.update({
-          where: { id: payment.id },
+        // 乐观并发守卫（Codex P1）：取消分支也用 updateMany 带条件，count=0 说明另一并发回调
+        // 已把 payment 推到 10/20 → 跳过，避免重复写 OrderStatusLog/Outbox 通知财务两次。
+        const cancelUpd = await tx.payment.updateMany({
+          where: { id: payment.id, status: { notIn: [10, 20] } },
           data: {
             status: 20, // 已退款（待财务介入）
             channelCode: "wechat_native",
@@ -1381,6 +1451,10 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
             successTime: success_time ? new Date(success_time) : new Date(),
           },
         });
+        if (cancelUpd.count === 0) {
+          console.log(`[微信支付回调] 取消分支并发已处理，跳过: ${out_trade_no}`);
+          return;
+        }
         await tx.orderStatusLog.create({
           data: {
             orderId: payment.orderId,
@@ -1410,8 +1484,9 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
     }
 
     // 正常路径：Payment.status=10 + reviewStatus=1（待对账）
-    await tx.payment.update({
-      where: { id: payment.id },
+    // 乐观并发守卫（P3-2）：updateMany 带 status!=10 条件；count=0 说明另一并发回调已处理 → 跳过。
+    const upd = await tx.payment.updateMany({
+      where: { id: payment.id, status: { not: 10 } },
       data: {
         status: 10,
         reviewStatus: 1, // 已收款，财务对账中（T+1 结算到银行）
@@ -1420,6 +1495,10 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
         successTime: success_time ? new Date(success_time) : new Date(),
       },
     });
+    if (upd.count === 0) {
+      console.log(`[微信支付回调] 并发已被其它回调处理，跳过: ${out_trade_no}`);
+      return;
+    }
 
     if (payment.bizType === "deposit" && payment.depositId) {
       // 定金不走 Order 状态机，直接置为可用

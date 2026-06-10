@@ -1,9 +1,9 @@
 import { NextRequest } from "next/server";
-import { withMiniAuth, type MiniAuthContext } from "@/lib/mini-auth";
+import { withMiniAuth, assertParentOwnsStudent, type MiniAuthContext } from "@/lib/mini-auth";
 import { getMiniOrgScope } from "@/lib/mini-org-scope";
 import { submitHomeworkSchema } from "@/schemas/homework";
-import { submitHomework, getHomeworkDetail } from "@/services/homework.service";
-import { success, error } from "@/lib/api-response";
+import { submitHomework, getHomeworkDetail, assertStudentInHomeworkClass } from "@/services/homework.service";
+import { success, error, forbidden } from "@/lib/api-response";
 
 type RouteParams = { params: Promise<{ id: string; studentId: string }> };
 
@@ -11,6 +11,11 @@ type RouteParams = { params: Promise<{ id: string; studentId: string }> };
 async function handleGet(_request: NextRequest, ctx: MiniAuthContext, { params }: RouteParams) {
   try {
     const { id, studentId } = await params;
+    // 家长视角：① studentId 属于本家长 ② 该学生在本作业班级（防读非本班作业内容，Codex P1）。
+    const denied = assertParentOwnsStudent(ctx, studentId);
+    if (denied) return denied;
+    try { await assertStudentInHomeworkClass(id, studentId); }
+    catch { return forbidden("该学生不属于此作业班级"); }
     const orgScope = await getMiniOrgScope(ctx);
     const homework = await getHomeworkDetail(id, orgScope);
     if (!homework) return error("NOT_FOUND", "作业不存在", 404);
@@ -41,9 +46,14 @@ async function handleGet(_request: NextRequest, ctx: MiniAuthContext, { params }
 }
 
 /** POST /api/wechat/mini/homeworks/[id]/student/[studentId] — 家长提交作业 */
-async function handlePost(request: NextRequest, _ctx: MiniAuthContext, { params }: RouteParams) {
+async function handlePost(request: NextRequest, ctx: MiniAuthContext, { params }: RouteParams) {
   try {
     const { id, studentId } = await params;
+    // 家长视角：① studentId 属于本家长 ② 该学生在本作业班级（防给孩子注入跨班提交，Codex P1）。
+    const denied = assertParentOwnsStudent(ctx, studentId);
+    if (denied) return denied;
+    try { await assertStudentInHomeworkClass(id, studentId); }
+    catch { return forbidden("该学生不属于此作业班级"); }
     const body = await request.json();
     const parsed = submitHomeworkSchema.safeParse(body);
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message);
