@@ -1668,8 +1668,10 @@ export async function confirmRefund(refundId: string, orgScope: OrgScopeInput) {
 
     // 若关联 payment，检查是否全额退款 → 更新 Payment 状态
     if (refund.paymentId && refund.payment) {
+      // 当前 refund 上面已 update 成 status=10，PG read-your-writes 会让它被下面 aggregate 计入；
+      // 故 aggregate 显式排除当前 refund（id:{not:refundId}），再单独 + 当前金额，避免双算。
       const allRefunds = await tx.refund.aggregate({
-        where: { paymentId: refund.paymentId, status: 10 },
+        where: { paymentId: refund.paymentId, status: 10, id: { not: refundId } },
         _sum: { refundPrice: true },
       });
       const totalRefunded = (allRefunds._sum.refundPrice || 0) + refund.refundPrice;

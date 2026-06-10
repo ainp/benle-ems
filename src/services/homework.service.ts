@@ -542,6 +542,46 @@ export async function assertTeacherOwnsAttachment(attachmentId: string, userId: 
   return att;
 }
 
+/**
+ * 教师行级校验：userId 必须是 homework 所属班级的教师。
+ *
+ * 与 assertTeacherOwnsAttachment 同链路，但入口是 homeworkId（批改/看提交场景）。
+ * 调用方在非特权角色（isPrivilegedForRowFilter=false）时调用；特权角色由调用方放行。
+ */
+export async function assertTeacherOwnsHomework(homeworkId: string, userId: string) {
+  const hw = await prisma.homework.findUnique({
+    where: { id: homeworkId },
+    select: {
+      id: true,
+      class: { select: { teachers: { select: { userId: true } } } },
+    },
+  });
+  if (!hw) throw new Error("作业不存在");
+  const isTeacher = hw.class?.teachers.some((t) => t.userId === userId) ?? false;
+  if (!isTeacher) throw new Error("非本班教师，无权操作该作业");
+  return hw;
+}
+
+/**
+ * 校验 studentId 是 homework 所属班级的在读学生（status=1）。
+ *
+ * 家长侧：仅"自己孩子属于我"（assertParentOwnsStudent）不够——还须该孩子在该作业的班级，
+ * 否则家长拿任意 homeworkId 即可读到非本班作业内容、或给孩子注入跨班提交（Codex 复审 P1）。
+ * 与 getClassActiveStudentIds 同口径用 classStudent.status=1。
+ */
+export async function assertStudentInHomeworkClass(homeworkId: string, studentId: string) {
+  const hw = await prisma.homework.findUnique({
+    where: { id: homeworkId },
+    select: { classId: true },
+  });
+  if (!hw?.classId) throw new Error("作业不存在");
+  const enrolled = await prisma.classStudent.findFirst({
+    where: { classId: hw.classId, studentId, status: 1 },
+    select: { id: true },
+  });
+  if (!enrolled) throw new Error("该学生不属于此作业班级");
+}
+
 // ======================== 学生视角查询 ========================
 
 /** 查询某学生的作业列表（家长/小程序用） */
