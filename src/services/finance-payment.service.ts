@@ -81,7 +81,15 @@ export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, 
   const campus = await tx.campus.findUnique({ where: { id: campusId }, select: { organizationId: true } });
   const orgId = campus?.organizationId ?? null;
 
-  // 人工指定覆盖（最高优先级）
+  // 真实独立账户池（同 org + 同 channel + status=1 + credentialRef 非空，账实一致铁律 §11.2）
+  const pool: RotationAccount[] = orgId
+    ? await tx.merchantAccount.findMany({
+        where: { organizationId: orgId, channel, status: 1, credentialRef: { not: null } },
+        select: { id: true, campusId: true, organizationId: true, credentialRef: true, weight: true, dailyLimitCents: true, monthlyLimitCents: true },
+      })
+    : [];
+
+  // 人工指定覆盖（最高优先级，但不可信任客户端：必须复核「来自真实候选池」）
   if (opts?.payeeAccountId) {
     const forced = await tx.merchantAccount.findFirst({
       where: { id: opts.payeeAccountId, channel, status: 1 },
@@ -89,16 +97,13 @@ export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, 
     });
     if (!forced) throw new Error("指定的收款账户不存在或未启用");
     if (forced.organizationId !== orgId) throw new Error("不允许跨集团（Organization）指定收款账户");
+    // 必须是真实候选池成员：池 ≥ 2（轮换真激活）且命中池（pool 已过滤 credentialRef 非空 → 隐含真实独立账户）。
+    // 否则前端选择器本不该出现该项；放行会让 payee 落到 NULL 共享全局账户上、产生不该有的跨实体清分。
+    if (pool.length < 2 || !pool.some((a) => a.id === forced.id)) {
+      throw new Error("指定的收款账户不在可选收款账户池内（需为同集团真实独立账户，且存在 ≥2 个可轮换账户）");
+    }
     return forced;
   }
-
-  // 真实独立账户池
-  const pool: RotationAccount[] = orgId
-    ? await tx.merchantAccount.findMany({
-        where: { organizationId: orgId, channel, status: 1, credentialRef: { not: null } },
-        select: { id: true, campusId: true, organizationId: true, credentialRef: true, weight: true, dailyLimitCents: true, monthlyLimitCents: true },
-      })
-    : [];
 
   // 数据驱动退化：真实独立账户 < 2 → 本校自收
   if (pool.length < 2) {

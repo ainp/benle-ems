@@ -69,6 +69,11 @@ async function main() {
       ids.push(org.id, cA.id);
       const r = await resolvePayeeAccount(t, cA.id, "wechat");
       assert(r.id === nullAcct.id && r.credentialRef === null, "① pool=0 退化 → 本校 NULL 账户自收（== prod 等价 P1）");
+
+      // ①b 人工指定 + 池<2 → 拒绝（防客户端在退化态强制指定/跨收）
+      let threwPool = false;
+      try { await resolvePayeeAccount(t, cA.id, "wechat", { payeeAccountId: nullAcct.id }); } catch { threwPool = true; }
+      assert(threwPool, "①b 人工指定但池<2 → 抛错（退化态不可强制指定）");
     });
 
     // ②~⑦ org2：cX/cZ 真实账户 + cW 仅 NULL；另建 org3 真实账户测跨 org
@@ -112,6 +117,11 @@ async function main() {
       // ⑦ 跨 org 不入池：cX 下单池仅 org2 的 X/Z，org3 的 O 不参与 → 本校自收仍 acctX
       const r7 = await resolvePayeeAccount(t, cX.id, "wechat");
       assert(r7.id === acctX.id && r7.organizationId === org2.id, "⑦ 跨 org 真实账户不入池");
+
+      // ⑧ 人工指定 NULL-credentialRef 账户（同 org/同 channel/启用，但不在真实候选池）→ 拒绝（防绕过池成员规则造假账）
+      let threwNull = false;
+      try { await resolvePayeeAccount(t, cX.id, "wechat", { payeeAccountId: wNull.id }); } catch { threwNull = true; }
+      assert(threwNull, "⑧ 人工指定 NULL-credentialRef 账户（不在候选池）→ 抛错");
     });
   } finally {
     await tx(async (t) => {
