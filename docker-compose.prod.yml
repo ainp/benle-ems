@@ -127,6 +127,12 @@ services:
     image: ems-app:latest
     container_name: app-claude
     restart: always
+    # 多商户凭证 MERCHANT_{校区拼音}_WECHAT/ALIPAY_* 是动态命名键，无法在下方 environment 段逐一枚举，
+    # 故用 env_file 把 .env.production.local 全量注入容器。下方 environment 段对同名键仍显式覆盖（优先级更高），
+    # 对现有键零影响；env_file 仅额外补充未声明的 MERCHANT_* 等键。
+    # 见 docs/payment-merchant-credentials-guide.md §3.4。
+    env_file:
+      - .env.production.local
     ports:
       # 仅环回；公网通过 Caddy 反代访问 https://ems.ben-le.cn
       - "127.0.0.1:21300:3000"
