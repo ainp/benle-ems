@@ -4,10 +4,11 @@ import { createWechatPayment, createWechatDepositPayment } from "@/services/fina
 import { success, error } from "@/lib/api-response";
 import { z } from "zod";
 
-// 支持订单或定金二选一
+// 支持订单或定金二选一；payeeAccountId 为 P2-A 人工指定收款账户（可选）
 const wechatPaySchema = z.object({
   orderId: z.string().min(1).optional(),
   depositId: z.string().min(1).optional(),
+  payeeAccountId: z.string().min(1).optional(),
 }).refine(
   (d) => (d.orderId && !d.depositId) || (!d.orderId && d.depositId),
   { message: "请提供 orderId 或 depositId（二选一）" }
@@ -17,12 +18,12 @@ const wechatPaySchema = z.object({
 async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
-    const { orderId, depositId } = wechatPaySchema.parse(body);
+    const { orderId, depositId, payeeAccountId } = wechatPaySchema.parse(body);
 
     const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     const result = depositId
-      ? await createWechatDepositPayment(depositId, orgScope)
-      : await createWechatPayment(orderId!, orgScope);
+      ? await createWechatDepositPayment(depositId, orgScope, { payeeAccountId })
+      : await createWechatPayment(orderId!, orgScope, { payeeAccountId });
 
     return success(result);
   } catch (e) {

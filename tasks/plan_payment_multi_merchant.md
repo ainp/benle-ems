@@ -162,3 +162,106 @@ payeeOrgId     String?  // 实际收款集团（= account.organizationId）
    后端 `merchant-account.service` + `/api/merchant-accounts`（GET settings:read / POST·PATCH·DELETE settings:write）；create 派生 organizationId + orgScope 越权校验，delete 有支付记录禁删（引导停用）。
    验证：`verify-merchant-account-crud-dev.mts` 8/8（派生 org + 越权拒绝 + 禁删守卫 + 正常删）+ tsc 0 错。⚠️ UI 可视渲染待 dev 容器重启后人工/Playwright 验收。
 8. [x] **prod 部署 + 验证** —— ✅ 2026-06-11 上线。**零窗口部署手法**（避开 ssh-deploy 的 up-then-migrate 窗口，见 lessons #272）：superuser psql 先手动跑 2 个 migration SQL（建表+RLS）→ 算 sha256 checksum 手动登记 `_prisma_migrations`（后续 `migrate deploy` 见「No pending」跳过）→ SQL 批量建 30 账户（15 校区×微信/支付宝，全 `credentialRef=NULL` 走全局灰度）→ 再 ssh-deploy（up 时表+账户已就绪、无缝）。制品同一性 BUILD_ID `LXsneVSwyR49G6arKhd5j` 一致 + 新旧回调路由并存。smoke 级别1：印象城/东莞星河城各下单出微信 code_url，**payee 解耦坐实**（加盟商订单 payeeOrg=加盟商 org、凭证走全局印象城；payeeAccountId 精确落各校区不串）。**Codex stop-review 修复**：app-claude 加 `env_file` 注入动态 `MERCHANT_*`（lessons #271）。**凭证终态**：HQ 9 校区（含体育中心试运营、印象城）NULL 走全局印象城真凭证（同 org 代收合法）；加盟商 6 校区切各自拼音挡下等真凭证（防跨 org 误收）。文档 `docs/payment-merchant-credentials-guide.md`。commit 0081cda+958b7a5。
+
+---
+
+# P2：自动轮换 + 跨实体清分 + 双口径报表（2026-06-11 开工，用户定「C+A+B 全做，prod 直接启用」）
+
+## 11. P2 总览 + ⚠️ 账实一致核心约束（最高优先级）
+
+P2 = §8 三件事：**A 自动轮换** + **B 跨实体清分台账** + **C 双口径报表**。
+
+### 11.1 现实前提（决定 P2 行为，必须铭记）
+
+prod 当前 15 校区收款账户里：HQ 9 校区 `credentialRef=NULL`（**共享同一套真实凭证=印象城**）、加盟 6 校区拼音占位（sops 未配 → 下单 throw 屏蔽）。即**当前没有 ≥2 套真实独立到账商户**——轮换在「钱进哪个微信号」层面是空转的。
+
+P1 遗留结构债：**「全局凭证」(印象城真凭证) 没有对应的 `MerchantAccount` 记录**（印象城旗舰当前 `credentialRef=NULL` 仍吃全局），故它无法作为轮换池成员、也无法被清分识别为「实际到账法人」。**清分账实一致的前置 = 把印象城旗舰正式化**（`credentialRef=YINXIANGCHENG` + 用户在 sops 配 `MERCHANT_YINXIANGCHENG_*`）。此步需用户在 sops 操作，代码不阻塞。
+
+### 11.2 「prod 直接启用」的账实一致实现 = 数据驱动退化（不靠人工 flag）
+
+| 概念 | 定义 | 规则 |
+|---|---|---|
+| **真实独立账户** | `status=1 且 credentialRef 非空` 的 `MerchantAccount` | 轮换池**只**纳入它们；`credentialRef=NULL`（共享全局）的账户视为「同一真实钱包」，**不入池、不参与跨法人分流** |
+| **轮换退化** | 同 org 真实独立账户 `< 2` | `resolvePayeeAccount` 回到 P1 行为（本校账户/缺失抛错），payee=order.campusId，**绝不记清分** |
+| **清分触发** | payee 与记账归属为**两个真实独立法人** | 仅 `payeeCampusId != order.campusId` **且二者均有真实独立账户、且 payeeOrgId==order.org`（同 org）** 才记一笔往来款；NULL 灰度态一律不记 |
+
+⟹ 代码 prod 上线即生效；当前无 ≥2 真实账户 → 自然退化为 P1 本校自收、**零假账**；印象城正式化+体育中心接入后，轮换/清分对真实账户自动开始生效。**红线不变：跨 org 永不轮换、永不清分**（加盟商资金绝对隔离）。
+
+## 12. P2-C 双口径报表（先做，零 migration、最低风险）
+
+- **记账营收口径**（不动）：现有全部报表按 `order.campusId` / `order.organizationId`，营收/业绩/分润一字不改。
+- **实收现金口径**（新增）：按 `Payment.payeeCampusId` / `payeeOrgId` 聚合 `Payment.price WHERE status=10`（已对账实收）。
+- 落地点 `report-finance-revenue.service.ts`：新增 `getCashReceiptByPayee(filters)` —— 与现有 `getRevenueByCampus` 同结构但聚合维度换 `payeeCampusId`，并标注「本校自收 / 代 X 校区收 / 被 X 校区代收」三态（对比 order.campusId）。
+- UI 财务报表加「实收现金流」视角卡：记账营收 vs 实收现金两列并排 + 差额（=净代收额）。当前 prod 两口径相等（payee 全=order.campusId），体育中心接入后才分叉——正好给试运营对账用。
+- 验证：dev 造一笔「payeeCampusId != order.campusId」的已支付 Payment，断言记账口径仍归 A、实收口径归 B、差额吻合。
+
+## 13. P2-A 自动轮换算法（改 `resolvePayeeAccount`，无 migration，字段 P1 已建）
+
+`resolvePayeeAccount(tx, campusId, channel, opts?)`：
+1. 候选池 = `MerchantAccount where organizationId=campus.org AND channel AND status=1 AND credentialRef IS NOT NULL`（真实独立账户）。
+2. **池 < 2** → 退化：本校 `credentialRef` 账户优先；无真实账户则回 P1（本校任一启用账户/缺失抛错），payee=本校。
+3. **池 ≥ 2** → 均衡选择（优先级）：
+   a. `opts.payeeAccountId` 人工指定（下单可强制覆盖）→ 校验同 org + status=1 + 命中即用；
+   b. 本校自有真实账户**优先自收**（无往来款最干净），除非已触限额；
+   c. 否则按 **实收最低优先**（查当月各账户 `Σ Payment.price status=10` 升序）+ **限额削峰**（跳过当日/当月已达 `dailyLimitCents`/`monthlyLimitCents` 的账户）+ **人工权重 `weight`**（同分按权重降序）。
+4. 选中后 payee 三字段照 P1 落库；下单用该账户 `credentialRef` + 带 accountId 的 notify_url（P1 链路不变）。
+- **纯函数化** `pickRotationAccount(pool, stats, opts)` 抽出便于单测；DB 统计查询与算法分离。
+- dev 验证：同 org 造 2 真实账户，断言「实收低者优先」「触限额跳过」「权重生效」「人工指定覆盖」「本校优先自收」「跨 org 不入池」。
+
+## 14. P2-B 跨实体清分台账 `InterEntitySettlement`（新表 + migration）
+
+> ⚠️ 与已有 `FranchiseSettlement`（M3.1 加盟分润，**跨 org**，加盟商欠 HQ royalty）维度不同、不复用：本表是**同一 org 内 B 法人代 A 法人收款产生的往来款**（B 实收了本属 A 的钱，B 欠 A），纯资金归位、无分润。借鉴其月结+状态机模式。
+
+```prisma
+model InterEntitySettlement {
+  id             String   @id @default(cuid())
+  organizationId String?  @db.VarChar(50) // 轮换边界（payer/payee 必同 org）
+  // 往来双方（均为真实独立法人=campus）
+  payeeCampusId  String   // 实际收款方（代收方，B：钱进它账户）
+  oweToCampusId  String   // 应归属方（记账方，A：order.campusId，B 欠 A）
+  // 关联凭证（一笔支付一条；退款冲销另起反向条目）
+  paymentId      String?
+  direction      Int      @default(1) // 1=代收（B 欠 A）  -1=退款冲销（A 退回 B）
+  amountCents    Int      // 该笔往来款金额（= Payment.price）
+  channel        String   @db.VarChar(30)
+  periodMonth    String   @db.VarChar(7) // 结算月 YYYY-MM（按 successTime）
+  status         Int      @default(1) // 1=待结 2=已确认 3=已结清 4=争议
+  settledAt      DateTime?
+  note           String?  @db.VarChar(500)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  @@index([organizationId, periodMonth, status])
+  @@index([payeeCampusId, oweToCampusId, periodMonth])
+  @@index([paymentId])
+  @@map("inter_entity_settlements")
+}
+```
+- **写入触发**：支付成功（`status→10`）的回调/对账 hook 内，若满足 §11.2 清分触发条件（两真实独立法人 + 同 org + payee≠记账）→ 写 direction=1 一条。退款成功 → 写 direction=-1 冲销条（金额负向，关联同 paymentId）。**幂等**：按 `(paymentId, direction)` 唯一，重复回调不重复记（沿用 P3-2 乐观锁思路）。
+- **RLS**：`inter_entity_settlements` 纳入 M2.6 deny-by-default（三处表清单同步，见步骤2教训）。
+- **月结视图**：按 (payer, payee, month) 聚合净额；UI 财务页新增「跨法人往来款」tab（HQ/super_admin 可见，加盟仅本 org）+ 标记结清/争议（复用 FranchiseSettlement 状态机交互模式）。
+- migration：仅 `CREATE TABLE inter_entity_settlements` + RLS policy，零回填。
+
+## 15. P2 验证清单（逐条勾）
+
+- [ ] **C** dev 造 payee≠记账 已支付单：记账口径归 A、实收口径归 B、差额=净代收，记账营收报表数字一字未变
+- [ ] **A** 同 org 2 真实账户：实收低者优先 / 触限额跳过 / 权重生效 / 人工指定覆盖 / 本校优先自收 / 跨 org 不入池 / 池<2 退化回 P1
+- [ ] **A** 当前 prod 退化验证：HQ 9 NULL 账户 → 池=0 → 行为==P1（本校自收，零清分）
+- [ ] **B** 代收写 direction=1、退款写 -1 冲销、`(paymentId,direction)` 幂等、跨 org 永不写
+- [ ] **B** RLS 三处表清单同步 + 无上下文 deny + org 互不可见
+- [ ] migration 落库 + `db:check-drift` 三方绿 + tsc 0 错
+- [ ] P3-1/P3-2 + P1 回归不破（verify-callback-money / verify-merchant-payment）
+
+## 16. P2 实施步骤（开工跟踪）
+
+1. [x] **P2-C 双口径报表**（零 migration）✅：`getCashReceiptDualView`（同一批在账 Payment status∈{5,10} 双维度聚合，总额恒等）+ 挂进 `getRevenueDaily` 返回 + 营收日报页「实收现金流」视角卡（记账营收/实收现金/净往来，hasCrossPayee 时高亮）+ `verify-cash-receipt-dual-dev.mts` 9/9（450==450 自洽 + A 含被代收 + B 含代收 + net ±300 + 记账口径不受 payee 影响）+ tsc 0 错。
+2. [x] **P2-A 轮换算法**（无 migration）✅：`lib/payment-rotation.ts` 纯函数 `pickRotationAccount`（本校优先自收→实收最低+限额削峰+权重）+ 改 `resolvePayeeAccount` 池化（真实独立账户 credentialRef≠null 入池）/退化（池<2 回 P1 本校自收）/人工指定（跨 org 红线守卫）+ `loadAccountStats` 当月/当日实收 + `verify-payment-rotation-dev.mts` 13/13（纯函数6 + 端到端7：pool=0/1 退化等价 P1、本校优先自收、代收、人工指定、跨 org 抛错+不入池）+ tsc 0 错。
+   - [x] **下单入口 opts.payeeAccountId UI 接入收尾**（2026-06-11）✅：4 个 create 函数（订单/定金 × 微信/支付宝）加 `opts?:{payeeAccountId}` 透传给 `resolvePayeeAccount` + 微信/支付宝 route schema 收 `payeeAccountId` + 新增 `listPayeeAccountCandidates`（真实独立账户池，池<2 返空）+ `GET /api/payments/payee-accounts`（orders:write，RLS 锁本 org）+ 主力 `components/payment-dialog.tsx` 加「选择收款账户」步骤（**数据驱动 UI 退化**：候选≥2 才出现选择器，默认「自动轮换」，当前 prod 池<2 → 选择器不显示零 UX 变化）。`verify-payee-candidates-dev.mts` 8/8（pool≥2 候选+isBookingCampus / channel 隔离 pool<2 空 / NULL 不入池 / 跨 org 不入池 / orgScope 越权空）+ rotation/清分/双口径/回调金额全回归绿 + tsc 0 + eslint 0 error。遗留死代码 `orders/[id]/payment-dialog.tsx`（无人引用）不动。
+3. [x] **P2-B 清分台账** ✅：
+   - **schema + migration**：`InterEntitySettlement` 新表（migration `20260611101420`）。**关键修订**：原 `@@unique([paymentId, direction])` 单 paymentId 无法承载「一笔支付多次部分退」→ 加 `refundId String? @unique`，代收行（direction=1，paymentId 非空/refundId=null）按 paymentId 幂等、冲销行（direction=-1，paymentId=null/refundId 非空）按 refundId 幂等，NULL 在 PG unique 中互不相等天然兼容；dev 手动回滚两条 migration 行 + 重迁（不动 prod 镜像数据）。
+   - **RLS**：migration `20260611101500` 纳入 M2.6 deny-by-default（ENABLE+FORCE+org_isolation 两段式）；三处清单同步（rls-shadow-audit / monitor-organization-null / prisma-rls-context.RLS_TABLE_MODELS）；DB 实测 relrowsecurity=t / relforcerowsecurity=t / policy 在位。
+   - **写入 helper**（独立模块 `lib/inter-entity-settlement.ts`，避 payment↔refund 服务循环依赖）：`recordInterEntitySettlement`（四道账实一致守卫：有记账校区 + payee≠记账 + 同 org + credentialRef 非空 → upsert direction=1）+ `reverseInterEntitySettlement`（仅当存在代收行才按 refundId upsert direction=-1）。
+   - **支付 hook**：online 3 个 status→10 推进点接 record（微信回调 / 支付宝回调 / mock 支付）。**offline 明确划出范围**（Codex stop-review 抓到的死代码）：线下现金/转账凭证无 payee 账户模型，系统无从得知钱实际进了哪个法人账户，`createOfflinePayment` 不设 payeeAccountId/payeeCampusId → 守卫①/④ 恒拦截；强行让 offline 走轮换会捏造微信商户当 payee = 假账。offline 一律按本校自收（P2-C 双口径已用 `payeeCampusId ?? bookingCampus` 兜底归本校）。未来支持 offline 代收需先加「实收法人」录入字段。
+   - **退款 hook**：5 个退款执行点接 reverse（审批拒退 / 对账金额不符退 / 按期退 / 整单退 / 通用确认退）。
+   - **月结视图**：`getInterEntitySettlementView` 按 (periodMonth, 代收方, 记账方) 聚合 grossCharge/grossReversal/netOwed → 挂进 `getRevenueDaily` → 营收日报页「跨实体清分台账」卡（空表显示「无跨法人代收」）。
+   - **验证**：`verify-inter-entity-settlement-dev.mts` 20/20（真实代收/本校自收/跨org/NULL凭证 四守卫 + 登记幂等 + 全额退冲销 + 部分退两条 + 冲销幂等 + 非代收无冲销 + 月结聚合 netOwed=150）。tsc 0 错 + db:check-drift 绿 + P2-C/P2-A 回归全绿 + cron catalog sync 绿。
+4. [ ] tsc + db:check-drift + 全回归 ✅ → **prod 部署待执行**（数据驱动退化保零假账）→ 文档更新

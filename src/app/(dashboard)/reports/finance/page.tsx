@@ -44,10 +44,42 @@ interface TrendPoint {
   inFlightAmount: number;
 }
 
+interface CashReceiptRow {
+  campusId: string;
+  campusName: string;
+  bookingRevenue: number;
+  cashReceipt: number;
+  net: number;
+}
+
+interface CashReceiptDualView {
+  totalBooking: number;
+  totalCash: number;
+  rows: CashReceiptRow[];
+}
+
+interface SettlementPairRow {
+  periodMonth: string;
+  payeeCampusId: string;
+  payeeCampusName: string;
+  oweToCampusId: string;
+  oweToCampusName: string;
+  grossCharge: number;
+  grossReversal: number;
+  netOwed: number;
+}
+
+interface InterEntitySettlementView {
+  rows: SettlementPairRow[];
+  totalNetOwed: number;
+}
+
 interface RevenueResp {
   kpi: KpiResp;
   byCampus: ByCampusRow[];
   trend: TrendPoint[];
+  cashReceipt: CashReceiptDualView;
+  settlement: InterEntitySettlementView;
 }
 
 import { formatYuan } from "@/lib/format-money";
@@ -97,6 +129,10 @@ export default function FinanceReportsPage() {
 
   const kpi = data?.kpi;
   const byCampus = data?.byCampus ?? [];
+  const cashReceipt = data?.cashReceipt;
+  const hasCrossPayee = (cashReceipt?.rows ?? []).some((r) => r.net !== 0);
+  const settlement = data?.settlement;
+  const settlementRows = settlement?.rows ?? [];
 
   return (
     <div className="space-y-6">
@@ -187,6 +223,61 @@ export default function FinanceReportsPage() {
           ]}
           loading={loading}
         />
+      </div>
+
+      {/* P2-C 实收现金流双口径：记账营收（按报名校区）vs 实收现金（按收款账户实际到账法人） */}
+      <div>
+        <h2 className="text-base font-medium mb-1">实收现金流（记账营收 vs 实际到账法人）</h2>
+        <p className="mb-3 text-sm text-muted-foreground">
+          记账营收按报名校区（业绩/分润口径，恒不变）；实收现金按收款账户实际到账法人。
+          净往来 &gt;0 = 代他人收款（应付出去），&lt;0 = 被他人代收（应收回来）。两口径总额恒等
+          {cashReceipt ? `（合计 ${yuan(cashReceipt.totalBooking)}）` : ""}。
+          {!hasCrossPayee && "（当前全部本校自收，无跨法人往来）"}
+        </p>
+        <CompareTable
+          rows={(cashReceipt?.rows ?? []).map((c) => ({
+            name: c.campusName,
+            metrics: {
+              bookingRevenue: c.bookingRevenue,
+              cashReceipt: c.cashReceipt,
+              net: c.net,
+            },
+          }))}
+          columns={[
+            { key: "bookingRevenue", label: "记账营收", fmt: (v) => yuan(v) },
+            { key: "cashReceipt", label: "实收现金", fmt: (v) => yuan(v) },
+            { key: "net", label: "净往来", fmt: (v) => (v > 0 ? `+${yuan(v)}` : yuan(v)) },
+          ]}
+          loading={loading}
+        />
+      </div>
+
+      {/* P2-B 跨实体清分台账：同集团内「B 代 A 收」按月归集的净往来款（B 欠 A），月结对平 */}
+      <div>
+        <h2 className="text-base font-medium mb-1">跨实体清分台账（同集团代收往来款）</h2>
+        <p className="mb-3 text-sm text-muted-foreground">
+          同一集团内一家法人代另一家收款时记往来款：代收方欠记账方。净欠 = 代收累计 − 退款冲销累计，按月与对方法人线下结清。
+          {settlement ? `（本期净往来合计 ${yuan(settlement.totalNetOwed)}）` : ""}
+          {settlementRows.length === 0 && "（当前无跨法人代收，台账为空）"}
+        </p>
+        {settlementRows.length > 0 && (
+          <CompareTable
+            rows={settlementRows.map((s) => ({
+              name: `${s.periodMonth}　${s.payeeCampusName} 代收 → 欠 ${s.oweToCampusName}`,
+              metrics: {
+                grossCharge: s.grossCharge,
+                grossReversal: s.grossReversal,
+                netOwed: s.netOwed,
+              },
+            }))}
+            columns={[
+              { key: "grossCharge", label: "代收累计", fmt: (v) => yuan(v) },
+              { key: "grossReversal", label: "退款冲销", fmt: (v) => yuan(v) },
+              { key: "netOwed", label: "净欠款", fmt: (v) => yuan(v) },
+            ]}
+            loading={loading}
+          />
+        )}
       </div>
     </div>
   );

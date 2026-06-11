@@ -1,0 +1,63 @@
+/**
+ * P2-A 收款账户轮换纯算法（plan_payment_multi_merchant.md §13）。
+ *
+ * 与 DB / Prisma 解耦，便于单测。调用方（finance-payment.service.resolvePayeeAccount）
+ * 负责构造「真实独立账户池」（credentialRef 非空 + status=1 + 同 org + 同 channel）与实收统计，
+ * 仅在池 ≥ 2 时调用本函数做均衡选择；池 < 2 由调用方退化回 P1 本校账户（账实一致铁律 §11.2）。
+ */
+
+export interface RotationAccount {
+  id: string;
+  campusId: string;
+  organizationId: string | null;
+  credentialRef: string | null;
+  weight: number | null;
+  dailyLimitCents: number | null;
+  monthlyLimitCents: number | null;
+}
+
+/** 各账户「实收在账」累计（分），用于实收最低优先 + 限额削峰 */
+export interface AccountReceiptStats {
+  dailyCents: number;
+  monthlyCents: number;
+}
+
+export interface PickRotationOptions {
+  /** 记账归属校区（order.campusId）；本校若有可用真实账户则优先自收（往来款最少） */
+  bookingCampusId: string;
+}
+
+/**
+ * 从真实独立账户池中选一个收款账户：
+ *  1. 剔除已触当日/当月限额的账户；
+ *  2. 本校（bookingCampusId）有可用账户 → 优先自收（零往来款）；
+ *  3. 否则按当月实收最低优先（削峰填谷），同额按人工权重 weight 降序。
+ * 全部触限额返回 null（调用方兜底退化）。
+ */
+export function pickRotationAccount(
+  pool: RotationAccount[],
+  stats: Map<string, AccountReceiptStats>,
+  opts: PickRotationOptions,
+): RotationAccount | null {
+  const statOf = (id: string): AccountReceiptStats => stats.get(id) ?? { dailyCents: 0, monthlyCents: 0 };
+
+  const available = pool.filter((a) => {
+    const s = statOf(a.id);
+    if (a.dailyLimitCents != null && s.dailyCents >= a.dailyLimitCents) return false;
+    if (a.monthlyLimitCents != null && s.monthlyCents >= a.monthlyLimitCents) return false;
+    return true;
+  });
+  if (available.length === 0) return null;
+
+  // 本校优先自收（无跨法人往来款）
+  const local = available.find((a) => a.campusId === opts.bookingCampusId);
+  if (local) return local;
+
+  // 实收最低优先 + 权重
+  return [...available].sort((a, b) => {
+    const ma = statOf(a.id).monthlyCents;
+    const mb = statOf(b.id).monthlyCents;
+    if (ma !== mb) return ma - mb;
+    return (b.weight ?? 0) - (a.weight ?? 0);
+  })[0];
+}

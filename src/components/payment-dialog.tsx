@@ -42,9 +42,15 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
   // KeepAlive 防护：将 Dialog Portal 渲染到自身容器内而非 document.body
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
 
-  // 步骤: "method" → "subchannel" → "proof" (线下) 或 "method" → "wechat_qr"/"alipay_qr" → "pay_success"
-  const [step, setStep] = useState<"method" | "subchannel" | "proof" | "wechat_qr" | "alipay_qr" | "pay_success">("method");
+  // 步骤: "method" → "subchannel" → "proof" (线下)
+  //   或 "method" → "payee_select"(真实多账户时) → "wechat_qr"/"alipay_qr" → "pay_success"
+  const [step, setStep] = useState<"method" | "subchannel" | "proof" | "payee_select" | "wechat_qr" | "alipay_qr" | "pay_success">("method");
   const [payMethod, setPayMethod] = useState<"offline" | "wechat" | "alipay" | null>(null);
+
+  // P2-A 人工指定收款账户（仅当本 org 该渠道有 ≥2 真实独立账户时出现选择器；否则自动轮换）
+  const [payeeCandidates, setPayeeCandidates] = useState<Array<{ id: string; name: string; campusName: string; isBookingCampus: boolean }>>([]);
+  const [selectedPayeeId, setSelectedPayeeId] = useState<string | "auto">("auto");
+  const [payeeLoading, setPayeeLoading] = useState(false);
   const [subChannel, setSubChannel] = useState<SubChannel | null>(null);
   const [proofImages, setProofImages] = useState<string[]>([]);
   const [proofRemark, setProofRemark] = useState("");
@@ -73,6 +79,9 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
     setQrCodeUrl(null);
     setOnlinePaymentId(null);
     setQrLoading(false);
+    setPayeeCandidates([]);
+    setSelectedPayeeId("auto");
+    setPayeeLoading(false);
     if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null; }
   }, []);
 
@@ -96,36 +105,56 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
     setPayMethod(method);
     if (method === "offline") {
       setStep("subchannel");
-    } else if (method === "wechat" || method === "alipay") {
-      const apiUrl = method === "wechat" ? "/api/payments/wechat" : "/api/payments/alipay";
-      const label = method === "wechat" ? "微信" : "支付宝";
-      const stepName = method === "wechat" ? "wechat_qr" : "alipay_qr";
-      setQrLoading(true);
-      setStep(stepName);
-      try {
-        const bodyPayload = bizType === "deposit"
-          ? { depositId: bizId }
-          : { orderId: bizId };
-        const res = await fetch(apiUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(bodyPayload),
-        });
-        const json = await res.json();
-        if (json.success && json.data?.codeUrl) {
-          setQrCodeUrl(json.data.codeUrl);
-          setOnlinePaymentId(json.data.paymentId);
-          startPolling(json.data.paymentId);
-        } else {
-          toast.error(json.error?.message || `创建${label}支付失败`);
-          setStep("method");
-        }
-      } catch {
-        toast.error(`创建${label}支付失败`);
-        setStep("method");
-      } finally {
-        setQrLoading(false);
+      return;
+    }
+    // 在线支付：先查本 org 该渠道真实独立账户候选。≥2 → 进「收款账户选择」步骤；否则直接下单（自动轮换/本校自收）
+    setPayeeLoading(true);
+    setSelectedPayeeId("auto");
+    try {
+      const res = await fetch(`/api/payments/payee-accounts?campusId=${encodeURIComponent(campusId)}&channel=${method}`);
+      const json = await res.json();
+      const candidates = json.success && Array.isArray(json.data) ? json.data : [];
+      if (candidates.length >= 2) {
+        setPayeeCandidates(candidates);
+        setStep("payee_select");
+        return;
       }
+    } catch { /* 查询失败：退化为自动下单，不阻塞支付主流程 */ }
+    finally { setPayeeLoading(false); }
+    await startOnlinePayment(method, null);
+  }
+
+  // 创建在线支付单（微信/支付宝），payeeAccountId 为 null 时走自动轮换
+  async function startOnlinePayment(method: "wechat" | "alipay", payeeAccountId: string | null) {
+    const apiUrl = method === "wechat" ? "/api/payments/wechat" : "/api/payments/alipay";
+    const label = method === "wechat" ? "微信" : "支付宝";
+    const stepName = method === "wechat" ? "wechat_qr" : "alipay_qr";
+    setQrLoading(true);
+    setStep(stepName);
+    try {
+      const bodyPayload: Record<string, string> = bizType === "deposit"
+        ? { depositId: bizId }
+        : { orderId: bizId };
+      if (payeeAccountId) bodyPayload.payeeAccountId = payeeAccountId;
+      const res = await fetch(apiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const json = await res.json();
+      if (json.success && json.data?.codeUrl) {
+        setQrCodeUrl(json.data.codeUrl);
+        setOnlinePaymentId(json.data.paymentId);
+        startPolling(json.data.paymentId);
+      } else {
+        toast.error(json.error?.message || `创建${label}支付失败`);
+        setStep("method");
+      }
+    } catch {
+      toast.error(`创建${label}支付失败`);
+      setStep("method");
+    } finally {
+      setQrLoading(false);
     }
   }
 
@@ -242,6 +271,7 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
             {step === "method" && "选择支付方式"}
             {step === "subchannel" && "选择支付渠道"}
             {step === "proof" && "上传支付凭证"}
+            {step === "payee_select" && "选择收款账户"}
             {step === "wechat_qr" && "微信支付"}
             {step === "alipay_qr" && "支付宝支付"}
             {step === "pay_success" && "支付成功"}
@@ -311,6 +341,50 @@ export function PaymentDialog({ open, onOpenChange, bizType, bizId, amount, camp
             <Button variant="ghost" size="sm" onClick={() => setStep("method")}>
               ← 返回
             </Button>
+          </div>
+        )}
+
+        {/* P2-A: 收款账户选择（仅本 org 该渠道存在 ≥2 真实独立账户时出现） */}
+        {step === "payee_select" && payMethod && payMethod !== "offline" && (
+          <div className="space-y-3 py-2">
+            <p className="text-xs text-muted-foreground">
+              该集团有多个{payMethod === "wechat" ? "微信" : "支付宝"}收款账户。默认按「自动轮换」均衡各法人到账；如需指定收款法人可手动选择（仅影响钱进哪个账户，记账归属/业绩不变）。
+            </p>
+            <RadioGroup value={selectedPayeeId} onValueChange={(v) => setSelectedPayeeId(v)}>
+              <label className="flex items-center gap-3 rounded-lg border p-3 cursor-pointer hover:bg-accent transition-colors">
+                <RadioGroupItem value="auto" />
+                <div>
+                  <p className="text-sm font-medium">自动轮换（推荐）</p>
+                  <p className="text-xs text-muted-foreground">本校优先自收 → 实收最低优先 + 限额削峰，往来款最少</p>
+                </div>
+              </label>
+              {payeeCandidates.map((a) => (
+                <label
+                  key={a.id}
+                  className="flex items-center gap-3 rounded-lg border p-3 cursor-pointer hover:bg-accent transition-colors"
+                >
+                  <RadioGroupItem value={a.id} />
+                  <div>
+                    <p className="text-sm font-medium">
+                      {a.name}
+                      {a.isBookingCampus && <span className="ml-2 text-xs text-green-600">本校自收</span>}
+                    </p>
+                    <p className="text-xs text-muted-foreground">{a.campusName}</p>
+                  </div>
+                </label>
+              ))}
+            </RadioGroup>
+            <DialogFooter className="gap-2 sm:gap-0">
+              <Button variant="ghost" size="sm" onClick={() => { setStep("method"); setPayeeCandidates([]); }}>
+                ← 返回
+              </Button>
+              <Button
+                disabled={payeeLoading}
+                onClick={() => startOnlinePayment(payMethod, selectedPayeeId === "auto" ? null : selectedPayeeId)}
+              >
+                确认并生成二维码
+              </Button>
+            </DialogFooter>
           </div>
         )}
 

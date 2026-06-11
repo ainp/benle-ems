@@ -13,6 +13,8 @@ import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
 import type { AlipayNotifyData } from "@/lib/alipay";
 import { buildPaymentNotifyUrl } from "@/lib/payment-merchant";
+import { pickRotationAccount, type RotationAccount, type AccountReceiptStats } from "@/lib/payment-rotation";
+import { recordInterEntitySettlement } from "@/lib/inter-entity-settlement";
 import { generateRefundNo } from "./finance-refund.service";
 import {
   upsertReconciliationDoc, upsertRefundDoc,
@@ -33,12 +35,15 @@ function generatePaymentNo(prefix = "P"): string {
 
 type ScopedTxClient = Parameters<Parameters<typeof runScopedTx>[0]>[0];
 
+/** 选中收款账户的最小返回（与下单/落库链路对齐） */
+type ResolvedPayee = { id: string; campusId: string; organizationId: string | null; credentialRef: string | null };
+type ResolvePayeeOpts = { payeeAccountId?: string | null };
+
 /**
- * P1 收款账户选择器：取本校该渠道启用的收款账户。
- * 缺失即抛错（绝不静默跨收 / 回退全局）；自动轮换策略留 P2（接口位置就在这里）。
+ * P1 本校账户（退化路径）：取本校该渠道启用的收款账户，缺失即抛错（绝不静默跨收 / 回退全局）。
  * 在 runScopedTx 内调用 → merchant_accounts 受 RLS（本 org），campusId 进一步锁本校。
  */
-async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, channel: "wechat" | "alipay") {
+async function resolveLocalAccount(tx: ScopedTxClient, campusId: string, channel: "wechat" | "alipay"): Promise<ResolvedPayee> {
   const acct = await tx.merchantAccount.findFirst({
     where: { campusId, channel, status: 1 },
     select: { id: true, campusId: true, organizationId: true, credentialRef: true },
@@ -50,12 +55,106 @@ async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, channel
   return acct;
 }
 
+/** 查池内各账户「实收在账」累计（status∈{5,10}），当月 + 当日，用于轮换削峰 + 限额。 */
+async function loadAccountStats(tx: ScopedTxClient, accountIds: string[], now: Date): Promise<Map<string, AccountReceiptStats>> {
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const [monthly, daily] = await Promise.all([
+    tx.payment.groupBy({ by: ["payeeAccountId"], where: { payeeAccountId: { in: accountIds }, status: { in: [5, 10] }, successTime: { gte: monthStart } }, _sum: { price: true } }),
+    tx.payment.groupBy({ by: ["payeeAccountId"], where: { payeeAccountId: { in: accountIds }, status: { in: [5, 10] }, successTime: { gte: dayStart } }, _sum: { price: true } }),
+  ]);
+  const map = new Map<string, AccountReceiptStats>();
+  for (const id of accountIds) map.set(id, { dailyCents: 0, monthlyCents: 0 });
+  for (const r of monthly) if (r.payeeAccountId) map.get(r.payeeAccountId)!.monthlyCents = r._sum.price ?? 0;
+  for (const r of daily) if (r.payeeAccountId) map.get(r.payeeAccountId)!.dailyCents = r._sum.price ?? 0;
+  return map;
+}
+
+/**
+ * P2 收款账户选择器（plan_payment_multi_merchant §13）：
+ *  - 真实独立账户池 = 同 org + 同 channel + status=1 + credentialRef 非空（共享全局 NULL 账户不入池，账实一致铁律 §11.2）。
+ *  - opts.payeeAccountId 人工指定覆盖（跨 org 红线守卫）。
+ *  - 池 < 2 → 数据驱动退化回 P1 本校账户（payee=本校，不产生跨法人代收）。当前 prod 全 NULL 即走此路径，零假账。
+ *  - 池 ≥ 2 → pickRotationAccount 均衡（本校优先自收 → 实收最低 + 限额削峰 + 权重）。
+ */
+export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, channel: "wechat" | "alipay", opts?: ResolvePayeeOpts): Promise<ResolvedPayee> {
+  const campus = await tx.campus.findUnique({ where: { id: campusId }, select: { organizationId: true } });
+  const orgId = campus?.organizationId ?? null;
+
+  // 人工指定覆盖（最高优先级）
+  if (opts?.payeeAccountId) {
+    const forced = await tx.merchantAccount.findFirst({
+      where: { id: opts.payeeAccountId, channel, status: 1 },
+      select: { id: true, campusId: true, organizationId: true, credentialRef: true },
+    });
+    if (!forced) throw new Error("指定的收款账户不存在或未启用");
+    if (forced.organizationId !== orgId) throw new Error("不允许跨集团（Organization）指定收款账户");
+    return forced;
+  }
+
+  // 真实独立账户池
+  const pool: RotationAccount[] = orgId
+    ? await tx.merchantAccount.findMany({
+        where: { organizationId: orgId, channel, status: 1, credentialRef: { not: null } },
+        select: { id: true, campusId: true, organizationId: true, credentialRef: true, weight: true, dailyLimitCents: true, monthlyLimitCents: true },
+      })
+    : [];
+
+  // 数据驱动退化：真实独立账户 < 2 → 本校自收
+  if (pool.length < 2) {
+    return resolveLocalAccount(tx, campusId, channel);
+  }
+
+  // 轮换均衡
+  const stats = await loadAccountStats(tx, pool.map((a) => a.id), new Date());
+  const picked = pickRotationAccount(pool, stats, { bookingCampusId: campusId });
+  if (!picked) return resolveLocalAccount(tx, campusId, channel); // 全部触限额兜底
+  return { id: picked.id, campusId: picked.campusId, organizationId: picked.organizationId, credentialRef: picked.credentialRef };
+}
+
 /** 取某收款账户的 credentialRef（用于对旧支付单关单/退款时定位原商户）；账户不存在或 null 时返回 null（走全局）。 */
 async function getPayeeCredentialRef(tx: ScopedTxClient, payeeAccountId: string | null): Promise<string | null> {
   if (!payeeAccountId) return null;
   const acct = await tx.merchantAccount.findUnique({ where: { id: payeeAccountId }, select: { credentialRef: true } });
   return acct?.credentialRef ?? null;
 }
+
+/** P2-A 下单人工指定收款账户的候选项（前端选择器用） */
+export type PayeeCandidate = { id: string; name: string; campusId: string; campusName: string; isBookingCampus: boolean };
+
+/**
+ * P2-A 人工指定收款账户候选列表 = 真实独立账户池（同 org + 同 channel + status=1 + credentialRef 非空，账实一致铁律 §11.2）。
+ * 仅当池 ≥ 2 才有「选择」意义；池 < 2 返回空数组（前端不展示选择器，等价 resolvePayeeAccount 的自动退化）。
+ * 跑在 runScopedTx 内 → merchant_accounts/campus 受 RLS，加盟商只见本 org。
+ */
+export async function listPayeeAccountCandidates(
+  campusId: string,
+  channel: "wechat" | "alipay",
+  orgScope: OrgScopeInput,
+): Promise<PayeeCandidate[]> {
+  return runScopedTx(async (tx) => {
+    const campus = await tx.campus.findFirst({
+      where: withOrgScope({ id: campusId }, orgScope),
+      select: { organizationId: true },
+    });
+    if (!campus?.organizationId) return [];
+    const pool = await tx.merchantAccount.findMany({
+      where: { organizationId: campus.organizationId, channel, status: 1, credentialRef: { not: null } },
+      select: { id: true, name: true, campusId: true, campus: { select: { name: true } } },
+      orderBy: { createdAt: "asc" },
+    });
+    if (pool.length < 2) return []; // 退化：无真实多账户，前端不出选择器
+    return pool.map((a) => ({
+      id: a.id,
+      name: a.name,
+      campusId: a.campusId,
+      campusName: a.campus?.name ?? "",
+      isBookingCampus: a.campusId === campusId,
+    }));
+  });
+}
+
+// P2-B 清分台账写入 helper 见 @/lib/inter-entity-settlement（已在顶部 import）
 
 // 销售主动发起支付前的守卫：审批与支付并行（approvalStatus=1 允许付款），
 // 但审批已明确拒绝（approvalStatus=3）的死单必须先「编辑重提交」或「取消订单」，不许再发起支付
@@ -354,6 +453,9 @@ export async function reviewOfflinePayment(
         updateData.channelCode = `offline_${payment.subChannel}`;
       }
       await tx.payment.update({ where: { id: paymentId }, data: updateData });
+      // 注：offline 不纳入 P2-B 跨实体清分。线下转账无 payee 账户模型（系统无从得知钱实际进了
+      // 哪个法人的账户），强行轮换选个微信商户当 payee 会造假账。offline 一律按本校自收，
+      // P2-C 双口径视图已用 `payeeCampusId ?? bookingCampus` 兜底归本校。online 代收见微信/支付宝回调。
 
       if (payment.bizType === "deposit" && payment.depositId) {
         // 定金对账通过 → 定金变为"可用"（offline 路径），微信/支付宝定金在回调时已置 status=1
@@ -596,6 +698,8 @@ export async function reapproveReconcileAnomaly(
         }),
       },
     });
+    // offline 不纳入 P2-B 清分（无 payee 账户模型，见 reviewOfflinePayment 同款注释）；
+    // wechat/alipay 重新对账时 payment 早在回调阶段已登记代收（按 paymentId 幂等），此处无需重记。
 
     if (payment.orderId) {
       const order = await tx.order.findUniqueOrThrow({ where: { id: payment.orderId } });
@@ -978,7 +1082,7 @@ export async function closeReconcileLost(
 // ========== 微信支付（Native 扫码） ==========
 
 /** 创建微信支付单，返回 code_url 供前端生成二维码（入口加 order org 守卫） */
-export async function createWechatPayment(orderId: string, orgScope: OrgScopeInput) {
+export async function createWechatPayment(orderId: string, orgScope: OrgScopeInput, opts?: ResolvePayeeOpts) {
   return runScopedTx(async (tx) => {
     const order = await tx.order.findFirst({
       where: withOrgScope({ id: orderId }, orgScope),
@@ -1024,7 +1128,8 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
     const totalFen = order.payPrice;
 
     // P1 多商户：选本校微信收款账户 → 用其凭证下单 + 专属回调地址（带 accountId）
-    const payee = await resolvePayeeAccount(tx, order.campusId, "wechat");
+    // P2-A：opts.payeeAccountId 人工指定覆盖（跨 org 红线由 resolvePayeeAccount 守卫）
+    const payee = await resolvePayeeAccount(tx, order.campusId, "wechat", opts);
 
     // 调用微信支付 Native 下单接口
     const codeUrl = await createNativeOrder({
@@ -1058,7 +1163,7 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
 }
 
 /** 定金微信支付 — 创建微信支付单（入口加 deposit.campus.organizationId 守卫） */
-export async function createWechatDepositPayment(depositId: string, orgScope: OrgScopeInput) {
+export async function createWechatDepositPayment(depositId: string, orgScope: OrgScopeInput, opts?: ResolvePayeeOpts) {
   return runScopedTx(async (tx) => {
     const depositOrgWhere = orgScope.orgScopeAll
       ? {}
@@ -1114,8 +1219,8 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
     // deposit.amount 在 DB 即"分"，微信支付 v3 期望"分"，直接传
     const totalFen = deposit.amount;
 
-    // P1 多商户：选本校微信收款账户
-    const payee = await resolvePayeeAccount(tx, deposit.campusId, "wechat");
+    // P1 多商户：选本校微信收款账户（P2-A：opts 人工指定覆盖）
+    const payee = await resolvePayeeAccount(tx, deposit.campusId, "wechat", opts);
 
     const codeUrl = await createNativeOrder({
       outTradeNo: paymentNo,
@@ -1149,7 +1254,7 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
 // ========== 支付宝当面付 ==========
 
 /** 订单支付宝支付 — 创建当面付预下单，返回二维码（入口加 order org 守卫） */
-export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInput) {
+export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInput, opts?: ResolvePayeeOpts) {
   return runScopedTx(async (tx) => {
     const order = await tx.order.findFirst({
       where: withOrgScope({ id: orderId }, orgScope),
@@ -1181,7 +1286,8 @@ export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInp
     const amountYuan = fenToYuan(order.payPrice);
 
     // P1 多商户：选本校支付宝收款账户 → 用其凭证下单 + 专属回调地址（带 accountId）
-    const payee = await resolvePayeeAccount(tx, order.campusId, "alipay");
+    // P2-A：opts.payeeAccountId 人工指定覆盖（跨 org 红线由 resolvePayeeAccount 守卫）
+    const payee = await resolvePayeeAccount(tx, order.campusId, "alipay", opts);
 
     // 调用支付宝当面付预创建
     const qrCode = await createPrecreateOrder({
@@ -1213,7 +1319,7 @@ export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInp
 }
 
 /** 定金支付宝支付 — 创建当面付预下单（入口加 deposit.campus.organizationId 守卫） */
-export async function createAlipayDepositPayment(depositId: string, orgScope: OrgScopeInput) {
+export async function createAlipayDepositPayment(depositId: string, orgScope: OrgScopeInput, opts?: ResolvePayeeOpts) {
   return runScopedTx(async (tx) => {
     const depositOrgWhere = orgScope.orgScopeAll
       ? {}
@@ -1254,8 +1360,8 @@ export async function createAlipayDepositPayment(depositId: string, orgScope: Or
     const paymentNo = generatePaymentNo("D");
     const amountYuan = fenToYuan(deposit.amount);
 
-    // P1 多商户：选本校支付宝收款账户
-    const payee = await resolvePayeeAccount(tx, deposit.campusId, "alipay");
+    // P1 多商户：选本校支付宝收款账户（P2-A：opts 人工指定覆盖）
+    const payee = await resolvePayeeAccount(tx, deposit.campusId, "alipay", opts);
 
     const qrCode = await createPrecreateOrder({
       outTradeNo: paymentNo,
@@ -1407,6 +1513,7 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData, expectedA
       console.log(`[支付宝回调] 并发已被其它回调处理，跳过: ${out_trade_no}`);
       return;
     }
+    await recordInterEntitySettlement(tx, payment.id); // P2-B 代收登记（支付宝回调 →10）
 
     if (payment.bizType === "deposit" && payment.depositId) {
       // 定金不走 Order 状态机，直接置为可用
@@ -1572,6 +1679,7 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify, exp
       console.log(`[微信支付回调] 并发已被其它回调处理，跳过: ${out_trade_no}`);
       return;
     }
+    await recordInterEntitySettlement(tx, payment.id); // P2-B 代收登记（微信回调 →10）
 
     if (payment.bizType === "deposit" && payment.depositId) {
       // 定金不走 Order 状态机，直接置为可用
@@ -1684,6 +1792,7 @@ export async function simulatePaymentSuccess(paymentId: string, orgScope: OrgSco
         channelOrderNo: mockTradeNo,
       },
     });
+    await recordInterEntitySettlement(tx, paymentId); // P2-B 代收登记（mock 支付 →10）
 
     if (payment.bizType === "deposit" && payment.depositId) {
       await tx.deposit.update({

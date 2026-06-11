@@ -18,11 +18,12 @@
 
 import { prismaTxBase } from "@/lib/prisma";
 
-/** 13 张接 RLS policy 的多租户业务表（campuses/course_skus 不接 RLS，见 enable_rls migration 注释） */
+/** 14 张接 RLS policy 的多租户业务表（campuses/course_skus 不接 RLS，见 enable_rls migration 注释） */
 const RLS_TABLES = [
   "leads", "visits", "students", "orders", "agreements", "payments",
   "refunds", "classes", "schedules", "class_hours", "attendances", "homeworks",
   "merchant_accounts", // P1 支付多商户化（收款账户隔离）
+  "inter_entity_settlements", // P2-B 跨实体清分台账（同 org 代收往来款隔离）
 ] as const;
 
 export interface Failure {

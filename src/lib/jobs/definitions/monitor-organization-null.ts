@@ -17,6 +17,7 @@ const MONITORED_TABLES = [
   "agreements", "payments", "refunds", "classes",
   "schedules", "attendances", "homeworks", "class_hours",
   "merchant_accounts", // P1 支付多商户化（收款账户隔离）
+  "inter_entity_settlements", // P2-B 跨实体清分台账（同 org 代收往来款隔离）
 ] as const;
 
 interface NullCountRow {

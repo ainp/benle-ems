@@ -14,6 +14,7 @@ import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-help
 import { upsertRefundDoc, fireSearchSync, fireRefundSync as fireRefund } from "./search.service";
 import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
+import { reverseInterEntitySettlement } from "@/lib/inter-entity-settlement";
 type PeriodRefundInput = z.infer<typeof periodRefundRequestSchema>;
 
 /**
@@ -419,6 +420,7 @@ export async function approveApprovalRejectedRefund(
       where: { id: refund.payment.id },
       data: { status: 20 },
     });
+    await reverseInterEntitySettlement(tx, refund.payment.id, refundId, refund.refundPrice); // P2-B 冲销代收
 
     // Order 5→30 + 取消审计
     await tx.order.update({
@@ -608,6 +610,7 @@ export async function approveReconcileMismatchRefund(
       where: { id: refund.payment.id },
       data: { status: 20 },
     });
+    await reverseInterEntitySettlement(tx, refund.payment.id, refundId, refund.refundPrice); // P2-B 冲销代收
 
     // Order 5→30
     await tx.order.update({
@@ -1251,6 +1254,10 @@ export async function approvePeriodRefund(
       },
     });
 
+    if (refund.paymentId) {
+      await reverseInterEntitySettlement(tx, refund.paymentId, refundId, refund.refundPrice); // P2-B 冲销代收（按期部分退）
+    }
+
     // 全期退完检测：若该订单所有 OrderItemPeriod.refundedAt 都已设 → Order.status: 10→40
     if (refund.paymentId) {
       const payment = await tx.payment.findUnique({
@@ -1614,6 +1621,10 @@ export async function approveOrderRefund(
       },
     });
 
+    if (refund.paymentId) {
+      await reverseInterEntitySettlement(tx, refund.paymentId, refundId, refund.refundPrice); // P2-B 冲销代收（整单退）
+    }
+
     // Order.status: 10→40（已退费终态）
     await tx.order.update({
       where: { id: orderId },
@@ -1665,6 +1676,9 @@ export async function confirmRefund(refundId: string, orgScope: OrgScopeInput) {
       where: { id: refundId },
       data: { status: 10, successTime: new Date() },
     });
+    if (refund.paymentId) {
+      await reverseInterEntitySettlement(tx, refund.paymentId, refundId, refund.refundPrice); // P2-B 冲销代收（通用确认退款）
+    }
 
     // 若关联 payment，检查是否全额退款 → 更新 Payment 状态
     if (refund.paymentId && refund.payment) {

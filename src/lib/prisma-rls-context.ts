@@ -204,6 +204,7 @@ const RLS_TABLE_MODELS = new Set<string>([
   "Lead", "Visit", "Student", "Order", "Agreement", "Payment",
   "Refund", "Class", "Schedule", "ClassHour", "Attendance", "Homework",
   "MerchantAccount", // P1 支付多商户化（收款账户隔离）
+  "InterEntitySettlement", // P2-B 跨实体清分台账（同 org 代收往来款隔离）
 ]);
 
 /** [rls-shadow][no-context] 节流：同 model:operation 5 分钟最多告警一次，避免热路径刷屏 */

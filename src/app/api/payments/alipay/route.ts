@@ -7,6 +7,7 @@ import { z } from "zod";
 const alipayPaySchema = z.object({
   orderId: z.string().min(1).optional(),
   depositId: z.string().min(1).optional(),
+  payeeAccountId: z.string().min(1).optional(),
 }).refine(
   (d) => (d.orderId && !d.depositId) || (!d.orderId && d.depositId),
   { message: "请提供 orderId 或 depositId（二选一）" }
@@ -16,12 +17,12 @@ const alipayPaySchema = z.object({
 async function handlePost(request: NextRequest, ctx: AuthContext) {
   try {
     const body = await request.json();
-    const { orderId, depositId } = alipayPaySchema.parse(body);
+    const { orderId, depositId, payeeAccountId } = alipayPaySchema.parse(body);
 
     const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     const result = depositId
-      ? await createAlipayDepositPayment(depositId, orgScope)
-      : await createAlipayPayment(orderId!, orgScope);
+      ? await createAlipayDepositPayment(depositId, orgScope, { payeeAccountId })
+      : await createAlipayPayment(orderId!, orgScope, { payeeAccountId });
 
     return success(result);
   } catch (e) {

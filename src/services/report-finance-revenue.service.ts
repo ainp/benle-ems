@@ -39,6 +39,10 @@ export interface RevenueDailyResult {
   kpi: RevenueDailyKPI;
   byCampus: CampusBreakdownRow[];
   trend: RevenueTrendPoint[];
+  /** P2-C 实收现金双口径（记账营收 vs 实际到账法人） */
+  cashReceipt: CashReceiptDualView;
+  /** P2-B 跨实体清分台账月结视图 */
+  settlement: InterEntitySettlementView;
 }
 
 export interface RevenueTrendPoint {
@@ -125,6 +129,118 @@ export async function getRevenueByCampus(filters: FinanceFilters): Promise<Campu
   return Object.values(grouped).sort((a, b) => b.reconciledRevenue - a.reconciledRevenue);
 }
 
+// ========== P2-C 双口径：记账营收 vs 实收现金（plan_payment_multi_merchant §12）==========
+
+/**
+ * 实收现金双口径单行：同一校区既可能作为「记账归属方」也可能作为「实际收款方」。
+ * - bookingRevenue：作为记账归属（order/deposit.campusId）收到的钱（含被别人代收的部分）。
+ * - cashReceipt：作为实际收款法人（payeeCampusId）账户到账的钱（含代别人收的部分）。
+ * - net = cashReceipt - bookingRevenue：>0 该校区多收了（代别人收，应付出去）；<0 被别人代收（别人欠它）。
+ */
+export interface CashReceiptRow {
+  campusId: string;
+  campusName: string;
+  bookingRevenue: number;
+  cashReceipt: number;
+  net: number;
+}
+
+export interface CashReceiptDualView {
+  /** 记账营收总额（按 order.campusId）；与 totalCash 必然相等（同一批 Payment 仅归属维度不同） */
+  totalBooking: number;
+  /** 实收现金总额（按 payeeCampusId） */
+  totalCash: number;
+  rows: CashReceiptRow[];
+}
+
+/**
+ * 双口径对账视图：取同一批「在账」Payment（status∈{5,10}，排除待支付0/已退20/已关30），
+ * 一次按记账校区、一次按实收校区聚合。两口径总额必然相等，逐校区差额（net）即净代收往来。
+ *
+ * 账实一致（plan §11.2）：payeeCampusId=null 的历史/灰度单视为本校自收（兜底用记账校区），
+ * 故当前 prod（payee 全=记账）两口径逐校区相等、net 全 0；体育中心接入真实凭证后才分叉。
+ *
+ * 时间维度：成功到账时间 successTime ?? reviewTime ?? createdAt（offline 单无 successTime 时兜底）。
+ * 走 prisma findMany → 自动继承 RLS 上下文（加盟商仅本 org，super_admin 全见）。
+ */
+export async function getCashReceiptDualView(filters: FinanceFilters): Promise<CashReceiptDualView> {
+  const { range, campusId } = filters;
+
+  // 宽松预过滤减量（三种时间任一落窗即拉取），内存里再按 effectiveTime 精筛
+  const where: Record<string, unknown> = {
+    status: { in: [5, 10] },
+    OR: [
+      { successTime: { gte: range.from, lte: range.to } },
+      { reviewTime: { gte: range.from, lte: range.to } },
+      { createdAt: { gte: range.from, lte: range.to } },
+    ],
+  };
+  if (campusId) {
+    // campus 过滤同时覆盖记账方与收款方两侧（任一命中即纳入对账）
+    where.AND = [
+      {
+        OR: [
+          { order: { campusId } },
+          { deposit: { campusId } },
+          { payeeCampusId: campusId },
+        ],
+      },
+    ];
+  }
+
+  const payments = await prisma.payment.findMany({
+    where,
+    select: {
+      price: true,
+      payeeCampusId: true,
+      successTime: true,
+      reviewTime: true,
+      createdAt: true,
+      order: { select: { campusId: true } },
+      deposit: { select: { campusId: true } },
+    },
+  });
+
+  const grouped: Record<string, CashReceiptRow> = {};
+  const ensure = (id: string) => {
+    if (!grouped[id]) {
+      grouped[id] = { campusId: id, campusName: id, bookingRevenue: 0, cashReceipt: 0, net: 0 };
+    }
+    return grouped[id];
+  };
+
+  let totalBooking = 0;
+  let totalCash = 0;
+  for (const p of payments) {
+    const eff = p.successTime ?? p.reviewTime ?? p.createdAt;
+    if (eff < range.from || eff > range.to) continue; // effectiveTime 精筛
+    const bookingCampus = p.order?.campusId ?? p.deposit?.campusId;
+    if (!bookingCampus) continue; // 无记账校区的脏数据跳过
+    const payeeCampus = p.payeeCampusId ?? bookingCampus; // null 灰度单兜底自收
+
+    ensure(bookingCampus).bookingRevenue += p.price;
+    ensure(payeeCampus).cashReceipt += p.price;
+    totalBooking += p.price;
+    totalCash += p.price;
+  }
+
+  // 补校区名
+  const ids = Object.keys(grouped);
+  if (ids.length) {
+    const campuses = await prisma.campus.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true },
+    });
+    for (const c of campuses) if (grouped[c.id]) grouped[c.id].campusName = c.name;
+  }
+
+  const rows = Object.values(grouped)
+    .map((r) => ({ ...r, net: r.cashReceipt - r.bookingRevenue }))
+    .sort((a, b) => b.bookingRevenue - a.bookingRevenue);
+
+  return { totalBooking, totalCash, rows };
+}
+
 /** 每日趋势线：按日聚合 status∈{10,20} 已对账营收 + status=5 在途资金 */
 export async function getRevenueTrendDaily(filters: FinanceFilters): Promise<RevenueTrendPoint[]> {
   const { range, campusId } = filters;
@@ -153,11 +269,88 @@ export async function getRevenueTrendDaily(filters: FinanceFilters): Promise<Rev
   return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** P2-B 跨实体清分台账：某创收/退款对（B 代 A 收 → B 欠 A）按月归集的净往来 */
+export interface SettlementPairRow {
+  periodMonth: string;
+  payeeCampusId: string;
+  payeeCampusName: string;
+  oweToCampusId: string;
+  oweToCampusName: string;
+  grossCharge: number; // 代收累计（direction=1）
+  grossReversal: number; // 冲销累计（direction=-1）
+  netOwed: number; // 净欠 = charge - reversal
+}
+
+export interface InterEntitySettlementView {
+  rows: SettlementPairRow[];
+  totalNetOwed: number;
+}
+
+/**
+ * 跨实体清分月结视图（plan §14）：把 inter_entity_settlements 按 (periodMonth, 代收方, 记账方) 归集，
+ * 净欠 = Σ代收(+1) - Σ冲销(-1)。走 prisma → 自动继承 RLS（加盟商仅本 org）。
+ * 账实一致退化期（当前 prod）该表零行 → rows=[]、totalNetOwed=0，UI 显示「无跨法人往来」。
+ */
+export async function getInterEntitySettlementView(filters: FinanceFilters): Promise<InterEntitySettlementView> {
+  const { range, campusId } = filters;
+  const where: Record<string, unknown> = {
+    createdAt: { gte: range.from, lte: range.to },
+  };
+  if (campusId) {
+    where.OR = [{ payeeCampusId: campusId }, { oweToCampusId: campusId }];
+  }
+
+  const settlements = await prisma.interEntitySettlement.findMany({
+    where,
+    select: { periodMonth: true, payeeCampusId: true, oweToCampusId: true, direction: true, amountCents: true },
+  });
+
+  const grouped: Record<string, SettlementPairRow> = {};
+  for (const s of settlements) {
+    const key = `${s.periodMonth}|${s.payeeCampusId}|${s.oweToCampusId}`;
+    if (!grouped[key]) {
+      grouped[key] = {
+        periodMonth: s.periodMonth,
+        payeeCampusId: s.payeeCampusId,
+        payeeCampusName: s.payeeCampusId,
+        oweToCampusId: s.oweToCampusId,
+        oweToCampusName: s.oweToCampusId,
+        grossCharge: 0,
+        grossReversal: 0,
+        netOwed: 0,
+      };
+    }
+    if (s.direction === 1) grouped[key].grossCharge += s.amountCents;
+    else grouped[key].grossReversal += s.amountCents;
+  }
+
+  // 补校区名
+  const campusIds = Array.from(new Set(settlements.flatMap((s) => [s.payeeCampusId, s.oweToCampusId])));
+  if (campusIds.length) {
+    const campuses = await prisma.campus.findMany({ where: { id: { in: campusIds } }, select: { id: true, name: true } });
+    const nameMap: Record<string, string> = {};
+    for (const c of campuses) nameMap[c.id] = c.name;
+    for (const row of Object.values(grouped)) {
+      row.payeeCampusName = nameMap[row.payeeCampusId] ?? row.payeeCampusId;
+      row.oweToCampusName = nameMap[row.oweToCampusId] ?? row.oweToCampusId;
+    }
+  }
+
+  const rows = Object.values(grouped)
+    .map((r) => ({ ...r, netOwed: r.grossCharge - r.grossReversal }))
+    .sort((a, b) => b.netOwed - a.netOwed);
+  const totalNetOwed = rows.reduce((s, r) => s + r.netOwed, 0);
+
+  return { rows, totalNetOwed };
+}
+
 export async function getRevenueDaily(filters: FinanceFilters): Promise<RevenueDailyResult> {
-  const [kpi, byCampus, trend] = await Promise.all([
+  const [kpi, byCampus, trend, cashReceipt, settlement] = await Promise.all([
     getRevenueDailyKPI(filters),
     getRevenueByCampus(filters),
     getRevenueTrendDaily(filters),
+    getCashReceiptDualView(filters),
+    getInterEntitySettlementView(filters),
   ]);
-  return { kpi, byCampus, trend };
+  return { kpi, byCampus, trend, cashReceipt, settlement };
 }

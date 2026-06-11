@@ -1585,6 +1585,33 @@ model MerchantAccount {
   @@map("merchant_accounts")
 }
 
+/// P2-B 跨实体清分台账：同一 Organization 内 B 法人代 A 法人收款产生的往来款（B 实收了本属 A 的钱，B 欠 A）。
+/// 纯资金归位、无分润——区别于跨 org 的 FranchiseSettlement（加盟商欠 HQ royalty）。
+/// 写入触发于支付成功 hook（direction=1），退款时反向冲销（direction=-1）；跨 org 永不写（资金红线）。
+model InterEntitySettlement {
+  id             String  @id @default(cuid())
+  organizationId String? @db.VarChar(50) // 轮换边界（payer/payee 必同 org），RLS 标量
+  payeeCampusId  String  // 实际收款方（代收方 B：钱进它账户）
+  oweToCampusId  String  // 应归属方（记账方 A：order.campusId，B 欠 A）
+  paymentId      String? // 代收行（direction=1）关联的支付单；退款冲销行恒 null
+  refundId       String? @unique(map: "uq_inter_settlement_refund") // 冲销行（direction=-1）关联的退款单；代收行恒 null。一退一冲销，按退款单幂等
+  direction      Int     @default(1) // 1=代收（B 欠 A） -1=退款冲销（A 退回 B）
+  amountCents    Int // 该笔往来款金额（代收=Payment.price；冲销=Refund.refundPrice，支持部分退多条）
+  channel        String  @db.VarChar(30) // wechat|alipay|...
+  periodMonth    String  @db.VarChar(7) // 结算月 YYYY-MM（代收按 successTime；冲销按退款时点）
+  status         Int     @default(1) // 1=待结 2=已确认 3=已结清 4=争议
+
+  settledAt DateTime?
+  note      String?   @db.VarChar(500)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([paymentId, direction], map: "uq_inter_settlement_payment_dir") // 代收行幂等：同支付的代收行唯一（冲销行 paymentId=null 不受约束）
+  @@index([organizationId, periodMonth, status])
+  @@index([payeeCampusId, oweToCampusId, periodMonth])
+  @@map("inter_entity_settlements")
+}
+
 /// 支付回调通知
 model PayNotification {
   id    String     @id @default(cuid())
