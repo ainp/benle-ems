@@ -264,4 +264,6 @@ model InterEntitySettlement {
    - **退款 hook**：5 个退款执行点接 reverse（审批拒退 / 对账金额不符退 / 按期退 / 整单退 / 通用确认退）。
    - **月结视图**：`getInterEntitySettlementView` 按 (periodMonth, 代收方, 记账方) 聚合 grossCharge/grossReversal/netOwed → 挂进 `getRevenueDaily` → 营收日报页「跨实体清分台账」卡（空表显示「无跨法人代收」）。
    - **验证**：`verify-inter-entity-settlement-dev.mts` 20/20（真实代收/本校自收/跨org/NULL凭证 四守卫 + 登记幂等 + 全额退冲销 + 部分退两条 + 冲销幂等 + 非代收无冲销 + 月结聚合 netOwed=150）。tsc 0 错 + db:check-drift 绿 + P2-C/P2-A 回归全绿 + cron catalog sync 绿。
-4. [ ] tsc + db:check-drift + 全回归 ✅ → **prod 部署待执行**（数据驱动退化保零假账）→ 文档更新
+4. [x] **prod 部署 + 验证**（2026-06-11）✅：commit `9eae7bd`。**零窗口手法**（lessons #272）：superuser psql 经 ssh stdin 灌入 2 个 migration SQL（建表 `inter_entity_settlements` 5 索引 + RLS ENABLE/FORCE/policy org_isolation）→ sha256 算 checksum 手动登记 `_prisma_migrations` → ssh-deploy（BUILD_ID `1pu294JbEOzOCKwjMq8Nt`，`migrate deploy` 见「76 migrations / No pending」跳过，5 容器全 Healthy + PROBE 清白）。
+   - **prod 数据驱动退化实测验证**：① 清分表 0 行 + relrowsecurity=t ② **关键发现**：加盟「神木校区」org 有 2 校区（新村 SHENMUXINCUN / 黄庄 SHENMUHUANGZHUANG）各配微信/支付宝，credentialRef 非空（拼音占位）→ 该 org 轮换池**结构上 ≥2 激活**。但容器内**无任何 `MERCHANT_*` per-merchant 凭证注入** → 占位 ref 在 getConfig 处抛错 → 在线支付下单即被挡 → 永远走不到 status→10 → **无法产生清分**（清分 hook 仅 status→10 触发）。③ HQ org 9 校区全 NULL ref → getConfig(null) 回退全局印象城真凭证（在位）→ 池=0 退化 P1 本校自收 → 零清分。⟹ **全 prod 唯一可在线收款路径=HQ 退化态，零清分；加盟占位下游挡死。数据驱动退化坐实，零假账。** 神木 pool≥2 是「credentialRef IS NOT NULL 含占位」的结构性激活，被 getConfig 下游 100% 拦截（与 P1 行为一致：P1 本校占位账户同样 getConfig 抛错）。真凭证（印象城正式化/体育中心）接入后清分才对真实账户生效。
+   - 文档更新见本步。
