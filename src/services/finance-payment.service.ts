@@ -12,6 +12,7 @@ import { createNativeOrder, closeOrder as closeWechatOrder } from "@/lib/wechat-
 import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
 import type { AlipayNotifyData } from "@/lib/alipay";
+import { buildPaymentNotifyUrl } from "@/lib/payment-merchant";
 import { generateRefundNo } from "./finance-refund.service";
 import {
   upsertReconciliationDoc, upsertRefundDoc,
@@ -26,6 +27,34 @@ function generatePaymentNo(prefix = "P"): string {
   const d = new Date();
   const date = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("");
   return `${prefix}${date}${String(Math.floor(Math.random() * 999999)).padStart(6, "0")}`;
+}
+
+// ========== 多商户收款账户选择器（P1） ==========
+
+type ScopedTxClient = Parameters<Parameters<typeof runScopedTx>[0]>[0];
+
+/**
+ * P1 收款账户选择器：取本校该渠道启用的收款账户。
+ * 缺失即抛错（绝不静默跨收 / 回退全局）；自动轮换策略留 P2（接口位置就在这里）。
+ * 在 runScopedTx 内调用 → merchant_accounts 受 RLS（本 org），campusId 进一步锁本校。
+ */
+async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, channel: "wechat" | "alipay") {
+  const acct = await tx.merchantAccount.findFirst({
+    where: { campusId, channel, status: 1 },
+    select: { id: true, campusId: true, organizationId: true, credentialRef: true },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!acct) {
+    throw new Error(`该校区未配置${channel === "wechat" ? "微信" : "支付宝"}收款账户，请先在系统设置中配置收款账户`);
+  }
+  return acct;
+}
+
+/** 取某收款账户的 credentialRef（用于对旧支付单关单/退款时定位原商户）；账户不存在或 null 时返回 null（走全局）。 */
+async function getPayeeCredentialRef(tx: ScopedTxClient, payeeAccountId: string | null): Promise<string | null> {
+  if (!payeeAccountId) return null;
+  const acct = await tx.merchantAccount.findUnique({ where: { id: payeeAccountId }, select: { credentialRef: true } });
+  return acct?.credentialRef ?? null;
 }
 
 // 销售主动发起支付前的守卫：审批与支付并行（approvalStatus=1 允许付款），
@@ -978,7 +1007,8 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
       }
       // 失效（过期/金额变更/支付方式不同/无 codeUrl）：关闭微信侧 + 旧支付单作审计保留
       if (existing.payMethod === "wechat" && existing.no) {
-        try { await closeWechatOrder(existing.no); } catch (e) {
+        const exRef = await getPayeeCredentialRef(tx, existing.payeeAccountId);
+        try { await closeWechatOrder(existing.no, exRef); } catch (e) {
           console.warn("[wechat] 关闭旧订单失败（已忽略）:", e);
         }
       }
@@ -993,13 +1023,16 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
     // payPrice 在 DB 即"分"，微信支付 v3 也期望"分"，直接传不要再乘 100
     const totalFen = order.payPrice;
 
+    // P1 多商户：选本校微信收款账户 → 用其凭证下单 + 专属回调地址（带 accountId）
+    const payee = await resolvePayeeAccount(tx, order.campusId, "wechat");
+
     // 调用微信支付 Native 下单接口
     const codeUrl = await createNativeOrder({
       outTradeNo: paymentNo,
       description: `本乐戏剧-${order.student.name}课程费`,
       totalAmount: totalFen,
       attach: orderId,
-    });
+    }, { credentialRef: payee.credentialRef, notifyUrl: buildPaymentNotifyUrl("wechat", payee.id) });
 
     // 创建支付单，channelOrderNo 暂存 codeUrl（微信回调后会更新为 transaction_id）
     const payment = await tx.payment.create({
@@ -1013,6 +1046,10 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
         // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId
         organizationId: order.organizationId,
+        // P1 收款主体（与记账归属 organizationId 分离）
+        payeeAccountId: payee.id,
+        payeeCampusId: payee.campusId,
+        payeeOrgId: payee.organizationId,
       },
     });
 
@@ -1060,7 +1097,8 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
         return { paymentId: existing.id, codeUrl: existing.channelOrderNo as string };
       }
       if (existing.payMethod === "wechat" && existing.no) {
-        try { await closeWechatOrder(existing.no); } catch (e) {
+        const exRef = await getPayeeCredentialRef(tx, existing.payeeAccountId);
+        try { await closeWechatOrder(existing.no, exRef); } catch (e) {
           console.warn("[wechat] 关闭旧订单失败（已忽略）:", e);
         }
       }
@@ -1071,16 +1109,20 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
       });
     }
 
+    if (!deposit.campusId) throw new Error("定金记录缺少校区，无法选择收款账户");
     const paymentNo = generatePaymentNo("D");
     // deposit.amount 在 DB 即"分"，微信支付 v3 期望"分"，直接传
     const totalFen = deposit.amount;
+
+    // P1 多商户：选本校微信收款账户
+    const payee = await resolvePayeeAccount(tx, deposit.campusId, "wechat");
 
     const codeUrl = await createNativeOrder({
       outTradeNo: paymentNo,
       description: `本乐戏剧-${deposit.student.name}定金`,
       totalAmount: totalFen,
       attach: depositId,
-    });
+    }, { credentialRef: payee.credentialRef, notifyUrl: buildPaymentNotifyUrl("wechat", payee.id) });
 
     const payment = await tx.payment.create({
       data: {
@@ -1094,6 +1136,9 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
         // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId（从 deposit.campus 派生）
         organizationId: deposit.campus?.organizationId ?? null,
+        payeeAccountId: payee.id,
+        payeeCampusId: payee.campusId,
+        payeeOrgId: payee.organizationId,
       },
     });
 
@@ -1135,12 +1180,15 @@ export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInp
     const paymentNo = generatePaymentNo("A");
     const amountYuan = fenToYuan(order.payPrice);
 
+    // P1 多商户：选本校支付宝收款账户 → 用其凭证下单 + 专属回调地址（带 accountId）
+    const payee = await resolvePayeeAccount(tx, order.campusId, "alipay");
+
     // 调用支付宝当面付预创建
     const qrCode = await createPrecreateOrder({
       outTradeNo: paymentNo,
       subject: `本乐戏剧-${order.student.name}课程费`,
       totalAmount: amountYuan,
-    });
+    }, { credentialRef: payee.credentialRef, notifyUrl: buildPaymentNotifyUrl("alipay", payee.id) });
 
     const payment = await tx.payment.create({
       data: {
@@ -1153,6 +1201,10 @@ export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInp
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
         // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId
         organizationId: order.organizationId,
+        // P1 收款主体（与记账归属 organizationId 分离）
+        payeeAccountId: payee.id,
+        payeeCampusId: payee.campusId,
+        payeeOrgId: payee.organizationId,
       },
     });
 
@@ -1198,14 +1250,18 @@ export async function createAlipayDepositPayment(depositId: string, orgScope: Or
       }
     }
 
+    if (!deposit.campusId) throw new Error("定金记录缺少校区，无法选择收款账户");
     const paymentNo = generatePaymentNo("D");
     const amountYuan = fenToYuan(deposit.amount);
+
+    // P1 多商户：选本校支付宝收款账户
+    const payee = await resolvePayeeAccount(tx, deposit.campusId, "alipay");
 
     const qrCode = await createPrecreateOrder({
       outTradeNo: paymentNo,
       subject: `本乐戏剧-${deposit.student.name}定金`,
       totalAmount: amountYuan,
-    });
+    }, { credentialRef: payee.credentialRef, notifyUrl: buildPaymentNotifyUrl("alipay", payee.id) });
 
     const payment = await tx.payment.create({
       data: {
@@ -1219,6 +1275,9 @@ export async function createAlipayDepositPayment(depositId: string, orgScope: Or
         expireTime: new Date(Date.now() + 30 * 60 * 1000),
         // M2.5 批 3 v2：事务内 Extension 不生效，显式补 organizationId（从 deposit.campus 派生）
         organizationId: deposit.campus?.organizationId ?? null,
+        payeeAccountId: payee.id,
+        payeeCampusId: payee.campusId,
+        payeeOrgId: payee.organizationId,
       },
     });
 
@@ -1227,7 +1286,7 @@ export async function createAlipayDepositPayment(depositId: string, orgScope: Or
 }
 
 /** 处理支付宝异步通知回调（幂等 + 已取消订单防复活） */
-export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
+export async function handleAlipayNotify(notifyData: AlipayNotifyData, expectedAccountId?: string) {
   const { out_trade_no, trade_no, trade_status, gmt_payment } = notifyData;
 
   if (trade_status !== "TRADE_SUCCESS" && trade_status !== "TRADE_FINISHED") {
@@ -1241,6 +1300,13 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
     if (!payment) {
       console.error(`[支付宝回调] 找不到支付单: ${out_trade_no}`);
       throw new Error("支付单不存在");
+    }
+
+    // 多商户回调安全校验（P1）：URL 的 accountId 必须 == 支付单收款账户，防止拿 A 商户回调地址推进 B 的支付。
+    // 旧无参路由不传 expectedAccountId → 跳过（灰度兼容全局商户旧单）。
+    if (expectedAccountId && payment.payeeAccountId !== expectedAccountId) {
+      console.error(`[支付宝回调] accountId 与支付单收款账户不符: url=${expectedAccountId} payment=${payment.payeeAccountId} (${out_trade_no})`);
+      throw new Error("回调收款账户不匹配");
     }
 
     // 幂等：已支付则跳过
@@ -1382,7 +1448,7 @@ export async function handleAlipayNotify(notifyData: AlipayNotifyData) {
 }
 
 /** 处理微信支付回调（幂等 + 已取消订单防复活） */
-export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
+export async function handleWechatNotify(notifyData: DecryptedPaymentNotify, expectedAccountId?: string) {
   const { out_trade_no, transaction_id, trade_state, success_time } = notifyData;
 
   if (trade_state !== "SUCCESS") {
@@ -1400,6 +1466,13 @@ export async function handleWechatNotify(notifyData: DecryptedPaymentNotify) {
     if (!payment) {
       console.error(`[微信支付回调] 找不到支付单: ${out_trade_no}`);
       throw new Error("支付单不存在");
+    }
+
+    // 多商户回调安全校验（P1）：URL 的 accountId 必须 == 支付单收款账户，防止拿 A 商户回调地址推进 B 的支付。
+    // 旧无参路由不传 expectedAccountId → 跳过（灰度兼容全局商户旧单）。
+    if (expectedAccountId && payment.payeeAccountId !== expectedAccountId) {
+      console.error(`[微信支付回调] accountId 与支付单收款账户不符: url=${expectedAccountId} payment=${payment.payeeAccountId} (${out_trade_no})`);
+      throw new Error("回调收款账户不匹配");
     }
 
     // 幂等：已支付则跳过

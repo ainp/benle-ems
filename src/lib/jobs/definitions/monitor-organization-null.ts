@@ -16,6 +16,7 @@ const MONITORED_TABLES = [
   "campuses", "leads", "visits", "students", "orders",
   "agreements", "payments", "refunds", "classes",
   "schedules", "attendances", "homeworks", "class_hours",
+  "merchant_accounts", // P1 支付多商户化（收款账户隔离）
 ] as const;
 
 interface NullCountRow {
@@ -31,7 +32,7 @@ export async function monitorOrganizationNull(): Promise<void> {
 
   const offenders = rows.filter((r) => Number(r.null_count) > 0);
   if (offenders.length === 0) {
-    console.log("[monitor-organization-null] ✅ 13 表 NULL count 全 0");
+    console.log(`[monitor-organization-null] ✅ ${MONITORED_TABLES.length} 表 NULL count 全 0`);
     return;
   }
 

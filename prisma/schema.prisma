@@ -246,6 +246,7 @@ model Campus {
   remedials            Remedial[]
   studentTransfersFrom StudentCampusTransfer[] @relation("StudentCampusTransferFrom")
   studentTransfersTo   StudentCampusTransfer[] @relation("StudentCampusTransferTo")
+  merchantAccounts     MerchantAccount[]
 
   @@index([organizationId])
   @@map("campuses")
@@ -1436,6 +1437,12 @@ model Payment {
   appId String?
   app   PaymentApp? @relation(fields: [appId], references: [id])
 
+  // 收款主体（实际钱进哪个法人账户；与上方 organizationId=记账归属 分离）
+  payeeAccountId String?
+  payeeAccount   MerchantAccount? @relation(fields: [payeeAccountId], references: [id])
+  payeeCampusId  String? // 冗余 = account.campusId（实际收款法人）
+  payeeOrgId     String? // 冗余 = account.organizationId（实际收款集团）
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1448,6 +1455,7 @@ model Payment {
   @@index([bizType])
   @@index([pendingReleaseAt])
   @@index([organizationId])
+  @@index([payeeAccountId])
   @@map("payments")
 }
 
@@ -1543,6 +1551,38 @@ model CampusPaymentApp {
 
   @@unique([campusId, appId])
   @@map("campus_payment_apps")
+}
+
+/// 收款账户（法人=校区 维度的微信/支付宝/POS/监管收款主体；与记账归属解耦）
+/// 轮换边界 = organizationId（同 org 内多法人可互相代收；加盟商 org 之间永不跨）
+model MerchantAccount {
+  id             String  @id @default(cuid())
+  campusId       String // 归属法人（校区）
+  campus         Campus  @relation(fields: [campusId], references: [id])
+  organizationId String? @db.VarChar(50) // 冗余：轮换边界（= campus.organizationId），跟随项目 RLS 标量惯例
+  channel        String  @db.VarChar(30) // wechat|alipay|pos|yue_prepay|national_supervise
+  name           String  @db.VarChar(200) // 如"本乐珠海-微信商户"
+  status         Int     @default(1) // 1=启用 0=停用
+
+  // 凭证引用（路线 A：sops key 名，真凭证不进库）
+  credentialRef String? @db.VarChar(100)
+
+  // 轮换 / 限额（P2 用，P1 先建字段）
+  weight            Int? // 人工权重
+  dailyLimitCents   Int?
+  monthlyLimitCents Int?
+
+  // 线下渠道静态码（pos / 应急码等）
+  qrImageUrl String? @db.VarChar(500)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payments Payment[]
+
+  @@index([organizationId, channel, status]) // 轮换池查询主索引
+  @@index([campusId])
+  @@map("merchant_accounts")
 }
 
 /// 支付回调通知

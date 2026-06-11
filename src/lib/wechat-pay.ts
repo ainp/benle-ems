@@ -3,6 +3,11 @@
  * 使用 node:crypto 手动实现签名/验签/解密，避免引入额外依赖
  * 支持: Native 支付（扫码）、退款、订单查询
  *
+ * 【P1 多商户化】getConfig(credentialRef?) 支持按校区收款账户取凭证：
+ *   - credentialRef 提供（= 校区拼音，如 "ZHUHAI"）→ 读 MERCHANT_{ref}_WECHAT_*（路线 A：sops 不进库）
+ *   - 不提供 → fallback 全局 WECHAT_PAY_* / WECHAT_APP_*（灰度：payeeAccountId=null 走老路）
+ *   下单的 notify_url 由调用方动态传入（带 accountId，供多商户回调按路径定位密钥）。
+ *
  * ⚠️ Dev 环境：外向 API 调用（createNativeOrder/queryOrderByOutTradeNo/createRefundOrder/closeOrder）
  *   全部短路返回 mock 数据，绝不调用真实微信支付平台（防止误扣款）。
  *   回调解析函数（parsePaymentNotify/decryptNotifyResource）保留真实逻辑，dev 通过 mock-payment-notify
@@ -24,22 +29,50 @@ interface WechatPayConfig {
   notifyUrl: string;
 }
 
-let _config: WechatPayConfig | null = null;
+// per-credentialRef 配置缓存（全局 fallback 用 "__global__" 键）
+const _configCache = new Map<string, WechatPayConfig>();
 
-function getConfig(): WechatPayConfig {
-  if (_config) return _config;
+/**
+ * 读取微信支付配置。
+ * @param credentialRef 校区收款账户引用（校区拼音，如 "ZHUHAI"）；不传则读全局 env（灰度兼容）。
+ */
+function getConfig(credentialRef?: string | null): WechatPayConfig {
+  const cacheKey = credentialRef || "__global__";
+  const cached = _configCache.get(cacheKey);
+  if (cached) return cached;
 
-  const mchId = process.env.WECHAT_PAY_MCH_ID;
-  const apiKeyV3 = process.env.WECHAT_PAY_API_KEY_V3;
-  const serialNo = process.env.WECHAT_PAY_SERIAL_NO;
-  const keyPath = process.env.WECHAT_PAY_PRIVATE_KEY_PATH;
-  const appId = process.env.WECHAT_APP_ID;
-  const notifyUrl = process.env.WECHAT_PAY_NOTIFY_URL;
+  let mchId: string | undefined;
+  let apiKeyV3: string | undefined;
+  let serialNo: string | undefined;
+  let keyPath: string | undefined;
+  let appId: string | undefined;
+  let notifyUrl: string | undefined;
 
-  if (!mchId || !apiKeyV3 || !serialNo || !keyPath || !appId || !notifyUrl) {
-    throw new Error(
-      "微信支付配置不完整，请检查环境变量: WECHAT_PAY_MCH_ID, WECHAT_PAY_API_KEY_V3, WECHAT_PAY_SERIAL_NO, WECHAT_PAY_PRIVATE_KEY_PATH, WECHAT_APP_ID, WECHAT_PAY_NOTIFY_URL"
-    );
+  if (credentialRef) {
+    // 路线 A：MERCHANT_{校区拼音}_WECHAT_*（sops 加密 env，私钥不进库）
+    const p = `MERCHANT_${credentialRef}_WECHAT_`;
+    mchId = process.env[`${p}MCH_ID`];
+    apiKeyV3 = process.env[`${p}API_KEY_V3`];
+    serialNo = process.env[`${p}SERIAL_NO`];
+    keyPath = process.env[`${p}PRIVATE_KEY_PATH`];
+    appId = process.env[`${p}APP_ID`];
+    notifyUrl = process.env[`${p}NOTIFY_URL`]; // 可选：通常由下单时动态传 accountId notifyUrl 覆盖
+  } else {
+    // 全局 fallback（灰度：payeeAccountId=null 仍走单商户老路）
+    mchId = process.env.WECHAT_PAY_MCH_ID;
+    apiKeyV3 = process.env.WECHAT_PAY_API_KEY_V3;
+    serialNo = process.env.WECHAT_PAY_SERIAL_NO;
+    keyPath = process.env.WECHAT_PAY_PRIVATE_KEY_PATH;
+    appId = process.env.WECHAT_APP_ID;
+    notifyUrl = process.env.WECHAT_PAY_NOTIFY_URL;
+  }
+
+  // ref 模式不强制 notifyUrl（下单时动态传带 accountId 的 URL）；全局模式必须有（老路下单依赖它）
+  if (!mchId || !apiKeyV3 || !serialNo || !keyPath || !appId || (!credentialRef && !notifyUrl)) {
+    const scope = credentialRef
+      ? `商户 ${credentialRef}（MERCHANT_${credentialRef}_WECHAT_*）`
+      : "全局（WECHAT_PAY_* / WECHAT_APP_ID / WECHAT_PAY_NOTIFY_URL）";
+    throw new Error(`微信支付配置不完整：${scope} 缺少必填项（MCH_ID/API_KEY_V3/SERIAL_NO/PRIVATE_KEY_PATH/APP_ID）`);
   }
 
   let privateKey: string;
@@ -49,15 +82,16 @@ function getConfig(): WechatPayConfig {
     throw new Error(`读取微信支付私钥失败: ${keyPath}`);
   }
 
-  _config = { mchId, apiKeyV3, serialNo, privateKey, appId, notifyUrl };
-  return _config;
+  const config: WechatPayConfig = { mchId, apiKeyV3, serialNo, privateKey, appId, notifyUrl: notifyUrl || "" };
+  _configCache.set(cacheKey, config);
+  return config;
 }
 
 // ========== 签名工具 ==========
 
 /** 生成 v3 请求签名（SHA256-RSA2048） */
-function buildAuthorization(method: string, url: string, body: string): string {
-  const config = getConfig();
+function buildAuthorization(method: string, url: string, body: string, credentialRef?: string | null): string {
+  const config = getConfig(credentialRef);
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const nonceStr = randomUUID().replace(/-/g, "");
 
@@ -74,10 +108,11 @@ function buildAuthorization(method: string, url: string, body: string): string {
 async function wechatPayRequest<T = unknown>(
   method: "GET" | "POST",
   path: string,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  credentialRef?: string | null
 ): Promise<T> {
   const bodyStr = body ? JSON.stringify(body) : "";
-  const authorization = buildAuthorization(method, path, bodyStr);
+  const authorization = buildAuthorization(method, path, bodyStr, credentialRef);
 
   const url = `https://api.mch.weixin.qq.com${path}`;
   const res = await fetch(url, {
@@ -119,26 +154,34 @@ interface NativeOrderResult {
   code_url: string;         // 二维码链接
 }
 
-/** 创建 Native 支付订单，返回 code_url 供前端生成二维码 */
-export async function createNativeOrder(params: NativeOrderParams): Promise<string> {
+/**
+ * 创建 Native 支付订单，返回 code_url 供前端生成二维码
+ * @param opts.credentialRef 校区收款账户引用（不传走全局）
+ * @param opts.notifyUrl 动态回调地址（多商户：带 accountId，供回调按路径定位密钥）
+ */
+export async function createNativeOrder(
+  params: NativeOrderParams,
+  opts?: { credentialRef?: string | null; notifyUrl?: string }
+): Promise<string> {
   if (isDev) {
-    console.log(`[wechat-pay MOCK dev] createNativeOrder out_trade_no=${params.outTradeNo} amount=¥${(params.totalAmount / 100).toFixed(2)}`);
+    console.log(`[wechat-pay MOCK dev] createNativeOrder out_trade_no=${params.outTradeNo} amount=¥${(params.totalAmount / 100).toFixed(2)} ref=${opts?.credentialRef ?? "global"}`);
     return `MOCK_QRCODE_DEV_${params.outTradeNo}`;
   }
-  const config = getConfig();
+  const config = getConfig(opts?.credentialRef);
+  const notifyUrl = opts?.notifyUrl ?? config.notifyUrl;
 
   const result = await wechatPayRequest<NativeOrderResult>("POST", "/v3/pay/transactions/native", {
     appid: config.appId,
     mchid: config.mchId,
     description: params.description,
     out_trade_no: params.outTradeNo,
-    notify_url: config.notifyUrl,
+    notify_url: notifyUrl,
     amount: {
       total: params.totalAmount,
       currency: "CNY",
     },
     attach: params.attach,
-  });
+  }, opts?.credentialRef);
 
   return result.code_url;
 }
@@ -156,7 +199,7 @@ interface QueryOrderResult {
 }
 
 /** 通过商户订单号查询支付状态 */
-export async function queryOrderByOutTradeNo(outTradeNo: string): Promise<QueryOrderResult> {
+export async function queryOrderByOutTradeNo(outTradeNo: string, credentialRef?: string | null): Promise<QueryOrderResult> {
   if (isDev) {
     console.log(`[wechat-pay MOCK dev] queryOrderByOutTradeNo ${outTradeNo} → NOTPAY（dev 不会真实成功）`);
     return {
@@ -166,9 +209,9 @@ export async function queryOrderByOutTradeNo(outTradeNo: string): Promise<QueryO
       amount: { total: 0, payer_total: 0 },
     };
   }
-  const config = getConfig();
+  const config = getConfig(credentialRef);
   const path = `/v3/pay/transactions/out-trade-no/${outTradeNo}?mchid=${config.mchId}`;
-  return wechatPayRequest<QueryOrderResult>("GET", path);
+  return wechatPayRequest<QueryOrderResult>("GET", path, undefined, credentialRef);
 }
 
 // ========== 退款 ==========
@@ -187,8 +230,8 @@ interface RefundResult {
   status: "SUCCESS" | "CLOSED" | "PROCESSING" | "ABNORMAL";
 }
 
-/** 申请退款 */
-export async function createRefundOrder(params: RefundParams): Promise<RefundResult> {
+/** 申请退款（credentialRef 须为原支付的收款商户，确保退到同一商户账户） */
+export async function createRefundOrder(params: RefundParams, credentialRef?: string | null): Promise<RefundResult> {
   if (isDev) {
     console.log(`[wechat-pay MOCK dev] createRefundOrder out_refund_no=${params.outRefundNo} amount=¥${(params.refundAmount / 100).toFixed(2)}`);
     return {
@@ -206,7 +249,7 @@ export async function createRefundOrder(params: RefundParams): Promise<RefundRes
       total: params.totalAmount,
       currency: "CNY",
     },
-  });
+  }, credentialRef);
 }
 
 // ========== 回调验签 + 解密 ==========
@@ -264,9 +307,9 @@ export function verifyNotifyBasic(headers: NotifyHeaders, _body: string): boolea
   );
 }
 
-/** AEAD_AES_256_GCM 解密回调资源数据 */
-export function decryptNotifyResource(resource: NotifyResource): DecryptedPaymentNotify {
-  const config = getConfig();
+/** AEAD_AES_256_GCM 解密回调资源数据（credentialRef 指定收款商户的 apiKeyV3） */
+export function decryptNotifyResource(resource: NotifyResource, credentialRef?: string | null): DecryptedPaymentNotify {
+  const config = getConfig(credentialRef);
 
   if (resource.algorithm !== "AEAD_AES_256_GCM") {
     throw new Error(`不支持的加密算法: ${resource.algorithm}`);
@@ -291,11 +334,13 @@ export function decryptNotifyResource(resource: NotifyResource): DecryptedPaymen
 
 /**
  * 处理微信支付回调的完整流程：验签 + 解密
+ * @param credentialRef 收款商户引用（多商户回调由路由 [accountId] 解析出账户后传入；不传走全局）
  * 返回解密后的支付结果，或抛出错误
  */
 export function parsePaymentNotify(
   headers: NotifyHeaders,
-  rawBody: string
+  rawBody: string,
+  credentialRef?: string | null
 ): DecryptedPaymentNotify {
   // 基本头部校验
   if (!verifyNotifyBasic(headers, rawBody)) {
@@ -308,11 +353,11 @@ export function parsePaymentNotify(
     throw new Error(`非支付成功事件: ${body.event_type}`);
   }
 
-  // 解密资源数据
-  const result = decryptNotifyResource(body.resource);
+  // 解密资源数据（用指定商户的 apiKeyV3）
+  const result = decryptNotifyResource(body.resource, credentialRef);
 
   // 校验商户号
-  const config = getConfig();
+  const config = getConfig(credentialRef);
   if (result.mchid !== config.mchId) {
     throw new Error(`商户号不匹配: ${result.mchid}`);
   }
@@ -323,15 +368,15 @@ export function parsePaymentNotify(
 // ========== 关闭订单 ==========
 
 /** 关闭未支付的订单 */
-export async function closeOrder(outTradeNo: string): Promise<void> {
+export async function closeOrder(outTradeNo: string, credentialRef?: string | null): Promise<void> {
   if (isDev) {
     console.log(`[wechat-pay MOCK dev] closeOrder ${outTradeNo} → no-op`);
     return;
   }
-  const config = getConfig();
+  const config = getConfig(credentialRef);
   await wechatPayRequest("POST", `/v3/pay/transactions/out-trade-no/${outTradeNo}/close`, {
     mchid: config.mchId,
-  });
+  }, credentialRef);
 }
 
 // ========== 工具函数 ==========

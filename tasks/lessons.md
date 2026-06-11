@@ -3052,3 +3052,12 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 ③ **并发守卫的可观测性设计**：P3-2 用「裸 Payment（无 order）」**测不出来**——守卫真假两种情况最终 status 都=10，无法区分。必须挂一个产生**追加型副作用（insert）**的 fixture：给 Payment 挂个零 OrderItem 的最小 Order（复用 dev 现有 student/campus，不新建），赢家写 1 条 `OrderStatusLog`，守卫失效则 2 条——**断言 `count===1` 才有判别力**。幂等型副作用（如 `Deposit.status=1` 的 update）双写结果相同，不能用作观测点。日志 `处理成功→B` 紧接 `并发已被其它回调处理，跳过` 是守卫生效的硬证据。
 **prod 侧（不写库的同一性确认）**：可信入口的防御分支没法在 prod 安全触发（要么伪造签名失败、要么真写 prod 资金路径），用 **Option A 制品同一性**替代——`ssh + docker exec app-claude grep` 正在跑的 `/app/.next/server/chunks/*.js` 里这段代码的**唯一中文标记串**（`金额不符，拒绝推进`/`并发已被其它回调处理`/`payment.amount_mismatch`），**计数应等于 handler 数**（微信+支付宝=2）。证明 dev faithful 验过的字节码就在 prod 在跑。叠加镜像 hash 同一性 + 已做的 P3-5 未签名回调 401 行为证据，零 prod 写入完成 prod 确认。
 **沉淀脚本**：`scripts/verify-callback-money.mts`（可重复跑、自清理、12 断言）。**通用结论**：凡「签名/解密网关后」的可信入口（支付回调、webhook、cron），别困在「HTTP 触发不了所以只测纯逻辑」——本地 tsx import 真实函数喂解密后对象，是 faithful 测其防御分支的标准手段；配 `runWithRlsBypass+runScopedTx` 包裹 fixture 绕 RLS，配「追加型副作用计数」观测并发守卫。
+
+### #270 给已上线的 RLS 体系新增一张受控表，"建 policy"只是三分之一——表清单散落三处必须同步（2026-06-11 支付多商户化 P1：merchant_accounts 纳入 RLS）
+**背景**：P1 给 `merchant_accounts`（收款账户，加盟商隔离刚需）加 M2.6 deny-by-default policy + ENABLE/FORCE，dev 隔离验证（org A/B 互不可见 + 无上下文 deny 0 + bypass 全见）全绿。看似完工，Codex stop-time 复审抓出：**运行时 no-context 告警白名单漏接新表**。
+**根因**：M2.6「哪些表是 RLS 表」这份知识**散落在三处硬编码清单**，用途/键格式各不相同，加表必须三处同步：
+  ① cron `rls-shadow-audit.RLS_TABLES`（**表名**，小写复数 `merchant_accounts`）— policy 计数 / ENABLE+FORCE / null-org 巡检
+  ② cron `monitor-organization-null.MONITORED_TABLES`（**表名**）— organizationId NULL 黑洞监控
+  ③ 运行时 `prisma-rls-context.RLS_TABLE_MODELS`（**Prisma model 名**，大写单数 `MerchantAccount`）— 请求侧 `[rls-shadow][no-context]` 埋点
+**漏第③处的后果（隐蔽）**：policy 在 DB 层照常隔离（数据不泄露），但**应用层失去可观测性**——某条回调/webhook 路径若忘了包 `runWithRlsBypass` 裸访问新表，`reportNoContextQuery` 因 model 不在白名单返回 false **静默不告警**，隐患被掩盖到数据"诡异查不到"才暴露。安全不破但监控有洞，最难查。
+**通用教训**：给「成熟的横切机制」（RLS / 审计 / 限流 / 多租户）接入新对象时，先 `grep` 出该机制的**所有**硬编码清单/枚举/白名单（本例三处键格式还不统一：两处表名、一处 model 名），逐一补全——别被"主路径（建 policy）跑通了"骗过，旁路的监控/告警/巡检清单漏一处就是半成品。验证成对补断言（本例加"无上下文访问新表必告警 + 非 RLS 表对照不告警"）。

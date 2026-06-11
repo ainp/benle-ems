@@ -197,12 +197,13 @@ export function withScopedTxGuard<T extends PrismaClient>(base: T): T {
 }
 
 /**
- * 12 张 RLS policy 表的 Prisma model 名（与 enable_rls migration 一致）。
+ * 13 张 RLS policy 表的 Prisma model 名（与 enable_rls / rls_merchant_accounts migration 一致）。
  * 无上下文裸跑时仅对这些表告警——非 RLS 表无 policy、裸跑不泄露。
  */
 const RLS_TABLE_MODELS = new Set<string>([
   "Lead", "Visit", "Student", "Order", "Agreement", "Payment",
   "Refund", "Class", "Schedule", "ClassHour", "Attendance", "Homework",
+  "MerchantAccount", // P1 支付多商户化（收款账户隔离）
 ]);
 
 /** [rls-shadow][no-context] 节流：同 model:operation 5 分钟最多告警一次，避免热路径刷屏 */
@@ -246,7 +247,7 @@ function rawSqlHint(args: unknown): string {
  * 探测不到这类完全无上下文的路径，cron 巡检也看不到瞬时请求态，故需此通道在 hook 中心点捕获并告警。
  *
  * 覆盖判据（Codex stop-time review v2 修正 raw 漏报）：
- *   - model op：仅 12 张 RLS 表 model 告警；非 RLS 表无 policy、裸跑不泄露 → 跳过。
+ *   - model op：仅 13 张 RLS 表 model 告警；非 RLS 表无 policy、裸跑不泄露 → 跳过。
  *   - raw op（model=undefined）：**一律告警**。无法从 model 判表，且无上下文 raw 本就罕见
  *     （阶段 4 审计确认现有 raw 站点全在上下文内），任何新的无上下文 raw 都可能查 RLS 表 →
  *     宁可多报不漏报。原「排除 raw 避免 health SELECT 1 噪音」前提不成立——/api/health 纯

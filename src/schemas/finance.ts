@@ -148,6 +148,30 @@ export type OfflinePaymentInput = z.infer<typeof offlinePaymentSchema>;
 export type OfflineDepositPaymentInput = z.infer<typeof offlineDepositPaymentSchema>;
 export type ReviewPaymentInput = z.infer<typeof reviewPaymentSchema>;
 export type CampusQrCodeInput = z.infer<typeof campusQrCodeSchema>;
+
+// ========== 收款账户（多商户 P1） ==========
+export const createMerchantAccountSchema = z.object({
+  campusId: z.string().min(1, "请选择校区"),
+  channel: z.enum(["wechat", "alipay"]),
+  name: z.string().min(1, "请输入名称").max(200),
+  credentialRef: z.string().max(100).optional(), // 校区拼音 ref（sops env 前缀），不录私钥明文
+  status: z.coerce.number().int().min(0).max(1).default(1),
+  weight: z.coerce.number().int().min(0).optional(),
+  dailyLimitCents: z.coerce.number().int().min(0).optional(),
+  monthlyLimitCents: z.coerce.number().int().min(0).optional(),
+});
+
+export const updateMerchantAccountSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  credentialRef: z.string().max(100).optional(),
+  status: z.coerce.number().int().min(0).max(1).optional(),
+  weight: z.coerce.number().int().min(0).optional(),
+  dailyLimitCents: z.coerce.number().int().min(0).optional(),
+  monthlyLimitCents: z.coerce.number().int().min(0).optional(),
+});
+
+export type CreateMerchantAccountInput = z.infer<typeof createMerchantAccountSchema>;
+export type UpdateMerchantAccountInput = z.infer<typeof updateMerchantAccountSchema>;
 export type CreateRefundInput = z.infer<typeof createRefundSchema>;
 export type RefundQueryInput = z.infer<typeof refundQuerySchema>;
 export type ClassHourRefundCalcInput = z.infer<typeof classHourRefundCalcSchema>;
