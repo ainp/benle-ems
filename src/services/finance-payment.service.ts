@@ -77,7 +77,7 @@ async function loadAccountStats(tx: ScopedTxClient, accountIds: string[], now: D
  *  - 池 < 2 → 数据驱动退化回 P1 本校账户（payee=本校，不产生跨法人代收）。当前 prod 全 NULL 即走此路径，零假账。
  *  - 池 ≥ 2 → pickRotationAccount 均衡（本校优先自收 → 实收最低 + 限额削峰 + 权重）。
  */
-export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, channel: "wechat" | "alipay", opts?: ResolvePayeeOpts): Promise<ResolvedPayee> {
+export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, channel: "wechat" | "alipay", amountCents: number, opts?: ResolvePayeeOpts): Promise<ResolvedPayee> {
   const campus = await tx.campus.findUnique({ where: { id: campusId }, select: { organizationId: true } });
   const orgId = campus?.organizationId ?? null;
 
@@ -110,10 +110,14 @@ export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, 
     return resolveLocalAccount(tx, campusId, channel);
   }
 
-  // 轮换均衡
+  // 轮换均衡（把本次金额纳入限额判断）
   const stats = await loadAccountStats(tx, pool.map((a) => a.id), new Date());
-  const picked = pickRotationAccount(pool, stats, { bookingCampusId: campusId });
-  if (!picked) return resolveLocalAccount(tx, campusId, channel); // 全部触限额兜底
+  const picked = pickRotationAccount(pool, stats, { bookingCampusId: campusId, amountCents });
+  // 全部触限额：明确失败，不得兜底退回本校账户继续收款（否则把限额失败变成无约束收款，Codex adversarial #high）。
+  // 注意：本校自收账户也在 pool 内、同样受限额约束——限额是法人收款上限，自收/代收一视同仁。
+  if (!picked) {
+    throw new Error(`该渠道下所有收款账户均已达收款限额，无法继续收款，请改用其他支付方式或稍后再试`);
+  }
   return { id: picked.id, campusId: picked.campusId, organizationId: picked.organizationId, credentialRef: picked.credentialRef };
 }
 
@@ -1133,8 +1137,8 @@ export async function createWechatPayment(orderId: string, orgScope: OrgScopeInp
     const totalFen = order.payPrice;
 
     // P1 多商户：选本校微信收款账户 → 用其凭证下单 + 专属回调地址（带 accountId）
-    // P2-A：opts.payeeAccountId 人工指定覆盖（跨 org 红线由 resolvePayeeAccount 守卫）
-    const payee = await resolvePayeeAccount(tx, order.campusId, "wechat", opts);
+    // P2-A：opts.payeeAccountId 人工指定覆盖（跨 org 红线由 resolvePayeeAccount 守卫）；金额纳入限额判断
+    const payee = await resolvePayeeAccount(tx, order.campusId, "wechat", totalFen, opts);
 
     // 调用微信支付 Native 下单接口
     const codeUrl = await createNativeOrder({
@@ -1224,8 +1228,8 @@ export async function createWechatDepositPayment(depositId: string, orgScope: Or
     // deposit.amount 在 DB 即"分"，微信支付 v3 期望"分"，直接传
     const totalFen = deposit.amount;
 
-    // P1 多商户：选本校微信收款账户（P2-A：opts 人工指定覆盖）
-    const payee = await resolvePayeeAccount(tx, deposit.campusId, "wechat", opts);
+    // P1 多商户：选本校微信收款账户（P2-A：opts 人工指定覆盖）；金额纳入限额判断
+    const payee = await resolvePayeeAccount(tx, deposit.campusId, "wechat", totalFen, opts);
 
     const codeUrl = await createNativeOrder({
       outTradeNo: paymentNo,
@@ -1291,8 +1295,8 @@ export async function createAlipayPayment(orderId: string, orgScope: OrgScopeInp
     const amountYuan = fenToYuan(order.payPrice);
 
     // P1 多商户：选本校支付宝收款账户 → 用其凭证下单 + 专属回调地址（带 accountId）
-    // P2-A：opts.payeeAccountId 人工指定覆盖（跨 org 红线由 resolvePayeeAccount 守卫）
-    const payee = await resolvePayeeAccount(tx, order.campusId, "alipay", opts);
+    // P2-A：opts.payeeAccountId 人工指定覆盖（跨 org 红线由 resolvePayeeAccount 守卫）；金额纳入限额判断
+    const payee = await resolvePayeeAccount(tx, order.campusId, "alipay", order.payPrice, opts);
 
     // 调用支付宝当面付预创建
     const qrCode = await createPrecreateOrder({
@@ -1365,8 +1369,8 @@ export async function createAlipayDepositPayment(depositId: string, orgScope: Or
     const paymentNo = generatePaymentNo("D");
     const amountYuan = fenToYuan(deposit.amount);
 
-    // P1 多商户：选本校支付宝收款账户（P2-A：opts 人工指定覆盖）
-    const payee = await resolvePayeeAccount(tx, deposit.campusId, "alipay", opts);
+    // P1 多商户：选本校支付宝收款账户（P2-A：opts 人工指定覆盖）；金额纳入限额判断
+    const payee = await resolvePayeeAccount(tx, deposit.campusId, "alipay", deposit.amount, opts);
 
     const qrCode = await createPrecreateOrder({
       outTradeNo: paymentNo,

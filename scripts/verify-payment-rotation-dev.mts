@@ -43,17 +43,21 @@ async function main() {
 
   const poolAB = [acc("A", "cA"), acc("B", "cB")];
   // 实收最低优先：A 月收 100、B 月收 50，bookingCampus 外部 → B
-  assert(pickRotationAccount(poolAB, stats({ A: { mo: 100 }, B: { mo: 50 } }), { bookingCampusId: "cX" })?.id === "B", "实收最低优先 → B");
+  assert(pickRotationAccount(poolAB, stats({ A: { mo: 100 }, B: { mo: 50 } }), { bookingCampusId: "cX", amountCents: 10 })?.id === "B", "实收最低优先 → B");
   // 本校优先自收：bookingCampus=cA → A（即使 A 实收更高）
-  assert(pickRotationAccount(poolAB, stats({ A: { mo: 100 }, B: { mo: 50 } }), { bookingCampusId: "cA" })?.id === "A", "本校优先自收 → A");
-  // 触月限额跳过：A 月限额 100 已达 → B
-  assert(pickRotationAccount([acc("A", "cA", { monthlyLimitCents: 100 }), acc("B", "cB")], stats({ A: { mo: 100 }, B: { mo: 0 } }), { bookingCampusId: "cX" })?.id === "B", "触月限额跳过 A → B");
-  // 触日限额跳过：A 日限额 50 已达 → B
-  assert(pickRotationAccount([acc("A", "cA", { dailyLimitCents: 50 }), acc("B", "cB")], stats({ A: { d: 50 }, B: { d: 0 } }), { bookingCampusId: "cX" })?.id === "B", "触日限额跳过 A → B");
+  assert(pickRotationAccount(poolAB, stats({ A: { mo: 100 }, B: { mo: 50 } }), { bookingCampusId: "cA", amountCents: 10 })?.id === "A", "本校优先自收 → A");
+  // 触月限额跳过：A 月限额 100、已收 100，本次 50 → 150>100 排除 A → B
+  assert(pickRotationAccount([acc("A", "cA", { monthlyLimitCents: 100 }), acc("B", "cB")], stats({ A: { mo: 100 }, B: { mo: 0 } }), { bookingCampusId: "cX", amountCents: 50 })?.id === "B", "触月限额跳过 A → B");
+  // 触日限额跳过：A 日限额 50、已收 50，本次 10 → 60>50 排除 A → B
+  assert(pickRotationAccount([acc("A", "cA", { dailyLimitCents: 50 }), acc("B", "cB")], stats({ A: { d: 50 }, B: { d: 0 } }), { bookingCampusId: "cX", amountCents: 10 })?.id === "B", "触日限额跳过 A → B");
   // 权重：同实收，A 权重 10 > B 权重 5 → A
-  assert(pickRotationAccount([acc("A", "cA", { weight: 10 }), acc("B", "cB", { weight: 5 })], stats({ A: { mo: 0 }, B: { mo: 0 } }), { bookingCampusId: "cX" })?.id === "A", "同实收按权重 → A");
+  assert(pickRotationAccount([acc("A", "cA", { weight: 10 }), acc("B", "cB", { weight: 5 })], stats({ A: { mo: 0 }, B: { mo: 0 } }), { bookingCampusId: "cX", amountCents: 10 })?.id === "A", "同实收按权重 → A");
   // 全触限额 → null
-  assert(pickRotationAccount([acc("A", "cA", { monthlyLimitCents: 100 })], stats({ A: { mo: 100 } }), { bookingCampusId: "cX" }) === null, "全触限额 → null");
+  assert(pickRotationAccount([acc("A", "cA", { monthlyLimitCents: 100 })], stats({ A: { mo: 100 } }), { bookingCampusId: "cX", amountCents: 1 }) === null, "全触限额 → null");
+  // 金额硬约束边界（Codex #high）：A 限额 100、已收 60。本次 50 → 110>100 排除 A → 落 B
+  assert(pickRotationAccount([acc("A", "cA", { monthlyLimitCents: 100 }), acc("B", "cB")], stats({ A: { mo: 60 }, B: { mo: 0 } }), { bookingCampusId: "cX", amountCents: 50 })?.id === "B", "单笔超额排除 A（60+50>100）→ B");
+  // 本次 40 → 60+40=100 不超（非 >）→ A 仍可用（外部 booking 实收最低，A 60<B 0? 不，B 0 更低 → B）；故用本校自收验「未超额仍可用」
+  assert(pickRotationAccount([acc("A", "cA", { monthlyLimitCents: 100 }), acc("B", "cB")], stats({ A: { mo: 60 }, B: { mo: 0 } }), { bookingCampusId: "cA", amountCents: 40 })?.id === "A", "未超额仍可用：本校 A 60+40=100 不超 → A 自收");
 
   // ===== Part 2：resolvePayeeAccount 端到端 =====
   let ids: string[] = [];
@@ -67,12 +71,12 @@ async function main() {
       const cA = await t.campus.create({ data: { name: `${TAG}_1A`, organizationId: org.id, status: 1 }, select: { id: true } });
       const nullAcct = await t.merchantAccount.create({ data: { campusId: cA.id, organizationId: org.id, channel: "wechat", name: `${TAG}_1AN`, credentialRef: null, status: 1 }, select: { id: true } });
       ids.push(org.id, cA.id);
-      const r = await resolvePayeeAccount(t, cA.id, "wechat");
+      const r = await resolvePayeeAccount(t, cA.id, "wechat", 10000);
       assert(r.id === nullAcct.id && r.credentialRef === null, "① pool=0 退化 → 本校 NULL 账户自收（== prod 等价 P1）");
 
       // ①b 人工指定 + 池<2 → 拒绝（防客户端在退化态强制指定/跨收）
       let threwPool = false;
-      try { await resolvePayeeAccount(t, cA.id, "wechat", { payeeAccountId: nullAcct.id }); } catch { threwPool = true; }
+      try { await resolvePayeeAccount(t, cA.id, "wechat", 10000, { payeeAccountId: nullAcct.id }); } catch { threwPool = true; }
       assert(threwPool, "①b 人工指定但池<2 → 抛错（退化态不可强制指定）");
     });
 
@@ -89,42 +93,54 @@ async function main() {
       // ② 先只放 1 个真实账户 → pool=1 退化（cW 本校 NULL）
       const acctX = await t.merchantAccount.create({ data: { campusId: cX.id, organizationId: org2.id, channel: "wechat", name: `${TAG}_2XR`, credentialRef: "REFX", weight: 5, status: 1 }, select: { id: true } });
       const wNull = await t.merchantAccount.create({ data: { campusId: cW.id, organizationId: org2.id, channel: "wechat", name: `${TAG}_2WN`, credentialRef: null, status: 1 }, select: { id: true } });
-      const r2 = await resolvePayeeAccount(t, cW.id, "wechat");
+      const r2 = await resolvePayeeAccount(t, cW.id, "wechat", 10000);
       assert(r2.id === wNull.id, "② pool=1 退化 → 本校 cW NULL 账户（单真实账户不代收别人）");
 
       // 加第 2 个真实账户 → pool=2 轮换
       const acctZ = await t.merchantAccount.create({ data: { campusId: cZ.id, organizationId: org2.id, channel: "wechat", name: `${TAG}_2ZR`, credentialRef: "REFZ", weight: 10, status: 1 }, select: { id: true } });
 
       // ③ 本校优先自收：bookingCampus=cX → acctX
-      const r3 = await resolvePayeeAccount(t, cX.id, "wechat");
+      const r3 = await resolvePayeeAccount(t, cX.id, "wechat", 10000);
       assert(r3.id === acctX.id, "③ pool=2 本校优先自收 → cX 真实账户");
 
       // ④ 代收：bookingCampus=cW（无真实账户）→ 实收都 0 → 权重高者 acctZ(10>5)
-      const r4 = await resolvePayeeAccount(t, cW.id, "wechat");
+      const r4 = await resolvePayeeAccount(t, cW.id, "wechat", 10000);
       assert(r4.id === acctZ.id && r4.campusId === cZ.id, "④ pool=2 代收 cW → 权重高的 cZ 真实账户（代收）");
 
       // ⑤ 人工指定：强制 acctX
-      const r5 = await resolvePayeeAccount(t, cW.id, "wechat", { payeeAccountId: acctX.id });
+      const r5 = await resolvePayeeAccount(t, cW.id, "wechat", 10000, { payeeAccountId: acctX.id });
       assert(r5.id === acctX.id, "⑤ 人工指定覆盖 → acctX");
 
       // ⑥ 跨 org 红线：org3 账户被 org2 下单指定 → 抛错
       const acctO = await t.merchantAccount.create({ data: { campusId: cO.id, organizationId: org3.id, channel: "wechat", name: `${TAG}_3OR`, credentialRef: "REFO", status: 1 }, select: { id: true } });
       otherOrgAcct = acctO.id;
       let threw = false;
-      try { await resolvePayeeAccount(t, cX.id, "wechat", { payeeAccountId: acctO.id }); } catch { threw = true; }
+      try { await resolvePayeeAccount(t, cX.id, "wechat", 10000, { payeeAccountId: acctO.id }); } catch { threw = true; }
       assert(threw, "⑥ 跨 org 人工指定 → 抛错（资金红线）");
 
       // ⑦ 跨 org 不入池：cX 下单池仅 org2 的 X/Z，org3 的 O 不参与 → 本校自收仍 acctX
-      const r7 = await resolvePayeeAccount(t, cX.id, "wechat");
+      const r7 = await resolvePayeeAccount(t, cX.id, "wechat", 10000);
       assert(r7.id === acctX.id && r7.organizationId === org2.id, "⑦ 跨 org 真实账户不入池");
 
       // ⑧ 人工指定 NULL-credentialRef 账户（同 org/同 channel/启用，但不在真实候选池）→ 拒绝（防绕过池成员规则造假账）
       let threwNull = false;
-      try { await resolvePayeeAccount(t, cX.id, "wechat", { payeeAccountId: wNull.id }); } catch { threwNull = true; }
+      try { await resolvePayeeAccount(t, cX.id, "wechat", 10000, { payeeAccountId: wNull.id }); } catch { threwNull = true; }
       assert(threwNull, "⑧ 人工指定 NULL-credentialRef 账户（不在候选池）→ 抛错");
+
+      // ⑨ pool≥2 且全部触限额 → 明确抛错（不兜底退回本校继续收款，Codex #high）。
+      //    给 cX/cZ 两真实账户都设月限额 1 分、各已收 1 分 → 任何金额都越限 → 全不可用。
+      await t.merchantAccount.update({ where: { id: acctX.id }, data: { monthlyLimitCents: 1 } });
+      await t.merchantAccount.update({ where: { id: acctZ.id }, data: { monthlyLimitCents: 1 } });
+      // 造各 1 分已收（status=10）让两账户都达限——直接建最小 Payment（无 order/deposit，loadAccountStats 只按 payeeAccountId+status+successTime 聚合）
+      await t.payment.create({ data: { no: `${TAG}_PX`, price: 1, status: 10, payMethod: "wechat", successTime: new Date(), organizationId: org2.id, payeeAccountId: acctX.id, payeeCampusId: cX.id, payeeOrgId: org2.id } });
+      await t.payment.create({ data: { no: `${TAG}_PZ`, price: 1, status: 10, payMethod: "wechat", successTime: new Date(), organizationId: org2.id, payeeAccountId: acctZ.id, payeeCampusId: cZ.id, payeeOrgId: org2.id } });
+      let threwLimit = false;
+      try { await resolvePayeeAccount(t, cX.id, "wechat", 100); } catch { threwLimit = true; }
+      assert(threwLimit, "⑨ pool≥2 全触限额 → 抛错（不兜底绕过限额）");
     });
   } finally {
     await tx(async (t) => {
+      await t.payment.deleteMany({ where: { no: { startsWith: TAG } } }); // 先删 payment（FK 引用 merchantAccount）
       await t.merchantAccount.deleteMany({ where: { name: { startsWith: TAG } } });
       await t.campus.deleteMany({ where: { name: { startsWith: TAG } } });
       await t.organization.deleteMany({ where: { code: { startsWith: TAG } } });

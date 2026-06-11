@@ -25,14 +25,16 @@ export interface AccountReceiptStats {
 export interface PickRotationOptions {
   /** 记账归属校区（order.campusId）；本校若有可用真实账户则优先自收（往来款最少） */
   bookingCampusId: string;
+  /** 本次支付金额（分）；纳入限额判断 = 「已收 + 本次 > 限额」才剔除，避免单笔超额打爆限额 */
+  amountCents: number;
 }
 
 /**
  * 从真实独立账户池中选一个收款账户：
- *  1. 剔除已触当日/当月限额的账户；
+ *  1. 剔除「已收 + 本次金额 > 当日/当月限额」的账户（硬约束：单笔也不许越限）；
  *  2. 本校（bookingCampusId）有可用账户 → 优先自收（零往来款）；
  *  3. 否则按当月实收最低优先（削峰填谷），同额按人工权重 weight 降序。
- * 全部触限额返回 null（调用方兜底退化）。
+ * 全部触限额返回 null（调用方必须明确失败，不得兜底绕过限额）。
  */
 export function pickRotationAccount(
   pool: RotationAccount[],
@@ -40,11 +42,13 @@ export function pickRotationAccount(
   opts: PickRotationOptions,
 ): RotationAccount | null {
   const statOf = (id: string): AccountReceiptStats => stats.get(id) ?? { dailyCents: 0, monthlyCents: 0 };
+  const amount = Math.max(0, opts.amountCents);
 
   const available = pool.filter((a) => {
     const s = statOf(a.id);
-    if (a.dailyLimitCents != null && s.dailyCents >= a.dailyLimitCents) return false;
-    if (a.monthlyLimitCents != null && s.monthlyCents >= a.monthlyLimitCents) return false;
+    // 把本次金额纳入：若收下这笔会超过限额则不可用（而非「已达限额」才剔除，否则 99/100 限额仍能再收 50）
+    if (a.dailyLimitCents != null && s.dailyCents + amount > a.dailyLimitCents) return false;
+    if (a.monthlyLimitCents != null && s.monthlyCents + amount > a.monthlyLimitCents) return false;
     return true;
   });
   if (available.length === 0) return null;

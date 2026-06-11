@@ -293,8 +293,14 @@ export interface InterEntitySettlementView {
  */
 export async function getInterEntitySettlementView(filters: FinanceFilters): Promise<InterEntitySettlementView> {
   const { range, campusId } = filters;
+  // 按业务发生期间 periodMonth（写入时取支付成功月/退款冲销月）落窗，而非 createdAt。
+  // 否则 5 月支付 6 月延迟回调/重放/补记的台账行 createdAt=6 月，会从 5 月报表漏掉、又污染 6 月月结。
+  // periodMonth 为 "YYYY-MM" 字符串，字典序 = 时间序，可直接 gte/lte 比较；
+  // 区间端点用 toISOString().slice(0,7) 与写入侧（recordInterEntitySettlement）同口径（UTC 月）保持一致。
+  const fromMonth = range.from.toISOString().slice(0, 7);
+  const toMonth = range.to.toISOString().slice(0, 7);
   const where: Record<string, unknown> = {
-    createdAt: { gte: range.from, lte: range.to },
+    periodMonth: { gte: fromMonth, lte: toMonth },
   };
   if (campusId) {
     where.OR = [{ payeeCampusId: campusId }, { oweToCampusId: campusId }];
