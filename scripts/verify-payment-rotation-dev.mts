@@ -137,6 +137,11 @@ async function main() {
       let threwLimit = false;
       try { await resolvePayeeAccount(t, cX.id, "wechat", 100); } catch { threwLimit = true; }
       assert(threwLimit, "⑨ pool≥2 全触限额 → 抛错（不兜底绕过限额）");
+
+      // ⑩ 人工指定已达限额账户（acctX 限额 1、已收 1）→ 抛错（手动指定不绕过限额，Codex stop-review）
+      let threwForcedLimit = false;
+      try { await resolvePayeeAccount(t, cX.id, "wechat", 100, { payeeAccountId: acctX.id }); } catch { threwForcedLimit = true; }
+      assert(threwForcedLimit, "⑩ 人工指定已达限额账户 → 抛错（手动指定受限额硬约束）");
     });
   } finally {
     await tx(async (t) => {

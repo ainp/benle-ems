@@ -30,6 +30,21 @@ export interface PickRotationOptions {
 }
 
 /**
+ * 账户收下本次金额后是否仍在当日/当月限额内（null 限额=不限）。
+ * 单一真理源：轮换池筛选 + 人工指定校验都走它，避免「手动指定绕过限额」（Codex stop-review）。
+ */
+export function accountHasCapacity(
+  account: Pick<RotationAccount, "dailyLimitCents" | "monthlyLimitCents">,
+  stat: AccountReceiptStats,
+  amountCents: number,
+): boolean {
+  const amount = Math.max(0, amountCents);
+  if (account.dailyLimitCents != null && stat.dailyCents + amount > account.dailyLimitCents) return false;
+  if (account.monthlyLimitCents != null && stat.monthlyCents + amount > account.monthlyLimitCents) return false;
+  return true;
+}
+
+/**
  * 从真实独立账户池中选一个收款账户：
  *  1. 剔除「已收 + 本次金额 > 当日/当月限额」的账户（硬约束：单笔也不许越限）；
  *  2. 本校（bookingCampusId）有可用账户 → 优先自收（零往来款）；
@@ -44,13 +59,8 @@ export function pickRotationAccount(
   const statOf = (id: string): AccountReceiptStats => stats.get(id) ?? { dailyCents: 0, monthlyCents: 0 };
   const amount = Math.max(0, opts.amountCents);
 
-  const available = pool.filter((a) => {
-    const s = statOf(a.id);
-    // 把本次金额纳入：若收下这笔会超过限额则不可用（而非「已达限额」才剔除，否则 99/100 限额仍能再收 50）
-    if (a.dailyLimitCents != null && s.dailyCents + amount > a.dailyLimitCents) return false;
-    if (a.monthlyLimitCents != null && s.monthlyCents + amount > a.monthlyLimitCents) return false;
-    return true;
-  });
+  // 把本次金额纳入：若收下这笔会超过限额则不可用（而非「已达限额」才剔除，否则 99/100 限额仍能再收 50）
+  const available = pool.filter((a) => accountHasCapacity(a, statOf(a.id), amount));
   if (available.length === 0) return null;
 
   // 本校优先自收（无跨法人往来款）

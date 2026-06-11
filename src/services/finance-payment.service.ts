@@ -13,7 +13,7 @@ import type { DecryptedPaymentNotify } from "@/lib/wechat-pay";
 import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
 import type { AlipayNotifyData } from "@/lib/alipay";
 import { buildPaymentNotifyUrl } from "@/lib/payment-merchant";
-import { pickRotationAccount, type RotationAccount, type AccountReceiptStats } from "@/lib/payment-rotation";
+import { pickRotationAccount, accountHasCapacity, type RotationAccount, type AccountReceiptStats } from "@/lib/payment-rotation";
 import { recordInterEntitySettlement } from "@/lib/inter-entity-settlement";
 import { generateRefundNo } from "./finance-refund.service";
 import {
@@ -99,8 +99,15 @@ export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, 
     if (forced.organizationId !== orgId) throw new Error("不允许跨集团（Organization）指定收款账户");
     // 必须是真实候选池成员：池 ≥ 2（轮换真激活）且命中池（pool 已过滤 credentialRef 非空 → 隐含真实独立账户）。
     // 否则前端选择器本不该出现该项；放行会让 payee 落到 NULL 共享全局账户上、产生不该有的跨实体清分。
-    if (pool.length < 2 || !pool.some((a) => a.id === forced.id)) {
+    const forcedPoolEntry = pool.find((a) => a.id === forced.id);
+    if (pool.length < 2 || !forcedPoolEntry) {
       throw new Error("指定的收款账户不在可选收款账户池内（需为同集团真实独立账户，且存在 ≥2 个可轮换账户）");
+    }
+    // 人工指定同样受限额硬约束（Codex stop-review：手动指定不得绕过本次金额限额校验）
+    const forcedStats = await loadAccountStats(tx, [forced.id], new Date());
+    const fStat = forcedStats.get(forced.id) ?? { dailyCents: 0, monthlyCents: 0 };
+    if (!accountHasCapacity(forcedPoolEntry, fStat, amountCents)) {
+      throw new Error("指定的收款账户已达收款限额，无法继续收款，请改用其他账户或支付方式");
     }
     return forced;
   }
