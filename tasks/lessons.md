@@ -3061,3 +3061,14 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
   ③ 运行时 `prisma-rls-context.RLS_TABLE_MODELS`（**Prisma model 名**，大写单数 `MerchantAccount`）— 请求侧 `[rls-shadow][no-context]` 埋点
 **漏第③处的后果（隐蔽）**：policy 在 DB 层照常隔离（数据不泄露），但**应用层失去可观测性**——某条回调/webhook 路径若忘了包 `runWithRlsBypass` 裸访问新表，`reportNoContextQuery` 因 model 不在白名单返回 false **静默不告警**，隐患被掩盖到数据"诡异查不到"才暴露。安全不破但监控有洞，最难查。
 **通用教训**：给「成熟的横切机制」（RLS / 审计 / 限流 / 多租户）接入新对象时，先 `grep` 出该机制的**所有**硬编码清单/枚举/白名单（本例三处键格式还不统一：两处表名、一处 model 名），逐一补全——别被"主路径（建 policy）跑通了"骗过，旁路的监控/告警/巡检清单漏一处就是半成品。验证成对补断言（本例加"无上下文访问新表必告警 + 非 RLS 表对照不告警"）。
+
+### #271 docker compose `--env-file` ≠ 容器 env 注入；动态命名键必须靠 service `env_file`（2026-06-11 支付多商户化 P1 prod 上线，Codex stop-review）
+**背景**：P1 凭证路线 A 用动态键 `MERCHANT_{校区拼音}_WECHAT/ALIPAY_*`（sops 加密 env）。新写的接入 SOP 文档是「新键追加进 .env.production.local → docker compose up」。Codex stop-review 抓出：**这样凭证根本不进容器**。
+**根因**：deploy.sh 的 `docker compose --env-file .env.production.local up` 里，`--env-file` 命令行参数**只用于 compose 文件内 `${VAR}` 插值**，不等于把变量传进容器。容器实际收到的 env = service 的 `environment:` 段（显式枚举）+ `env_file:` 段（全量）。app-claude 原本只有显式 `environment:`（逐键 `${...}` 插值），**动态命名的 `MERCHANT_*` 不可能预先枚举** → 写进 .env 文件也不会注入 → `getConfig` 报「配置不完整」。
+**修复**：给 app-claude 加 `env_file: - .env.production.local` 全量注入；同名键 `environment:` 优先覆盖（prod 验证 `DATABASE_URL` 仍为 `ems_app` RLS 连接、未被裸键覆盖）。约束：env_file 值是字面单行（不插值、不支持多行）→ 支付宝私钥/公钥必须单行存储。
+**通用教训**：① compose 的 `--env-file`（插值用）和 service `env_file`（容器注入用）是两回事；显式 `environment:` 段只能承载**有限已知键**，凡是**运行期才知道名字的动态 env 键**（多租户/多商户/插件式配置）必须走 `env_file` 全量注入。② 验证 env 真进容器只认 `docker exec <c> printenv | grep KEY`，别靠"写进了 .env 文件"想当然。
+
+### #272 prod 破坏性 schema 变更时 ssh-deploy 的 up-then-migrate 有事故窗口——预建表+登记 _prisma_migrations 做到零窗口（2026-06-11 支付多商户化 P1）
+**背景**：deploy.sh ssh-deploy 顺序是「先 `compose up` 新代码、后 `migrate deploy`」。P1 新代码下单要查 `merchant_accounts` 表 + `resolvePayeeAccount` 要求账户存在；若一把梭，新代码生效瞬间表/账户都没就绪 → 活跃的微信支付（781 笔在跑）窗口期全报错。
+**手法（零窗口）**：① superuser psql 先手动跑 migration SQL 建表+RLS（旧代码不引用、零影响）② 本地 `shasum -a 256 migration.sql` 算 checksum，手动 `INSERT _prisma_migrations`（id/checksum/migration_name/finished_at/started_at/applied_steps_count）——`migrate deploy` 对已登记记录**直接跳过、不重算 checksum**，故后续 ssh-deploy 见「No pending migrations」安全跳过、不会重跑 CREATE TABLE ③ SQL 批量建账户记录 ④ 再 ssh-deploy，up 时表+账户已就绪、无缝。
+**通用教训**：部署工具是 up-then-migrate（很多默认如此）时，遇「新代码强依赖新表/新列」的破坏性变更，别指望工具顺序——把 DDL + 必要种子数据**前置**到代码上线前手动完成，用 `_prisma_migrations` 登记让正式 migrate 幂等跳过。验证看「No pending migrations to apply」+ 制品 BUILD_ID 一致 + 旧路由保留兜底存量回调。
