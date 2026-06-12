@@ -15,6 +15,7 @@ import { RolesTab } from "./roles-tab";
 import { DictsTab } from "./dicts-tab";
 import { DiscountPoliciesTab } from "./discount-policies-tab";
 import { QrCodesTab } from "./qr-codes-tab";
+import { MerchantAccountsTab } from "./merchant-accounts-tab";
 import { HolidaysTab } from "./holidays-tab";
 import { TransfersTab } from "./transfers-tab";
 import { ProxySettingsTab } from "./proxy-settings-tab";
@@ -29,10 +30,13 @@ export default function SettingsPage() {
   const defaultTab = isSuperAdmin ? "campuses" : isAdmin ? "users" : hasSettingsRead ? "roles" : "schools";
   // 优先级：URL ?tab= > 持久化状态 > 默认（让 ⌘K 深链 /settings?tab=users&highlight=&q= 能直接定位）
   const searchParams = useSearchParams();
+  // 收款账户 Tab 仅 campus_admin 可见：超管入口已收编到「校区管理」行内弹窗，
+  // 但「校区管理」Tab 超管专属，campus_admin 必须保留此 Tab 作为唯一管理入口（行级过滤只看本 org）
+  const showMerchantTab = isAdmin && !isSuperAdmin;
   const [tab, setTab] = useState(() => {
     const initial = searchParams.get("tab") || getPageState(PAGE_KEY, "tab", defaultTab);
-    // 收款账户 Tab 已下线（入口收编到校区管理行内弹窗），旧深链/持久化状态兜底回默认
-    return initial === "merchant-accounts" ? defaultTab : initial;
+    // 超管的旧深链/持久化状态兜底回默认（Tab 对其已下线，防空白内容区）
+    return initial === "merchant-accounts" && !showMerchantTab ? defaultTab : initial;
   });
   const [highlightUserId, setHighlightUserId] = useState<string | null>(() => searchParams.get("highlight"));
   const [usersKeyword, setUsersKeyword] = useState<string | null>(() => searchParams.get("q"));
@@ -42,10 +46,10 @@ export default function SettingsPage() {
     const urlTab = searchParams.get("tab");
     const hl = searchParams.get("highlight");
     const q = searchParams.get("q");
-    if (urlTab && urlTab !== "merchant-accounts") setTab(urlTab);
+    if (urlTab && (urlTab !== "merchant-accounts" || showMerchantTab)) setTab(urlTab);
     if (hl) setHighlightUserId(hl);
     if (q !== null) setUsersKeyword(q);
-  }, [searchParams]);
+  }, [searchParams, showMerchantTab]);
 
   const settingsStateRef = useRef({ tab });
   settingsStateRef.current = { tab };
@@ -72,6 +76,7 @@ export default function SettingsPage() {
           {hasSettingsRead && <TabsTrigger value="roles">角色管理</TabsTrigger>}
           {hasSettingsRead && <TabsTrigger value="dicts">字典管理</TabsTrigger>}
           {isAdmin && <TabsTrigger value="qr-codes">应急码管理</TabsTrigger>}
+          {showMerchantTab && <TabsTrigger value="merchant-accounts">收款账户</TabsTrigger>}
           {isAdmin && <TabsTrigger value="transfers">转岗记录</TabsTrigger>}
           {isSuperAdmin && <TabsTrigger value="proxy">代理设置</TabsTrigger>}
         </TabsList>
@@ -86,6 +91,7 @@ export default function SettingsPage() {
         {hasSettingsRead && <TabsContent value="roles" className="flex-1 min-h-0"><RolesTab /></TabsContent>}
         {hasSettingsRead && <TabsContent value="dicts" className="flex-1 min-h-0"><DictsTab /></TabsContent>}
         {isAdmin && <TabsContent value="qr-codes" className="flex-1 min-h-0"><QrCodesTab /></TabsContent>}
+        {showMerchantTab && <TabsContent value="merchant-accounts" className="flex-1 min-h-0"><MerchantAccountsTab /></TabsContent>}
         {isAdmin && <TabsContent value="transfers" className="flex-1 min-h-0"><TransfersTab /></TabsContent>}
         {isSuperAdmin && <TabsContent value="proxy" className="flex-1 min-h-0"><ProxySettingsTab /></TabsContent>}
       </Tabs>

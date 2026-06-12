@@ -5,9 +5,13 @@
  *   3. 校区管理行「收款账户」按钮仍可打开弹窗，且弹窗内已有账户行带「删除」按钮
  *   3c. 同渠道多账户（轮换池）全量渲染：临时建第二个微信账户 → 弹窗两行都可管理 + 「新增」常驻（建后清理）
  *   4. 底层 API /api/merchant-accounts 不受影响（仍 200）
+ *   5. campus_admin 仍保留「收款账户」Tab（其唯一管理入口：「校区管理」Tab 超管专属）：
+ *      临时建校管用户 → 新 context 登录 → Tab 可见 + 内容可用 + 校区管理 Tab 不可见（建后清理）
  *
  * 跑法：DOTENV_CONFIG_PATH=.env.development.local npx tsx -r dotenv/config scripts/verify-merchant-tab-removal-dev.mjs
  */
+import { execSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { chromium } from "playwright";
 import { loginAs } from "./lib/playwright-login.mjs";
 
@@ -127,6 +131,70 @@ async function main() {
   apiRes.status === 200 && apiRes.success
     ? ok(`4. GET /api/merchant-accounts 仍正常（200，${apiRes.count} 条）`)
     : fail(`4. API 异常: ${JSON.stringify(apiRes)}`);
+
+  // ===== 5. campus_admin 保留 Tab（lessons #283 等价矩阵：角色维度） =====
+  // 超管会话建临时校管用户（铁律：只新增测试数据，用毕删除）
+  const tempUsername = "temp-ca-verify-merchant";
+  const tempPassword = `T!${randomBytes(9).toString("base64url")}`; // 运行时随机，临时号用毕即删不留持久凭据
+  const setup = await page.evaluate(async ({ username, password }) => {
+    const rolesJ = await (await fetch("/api/roles")).json();
+    const roleList = rolesJ.data?.list ?? rolesJ.data ?? [];
+    const caRole = roleList.find((r) => r.code === "campus_admin");
+    if (!caRole) return { error: "找不到 campus_admin 角色" };
+    const campusesJ = await (await fetch("/api/campuses?simple=1")).json();
+    const campusList = campusesJ.data?.list ?? campusesJ.data ?? [];
+    const campus = campusList.find((c) => c.name?.includes("印象城")) ?? campusList[0];
+    if (!campus) return { error: "找不到校区" };
+    const createJ = await (await fetch("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        nickname: "TEMP-校管验证勿用", username, password,
+        roleIds: [caRole.id], campusIds: [campus.id], status: 1,
+      }),
+    })).json();
+    if (!createJ.success) return { error: `创建失败: ${JSON.stringify(createJ.error)}` };
+    return { userId: createJ.data.id, campusName: campus.name };
+  }, { username: tempUsername, password: tempPassword });
+
+  if (setup.error) {
+    fail(`5. 临时 campus_admin 创建失败: ${setup.error}`);
+  } else {
+    note(`5. 临时校管已建（${setup.campusName}），新 context 登录…`);
+    // createUser 默认 mustChangePassword=true → 首登重定向改密页；临时号直接清标志（只动自己刚建的数据）
+    const fixScript = `const {PrismaClient}=require('@prisma/client');const p=new PrismaClient({datasourceUrl:process.env.DIRECT_URL});(async()=>{await p.user.update({where:{id:'${setup.userId}'},data:{mustChangePassword:false}});await p.$disconnect();})();`;
+    execSync(`docker exec app-claude node -e "eval(Buffer.from('${Buffer.from(fixScript).toString("base64")}','base64').toString())"`);
+    const caCtx = await browser.newContext(); // 独立 context 避免 cookies 冲突（lessons #155）
+    const caPage = await caCtx.newPage();
+    try {
+      await loginAs(caPage, { base: BASE, username: tempUsername, password: tempPassword });
+      await caPage.goto(`${BASE}/settings`);
+      await caPage.waitForSelector('[role="tablist"]', { timeout: 15000 });
+      const caTabs = await caPage.$$eval('[role="tab"]', (els) => els.map((e) => e.textContent?.trim()));
+      note(`5. campus_admin tabs: ${caTabs.join(" / ")}`);
+      caTabs.includes("收款账户")
+        ? ok("5. campus_admin 仍可见「收款账户」Tab")
+        : fail(`5. campus_admin 丢失「收款账户」Tab: ${caTabs.join(",")}`);
+      caTabs.includes("校区管理")
+        ? fail("5b. campus_admin 不应看到「校区管理」Tab（超管专属）")
+        : ok("5b. 「校区管理」Tab 对 campus_admin 不可见（Tab 是其唯一收款账户入口，成立）");
+      if (caTabs.includes("收款账户")) {
+        await caPage.getByRole("tab", { name: "收款账户" }).click();
+        await caPage.waitForTimeout(1500);
+        const panelText = await caPage.$eval('[role="tabpanel"][data-state="active"]', (e) => (e.textContent ?? "").trim()).catch(() => "");
+        const hasAddBtn = await caPage.locator('[role="tabpanel"][data-state="active"] button', { hasText: "新增收款账户" }).count();
+        panelText.length > 0 && hasAddBtn > 0
+          ? ok("5c. Tab 内容可用（列表渲染 + 新增按钮在）")
+          : fail(`5c. Tab 内容异常 textLen=${panelText.length} addBtn=${hasAddBtn}`);
+      }
+    } catch (e) {
+      fail(`5. campus_admin 流程异常: ${e.message?.split("\n")[0]}（落点 ${caPage.url()}）`);
+    } finally {
+      await caCtx.close();
+      const del = await page.evaluate(async (id) => (await fetch(`/api/users?id=${id}`, { method: "DELETE" })).json(), setup.userId);
+      del?.success ? note("5. 临时校管已清理") : fail(`5. 临时校管清理失败！id=${setup.userId} ${JSON.stringify(del?.error)}，请手动删除`);
+    }
+  }
 
   await browser.close();
   console.log(`\n===== 结果: ${pass} 通过 / ${failed} 失败 =====`);

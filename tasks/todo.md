@@ -3824,4 +3824,6 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ③b（Codex stop-gate 指出能力不等价后补）弹窗改渲染该渠道**全部账户行**（原只显示 primary 一条，同渠道多账户=轮换池场景其余账户不可见不可管理）+「新增」按钮常驻（原已有账户时新增入口丢失，无法再加轮换池账户）
 - [x] ④ tsc 0 错 + eslint 0 警 + dev 验证 9/9 全绿（verify-merchant-tab-removal-dev.mjs：tab 移除/深链兜底/弹窗打开/删除按钮/**多账户全量渲染+新增常驻（临时账户建→断言→清理）**/底层 API 200）
 - [x] ⑤ prod 部署 ssh-deploy + verify-merchant-tab-removal-prod.mjs 只读 8/8 全绿（tab 移除/深链兜底/弹窗 编辑删除一一对应/新增常驻×2/API 200×30条）；5 容器 healthy
+- [x] ⑥（Codex stop-gate 二轮指出）campus_admin 入口丢失修复：旧 Tab 可见性是 isAdmin（含校管），「校区管理」Tab 却是 isSuperAdmin 专属 → 校管被删成无替代入口（settings:read/write 权限矩阵明确含 campus_admin + service orgScope 行级过滤）。恢复 merchant-accounts-tab.tsx 但可见性改 `isAdmin && !isSuperAdmin`：超管无重复入口（用户诉求保留），校管保留唯一入口；深链/持久化兜底改为仅对超管生效
+- [x] ⑦ dev 12/12 全绿（新增第 5 段：临时建校管用户 + 容器内清 mustChangePassword（createUser 默认 true 首登跳改密页）+ 新 context 登录断言 Tab 可见/内容可用/校区管理 Tab 不可见，用毕删除）+ prod 重新部署验证
 - **结果**：收款账户管理唯一入口=校区管理行内弹窗；底层 API / 表单弹窗 / 轮换开关均不动
