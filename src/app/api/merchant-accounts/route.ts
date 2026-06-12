@@ -10,11 +10,11 @@ function zodDetail(e: { issues?: Array<{ path: (string | number)[]; message: str
   return e.issues?.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") ?? "参数验证失败";
 }
 
-/** GET /api/merchant-accounts?campusId= — 列出收款账户（RLS 自动按 org 隔离） */
-async function handleGet(request: NextRequest) {
+/** GET /api/merchant-accounts?campusId= — 列出收款账户（显式 orgScope 过滤，防跨组织读） */
+async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const campusId = request.nextUrl.searchParams.get("campusId") || undefined;
-    return success(await queryMerchantAccounts(campusId));
+    return success(await queryMerchantAccounts({ orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }, campusId));
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "查询失败", 500);
   }

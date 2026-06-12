@@ -2,20 +2,30 @@
  * 收款账户（多商户 P1）CRUD service
  *
  * merchant_accounts 受 M2.6 deny-by-default RLS：
- *   - query/update/delete 经 prisma/runScopedTx 在 withAuth 上下文 → RLS 自动按 org 隔离（别 org 查不到）。
+ *   - query 用全局 prisma（superuser 会 bypass RLS！），必须应用层显式按 orgScope 过滤
+ *     （否则加盟商管理员可跨组织读全部收款账户，Codex stop-review）。
+ *   - update/delete 经 runScopedTx 在 withAuth 上下文 → RLS 自动按 org 隔离（别 org 查不到）。
  *   - create 显式派生 organizationId = campus.organizationId（campus 不受 RLS）+ orgScope 校验防越权配别 org 校区。
  * 凭证走路线 A（sops env），本表只存 credentialRef 引用，不存私钥。
  */
 import { prisma } from "@/lib/prisma";
 import { runScopedTx } from "@/lib/prisma-rls-context";
+import type { Prisma } from "@prisma/client";
 import type { OrgScopeInput } from "@/lib/org-scope";
 import type { CreateMerchantAccountInput, UpdateMerchantAccountInput } from "@/schemas/finance";
 
 const ACCT_INCLUDE = { campus: { select: { id: true, name: true } } } as const;
 
-export async function queryMerchantAccounts(campusId?: string) {
+/**
+ * 列收款账户。全局 prisma bypass RLS → 必须显式 orgScope 过滤：
+ *   orgScopeAll（super_admin）→ 不限 org 看全部；否则只看 orgScope.orgIds 内的 org。
+ */
+export async function queryMerchantAccounts(orgScope: OrgScopeInput, campusId?: string) {
+  const where: Prisma.MerchantAccountWhereInput = {};
+  if (campusId) where.campusId = campusId;
+  if (!orgScope.orgScopeAll) where.organizationId = { in: orgScope.orgIds };
   return prisma.merchantAccount.findMany({
-    where: campusId ? { campusId } : {},
+    where,
     include: ACCT_INCLUDE,
     orderBy: [{ campusId: "asc" }, { channel: "asc" }, { createdAt: "asc" }],
   });
