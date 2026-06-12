@@ -49,8 +49,16 @@
   bypass RLS）读 campus，GET 仅 settings:read → 加盟商管理员可传任意 campusId 偷看别组织开关。
 - 修复：补 orgScope 显式校验（campus.organizationId 必须 ∈ 调用者 orgScope）。GET handler
   传 ctx orgScope，PATCH 防御纵深也校验。dev 12/12（含 ③b 跨组织读取被拒）。
-- ⚠️ 既有同类 pre-existing：merchant-accounts GET（queryMerchantAccounts）同样 superuser
-  bypass RLS、注释写「RLS 自动隔离」但实际未隔离 → 待用户决定是否一并修。
+### 5.1b 既有 merchant-accounts GET 跨组织读取（commit dae5c6b，用户「一并修」）
+- queryMerchantAccounts 用全局 prisma，注释写「RLS 自动隔离」但全局 prisma 是 superuser，
+  无 ALS 上下文时 bypass RLS → 加盟商可跨组织读全部收款账户。
+- 修复：补显式 orgScope 应用层过滤（orgScopeAll 看全部，否则 where.organizationId in orgIds，
+  带 campusId 时跨 org 自动落空）。GET handler 接 ctx orgScope。与 update/delete(RLS) 双层防御。
+- dev 6/6（super_admin 30 / HQ 18 / 加盟商 2 / 跨 org campusId 被挡 0）。
+- **反直觉观察（呼应 lessons #200-209）**：merchant_accounts 受 deny-by-default RLS，dev 脚本
+  裸跑（无 ALS 上下文）被 DB policy 强制返回 0（看似"安全"），但 prod prisma 是 superuser，
+  无上下文时 bypass RLS 返回全部 → 真风险。dev 的 deny 假象恰好掩盖了 prod 的 bypass 真风险，
+  所以验证必须用 runWithRlsBypass 剥离 RLS 层、单独验应用层 orgScope 兜底逻辑。
 
 ### 5.2 加盟商测试 credentialRef 清理 + dev/prod 数据对齐（用户指示）
 - 发现：prod 6 加盟商（东莞星河城/榆林高新/武汉中南/神木新村/神木黄庄/西安曲江）的收款账户
