@@ -44,7 +44,7 @@ async function main() {
     assert(acctA.credentialRef === "ZHUHAI", `credentialRef 落库`);
 
     console.log(`\n=== ② query 含新建 ===`);
-    const list = await bypass(() => queryMerchantAccounts());
+    const list = await bypass(() => queryMerchantAccounts({ orgIds: [], orgScopeAll: true }));
     assert(list.some((a) => a.id === acctA.id), `查询返回新建账户`);
 
     console.log(`\n=== ③ update：改状态 + credentialRef ===`);
@@ -66,7 +66,7 @@ async function main() {
     const acctC = await bypass(() => createMerchantAccount({ campusId: fx.campusA.id, channel: "alipay", name: `${TAG}_AcctC`, credentialRef: "ZHUHAI", status: 1 }, scopeA));
     const delRes = await bypass(() => deleteMerchantAccount(acctC.id));
     assert(delRes.success === true, `无引用账户删除成功`);
-    const after = await bypass(() => queryMerchantAccounts());
+    const after = await bypass(() => queryMerchantAccounts({ orgIds: [], orgScopeAll: true }));
     assert(!after.some((a) => a.id === acctC.id), `删除后查询不再返回`);
   } finally {
     await tx(async (t) => {
