@@ -3787,8 +3787,10 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 
 ## 校区合同章迁移收编七牛 + PDF 公章 /api/file 修复 (2026-06-12)
 **背景**：迁移数据 contractSealUrl 存旧 CDN `statics.beloveddrama.com` 完整 URL，CSP img-src 无该域 → 编辑弹窗裂图；反向隐藏 bug：新上传公章存 `/api/file/{key}`，agreement-pdf 只认 http/data: 前缀 → 新公章 PDF 不盖章。方案 B（用户已批）。
-- [ ] ① lib/qiniu.ts 加服务端上传 helper uploadBufferToQiniu（form_up）
-- [ ] ② admin 路由 /api/admin/migrate-campus-seals（dry-run 默认；下载旧 CDN → 传 system/seals → contractSealUrl 改 /api/file/{key}）
-- [ ] ③ agreement-pdf.service.ts 公章预下载加 /api/file/ 分支（signAttachmentUrl 转签名 URL 再 fetch）
-- [ ] ④ dev 验证（迁移执行 + img 代理 200 + PDF 盖章 buffer）
-- [ ] ⑤ prod 部署 + 迁移 + 验证
+- [x] ① lib/qiniu.ts 加服务端上传 helper uploadBufferToQiniu（form_up，幂等可覆盖）
+- [x] ② admin 路由 /api/admin/migrate-campus-seals（dry-run 默认；下载旧 CDN → 传 system/seals → contractSealUrl 改 /api/file/{key}）
+- [x] ③ agreement-pdf.service.ts 公章预下载加 /api/file/ 分支（signAttachmentUrl 转签名 URL 再 fetch）
+- [x] ④ dev 验证 16/16 全绿（verify-campus-seal-migration-dev.mjs：dry-run 可达性/迁移/中文文件名/代理 200/幂等）+ Playwright 弹窗 img naturalWidth>0
+- [x] ⑤ prod 部署 + 迁移 10/10 + 代理 200 + 幂等 scanned=0 + UI 弹窗红章渲染截图
+- [x] ⑥（插队 P0）prod OOM 重启循环：remedials/pending count/list 全量载入 30.5 万行 → SQL 下推重写；prod countOnly 541ms/峰值 223MiB/30 分钟零 OOM。见 lessons #281
+- **结果**：双修复 prod 已上线（0ed05b1 + e90076a）；contractSealUrl 外链清零，旧 CDN 依赖解除；新公章 PDF 盖章恢复
