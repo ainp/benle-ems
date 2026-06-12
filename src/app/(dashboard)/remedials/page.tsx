@@ -16,6 +16,7 @@ import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
 import { toast } from "sonner";
 import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
+import { PENDING_REMEDIAL_DEFAULT_RECENT_DAYS } from "@/schemas/class";
 import { RemedialEditDialog } from "./remedial-edit-dialog";
 import { PendingTab } from "./pending-tab";
 
@@ -74,7 +75,10 @@ export default function RemedialsPage() {
   const refreshPendingCount = useCallback(async () => {
     if (!campusId) return;
     try {
-      const res = await fetch(`/api/remedials/pending?campusId=${campusId}&countOnly=1`);
+      // tab 徽标与 PendingTab 列表默认筛选同口径（最近 30 天）；列表切「全部」时徽标仍按默认窗口计数
+      const res = await fetch(
+        `/api/remedials/pending?campusId=${campusId}&countOnly=1&recentDays=${PENDING_REMEDIAL_DEFAULT_RECENT_DAYS}`,
+      );
       const j = await res.json();
       if (j.success) setPendingCount(j.data.count || 0);
     } catch { /* ignore */ }

@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/hooks/use-auth";
 import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
 import { useCampusStore } from "@/hooks/use-campus";
+import { PENDING_REMEDIAL_DEFAULT_RECENT_DAYS } from "@/schemas/class";
 
 interface NavItem {
   title: string;
@@ -56,7 +57,11 @@ export function Sidebar() {
     let cancelled = false;
     const load = async () => {
       try {
-        const params = new URLSearchParams({ countOnly: "1" });
+        // 默认口径 = 最近 30 天（与补课管理列表默认筛选一致，全量计数永远 99+ 无意义）
+        const params = new URLSearchParams({
+          countOnly: "1",
+          recentDays: String(PENDING_REMEDIAL_DEFAULT_RECENT_DAYS),
+        });
         if (campusId) params.set("campusId", campusId);
         const res = await fetch(`/api/remedials/pending?${params}`);
         const j = await res.json();

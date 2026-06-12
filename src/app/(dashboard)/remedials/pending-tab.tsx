@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table";
 import { Search, CalendarClock, CalendarPlus } from "lucide-react";
 import { usePaginatedFetch } from "@/hooks/use-fetch";
+import { PENDING_REMEDIAL_DEFAULT_RECENT_DAYS } from "@/schemas/class";
 import { BatchRemedialDialog, type PendingItem } from "./batch-remedial-dialog";
 import { PendingArrangeDialog } from "./pending-arrange-dialog";
 
@@ -44,7 +45,7 @@ export function PendingTab({ campusId, onChanged, onSwitchToScheduled }: Props) 
   const { data: rows, total, loading, fetchData } = usePaginatedFetch<PendingRow>();
   const [page, setPage] = useState(1);
   const [keyword, setKeyword] = useState("");
-  const [recentDays, setRecentDays] = useState("30");
+  const [recentDays, setRecentDays] = useState(String(PENDING_REMEDIAL_DEFAULT_RECENT_DAYS));
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // 已安排但待上课的数量（用于空状态提示）
   const [pendingClassCount, setPendingClassCount] = useState(0);

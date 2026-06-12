@@ -12,6 +12,7 @@ import { formatYuan } from "@/lib/format-money";
 import { startOfTodayShanghai } from "@/lib/date-utils";
 import { getLeadBoardCounts } from "@/services/lead-board.service";
 import { countPendingAttendances } from "@/services/remedial.service";
+import { PENDING_REMEDIAL_DEFAULT_RECENT_DAYS } from "@/schemas/class";
 import { getSalesMonthTargetCents } from "@/services/system-config.service";
 import type { AuthContext } from "@/lib/with-auth";
 import type { HomeRole } from "@/lib/home-role";
@@ -531,9 +532,9 @@ export async function collectCampusSummary(ctx: AuthContext, params: HomeSummary
         classroom: { select: { name: true } },
       },
     }),
-    // 待安排补课：复用 remedial.service.countPendingAttendances（与 /api/remedials/pending 同口径）
+    // 待安排补课：复用 remedial.service.countPendingAttendances（与补课管理列表默认筛选同口径：最近 30 天）
     // 多校区时取首个 id；countPendingAttendances 内部按单值过滤，多校区聚合留待该 service 单独适配
-    countPendingAttendances(orgScope, campusIds?.[0]).catch(() => 0),
+    countPendingAttendances(orgScope, campusIds?.[0], PENDING_REMEDIAL_DEFAULT_RECENT_DAYS).catch(() => 0),
     // 学员预警：近 14 天累计缺勤 ≥2
     getRepeatAbsentStudents(campusIds, undefined, orgScope),
     // 学员预警：课时余额 ≤2

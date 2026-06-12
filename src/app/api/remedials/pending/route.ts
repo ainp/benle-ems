@@ -35,7 +35,7 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
 
     const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
     if (parsed.data.countOnly) {
-      const count = await countPendingAttendances(orgScope, campusId);
+      const count = await countPendingAttendances(orgScope, campusId, parsed.data.recentDays);
       return success({ count });
     }
 

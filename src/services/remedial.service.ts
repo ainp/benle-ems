@@ -292,15 +292,19 @@ function buildPendingWhereSql(
     orgScope,
     (ids) => Prisma.sql`AND a."organizationId" IN (${Prisma.join(ids)})`,
   );
-  const sinceDate = recentDays
+  // scheduleDate 是 date 类型：边界必须在纯 date 空间比较（参数传 YYYY-MM-DD + ::date 显式转型）。
+  // 传 Date 参数会按 timestamptz 比较，会话时区 Asia/Shanghai 下 date 被提升为「当天 00:00+08」，
+  // 比 UTC 零点参数早 8 小时 → 边界日整天被错误排除，且计数随请求时刻漂移。
+  const sinceDay = recentDays
     ? new Date(Date.now() - recentDays * 24 * 60 * 60 * 1000)
+        .toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" })
     : undefined;
   return Prisma.sql`
     a.status IN (3, 4)
     ${orgClause}
     ${campusId ? Prisma.sql`AND s."campusId" = ${campusId}` : Prisma.empty}
     ${classId ? Prisma.sql`AND s."classId" = ${classId}` : Prisma.empty}
-    ${sinceDate ? Prisma.sql`AND s."scheduleDate" >= ${sinceDate}` : Prisma.empty}
+    ${sinceDay ? Prisma.sql`AND s."scheduleDate" >= ${sinceDay}::date` : Prisma.empty}
     ${keyword ? Prisma.sql`AND EXISTS (SELECT 1 FROM students st WHERE st.id = a."studentId" AND st.name LIKE ${`%${keyword}%`})` : Prisma.empty}
     AND COALESCE((
       SELECT sum(CASE WHEN r.deduct > 0 THEN r.deduct ELSE s.deduct END)
@@ -407,8 +411,12 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
 }
 
 /** 仅统计待安排数量（用于侧边栏徽标）。SQL 聚合，绝不全量载入（见 buildPendingWhereSql 注释） */
-export async function countPendingAttendances(orgScope: OrgScopeInput, campusId?: string) {
-  const whereSql = buildPendingWhereSql(orgScope, { campusId });
+export async function countPendingAttendances(
+  orgScope: OrgScopeInput,
+  campusId?: string,
+  recentDays?: number,
+) {
+  const whereSql = buildPendingWhereSql(orgScope, { campusId, recentDays });
   const rows = await prisma.$queryRaw<{ count: number }[]>`
     SELECT count(*)::int AS count
     FROM attendances a

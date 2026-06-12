@@ -3794,3 +3794,13 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ⑤ prod 部署 + 迁移 10/10 + 代理 200 + 幂等 scanned=0 + UI 弹窗红章渲染截图
 - [x] ⑥（插队 P0）prod OOM 重启循环：remedials/pending count/list 全量载入 30.5 万行 → SQL 下推重写；prod countOnly 541ms/峰值 223MiB/30 分钟零 OOM。见 lessons #281
 - **结果**：双修复 prod 已上线（0ed05b1 + e90076a）；contractSealUrl 外链清零，旧 CDN 依赖解除；新公章 PDF 盖章恢复
+
+## 待补课 count「校区+最近30天」默认口径统一 (2026-06-12)
+**背景**：P0 修复后 list 页（PendingTab）已默认 campusId+30 天，但三个 count 消费端仍全量计数（30.5 万对用户无意义、永远 99+，且与列表默认显示不一致）。用户拍板按此完善设计。
+- [x] ① 常量单一来源 PENDING_REMEDIAL_DEFAULT_RECENT_DAYS=30（schemas/class.ts，前后端共用）
+- [x] ② countPendingAttendances 加 recentDays 参数 + route countOnly 透传
+- [x] ③ 三消费端统一带 recentDays=30：sidebar 徽标 / 补课管理 tab 徽标 / 首页 TodoCard（home-summary）
+- [x] ④ 顺手修隐藏 bug：date 列 vs Date 参数 timestamptz 提升（Asia/Shanghai 会话时区把边界日整天吞掉），改 YYYY-MM-DD 字符串 + ::date 纯 date 空间比较。见 lessons #282
+- [x] ⑤ dev 验证 5/5（verify-pending-count-window-dev.mjs：API vs psql 逐值对照 + list/count 同口径）+ Playwright 拦截确认徽标/列表请求都带 recentDays=30
+- [x] ⑥ prod 部署 + verify-pending-count-window-prod.mjs 5/5 全绿（全局 14897/304992、校区 3847 逐值吻合、前端 13 个 countOnly 请求全带参）
+- **结果**：count 与列表默认筛选完全同口径；无 recentDays 行为不变（列表「全部」选项语义保留）

@@ -152,6 +152,13 @@ export const remedialQuerySchema = paginationSchema.extend({
 });
 
 /** 待安排补课查询（请假/缺课 且未安排活跃补课） */
+/**
+ * 「待安排补课」默认时间窗（天）— 列表默认筛选与各处 count 徽标统一口径。
+ * 消费端：pending-tab 列表默认值 / sidebar 徽标 / 补课管理 tab 徽标 / 首页 TodoCard。
+ * 迁移数据存量考勤 30 万+，不带时间窗的全量计数对用户无意义（永远 99+）。
+ */
+export const PENDING_REMEDIAL_DEFAULT_RECENT_DAYS = 30;
+
 export const pendingRemedialQuerySchema = paginationSchema.extend({
   campusId: z.string().optional(),
   classId: z.string().optional(),
