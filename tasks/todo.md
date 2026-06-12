@@ -72,6 +72,7 @@ Codex 独立 diff review 发现「修复贯彻不彻底」的残留（正是 les
 - **新发现并已修复（低危横向越权）**：`homeworks/route.ts`（mini）+ `/api/homeworks`（PC）的 `classId` 教师列表分支原只走 `queryHomeworks(classId, orgScope,…)`，**缺 owns-class 校验** → 同 org 内任意非特权员工可传任意 classId 读他班作业列表（标题/内容/布置附件/学生数 `_count`，不含学生姓名/提交/成绩）。
   - **修复**：新增 `homework.service.ts:assertTeacherOwnsClass(classId, userId)`（与 `assertTeacherOwnsHomework` 同链路）；mini + PC 两端路由（lessons #268 同类端点全扫）加 `isPrivilegedForRowFilter` 分支——非特权角色须为本班教师，mini 端额外补 `userType=staff` 守卫。
   - 验证：`verify-homework-list-ownsclass-dev.mjs` 4/4 全绿（非本班教师 403 / 本班教师 200 / 特权 campus_admin 200 / 家长 403）+ 回归 `verify-mini-homework-authz-dev.mjs` 全绿 + tsc 0 错。PC 端共用同一 helper 与分支，代码对称为证。
+  - **prod 已上线（2026-06-12，commit a857583）**：`verify-homework-list-ownsclass-prod.mjs` 3/3 全绿（容器内手搓 HS256 + fetch localhost，secret 不出容器：非本班教师 403 / 本班教师 200 / 特权 200）+ 七牛回调端点伪造 POST 仍 401（fail-closed 不回归）+ health 200。
 
 **② 七牛回调反代 URL 一致性 — 已修复（防御性），但原根因判断被实测推翻**
 - **当前状态无漏洞**：全仓 3 个 `generateUploadToken` 调用方（PC `upload/token` + mini `upload/token` + `upload.service.ts`）**均不传 callbackUrl** → 七牛根本不会回调 → `/api/upload/callback` 是 fail-closed 死端点；伪造 POST 走 `verifyQiniuCallback` 验签失败 401。
