@@ -95,6 +95,12 @@ const schema = z.object({
   QINIU_SECRET_KEY: z.string().default(""),
   QINIU_BUCKET: z.string().default(""),
   QINIU_CDN_URL: z.string().default(""),
+  // 上传回调固定公网 URL（如 https://ems.ben-le.cn/api/upload/callback）。
+  // 不配=不启用回调（当前默认）。一旦配置：① generateUploadToken 用它作 callbackUrl
+  // ② 验签端用它作 requestURI，与七牛签名端共用单一来源。
+  // 注：实测七牛 QBox 回调验签只签 path+query(+body)，host/scheme 不参与，故 Caddy 反代
+  // 的 host/scheme 漂移其实不破坏验签；本字段主要消除 query/路由前缀漂移的边界风险并统一来源。
+  QINIU_CALLBACK_URL: z.string().default(""),
 
   // ---- 业务阈值 ----
   CLASS_HOUR_LOW_THRESHOLD: z.coerce.number().int().positive().default(4),

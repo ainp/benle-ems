@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { withMiniAuth, assertParentOwnsStudent, type MiniAuthContext } from "@/lib/mini-auth";
 import { getMiniOrgScope } from "@/lib/mini-org-scope";
-import { queryHomeworks, getStudentHomeworks } from "@/services/homework.service";
-import { paginated, error } from "@/lib/api-response";
+import { isPrivilegedForRowFilter } from "@/lib/permissions";
+import { queryHomeworks, getStudentHomeworks, assertTeacherOwnsClass } from "@/services/homework.service";
+import { paginated, error, forbidden } from "@/lib/api-response";
 
 /**
  * GET /api/wechat/mini/homeworks
@@ -19,6 +20,12 @@ async function handleGet(request: NextRequest, ctx: MiniAuthContext) {
 
     const orgScope = await getMiniOrgScope(ctx);
     if (classId) {
+      // 教师视角：仅员工可查班级作业，且非特权角色须为本班教师（防同 org 跨班枚举作业列表）。
+      if (ctx.userType !== "staff") return forbidden("仅教师可查看班级作业");
+      if (!isPrivilegedForRowFilter(ctx.roles)) {
+        try { await assertTeacherOwnsClass(classId, ctx.userId); }
+        catch { return forbidden("非本班教师，无权查看该班作业"); }
+      }
       const result = await queryHomeworks(classId, orgScope, page, pageSize, 1); // 只返回已发布
       return paginated(result.data, result.total, result.page, result.pageSize);
     }

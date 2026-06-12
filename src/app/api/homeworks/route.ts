@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
+import { isPrivilegedForRowFilter } from "@/lib/permissions";
 import { createHomeworkSchemaV2 } from "@/schemas/homework";
-import { createHomework, queryHomeworks } from "@/services/homework.service";
-import { success, paginated, error } from "@/lib/api-response";
+import { createHomework, queryHomeworks, assertTeacherOwnsClass } from "@/services/homework.service";
+import { success, paginated, error, forbidden } from "@/lib/api-response";
 
 /** GET /api/homeworks?classId&status&page&pageSize — 查询班级作业列表 */
 async function handleGet(request: NextRequest, ctx: AuthContext) {
@@ -14,6 +15,12 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
     const page = Number(sp.get("page") || 1);
     const pageSize = Number(sp.get("pageSize") || 20);
     const status = sp.get("status") !== null ? Number(sp.get("status")) : undefined;
+
+    // 非特权角色须为本班教师（与 mini 端一致，防同 org 跨班枚举作业列表）。
+    if (!isPrivilegedForRowFilter(ctx.roles)) {
+      try { await assertTeacherOwnsClass(classId, ctx.userId); }
+      catch { return forbidden("非本班教师，无权查看该班作业"); }
+    }
 
     const result = await queryHomeworks(classId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll }, page, pageSize, status);
     return paginated(result.data, result.total, result.page, result.pageSize);

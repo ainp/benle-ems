@@ -58,7 +58,32 @@ Codex 独立 diff review 发现「修复贯彻不彻底」的残留（正是 les
 ### ⚠️ 待办（提交前/提交后）
 - [ ] 统一提交（用户要求 P1+P2+P3 一起提交）
 - [ ] prod 验证 + 部署（本批仅 dev；P3-1/P3-2 money 路径 prod 上线后建议构造真实小额回调 smoke）
-- [ ] 观察点：mini 全量 IDOR 审计（my-classes/notifications/leads 本次未触及，Codex 建议）；七牛回调反代 URL 一致性（若启用 callbackUrl）
+- [x] 观察点：mini 全量 IDOR 审计 + 七牛回调反代 URL 一致性 —— 已审计完成（2026-06-11），结论见下方「观察点审计结论」。
+
+### ✅ 观察点审计结论（2026-06-11）
+
+**① mini 全量 IDOR 审计（28 路由全扫）— 无新增漏洞，1 个低危观察点**
+- Codex 点名的 `my-classes` / `notifications`(+`[id]/read`) / `leads`(today/unfollowed/board/counts/`[id]`) 三条线**全部干净**：
+  - `my-classes`：`classTeacher.findMany({ where:{ userId: ctx.userId } })` 锁本人，无法传 classId 越权。
+  - `notifications` GET / `[id]/read`：owner where 强制 `userType=parent?memberUserId:userId`，`markNotificationRead` 用 `updateMany({where:{id,...owner}})` 行级闭合。
+  - `leads` 全线：`assertMarketingRole` 角色守卫 + `getMiniSalesScope`（纯 sales 锁 userId）+ `getMiniOrgScope` 双源 union org 过滤；`leads/[id]` 额外 `lead.salesUserId !== salesScope → 403`。
+- 其余路由复核同样到位：`approvals`/`approvals/[orderId]`（staff 守卫 + org）、`my-students`（memberUserId 锁本人）、`homework-attachments/[id]`(+annotate)（`assertTeacherOwnsAttachment`）、`schoolin/*`（`assertSchoolInSalesRole` + org scope）、`follow-ups`（`assertCampusOrgAccess` + 销售线索归属）、`upload/token`、`account-unbind`、`me/workbench`、`me/report-kpi`。
+- R1 修复在位复核通过：`homeworks` 家长线（`assertParentOwnsStudent` + `assertStudentInHomeworkClass` 合取）、`submissions`/`grade`（`assertTeacherOwnsHomework`）。
+- **新发现并已修复（低危横向越权）**：`homeworks/route.ts`（mini）+ `/api/homeworks`（PC）的 `classId` 教师列表分支原只走 `queryHomeworks(classId, orgScope,…)`，**缺 owns-class 校验** → 同 org 内任意非特权员工可传任意 classId 读他班作业列表（标题/内容/布置附件/学生数 `_count`，不含学生姓名/提交/成绩）。
+  - **修复**：新增 `homework.service.ts:assertTeacherOwnsClass(classId, userId)`（与 `assertTeacherOwnsHomework` 同链路）；mini + PC 两端路由（lessons #268 同类端点全扫）加 `isPrivilegedForRowFilter` 分支——非特权角色须为本班教师，mini 端额外补 `userType=staff` 守卫。
+  - 验证：`verify-homework-list-ownsclass-dev.mjs` 4/4 全绿（非本班教师 403 / 本班教师 200 / 特权 campus_admin 200 / 家长 403）+ 回归 `verify-mini-homework-authz-dev.mjs` 全绿 + tsc 0 错。PC 端共用同一 helper 与分支，代码对称为证。
+
+**② 七牛回调反代 URL 一致性 — 已修复（防御性），但原根因判断被实测推翻**
+- **当前状态无漏洞**：全仓 3 个 `generateUploadToken` 调用方（PC `upload/token` + mini `upload/token` + `upload.service.ts`）**均不传 callbackUrl** → 七牛根本不会回调 → `/api/upload/callback` 是 fail-closed 死端点；伪造 POST 走 `verifyQiniuCallback` 验签失败 401。
+- **⚠️ 原根因判断纠错（实测）**：之前判断「Caddy 反代 scheme/host 漂移 → HMAC 验签恒失败」**不成立**。容器内七牛 SDK 签名/验签往返实测（`docker exec app-claude node`，AK/SK 真实）验签敏感维度：
+  - `sameExact=true` / `diffHostScheme=true` / `diffPath=false` / `extraQuery=false` / `diffBody=false`
+  - 即七牛 QBox 回调验签只签 **path+query(+body)，host/scheme 不参与**。Caddy `reverse_proxy app-claude:3000` 不改 path → 即便用 `nextUrl.href`，验签 path 一致也能通过。原担忧是 pattern-match 到「反代 host 漂移」常见模式，但七牛算法不签 host，前提错误。
+- **修复仍保留（定位调整为防御性加固，非修 bug）**：
+  - 新增可选 env `QINIU_CALLBACK_URL`（固定公网回调地址，默认空=不启用）。
+  - `generateUploadToken`：callbackUrl 缺省回退到它 → **提供"启用回调"的标准配置入口**（此前无任何地方设 callbackUrl，回调功能根本无法启用）。
+  - `upload/callback` 路由：验签 requestURI 用 `QINIU_CALLBACK_URL || request.nextUrl.href` → 把回调地址统一到单一来源，消除 query/未来路由前缀漂移的边界风险。
+  - 当前未启用场景行为零变化；env 注释/路由注释已写明"host/scheme 不参与验签"的实测结论。
+- 验证：`/tmp/qiniu-probe.cjs`（5 维度敏感性探测）+ tsc 0 错。
 
 ### 观察点（待业务确认，非漏洞）
 - classes 入班 teacher 跨班权限范围

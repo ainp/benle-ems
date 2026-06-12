@@ -7,6 +7,8 @@ const QINIU_SECRET_KEY = env.QINIU_SECRET_KEY;
 export const QINIU_BUCKET = env.QINIU_BUCKET || "ems";
 /** 七牛 CDN 域名，如 https://cdn.ems.ben-le.cn */
 export const QINIU_CDN_URL = env.QINIU_CDN_URL;
+/** 上传回调固定公网 URL（空=不启用回调）。签名端与验签端共用此常量，统一回调地址来源 */
+export const QINIU_CALLBACK_URL = env.QINIU_CALLBACK_URL;
 
 /* ───── SDK 实例 ───── */
 const mac = new qiniu.auth.digest.Mac(QINIU_ACCESS_KEY, QINIU_SECRET_KEY);
@@ -76,7 +78,8 @@ export function generateUploadToken(options: TokenOptions) {
   if (!isQiniuConfigured(false)) {
     throw new Error("七牛云未配置：请在环境变量中设置 QINIU_ACCESS_KEY 和 QINIU_SECRET_KEY");
   }
-  const { folder, contentType, fileSize, expires = 1800, callbackUrl } = options;
+  // callbackUrl 缺省回退到 env 固定公网 URL（QINIU_CALLBACK_URL 为空时仍不启用回调）
+  const { folder, contentType, fileSize, expires = 1800, callbackUrl = QINIU_CALLBACK_URL || undefined } = options;
 
   // 生成唯一 key: folder/YYYYMMDD/randomHex.ext
   const ext = getExtFromMime(contentType);

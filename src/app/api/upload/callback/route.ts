@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyQiniuCallback } from "@/lib/qiniu";
+import { verifyQiniuCallback, QINIU_CALLBACK_URL } from "@/lib/qiniu";
 
 /**
  * POST /api/upload/callback — 七牛云上传回调（可选）
@@ -12,11 +12,15 @@ import { verifyQiniuCallback } from "@/lib/qiniu";
  */
 export async function POST(request: NextRequest) {
   try {
-    // 验签需要原始 body 字符串 + 完整回调 URL + Authorization 头。
+    // 验签需要原始 body 字符串 + 回调 URL + Authorization 头。
+    // requestURI 优先用 env 固定公网 URL（与七牛签名端的 callbackUrl 同一来源），未配置回退 nextUrl.href。
+    // 注：七牛 QBox 回调验签只签 path+query(+body)，host/scheme 不参与（已实测），故反代 host 漂移
+    // 本身不破坏验签；固定 URL 主要消除 query/路由前缀漂移的边界风险，并让回调地址单一可控。
     const rawBody = await request.text();
     const contentType = request.headers.get("Content-Type") || "application/json";
+    const requestURI = QINIU_CALLBACK_URL || request.nextUrl.href;
     const ok = verifyQiniuCallback(
-      request.nextUrl.href,
+      requestURI,
       rawBody,
       request.headers.get("Authorization"),
       contentType.split(";")[0].trim(),

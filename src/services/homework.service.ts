@@ -563,6 +563,24 @@ export async function assertTeacherOwnsHomework(homeworkId: string, userId: stri
 }
 
 /**
+ * 教师行级校验：userId 必须是 classId 班级的在册教师。
+ *
+ * 与 assertTeacherOwnsHomework 同链路，但入口是 classId（作业列表查询场景）。
+ * queryHomeworks 仅做 org 过滤，缺本班教师校验 → 同 org 内任意非特权员工可传任意 classId
+ * 读他班作业列表。调用方在非特权角色（isPrivilegedForRowFilter=false）时调用；特权角色放行。
+ */
+export async function assertTeacherOwnsClass(classId: string, userId: string) {
+  const cls = await prisma.class.findUnique({
+    where: { id: classId },
+    select: { teachers: { select: { userId: true } } },
+  });
+  if (!cls) throw new Error("班级不存在");
+  const isTeacher = cls.teachers.some((t) => t.userId === userId);
+  if (!isTeacher) throw new Error("非本班教师，无权查看该班作业");
+  return cls;
+}
+
+/**
  * 校验 studentId 是 homework 所属班级的在读学生（status=1）。
  *
  * 家长侧：仅"自己孩子属于我"（assertParentOwnsStudent）不够——还须该孩子在该作业的班级，
