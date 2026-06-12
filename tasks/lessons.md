@@ -3127,3 +3127,8 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 **惨况**：待补课 count 统一「最近 30 天」口径时，API 计数比 psql 基准恒少一截（14651 vs 14897，差值恰好 = 边界日全天 246 条），且差值随请求时刻漂移。`scheduleDate` 是 **date 类型**，Prisma 把 JS Date 参数按 timestamptz 发送；会话时区 Asia/Shanghai 下 `date >= timestamptz` 比较时 date 被提升为「当天 00:00+08」= UTC 前一天 16:00，比 UTC 零点参数早 8 小时 → 边界日整天被错误排除。psql 手写字符串基准却被 PG 转成 date 比较 → 含边界日，两边对不上。
 **修复**：边界改传 `YYYY-MM-DD` 字符串 + SQL 里 `${sinceDay}::date` 显式转型，比较全程留在 date 空间；北京日历日用 `toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" })` 计算（确定性，不依赖容器 TZ）。
 **教训**：① **对 date 类型列做范围过滤，参数绝不传 JS Date**——传 Date 即引入 timestamptz 提升 + 会话时区两个隐变量，结果随部署环境 TZ 漂移；统一传日期字符串 + `::date`。② 验证脚本与 service 必须**同算法构造边界**再和 psql 对照，否则口径差会伪装成实现 bug（或反过来掩盖真 bug——本例正是靠逐值对照揪出来的）。③ dev Prisma 现已走非 superuser `ems_app`（RLS deny-by-default），容器内裸 `new PrismaClient()` 无 org 上下文查任何表都是 0 行，做最小对照实验时别误判成「没数据」。关联 [[lessons #140]]（时区 timestamptz→timestamp 漂移）[[lessons #281]]（本口径的 OOM 前史）。
+
+### #283 入口收编（删冗余 Tab/页面）必须先做「能力等价盘点」，逐操作对照而非看一眼像就删 (2026-06-12)
+**场景**：删系统设置「收款账户」Tab（与校区管理行内弹窗重复）。第一轮只补了弹窗缺的「删除」按钮就认为等价，Codex stop-gate 指出仍不等价：弹窗每渠道只渲染 primary 一行（`rows.find(status===1) ?? rows[0]`），同渠道多账户（轮换池 weight 场景）其余账户**不可见不可管理**；且已有账户时「新增」按钮不渲染，无法再加第二个轮换池账户。
+**反模式**：被收编入口是"摘要视图"（只展示主记录/happy path），删掉全量入口后摘要视图被迫升格为唯一管理入口，隐藏行变成不可达数据。
+**规则**：删冗余入口前列两边的**操作×数据范围矩阵**逐格对照：增（任意状态下可达？）/删/改/启停 × 单条/全量（多记录全部可见？）。"被收编方代码里出现 `?? rows[0]`、`find(...)`、`primary` 这类挑一条展示的写法"就是不等价的强信号。补齐后用验证脚本造多记录数据实测（临时建→断言→清理），不要只用现存 1:1 数据验证。

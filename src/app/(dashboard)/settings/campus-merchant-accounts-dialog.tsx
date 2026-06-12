@@ -11,11 +11,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { Plus, Pencil, ToggleLeft, ToggleRight, Loader2 } from "lucide-react";
+import { Plus, Pencil, ToggleLeft, ToggleRight, Trash2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { MerchantAccountFormDialog } from "./merchant-account-form-dialog";
-import type { AccountRow } from "./merchant-accounts-tab";
+import type { AccountRow } from "./merchant-account-types";
 
 const CHANNELS = [
   { key: "wechat", label: "微信支付" },
@@ -117,6 +117,18 @@ export function CampusMerchantAccountsDialog({ open, onOpenChange, campus }: Pro
     }
   }
 
+  async function handleDelete(item: AccountRow) {
+    if (!confirm(`确定删除收款账户「${item.name}」吗？`)) return;
+    const res = await fetch(`/api/merchant-accounts?id=${item.id}`, { method: "DELETE" });
+    const json = await res.json();
+    if (json.success) {
+      toast.success("已删除");
+      load();
+    } else {
+      toast.error(json.error?.message ?? "删除失败");
+    }
+  }
+
   function openCreate(channel: ChannelKey) {
     setEditing(null);
     setPresetChannel(channel);
@@ -144,9 +156,8 @@ export function CampusMerchantAccountsDialog({ open, onOpenChange, campus }: Pro
           ) : (
             <div className="space-y-5">
               {CHANNELS.map((ch) => {
-                // 同渠道可能多账户（极少）；优先展示启用的，否则第一条
+                // 渲染该渠道全部账户（同渠道多账户=轮换池场景，必须每条都可管理，不能只展示一条）
                 const rows = accounts.filter((a) => a.channel === ch.key);
-                const primary = rows.find((a) => a.status === 1) ?? rows[0] ?? null;
                 const poolSize = realPoolSize(ch.key);
                 const rotOn = rotation?.[ch.key] ?? true;
                 return (
@@ -154,7 +165,7 @@ export function CampusMerchantAccountsDialog({ open, onOpenChange, campus }: Pro
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <Badge variant="outline">{ch.label}</Badge>
-                        {!primary && <span className="text-xs text-muted-foreground">尚未配置</span>}
+                        {rows.length === 0 && <span className="text-xs text-muted-foreground">尚未配置</span>}
                       </div>
                       {/* 集团级轮换开关 */}
                       <div className="flex items-center gap-2">
@@ -168,39 +179,42 @@ export function CampusMerchantAccountsDialog({ open, onOpenChange, campus }: Pro
                       </div>
                     </div>
 
-                    {/* 账户行 */}
-                    {primary ? (
-                      <div className="flex items-center justify-between text-sm">
+                    {/* 账户行（全量；旧系统设置 Tab 下线后此处是唯一管理入口） */}
+                    {rows.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between text-sm">
                         <div className="space-y-0.5">
-                          <div className="font-medium">{primary.name}</div>
+                          <div className="font-medium">{item.name}</div>
                           <div className="text-xs">
-                            {primary.credentialRef
-                              ? <>凭证 <code className="text-xs">{primary.credentialRef}</code></>
+                            {item.credentialRef
+                              ? <>凭证 <code className="text-xs">{item.credentialRef}</code></>
                               : <span className="text-destructive">未配置凭证（将回退全局商户）</span>}
                             <span className="text-muted-foreground ml-2">
-                              限额 {fmtLimit(primary.dailyLimitCents)} / {fmtLimit(primary.monthlyLimitCents)}
+                              限额 {fmtLimit(item.dailyLimitCents)} / {fmtLimit(item.monthlyLimitCents)}
                             </span>
                           </div>
                         </div>
                         <div className="flex items-center gap-1">
-                          <Badge variant={primary.status === 1 ? "default" : "secondary"} className="text-xs">
-                            {primary.status === 1 ? "启用" : "停用"}
+                          <Badge variant={item.status === 1 ? "default" : "secondary"} className="text-xs">
+                            {item.status === 1 ? "启用" : "停用"}
                           </Badge>
-                          <Button variant="ghost" size="sm" className="h-7" onClick={() => openEdit(primary)}>
+                          <Button variant="ghost" size="sm" className="h-7" onClick={() => openEdit(item)}>
                             <Pencil className="mr-1 h-3 w-3" />编辑
                           </Button>
-                          <Button variant="ghost" size="sm" className="h-7" onClick={() => toggleStatus(primary)}>
-                            {primary.status === 1
+                          <Button variant="ghost" size="sm" className="h-7" onClick={() => toggleStatus(item)}>
+                            {item.status === 1
                               ? <><ToggleRight className="mr-1 h-3 w-3" />停用</>
                               : <><ToggleLeft className="mr-1 h-3 w-3" />启用</>}
                           </Button>
+                          <Button variant="ghost" size="sm" className="h-7 text-destructive" onClick={() => handleDelete(item)}>
+                            <Trash2 className="mr-1 h-3 w-3" />删除
+                          </Button>
                         </div>
                       </div>
-                    ) : (
-                      <Button variant="outline" size="sm" onClick={() => openCreate(ch.key)}>
-                        <Plus className="mr-1 h-3 w-3" />新增{ch.label}账户
-                      </Button>
-                    )}
+                    ))}
+                    {/* 新增常驻：同渠道可加多账户（轮换池） */}
+                    <Button variant={rows.length === 0 ? "outline" : "ghost"} size="sm" className={rows.length === 0 ? undefined : "h-7 text-muted-foreground"} onClick={() => openCreate(ch.key)}>
+                      <Plus className="mr-1 h-3 w-3" />新增{ch.label}账户
+                    </Button>
 
                     {/* 轮换生效提示 */}
                     <p className="text-xs text-muted-foreground">

@@ -3804,3 +3804,24 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ⑤ dev 验证 5/5（verify-pending-count-window-dev.mjs：API vs psql 逐值对照 + list/count 同口径）+ Playwright 拦截确认徽标/列表请求都带 recentDays=30
 - [x] ⑥ prod 部署 + verify-pending-count-window-prod.mjs 5/5 全绿（全局 14897/304992、校区 3847 逐值吻合、前端 13 个 countOnly 请求全带参）
 - **结果**：count 与列表默认筛选完全同口径；无 recentDays 行为不变（列表「全部」选项语义保留）
+
+## 七牛 IAM 子账号换钥 — dev 侧闭环 (2026-06-12)
+**背景**：上次安全审计遗留「dev/prod 共用根账号 AK/SK」：bucket 虽分 ems-dev/ems-prod，但本地与 VPS 配的是同一对根密钥（`0dolf.../DByfY...`），dev 泄露=prod 全量可读删。
+- [x] ① 用户在七牛控制台 IAM 建策略 `BenleEmsDevFull`（仅 Kodo + 仅 ems-dev 空间 + 全操作）+ 子用户 `ems-dev` 绑定，拿到独立 AK/SK（`IAM-` 前缀）
+- [x] ② `.env.development.local:52-53` 换子账号密钥（用户操作）；compose `up -d --no-deps app-claude` recreate 注入（QINIU_* 走 compose 插值，`docker restart` 不重读 env）
+- [x] ③ `verify-qiniu-dev-e2e.mjs` 全绿：容器 env / /api/upload 真传 / privateDownloadUrl 签名（token=IAM-... CDN 直拉 200，证明 IAM 密钥兼容上传凭证+私有下载签名）/ 测试对象删除
+- [x] ④ prod 同方案完成：用户建 `ems-prod` 子账号并换 VPS `/opt/ems/.env.production.local:41-42`（AK=`IAM-_t***`，与 dev `IAM-bm***` 独立）+ 本地镜像同步 + `deploy.sh prod encrypt` 刷新 .enc + VPS `up -d --no-deps app-claude` recreate（~5s 恢复 healthy）
+- [x] ⑤ prod 容器内验证 4/4 全绿（verify-qiniu-iam-prod.cjs docker cp 进容器跑：上传 200 / CDN 签名直拉 200 token=IAM- / 删除 200 / **越权反测 prod 子账号访问 ems-dev 被 403 拒**，bucket 隔离实证生效）
+- [x] ⑥ 根密钥 `0dolfMT8...` 已停用（七牛要求至少一对启用密钥 → 先「新增」第二对（仅留控制台从不流转）再停用旧对）；停用后 dev e2e + prod 容器内三链路复验全绿，证明 IAM 子账号密钥独立于根密钥状态
+- [ ] ⑦ 观察数日无异常后回「密钥管理」**删除**已停用的旧根密钥，泄露面彻底归零（待用户择期，控制台 1 分钟操作）
+- [x] **顺手修复 chromium 占位 token（用户拍板「修」）**：`.env.development:39` `CHROMIUM_TOKEN` 占位符字面量 `"<GENERATED..."` 致 healthcheck 401 unhealthy 两周（prod 不受影响，token-len=64 healthy）。`openssl rand -hex 32` 写 `.env.development.local` 覆盖（模板注释本来就要求 .local 覆盖）+ recreate chromium/app → 双容器 healthy + 周报 PDF e2e 渲染 200 application/pdf 342KB（app→browserless ws?token= 链路实证）
+
+## 系统设置「收款账户」Tab 下线收编 (2026-06-12)
+**背景**：校区管理每行已有「收款账户」入口（弹窗，P2-A），系统设置顶部「收款账户」Tab（P1 全量列表）功能重复。用户拍板删 Tab。
+- [x] ① settings/page.tsx 移除 merchant-accounts TabsTrigger/TabsContent/import + 旧深链/持久化 tab=merchant-accounts 兜底回默认 tab（防空白内容区）
+- [x] ② AccountRow 类型抽到 merchant-account-types.ts（form-dialog / campus-dialog 共用），整删 merchant-accounts-tab.tsx
+- [x] ③ 功能保全：campus-merchant-accounts-dialog 补「删除」按钮（原 Tab 独有能力，复用 DELETE /api/merchant-accounts）
+- [x] ③b（Codex stop-gate 指出能力不等价后补）弹窗改渲染该渠道**全部账户行**（原只显示 primary 一条，同渠道多账户=轮换池场景其余账户不可见不可管理）+「新增」按钮常驻（原已有账户时新增入口丢失，无法再加轮换池账户）
+- [x] ④ tsc 0 错 + eslint 0 警 + dev 验证 9/9 全绿（verify-merchant-tab-removal-dev.mjs：tab 移除/深链兜底/弹窗打开/删除按钮/**多账户全量渲染+新增常驻（临时账户建→断言→清理）**/底层 API 200）
+- [x] ⑤ prod 部署 ssh-deploy + verify-merchant-tab-removal-prod.mjs 只读 8/8 全绿（tab 移除/深链兜底/弹窗 编辑删除一一对应/新增常驻×2/API 200×30条）；5 容器 healthy
+- **结果**：收款账户管理唯一入口=校区管理行内弹窗；底层 API / 表单弹窗 / 轮换开关均不动
