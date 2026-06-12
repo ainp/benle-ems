@@ -140,6 +140,42 @@ export function generateUploadToken(options: TokenOptions) {
   };
 }
 
+/* ───── 服务端直传 ───── */
+
+/**
+ * 服务端把 Buffer 上传到七牛私有 Bucket（form 上传）。
+ *
+ * 用于服务端数据迁移/生成文件等场景（客户端上传走 generateUploadToken 直传）。
+ *
+ * @param buffer   文件内容
+ * @param key      bucket 内完整路径（如 "system/seals/20260612/abcd1234.png"）
+ * @param mimeType MIME 类型
+ * @returns 持久化用相对路径 `/api/file/{key}`（与 generateUploadToken 出口一致）
+ */
+export async function uploadBufferToQiniu(
+  buffer: Buffer,
+  key: string,
+  mimeType: string,
+): Promise<{ key: string; url: string }> {
+  if (!isQiniuConfigured(false)) {
+    throw new Error("七牛云未配置：请在环境变量中设置 QINIU_ACCESS_KEY 和 QINIU_SECRET_KEY");
+  }
+  const putPolicy = new qiniu.rs.PutPolicy({
+    scope: `${QINIU_BUCKET}:${key}`, // 指定 key，允许覆盖同名（幂等重跑）
+    expires: 600,
+  });
+  const token = putPolicy.uploadToken(mac);
+  const formUploader = new qiniu.form_up.FormUploader(config);
+  const putExtra = new qiniu.form_up.PutExtra();
+  putExtra.mimeType = mimeType;
+
+  const { data, resp } = await formUploader.put(token, key, buffer, putExtra);
+  if (resp.statusCode !== 200) {
+    throw new Error(`七牛上传失败 (HTTP ${resp.statusCode}): ${JSON.stringify(data).slice(0, 200)}`);
+  }
+  return { key, url: `/api/file/${key}` };
+}
+
 /* ───── MIME → 扩展名 ───── */
 const MIME_TO_EXT: Record<string, string> = {
   "image/jpeg": ".jpg",

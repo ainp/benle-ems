@@ -3784,3 +3784,11 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] **④ 活跃 AB 测试 helper 凭证 env 化**（`tests/e2e/ab/helpers/legacy-auth.ts`）：硬编码账号/密码改 `process.env.LEGACY_USERNAME`/`LEGACY_PASSWORD`（沿用既有 `LEGACY_DB_*` 约定）+ 惰性守卫（仅登录时校验抛错，不在模块顶层）；凭证写进 `.env.development.local`（已 gitignore）+ `playwright.config.ts` 用 dotenv 加载该文件供 AB 测试。`LEGACY_URL`/`LEGACY_API` 是公开 API 基址（research 文档已记载）非凭证，保留。tsc 0 错。
 - [x] **不碰（铁律）**：`prisma/seed.ts`（51 手机号是 `13800001xxx` 编造顺号假数据 + 固定 dev 密码）；`tests/**` + `verify-*.mjs` 约 200 文件的 dev seed 登录密码（打本地 dev、非 prod 凭证，改即破测试套件）。
 - 遗留：git **历史**旧 commit 仍含上述明文 —— 彻底抹除需 filter-repo/BFG + force-push main（重写已推送历史，风险大），单独决策、未默认执行。lessons #263。
+
+## 校区合同章迁移收编七牛 + PDF 公章 /api/file 修复 (2026-06-12)
+**背景**：迁移数据 contractSealUrl 存旧 CDN `statics.beloveddrama.com` 完整 URL，CSP img-src 无该域 → 编辑弹窗裂图；反向隐藏 bug：新上传公章存 `/api/file/{key}`，agreement-pdf 只认 http/data: 前缀 → 新公章 PDF 不盖章。方案 B（用户已批）。
+- [ ] ① lib/qiniu.ts 加服务端上传 helper uploadBufferToQiniu（form_up）
+- [ ] ② admin 路由 /api/admin/migrate-campus-seals（dry-run 默认；下载旧 CDN → 传 system/seals → contractSealUrl 改 /api/file/{key}）
+- [ ] ③ agreement-pdf.service.ts 公章预下载加 /api/file/ 分支（signAttachmentUrl 转签名 URL 再 fetch）
+- [ ] ④ dev 验证（迁移执行 + img 代理 200 + PDF 盖章 buffer）
+- [ ] ⑤ prod 部署 + 迁移 + 验证

@@ -7,6 +7,7 @@ import PDFDocument from "pdfkit";
 import path from "path";
 import { uploadFile } from "@/services/upload.service";
 import { prisma } from "@/lib/prisma";
+import { signAttachmentUrl } from "@/lib/qiniu";
 
 // A4 尺寸（pt）
 const PAGE_W = 595.28;
@@ -144,11 +145,13 @@ export async function generateAgreementPdf(agreementId: string): Promise<string>
   let sealBuffer: Buffer | null = null;
   if (campus.contractSealUrl) {
     try {
-      if (campus.contractSealUrl.startsWith("http")) {
-        const res = await fetch(campus.contractSealUrl);
+      // 私有 Bucket 相对路径 /api/file/{key} → 现签七牛 CDN URL（http 完整 URL / data: 不受影响）
+      const sealFetchUrl = signAttachmentUrl(campus.contractSealUrl);
+      if (sealFetchUrl.startsWith("http")) {
+        const res = await fetch(sealFetchUrl);
         if (res.ok) sealBuffer = Buffer.from(await res.arrayBuffer());
-      } else if (campus.contractSealUrl.startsWith("data:")) {
-        const base64 = campus.contractSealUrl.replace(/^data:image\/\w+;base64,/, "");
+      } else if (sealFetchUrl.startsWith("data:")) {
+        const base64 = sealFetchUrl.replace(/^data:image\/\w+;base64,/, "");
         sealBuffer = Buffer.from(base64, "base64");
       }
     } catch { /* 忽略公章下载失败 */ }
