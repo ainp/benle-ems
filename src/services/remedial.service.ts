@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { runScopedTx } from "@/lib/prisma-rls-context";
-import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
+import { withOrgScope, buildOrgScopeClause, type OrgScopeInput } from "@/lib/org-scope";
 import type {
   CreateRemedialInput,
   UpdateRemedialInput,
@@ -8,7 +8,7 @@ import type {
   PendingRemedialQueryInput,
   BatchCreateRemedialInput,
 } from "@/schemas/class";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import * as Balance from "./class-hour-balance.service";
 import { sendRemedialCompleteNotification } from "./wechat-notification.service";
 
@@ -277,36 +277,73 @@ export async function cancelRemedial(id: string, orgScope: OrgScopeInput) {
 }
 
 /**
+ * 「待安排补课」SQL 过滤条件共用构造（list + count 同口径）。
+ *
+ * ⚠️ 性能约束：prod 请假/缺课考勤 30 万+ 行，绝不能 findMany 全量载入内存再 JS 过滤
+ * （历史实现把 app 容器打到 1GiB cgroup OOM 重启循环）。
+ * 「未补满」判定（sum(active remedial effectiveDeduct) < schedule.deduct）下推到 SQL 子查询。
+ */
+function buildPendingWhereSql(
+  orgScope: OrgScopeInput,
+  filters: { campusId?: string; classId?: string; keyword?: string; recentDays?: number },
+): Prisma.Sql {
+  const { campusId, classId, keyword, recentDays } = filters;
+  const orgClause = buildOrgScopeClause(
+    orgScope,
+    (ids) => Prisma.sql`AND a."organizationId" IN (${Prisma.join(ids)})`,
+  );
+  const sinceDate = recentDays
+    ? new Date(Date.now() - recentDays * 24 * 60 * 60 * 1000)
+    : undefined;
+  return Prisma.sql`
+    a.status IN (3, 4)
+    ${orgClause}
+    ${campusId ? Prisma.sql`AND s."campusId" = ${campusId}` : Prisma.empty}
+    ${classId ? Prisma.sql`AND s."classId" = ${classId}` : Prisma.empty}
+    ${sinceDate ? Prisma.sql`AND s."scheduleDate" >= ${sinceDate}` : Prisma.empty}
+    ${keyword ? Prisma.sql`AND EXISTS (SELECT 1 FROM students st WHERE st.id = a."studentId" AND st.name LIKE ${`%${keyword}%`})` : Prisma.empty}
+    AND COALESCE((
+      SELECT sum(CASE WHEN r.deduct > 0 THEN r.deduct ELSE s.deduct END)
+      FROM remedials r
+      WHERE r."attendanceId" = a.id AND r.status IN (0, 1)
+    ), 0) < s.deduct`;
+}
+
+/**
  * 待安排补课列表：请假/缺课 且补课课时未补满的考勤
  * - status IN (3,4)：3=请假 4=缺课
- * - sum(active remedial deduct) < schedule.deduct
+ * - sum(active remedial deduct) < schedule.deduct（effectiveDeduct 口径，deduct=0 legacy 视为整课时）
  * - 按校区过滤（通过 attendance.schedule.campusId）
  */
 export async function listPendingAttendances(query: PendingRemedialQueryInput, orgScope: OrgScopeInput) {
   const { page = 1, pageSize = 20, campusId, classId, keyword, recentDays, countOnly } = query;
 
-  // Attendance 有 organizationId 直列 → withOrgScope 过滤
-  const attendanceWhere: Prisma.AttendanceWhereInput = withOrgScope(
-    { status: { in: [3, 4] } },
-    orgScope,
-  );
+  const whereSql = buildPendingWhereSql(orgScope, { campusId, classId, keyword, recentDays });
 
-  if (keyword) attendanceWhere.student = { name: { contains: keyword } };
+  const countRows = await prisma.$queryRaw<{ count: number }[]>`
+    SELECT count(*)::int AS count
+    FROM attendances a
+    JOIN schedules s ON s.id = a."scheduleId"
+    WHERE ${whereSql}`;
+  const total = countRows[0]?.count ?? 0;
 
-  if (campusId || classId || recentDays) {
-    const sinceDate = recentDays
-      ? new Date(Date.now() - recentDays * 24 * 60 * 60 * 1000)
-      : undefined;
-    attendanceWhere.schedule = {
-      ...(campusId ? { campusId } : {}),
-      ...(classId ? { classId } : {}),
-      ...(sinceDate ? { scheduleDate: { gte: sinceDate } } : {}),
-    };
+  // countOnly 模式：仅返回总数
+  if (countOnly) {
+    return { data: [], total };
   }
 
-  // 查询所有请假/缺课考勤（含活跃补课记录和排课 deduct）
-  const allData = await prisma.attendance.findMany({
-    where: attendanceWhere,
+  // SQL 内排序 + 分页拿当页 id，再按 id 取关联详情（单页 pageSize 行，内存可控）
+  const idRows = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT a.id
+    FROM attendances a
+    JOIN schedules s ON s.id = a."scheduleId"
+    WHERE ${whereSql}
+    ORDER BY s."scheduleDate" DESC, a."createdAt" DESC, a.id DESC
+    LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+  const pageIds = idRows.map((r) => r.id);
+
+  const pageData = await prisma.attendance.findMany({
+    where: { id: { in: pageIds } },
     include: {
       student: { select: { id: true, name: true, mobile: true } },
       schedule: {
@@ -326,26 +363,10 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
         select: { deduct: true },
       },
     },
-    orderBy: [{ schedule: { scheduleDate: "desc" } }, { createdAt: "desc" }],
   });
-
-  // 后置过滤：只保留补课课时未补满的记录
-  const filtered = allData.filter((a) => {
-    const origDeduct = a.schedule.deduct;
-    const sumRemedied = a.remedials.reduce(
-      (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
-    );
-    return sumRemedied < origDeduct;
-  });
-
-  // countOnly 模式：仅返回总数
-  if (countOnly) {
-    return { data: [], total: filtered.length };
-  }
-
-  // 手动分页
-  const total = filtered.length;
-  const paged = filtered.slice((page - 1) * pageSize, page * pageSize);
+  // findMany(id IN) 不保序 → 按 SQL 排序结果重排
+  const byId = new Map(pageData.map((a) => [a.id, a]));
+  const paged = pageIds.map((id) => byId.get(id)).filter((a) => a !== undefined);
 
   // 附带每个学生该课程当前总剩余课时（用于前端校验是否够扣）
   const balanceKeys = new Map<string, { studentId: string; courseId: string }>();
@@ -385,34 +406,15 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
   return { data: enriched, total };
 }
 
-/** 仅统计待安排数量（用于侧边栏徽标） */
+/** 仅统计待安排数量（用于侧边栏徽标）。SQL 聚合，绝不全量载入（见 buildPendingWhereSql 注释） */
 export async function countPendingAttendances(orgScope: OrgScopeInput, campusId?: string) {
-  // 查询所有请假/缺课考勤 + 活跃补课 deduct（Attendance withOrgScope）
-  const attendances = await prisma.attendance.findMany({
-    where: withOrgScope(
-      {
-        status: { in: [3, 4] },
-        ...(campusId ? { schedule: { campusId } } : {}),
-      },
-      orgScope,
-    ),
-    select: {
-      schedule: { select: { deduct: true } },
-      remedials: {
-        where: { status: { in: [0, 1] } },
-        select: { deduct: true },
-      },
-    },
-  });
-
-  // 后置过滤计数
-  return attendances.filter((a) => {
-    const origDeduct = a.schedule.deduct;
-    const sumRemedied = a.remedials.reduce(
-      (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
-    );
-    return sumRemedied < origDeduct;
-  }).length;
+  const whereSql = buildPendingWhereSql(orgScope, { campusId });
+  const rows = await prisma.$queryRaw<{ count: number }[]>`
+    SELECT count(*)::int AS count
+    FROM attendances a
+    JOIN schedules s ON s.id = a."scheduleId"
+    WHERE ${whereSql}`;
+  return rows[0]?.count ?? 0;
 }
 
 /**
