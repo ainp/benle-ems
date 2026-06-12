@@ -41,3 +41,26 @@
 - 体育中心 credentialRef 仍空，绝不借印象城凭证。
 - 开关 off 强制本校自收，绝不静默回退全局商户造假账。
 - 人工指定收款账户在 off 时必须失效（一致性，复用既有「不在池内」守卫）。
+
+## 五、上线后运维修复（2026-06-12）
+
+### 5.1 Codex stop-review：轮换开关 API 跨组织读取防护（commit 19d8a12，prod 已部署）
+- getRotationEnabledMapByCampus / updateRotationEnabledByCampus 用全局 prisma（superuser
+  bypass RLS）读 campus，GET 仅 settings:read → 加盟商管理员可传任意 campusId 偷看别组织开关。
+- 修复：补 orgScope 显式校验（campus.organizationId 必须 ∈ 调用者 orgScope）。GET handler
+  传 ctx orgScope，PATCH 防御纵深也校验。dev 12/12（含 ③b 跨组织读取被拒）。
+- ⚠️ 既有同类 pre-existing：merchant-accounts GET（queryMerchantAccounts）同样 superuser
+  bypass RLS、注释写「RLS 自动隔离」但实际未隔离 → 待用户决定是否一并修。
+
+### 5.2 加盟商测试 credentialRef 清理 + dev/prod 数据对齐（用户指示）
+- 发现：prod 6 加盟商（东莞星河城/榆林高新/武汉中南/神木新村/神木黄庄/西安曲江）的收款账户
+  配了引用名，但 sops 里只有印象城的真实凭证、这些引用对应的 MERCHANT_*_* env 根本不存在
+  （测试遗留）→ 一旦真实支付，getConfig 读不到 env 会失败。它们实际应回退全局/印象城凭证。
+- prod：UPDATE 12 行（6 加盟商×2 渠道）引用名置 NULL，保留印象城旗舰 YINXIANGCHENG。
+  清后加盟商 org pool=0 → 退化本校自收 → 引用名 NULL → 走全局凭证（印象城）。账实回正。
+- dev：原 0 行（merchant_accounts 完全空）→ 按 prod 最终态补建 30 行（15 校区×2，印象城旗舰
+  配 YINXIANGCHENG，其余 NULL）。
+- 验证：LC_ALL=C 统一排序后 dev≡prod sha 完全相同（9d4492555576...），30 行逐行一致。
+- ⚠️ dev .env.development.local 无 MERCHANT_YINXIANGCHENG_* → dev 跑印象城真实支付路径会
+  读不到 env（dev 不真支付、轮换 verify 用独立 fixture，无实际影响；若要 dev 测真实印象城
+  支付需补 dev sops 凭证）。
