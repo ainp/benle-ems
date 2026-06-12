@@ -32,7 +32,10 @@
 - [x] dev 前端：verify-campus-merchant-dialog-dev.mjs 8/8（按钮→弹窗→Switch→toast→持久化）
 - [x] dev 脚本：merchant-cred.sh template/list/verify 三件套全绿（印象城三层校验长度全对）
 - [x] `tsc --noEmit` 0 错 + `npm run db:check-drift` 绿（无 schema 改动）
-- [ ] prod 部署 + 只读验证（开关默认 on 不改变现有行为）← 待用户确认部署时机
+- [x] prod 部署（commit d2376d0 → ssh-deploy exit 0 健康探测通过）+ 验证全绿：
+  merchant-cred 三层✓ + 5容器健康✓ + 印象城 credentialRef✓ + rotation_enabled 残留[]✓
+  + 新 API route 产物✓ + prod UI 弹窗 best-effort 5/5✓。开关默认 on → 零行为变化。
+  lessons #279 沉淀。
 
 ## 资金红线（不可破）
 - 体育中心 credentialRef 仍空，绝不借印象城凭证。
