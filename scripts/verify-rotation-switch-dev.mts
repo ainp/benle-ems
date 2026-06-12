@@ -32,7 +32,8 @@ async function main() {
   const tx = <T>(fn: (t: Tx) => Promise<T>) => runWithRlsBypass(() => runScopedTx(fn));
 
   let orgId = "", cX = "", cZ = "", cW = "", acctX = "", acctZ = "";
-  const ctx = { userId: "verify-rsw" };
+  // 写开关用 super_admin 等价 scope（PATCH 本就 super_admin only）
+  const ctx = { userId: "verify-rsw", orgScope: { orgIds: [] as string[], orgScopeAll: true } };
 
   try {
     // ===== fixture：org + cX(真实账户X) + cZ(真实账户Z) + cW(无账户) → pool=2 =====
@@ -50,8 +51,12 @@ async function main() {
     assert((await getRotationEnabled(orgId, "wechat")) === true, "① 无配置默认 true（保持历史行为）");
     await updateRotationEnabledByCampus(cX, "wechat", false, ctx);
     assert((await getRotationEnabled(orgId, "wechat")) === false, "② 写 false → false");
-    const map1 = await getRotationEnabledMapByCampus(cX);
+    const map1 = await getRotationEnabledMapByCampus(cX, { orgIds: [orgId], orgScopeAll: false });
     assert(map1?.wechat === false && map1?.alipay === true, "③ map = {wechat:false, alipay:true(默认)}");
+    // 跨组织读取防护（Codex stop-review）：orgScope 不含该 org → 抛错
+    let threwScope = false;
+    try { await getRotationEnabledMapByCampus(cX, { orgIds: ["__nonexistent_org__"], orgScopeAll: false }); } catch { threwScope = true; }
+    assert(threwScope, "③b 跨组织读取被拒（orgScope 不含该 org → 抛错）");
     await updateRotationEnabledByCampus(cX, "wechat", true, ctx);
     assert((await getRotationEnabled(orgId, "wechat")) === true, "④ 写 true → true");
 

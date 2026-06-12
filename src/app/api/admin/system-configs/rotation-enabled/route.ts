@@ -22,11 +22,11 @@ const updateSchema = z.object({
   enabled: z.boolean(),
 });
 
-async function handleGet(request: NextRequest, _ctx: AuthContext) {
+async function handleGet(request: NextRequest, ctx: AuthContext) {
   try {
     const campusId = request.nextUrl.searchParams.get("campusId");
     if (!campusId) return error("VALIDATION_ERROR", "缺少 campusId 参数", 400);
-    const map = await getRotationEnabledMapByCampus(campusId);
+    const map = await getRotationEnabledMapByCampus(campusId, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
     if (!map) return error("VALIDATION_ERROR", "该校区未归属任何集团（Organization）", 400);
     return success(map);
   } catch (e) {
@@ -42,7 +42,10 @@ async function handlePatch(request: NextRequest, ctx: AuthContext) {
     const parsed = updateSchema.safeParse(await request.json());
     if (!parsed.success) return error("VALIDATION_ERROR", parsed.error.issues[0].message, 400);
     const { campusId, channel, enabled } = parsed.data;
-    const result = await updateRotationEnabledByCampus(campusId, channel, enabled, { userId: ctx.userId });
+    const result = await updateRotationEnabledByCampus(campusId, channel, enabled, {
+      userId: ctx.userId,
+      orgScope: { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll },
+    });
     return success(result);
   } catch (e) {
     return error("INTERNAL_ERROR", e instanceof Error ? e.message : "更新轮换开关失败", 500);

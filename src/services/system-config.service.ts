@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { runScopedTx } from "@/lib/prisma-rls-context";
+import type { OrgScopeInput } from "@/lib/org-scope";
 
 /** 可接受全局 prisma 或事务客户端（事务内必须传 tx，否则触发「事务内禁用全局 prisma」守卫）。 */
 type DbClient = PrismaClient | Prisma.TransactionClient;
@@ -162,9 +163,12 @@ export async function getRotationEnabled(orgId: string, channel: "wechat" | "ali
 /**
  * 按校区读两个渠道的轮换开关（给 GET API / 校区弹窗用）。
  * 校区无 organizationId（理论上不该有）→ 返回 null，前端提示「该校区未归属集团」。
+ * 防跨组织读取（Codex stop-review）：这里用全局 prisma（superuser bypass RLS），必须显式校验
+ * campus.organizationId ∈ 调用者 orgScope，否则加盟商管理员可传任意 campusId 偷看别组织的开关。
  */
 export async function getRotationEnabledMapByCampus(
   campusId: string,
+  orgScope: OrgScopeInput,
 ): Promise<{ orgId: string; wechat: boolean; alipay: boolean } | null> {
   const campus = await prisma.campus.findUnique({
     where: { id: campusId },
@@ -172,6 +176,9 @@ export async function getRotationEnabledMapByCampus(
   });
   const orgId = campus?.organizationId;
   if (!orgId) return null;
+  if (!orgScope.orgScopeAll && !orgScope.orgIds.includes(orgId)) {
+    throw new Error("无权查看该校区的轮换开关");
+  }
   const rows = await prisma.systemConfig.findMany({
     where: { key: { in: [rotationKey(orgId, "wechat"), rotationKey(orgId, "alipay")] } },
     select: { key: true, value: true },
@@ -192,7 +199,7 @@ export async function updateRotationEnabledByCampus(
   campusId: string,
   channel: "wechat" | "alipay",
   enabled: boolean,
-  ctx: { userId: string },
+  ctx: { userId: string; orgScope: OrgScopeInput },
 ): Promise<{ orgId: string; channel: "wechat" | "alipay"; enabled: boolean }> {
   const campus = await prisma.campus.findUnique({
     where: { id: campusId },
@@ -200,6 +207,10 @@ export async function updateRotationEnabledByCampus(
   });
   const orgId = campus?.organizationId;
   if (!orgId) throw new Error("该校区未归属任何集团（Organization），无法配置轮换开关");
+  // 防跨组织写入（防御纵深；当前 PATCH 已 super_admin only=orgScopeAll，将来放开写权限也安全）
+  if (!ctx.orgScope.orgScopeAll && !ctx.orgScope.orgIds.includes(orgId)) {
+    throw new Error("无权配置该校区的轮换开关");
+  }
   const key = rotationKey(orgId, channel);
   const value = enabled ? "1" : "0";
   await prisma.systemConfig.upsert({
