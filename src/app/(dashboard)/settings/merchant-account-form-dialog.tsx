@@ -25,9 +25,12 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   editing: AccountRow | null;
   onSuccess: () => void;
+  /** 从校区弹窗打开时预置并锁定校区/渠道（新增模式） */
+  presetCampusId?: string;
+  presetChannel?: string;
 }
 
-export function MerchantAccountFormDialog({ open, onOpenChange, editing, onSuccess }: Props) {
+export function MerchantAccountFormDialog({ open, onOpenChange, editing, onSuccess, presetCampusId, presetChannel }: Props) {
   const [campusId, setCampusId] = useState("");
   const [channel, setChannel] = useState("wechat");
   const [name, setName] = useState("");
@@ -54,9 +57,9 @@ export function MerchantAccountFormDialog({ open, onOpenChange, editing, onSucce
       setDailyLimit(editing.dailyLimitCents != null ? String(editing.dailyLimitCents / 100) : "");
       setMonthlyLimit(editing.monthlyLimitCents != null ? String(editing.monthlyLimitCents / 100) : "");
     } else {
-      setCampusId(""); setChannel("wechat"); setName(""); setCredentialRef(""); setStatus("1"); setDailyLimit(""); setMonthlyLimit("");
+      setCampusId(presetCampusId ?? ""); setChannel(presetChannel ?? "wechat"); setName(""); setCredentialRef(""); setStatus("1"); setDailyLimit(""); setMonthlyLimit("");
     }
-  }, [editing, open]);
+  }, [editing, open, presetCampusId, presetChannel]);
 
   async function handleSubmit() {
     if (!editing && !campusId) { toast.error("请选择校区"); return; }
@@ -101,7 +104,7 @@ export function MerchantAccountFormDialog({ open, onOpenChange, editing, onSucce
         <div className="space-y-4">
           <div className="space-y-1">
             <Label>校区</Label>
-            <Select value={campusId} onValueChange={setCampusId} disabled={!!editing}>
+            <Select value={campusId} onValueChange={setCampusId} disabled={!!editing || !!presetCampusId}>
               <SelectTrigger><SelectValue placeholder="选择校区" /></SelectTrigger>
               <SelectContent>
                 {campuses.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
@@ -111,7 +114,7 @@ export function MerchantAccountFormDialog({ open, onOpenChange, editing, onSucce
 
           <div className="space-y-1">
             <Label>支付渠道</Label>
-            <Select value={channel} onValueChange={setChannel} disabled={!!editing}>
+            <Select value={channel} onValueChange={setChannel} disabled={!!editing || !!presetChannel}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 {CHANNELS.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}

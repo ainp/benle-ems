@@ -15,6 +15,7 @@ import { useCampusStore } from "@/hooks/use-campus";
 import { toast } from "sonner";
 import type { CampusRow } from "./settings-types";
 import { CampusFormDialog } from "./campus-form-dialog";
+import { CampusMerchantAccountsDialog } from "./campus-merchant-accounts-dialog";
 
 export function CampusesTab() {
   const [campuses, setCampuses] = useState<CampusRow[]>([]);
@@ -22,6 +23,7 @@ export function CampusesTab() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingCampus, setEditingCampus] = useState<CampusRow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CampusRow | null>(null);
+  const [merchantTarget, setMerchantTarget] = useState<CampusRow | null>(null);
   const [availableCities, setAvailableCities] = useState<string[]>([]);
   const { mutate } = useMutation();
   const setCampusList = useCampusStore((s) => s.setCampusList);
@@ -127,6 +129,7 @@ export function CampusesTab() {
                   <TableCell>
                     <div className="flex gap-1">
                       <Button variant="ghost" size="sm" onClick={() => openEdit(c)}>编辑</Button>
+                      <Button variant="ghost" size="sm" onClick={() => setMerchantTarget(c)}>收款账户</Button>
                       <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => setDeleteTarget(c)}>删除</Button>
                     </div>
                   </TableCell>
@@ -139,6 +142,11 @@ export function CampusesTab() {
 
       <CampusFormDialog open={dialogOpen} onOpenChange={setDialogOpen}
         editingCampus={editingCampus} availableCities={availableCities} onSuccess={() => { loadCampuses(); refreshSwitcher(); }} />
+
+      <CampusMerchantAccountsDialog
+        open={!!merchantTarget}
+        onOpenChange={(open) => { if (!open) setMerchantTarget(null); }}
+        campus={merchantTarget ? { id: merchantTarget.id, name: merchantTarget.name } : null} />
 
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
         <AlertDialogContent>

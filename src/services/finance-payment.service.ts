@@ -14,6 +14,7 @@ import { createPrecreateOrder, fenToYuan } from "@/lib/alipay";
 import type { AlipayNotifyData } from "@/lib/alipay";
 import { buildPaymentNotifyUrl } from "@/lib/payment-merchant";
 import { pickRotationAccount, accountHasCapacity, type RotationAccount, type AccountReceiptStats } from "@/lib/payment-rotation";
+import { getRotationEnabled } from "./system-config.service";
 import { recordInterEntitySettlement } from "@/lib/inter-entity-settlement";
 import { generateRefundNo } from "./finance-refund.service";
 import {
@@ -89,6 +90,11 @@ export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, 
       })
     : [];
 
+  // P2-A 轮换人工开关（集团+渠道级，默认开）：关闭则视池为空 → 强制本校自收，
+  // 并让人工指定一并失效（复用下方「不在池内」守卫，零特例分支，语义统一）。
+  const rotationEnabled = orgId ? await getRotationEnabled(orgId, channel, tx) : false;
+  const effectivePool = rotationEnabled ? pool : [];
+
   // 人工指定覆盖（最高优先级，但不可信任客户端：必须复核「来自真实候选池」）
   if (opts?.payeeAccountId) {
     const forced = await tx.merchantAccount.findFirst({
@@ -97,11 +103,12 @@ export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, 
     });
     if (!forced) throw new Error("指定的收款账户不存在或未启用");
     if (forced.organizationId !== orgId) throw new Error("不允许跨集团（Organization）指定收款账户");
-    // 必须是真实候选池成员：池 ≥ 2（轮换真激活）且命中池（pool 已过滤 credentialRef 非空 → 隐含真实独立账户）。
+    // 必须是真实候选池成员：池 ≥ 2（轮换真激活）且命中池（effectivePool 已过滤 credentialRef 非空 → 隐含真实独立账户）。
     // 否则前端选择器本不该出现该项；放行会让 payee 落到 NULL 共享全局账户上、产生不该有的跨实体清分。
-    const forcedPoolEntry = pool.find((a) => a.id === forced.id);
-    if (pool.length < 2 || !forcedPoolEntry) {
-      throw new Error("指定的收款账户不在可选收款账户池内（需为同集团真实独立账户，且存在 ≥2 个可轮换账户）");
+    // 轮换开关关闭时 effectivePool 为空 → 这里必拒绝（人工指定不能绕过「轮换已关」）。
+    const forcedPoolEntry = effectivePool.find((a) => a.id === forced.id);
+    if (effectivePool.length < 2 || !forcedPoolEntry) {
+      throw new Error("指定的收款账户不在可选收款账户池内（需为同集团真实独立账户，且存在 ≥2 个可轮换账户且轮换已开启）");
     }
     // 人工指定同样受限额硬约束（Codex stop-review：手动指定不得绕过本次金额限额校验）
     const forcedStats = await loadAccountStats(tx, [forced.id], new Date());
@@ -112,14 +119,14 @@ export async function resolvePayeeAccount(tx: ScopedTxClient, campusId: string, 
     return forced;
   }
 
-  // 数据驱动退化：真实独立账户 < 2 → 本校自收
-  if (pool.length < 2) {
+  // 数据驱动退化：真实独立账户 < 2 或 轮换开关关闭 → 本校自收
+  if (effectivePool.length < 2) {
     return resolveLocalAccount(tx, campusId, channel);
   }
 
   // 轮换均衡（把本次金额纳入限额判断）
-  const stats = await loadAccountStats(tx, pool.map((a) => a.id), new Date());
-  const picked = pickRotationAccount(pool, stats, { bookingCampusId: campusId, amountCents });
+  const stats = await loadAccountStats(tx, effectivePool.map((a) => a.id), new Date());
+  const picked = pickRotationAccount(effectivePool, stats, { bookingCampusId: campusId, amountCents });
   // 全部触限额：明确失败，不得兜底退回本校账户继续收款（否则把限额失败变成无约束收款，Codex adversarial #high）。
   // 注意：本校自收账户也在 pool 内、同样受限额约束——限额是法人收款上限，自收/代收一视同仁。
   if (!picked) {
@@ -154,6 +161,8 @@ export async function listPayeeAccountCandidates(
       select: { organizationId: true },
     });
     if (!campus?.organizationId) return [];
+    // P2-A 轮换开关关闭 → 无「选择」语义，前端不出选择器（与 resolvePayeeAccount 行为一致）
+    if (!(await getRotationEnabled(campus.organizationId, channel, tx))) return [];
     const pool = await tx.merchantAccount.findMany({
       where: { organizationId: campus.organizationId, channel, status: 1, credentialRef: { not: null } },
       select: { id: true, name: true, campusId: true, campus: { select: { name: true } } },
