@@ -77,7 +77,7 @@ case "$ENV" in
     ENV_LOCAL=".env.production.local"
     ;;
   *)
-    err "未知环境: $ENV（仅支持 dev 或 prod）"
+    err "未知环境: ${ENV}（仅支持 dev 或 prod）"
     ;;
 esac
 
@@ -693,7 +693,7 @@ cmd_encrypt() {
   local enc_file="${ENV_LOCAL}.enc"
   log "加密 $ENV_LOCAL → $enc_file ..."
   SOPS_AGE_KEY_FILE="$AGE_KEY_FILE" sops --input-type dotenv --output-type dotenv -e "$ENV_LOCAL" > "$enc_file" || err "sops 加密失败"
-  log "✅ 已生成 $enc_file（可提交 Git）"
+  log "✅ 已生成 ${enc_file}（可提交 Git）"
   info "如需 round-trip 验证：./deploy.sh $ENV decrypt"
 }
 
@@ -736,7 +736,7 @@ cmd_decrypt() {
     err "$enc_file 不存在"
   fi
   if [ ! -f "$AGE_KEY_FILE" ]; then
-    err "本地无 age private key（$AGE_KEY_FILE）。\n  新成员请联系 admin：发送你的 age public key 加入 .sops.yaml"
+    err "本地无 age private key（${AGE_KEY_FILE}）。\n  新成员请联系 admin：发送你的 age public key 加入 .sops.yaml"
   fi
   log "解密 $enc_file → $ENV_LOCAL ..."
   SOPS_AGE_KEY_FILE="$AGE_KEY_FILE" sops --input-type dotenv --output-type dotenv -d "$enc_file" > "$ENV_LOCAL" || err "sops 解密失败"
@@ -763,6 +763,6 @@ case "$CMD" in
   decrypt)    cmd_decrypt ;;
   tunnel-check) cmd_tunnel_check ;;
   *)
-    err "未知命令: $CMD（运行 $0 查看帮助）"
+    err "未知命令: ${CMD}（运行 $0 查看帮助）"
     ;;
 esac
