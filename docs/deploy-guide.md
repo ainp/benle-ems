@@ -1,325 +1,292 @@
-# EMS 生产环境部署手册
+# EMS 部署手册
+
+> 唯一真理源是 `deploy.sh`（817 行，15 个子命令）。本手册按其真实行为编写，改 `deploy.sh` 后请同步本文件。
 
 ## 1. 环境信息
 
 | 项目 | 值 |
 |------|------|
-| VPS | 腾讯云 ems.ben-le.cn (42.193.173.31, Debian 12, 2核4G) |
-| SSH | `ssh deploy@ems.ben-le.cn` |
-| 主域 | `https://ems.ben-le.cn` (Caddy + Let's Encrypt) |
-| CDN 域 | `https://cdn.ems.ben-le.cn` (七牛 + TrustAsia DV) |
-| 数据目录 | `/opt/ems/` |
+| VPS | 腾讯云 `42.193.173.31`（Debian 12），SSH `ssh deploy@ems.ben-le.cn` |
+| 主域 | `https://ems.ben-le.cn`（Caddy + Let's Encrypt 自动签发，HTTP 308→HTTPS） |
+| dev 公网 | `https://ems-dev-claude.ben-le.net`（Cloudflare Tunnel） |
+| CDN 域 | `https://cdn.ems.ben-le.cn`（七牛 Kodo + TrustAsia DV） |
+| VPS 部署目录 | `/opt/ems/`（仅放 `docker-compose.prod.yml` + `.env.production` + `.env.production.local` + 镜像 tar + `backups/`） |
 
-## 2. VPS 首次搭建（仅执行一次）
+### dev / prod 文件对照（`deploy.sh` 按首个参数切换）
 
-### 2.1 安装 Docker
-```bash
-ssh deploy@ems.ben-le.cn
-curl -fsSL https://get.docker.com | sh
-sudo usermod -aG docker deploy
-# 重新登录使 docker 组生效
-exit && ssh deploy@ems.ben-le.cn
-docker --version
-```
+| | dev | prod |
+|---|---|---|
+| compose | `docker-compose.dev.yml` | `docker-compose.prod.yml` |
+| env 模板（进 Git） | `.env.development` | `.env.production` |
+| env 真值（**不进 Git**） | `.env.development.local` | `.env.production.local` |
+| 运行位置 | 本地 Docker（`localhost:20300`） | VPS（`127.0.0.1:21300` ← Caddy 反代） |
+| app 容器 | 容器内构建（NODE_ENV=production；改代码后 `docker restart app-claude` 触发重建，lessons #141） | `ems-app:latest` standalone 产物（`ssh-deploy` 本地 build 后打包） |
 
-### 2.2 创建目录结构
-```bash
-mkdir -p /opt/ems/{certs,logs,backups,data}
-chmod 700 /opt/ems/certs
-```
-
-### 2.3 生成密钥文件
-```bash
-# 生成三个随机密钥
-PG_PASS=$(openssl rand -base64 32)
-AUTH_SEC=$(openssl rand -base64 32)
-MEILI_KEY=$(openssl rand -base64 32)
-
-cat > /opt/ems/.env.production.local << EOF
-POSTGRES_USER=ems_prod
-POSTGRES_PASSWORD=${PG_PASS}
-POSTGRES_DB=ems
-AUTH_SECRET=${AUTH_SEC}
-MEILI_MASTER_KEY=${MEILI_KEY}
-
-# 微信/七牛/支付宝（按需填入）
-WECHAT_APP_ID=
-WECHAT_APP_SECRET=
-WECHAT_MINI_APP_ID=
-WECHAT_MINI_APP_SECRET=
-QINIU_ACCESS_KEY=
-QINIU_SECRET_KEY=
-QINIU_BUCKET=
-QINIU_CDN_URL=
-EOF
-
-chmod 600 /opt/ems/.env.production.local
-echo "密钥已生成，请妥善保存以下信息："
-echo "POSTGRES_PASSWORD=${PG_PASS}"
-echo "AUTH_SECRET=${AUTH_SEC}"
-echo "MEILI_MASTER_KEY=${MEILI_KEY}"
-```
-
-### 2.4 腾讯云安全组
-放行入站端口：
-- TCP 80 + 443（Caddy 反代）
-- TCP 22（SSH，默认已开）
-
-### 2.5 DNS 解析
-腾讯云 DNS：
-- A 记录：`ems` → `42.193.173.31`（已生效）
-- CNAME 记录：`cdn.ems` → 七牛 CDN 域名
+> ⚠️ **铁律**：绝不创建 `.env.local`；dev 用 `.env.development.local`，prod 用 `.env.production.local`。
 
 ---
 
-## 3. 日常部署（每次代码更新）
+## 2. 必读架构概念
 
-### 3.1 一键部署（推荐）★
+部署前理解这几点，能避开 90% 的坑。
 
+### 2.1 双数据库连接（M2.6 RLS，lessons #209）
+应用运行时分两个 Postgres 连接身份：
+- **`DATABASE_URL` → `ems_app`**（非 superuser）：业务运行时连接，受 RLS policy 约束（加盟多租户隔离真正生效点）。
+- **`DIRECT_URL` → `ems_prod`**（superuser）：DDL / migration / shadow DB drift 检测用。
+
+`ems_app` 的登录密码 **不进 Git、不进 migration 文件**，由 `EMS_APP_DB_PASSWORD` 环境变量驱动 `ALTER ROLE ems_app PASSWORD`，通过 `set-ems-app-password` 子命令幂等同步。`migrate` / `ssh-deploy` / `db-reset` 都会在改动 DB 后自动调用它，并 `restart app-claude` 让 prisma 用新密码重连（避免旧 credentials 缓存）。
+
+### 2.2 env 文件分层 + sops 加密
+- `.env.{development,production}`：模板，**只放占位/非敏感**，进 Git。
+- `.env.{development,production}.local`：真实密钥，**chmod 600，不进 Git**。
+- `.env.{...}.local.enc`：sops + age 加密产物，**可进 Git**（团队共享密钥，见 §8）。
+- 部署时 `--env-file` 双加载：模板在前、`.local` 在后覆盖（后者优先）。
+
+### 2.3 容器时区 = `Asia/Shanghai`（lessons #290）
+dev 与 prod 的 `app` + `postgres` 容器都在 compose 里设 `TZ=Asia/Shanghai`（postgres 额外 `command: -c timezone=Asia/Shanghai`）。这让 `date-fns` 的 `startOfMonth/startOfDay` 等按上海时区算「本月/本日」，dev/prod 口径一致。**改容器 TZ 是高危操作**：`$queryRaw` 注入 `Date` 时 node-pg 序列化 TZ 与 pg 会话 TZ 必须同步，否则窗口偏移 8 小时。
+
+### 2.4 复合健康门禁（`_verify_app_db_health`，ssh-deploy/compose-only 共用）
+`/api/health` 不查 DB（lessons #79），200 只证明 HTTP 在跑。所以部署尾部用三重证据确认 `ems_app` 业务连接真生效：
+1. 等 `/api/health` 200（HTTP 通路）；
+2. **门禁 1/2**：容器内 `prisma $queryRaw SELECT 1` 成功（证明 DB 连接）；
+3. **门禁 2/2**：抓 RFC3339 时间戳起点 → 等 30s（BullMQ outbox-worker every 5s 至少 6 tick）→ 二次 probe 仍成功 + 该窗口内 0 条 `Authentication failed`（防异步路径/连接池失稳）。
+任一不过 → 部署 `err` 中止。
+
+---
+
+## 3. 命令速查
+
+```
+./deploy.sh [dev|prod] {命令} [--skip-seed]
+```
+
+| 命令 | dev | prod | 说明 |
+|------|-----|------|------|
+| `up` | ✅ | ✅ | `compose up -d` + 显示状态 |
+| `down` | ✅ | ✅ | `compose down` |
+| `restart` | ✅ | ✅ | 重启 `app-claude` |
+| `build` | —（跳过） | ✅ | 本地 native build + `docker build linux/amd64` + 显示镜像大小 |
+| `migrate` | ✅ | ✅ | `prisma migrate deploy` + 自动 `set-ems-app-password` |
+| `seed` | ✅ | ✅ | dev 跑 `seed.ts`（含测试数据）；prod 跑 `seed-prod.cjs`（幂等基础数据） |
+| `set-ems-app-password` | ✅ | ✅ | 幂等同步 `ems_app` LOGIN 密码（migrate/reset 后自动调用） |
+| `logs` | ✅ | ✅ | `compose logs -f`（prod 仅 app-claude） |
+| `status` | ✅ | ✅ | `compose ps` |
+| `deploy` | ✅ | ✅ | dev: up+等就绪；prod: build+up+等就绪+migrate（**本地 compose，非远程**） |
+| `ssh-deploy` | — | ✅ | **生产远程部署主命令**：本地 build → 镜像传 VPS → 重启 → migrate → 健康门禁（§5） |
+| `compose-only` | — | ✅ | **仅改配置时用**：传 compose + 重启 + 健康门禁，不 build/不传镜像（§6） |
+| `db-reset` | ✅ | ✅ | 清空数据重置；prod 7 步含七牛/Meili/Redis（§9，高危） |
+| `encrypt` / `decrypt` | ✅ | ✅ | sops + age 加/解密 `.env.X.local`（§8） |
+| `tunnel-check` | ✅ | — | 检查 dev Cloudflare Tunnel 健康 |
+
+---
+
+## 4. 日常部署：选哪个？
+
+```
+改了什么？
+├─ 代码 / Prisma schema / 依赖           → ./redeploy.sh   或  ./deploy.sh prod ssh-deploy
+├─ 仅 docker-compose.prod.yml 配置        → ./deploy.sh prod compose-only
+│  （TZ / 资源 limit / 环境变量映射，本次无代码改动）
+└─ 仅基础数据（角色/字典/优惠政策幂等）   → ./deploy.sh prod seed
+```
+
+### 4.1 `./redeploy.sh`（推荐，最常用）★
 ```bash
 ./redeploy.sh
 ```
+= `npx tsc --noEmit`（零错误才继续）+ `./deploy.sh prod ssh-deploy`。多一层 TS 类型检查，**有类型错时不会推坏代码上线**。
 
-最常用的部署入口。等价于 `npx tsc --noEmit + ./deploy.sh prod ssh-deploy`，但多一层 TypeScript 类型检查保护，**有错时不会推坏代码上线**。
-
-**输出示例：**
-```
-▶ 1/2 TypeScript 检查
-✓ TypeScript 零错误
-▶ 2/2 生产部署（local build → image → scp → remote restart → migrate → seed）
-... [部署日志] ...
-✓ 全部完成 — https://ems.ben-le.cn
-```
-
-**失败重试**：SSH 传输偶尔被 VPS 端断开（出现 `Connection closed by ... port 22`），直接重跑 `./redeploy.sh` 即可——Docker layer 缓存让 build 接近瞬时，整体只需 1-2 分钟。
-
-### 3.2 仅构建镜像（不部署）
-```bash
-./deploy.sh prod build
-```
-自动执行本地 native build + Docker 打包，构建完成后显示镜像大小。适用于本地验证构建是否成功。
-
-### 3.3 ssh-deploy 完整流程（redeploy.sh 内部调用）
-```bash
-./deploy.sh prod ssh-deploy
-```
-
-此命令自动执行（方案 A：本地 native build，总计 ~4-5 分钟）：
-1. 本地 `npx prisma generate && npm run build`（native 速度，~30s）
-2. `docker build --platform linux/amd64`（只打包，不编译，~1min）
-3. `docker save | gzip` 导出压缩（约 161MB）
-4. `scp` 传输到 VPS
-5. VPS `docker load` 加载镜像
-6. `docker compose up -d` 重启服务 + 等待健康检查
-7. `prisma migrate deploy` 执行数据库迁移
-8. `node /app/prisma/seed-prod.cjs` 幂等同步种子数据（角色 / admin / 课程级别字典 / 优惠政策；已存在不覆盖）
-9. `docker image prune -f` 自动清理 dangling 镜像（防止系统盘膨胀，详见 §4.7）
-
-**加速原理**: Next.js standalone 产物是纯 JS，跨平台兼容。本地 Mac 用 native ARM 速度编译，Docker 只在 amd64 下安装 Prisma native binding + COPY 产物。避免了 QEMU 模拟编译（之前 ~25 分钟）。
-
-### 3.4 手动分步部署
-```bash
-# 步骤 1: 本地 native build
-npx prisma generate && npm run build
-
-# 步骤 2: Docker 打包（只安装 linux runtime 依赖 + COPY 产物）
-docker build --platform linux/amd64 -t ems-app:latest .
-
-# 步骤 3: 导出镜像
-docker save ems-app:latest | gzip > /tmp/ems-app-image.tar.gz
-
-# 步骤 4: 传输到 VPS
-scp /tmp/ems-app-image.tar.gz deploy@ems.ben-le.cn:/opt/ems/
-
-# 步骤 5: VPS 加载镜像
-ssh deploy@ems.ben-le.cn "gunzip -c /opt/ems/ems-app-image.tar.gz | docker load && rm /opt/ems/ems-app-image.tar.gz"
-
-# 步骤 6: 传输配置文件
-scp docker-compose.prod.yml deploy@ems.ben-le.cn:/opt/ems/
-scp .env.production deploy@ems.ben-le.cn:/opt/ems/
-scp Caddyfile deploy@ems.ben-le.cn:/opt/ems/
-
-# 步骤 7: VPS 重启
-ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local up -d"
-
-# 步骤 8: 数据库迁移
-ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml exec app-claude npx prisma migrate deploy"
-```
-
-### 3.5 首次部署额外步骤：种子数据
-```bash
-ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml exec -e ADMIN_INITIAL_PASSWORD=你的强密码 app-claude npx tsx prisma/seed-prod.ts"
-```
+**失败重试**：SSH 偶尔被远端断开（`Connection closed by ... port 22`），直接重跑即可——Docker layer + rsync delta 让重传接近瞬时。
 
 ---
 
-## 4. 运维命令
+## 5. `ssh-deploy` 完整流程（6 步 + 健康门禁）
 
-### 4.1 查看状态
+`./deploy.sh prod ssh-deploy`（仅 prod）。约 5-10 分钟，全程有失败即 `err` 中止的门禁。
+
+| 步骤 | 动作 | 关键点 |
+|------|------|--------|
+| 1/6 | 本地 native build | `load_env_for_local_build`（注入占位 env 让 zod 启动校验过）→ `prisma generate` + `npm run build`。**校验 BUILD_ID 变化**，没变则报「build 跳过」（防 Next.js 复用旧产物）。 |
+| 2/6 | `docker build --platform linux/amd64` | Mac native 编译 + Docker 只打包（COPY 产物 + 装 amd64 prisma binding），避开 QEMU 模拟（曾 ~25min）。 |
+| 3/6 | `docker save` 导出 tar | **不压缩**——让 rsync 块级 delta 生效（保留上版 tar 作 basis，相同 layer 免传）。 |
+| 4/6 | `rsync` 增量传 VPS | 传完显式比对本地/远端字节数（macOS openrsync 兼容性兜底）。镜像约 403MB，delta 通常远小于此。 |
+| 5/6 | VPS `docker load` | 保留 `.tar` 作下次 basis。 |
+| 6/6 | scp compose+`.env.production` → `up -d` → migrate → 密码 → 门禁 | 见下方细节 |
+
+**步骤 6/6 细节**（lessons #168 根因已根治）：
+- **永不 scp `.env.production.local`** —— 只传 compose 模板 + `.env.production`；校验 VPS 上 `.env.production.local` 存在/非空/`chmod 600`，缺失则 `err`（防一次性清空 30 个 prod 密钥）。
+- `compose up -d`（双 `--env-file`）→ 等 `/api/health` 就绪。
+- `migrate deploy`（standalone 镜像无 `.bin` 软链，直接 `node prisma/build/index.js`）。
+- `set-ems-app-password` + `restart app-claude`（让 prisma 用新 ems_app 密码重连）。
+- `_verify_app_db_health` 复合门禁（§2.4）。
+- 幂等 seed（`seed-prod.cjs`，`--skip-seed` 可跳过）。
+- `docker image prune -f` 清 dangling（防系统盘膨胀，§11）。
+
+---
+
+## 6. `compose-only`（仅配置变更）★
+
+`./deploy.sh prod compose-only`（仅 prod）。约 1 分钟。
+
+**适用**：改了 `docker-compose.prod.yml`（TZ、资源 limit、环境变量映射等）且**本次无代码 / schema 变更**。
+**不适用**：改了代码或新增 migration → 用 `ssh-deploy`。
+
+**做什么**（3 步）：
+1. scp compose + `.env.production`（永不传 `.local`）+ 校验 VPS `.env.production.local` 600；
+2. `compose up -d`（docker 只重建配置变更的容器，复用现有镜像；无变化则不重建 = 幂等）；
+3. 幂等 `set-ems-app-password` + `restart app-claude` + `_verify_app_db_health` 复合门禁。
+
+**不做**：本地 build、镜像打包/传输/load、`migrate`、`seed`、dangling 清理（都不涉及）。
+
+> 与 `ssh-deploy` 共用 `_verify_app_db_health` 健康门禁函数，门禁逻辑单一来源不漂移。
+
+---
+
+## 7. 数据库迁移与 ems_app 密码
+
 ```bash
-ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local ps"
+# 仅跑迁移（ssh-deploy 内已含，单独跑用于热修迁移）
+./deploy.sh prod migrate     # = migrate deploy + 自动 set-ems-app-password
+
+# 单独同步 ems_app 密码（轮换 EMS_APP_DB_PASSWORD 后，或排查 Authentication failed）
+./deploy.sh prod set-ems-app-password
+```
+- prod 的 `set-ems-app-password` 在 VPS 上 `source .env.production.local` 拿真值跑 `ALTER ROLE`，密码不经本地 shell（不进 ps/history）。
+- 排查 `BullMQ Authentication failed`：`set-ems-app-password` → `docker compose restart app-claude`。
+
+---
+
+## 8. 密钥管理（sops + age）
+
+```bash
+brew install sops age                       # 首次
+age-keygen -o ~/.config/sops/age/keys.txt   # 生成本地私钥（首次）
+
+./deploy.sh prod encrypt     # .env.production.local → .env.production.local.enc（可提交 Git）
+./deploy.sh prod decrypt     # .enc → .env.production.local（新成员 onboard / round-trip 验证，自动 chmod 600）
+```
+- 新成员：把 age **public key** 发给 admin 加入 `.sops.yaml` → admin 重新 encrypt → 新成员 `decrypt`。
+- ⚠️ sops dotenv 模式会丢空行和注释（不影响运行，`KEY=VALUE` 严格保留）。
+
+---
+
+## 9. 数据库重置 `db-reset`（高危）
+
+```bash
+./deploy.sh prod db-reset    # 交互确认 YES + 七牛 WIPE-QINIU 二次确认 + 输入 admin 密码
 ```
 
-### 4.2 查看日志
-```bash
-# 应用日志
-ssh deploy@ems.ben-le.cn "docker logs -f app-claude --tail 100"
+**prod 7 步**（会清空 DB / 七牛 / Meili / Redis 全部数据）：
+1. `pg_dump` 备份 DB → `/opt/ems/backups/ems-before-reset-*.sql.gz`；
+2. 七牛 bucket dry-run（列对象数）；
+3. `prisma migrate reset --skip-seed`（删全表 + 重跑全部迁移）→ 自动 `set-ems-app-password`；
+   - 3b. 显式清空学校字典（`school_dicts` + `campus_schools`，字典由 UI 导入管理）；
+4. 七牛 wipe（`--execute`，需输入 `WIPE-QINIU`）；
+5. Meili 删全部索引；
+6. Redis `FLUSHDB`（清 BullMQ 队列 + repeat scheduler）；
+   - 6.5. **docker cp 同步本地最新 seed + seed-data/ 到容器**（避免容器镜像里旧 seed 不生效，lessons #212）；
+7. 写入种子（输入 admin 初始密码，≥8 位双输确认）= 6 角色 + admin + 12 课程级别 + 7 优惠政策。
 
-# 数据库日志
-ssh deploy@ems.ben-le.cn "docker logs -f postgres-claude --tail 50"
-```
+完成后建议立即 smoke test：登录 → 建学生 → 建订单 → offline 支付 → 退费全流程。
 
-### 4.3 重启单个服务
-```bash
-ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local restart app-claude"
-```
+**dev `db-reset`**：仅 `migrate reset --force` + `set-ems-app-password` + `prisma db seed`（dev 七牛/Meili/Redis 不动，避免误删测试数据；如需手动清理见命令输出提示）。
 
-### 4.4 数据库备份
+---
+
+## 10. 运维命令
+
 ```bash
+./deploy.sh prod status                      # 容器状态（compose ps）
+./deploy.sh prod logs                         # app-claude 实时日志
+./deploy.sh prod restart                      # 重启 app-claude
+
+# 数据库备份 / 恢复（手动）
 ssh deploy@ems.ben-le.cn "docker exec postgres-claude pg_dump -U ems_prod ems | gzip > /opt/ems/backups/ems-\$(date +%Y%m%d-%H%M%S).sql.gz"
-```
-
-### 4.5 数据库恢复
-```bash
 ssh deploy@ems.ben-le.cn "gunzip -c /opt/ems/backups/ems-YYYYMMDD-HHMMSS.sql.gz | docker exec -i postgres-claude psql -U ems_prod ems"
 ```
 
-### 4.6 数据库重置（恢复到初始状态）
-
-重置会：自动备份 → 清空全部数据 → 重新执行迁移 → 写入种子数据（角色 + admin）
-
-```bash
-# 一键重置（会交互确认 + 输入 admin 密码）
-./deploy.sh prod db-reset
-```
-
-脚本内部执行流程：
-1. 二次确认（输入 `YES`）
-2. `pg_dump` 备份当前数据到 `/opt/ems/backups/`
-3. `prisma migrate reset --force` 清空数据库并重新执行全部迁移
-4. 输入 admin 初始密码
-5. `seed-prod.ts` 写入 6 个角色 + admin 账号
-
-手动执行（等价于上面的一键命令）：
-```bash
-# 1. 备份
-ssh deploy@ems.ben-le.cn "docker exec postgres-claude pg_dump -U ems_prod ems | gzip > /opt/ems/backups/ems-before-reset-\$(date +%Y%m%d-%H%M%S).sql.gz"
-
-# 2. 重置（清空+重新迁移）
-ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml exec app-claude npx prisma migrate reset --force"
-
-# 3. 种子数据
-ssh deploy@ems.ben-le.cn "cd /opt/ems && docker compose -f docker-compose.prod.yml exec -e ADMIN_INITIAL_PASSWORD=你的密码 app-claude npx tsx prisma/seed-prod.ts"
-```
-
-### 4.7 Docker 镜像清理（防止系统盘膨胀）★
-
-**背景**：`./deploy.sh prod ssh-deploy` 每次执行 `docker load` 都会让上一版 `ems-app:latest` 失去 tag，变成 `<none>:<none>` dangling 镜像（约 1.7GB/次）。**长期不清会塞满 100GB 系统盘**——曾发生过 2026-05-06 飙到 95GB / 97% 占用、115 个 dangling 累计 96.92GB 的事故。
-
-**自 2026-05-06 起，`ssh-deploy` 已自动在尾部执行清理**（详见 `deploy.sh:cmd_ssh_deploy` 步骤 9），无需手动维护。下面命令仅作为应急/排查手段。
-
-#### 诊断：检查是否堆积
-```bash
-# 1. 查看系统盘
-ssh deploy@ems.ben-le.cn "df -h /"
-
-# 2. 一眼看穿镜像占用 —— 关注 RECLAIMABLE 列
-ssh deploy@ems.ben-le.cn "docker system df"
-# 健康状态: Images TOTAL=5 ACTIVE=4 RECLAIMABLE 接近 0
-# 不健康:   Images TOTAL>=20 ACTIVE=4 RECLAIMABLE 数十 GB
-
-# 3. 数 dangling 数量
-ssh deploy@ems.ben-le.cn "docker images -f dangling=true -q | wc -l"
-# 健康状态: 0；自动清理生效后每次部署完都应回到 0
-```
-
-#### 手动清理（一键，安全）
-```bash
-# 只删 dangling（无 tag、无引用），不动正在运行的镜像
-ssh deploy@ems.ben-le.cn "docker image prune -f"
-```
-- **完全安全**：`prune -f` 拒绝删除任何被运行容器引用的镜像
-- 实测一次性回收 88GB（115 个 dangling）
-- 容器无中断，业务无感知
-
-#### 深度清理（仅在自动清理失效时使用）
-```bash
-# 危险：会删 stopped 容器、未使用网络、所有未引用镜像、build 缓存
-# 仅在确认无回滚需求时使用
-ssh deploy@ems.ben-le.cn "docker system prune -a -f"
-```
-
-#### 排查路径（系统盘异常占用时按顺序执行）
-```bash
-df -h /                                                     # 整体
-ssh deploy@ems.ben-le.cn "sudo du -sh /var/* 2>/dev/null"   # /var 通常最大
-ssh deploy@ems.ben-le.cn "sudo du -sh /var/lib/* 2>/dev/null" # 定位到 containerd
-ssh deploy@ems.ben-le.cn "docker system df"                 # 镜像占用一览
-```
-
-> 注：`/var/lib/containerd` 包含 docker 的实际镜像层（moby namespace），不是单独的 k8s/containerd 部署。它和 `/var/lib/docker` 是同一份数据的两个视角。
+容器清单（prod）：`app-claude` / `postgres-claude` / `meilisearch-claude` / `redis-claude` / `chromium-claude` / `caddy-claude`。
 
 ---
 
-## 5. 自动运维
+## 11. 镜像清理（防系统盘膨胀）★
 
-### 5.1 数据库自动备份
-已配置 crontab，每天凌晨 3:00 自动执行：
-- 脚本：`/opt/ems/scripts/backup.sh`
-- 备份目录：`/opt/ems/backups/`
-- 格式：`ems-YYYYMMDD-HHMMSS.sql.gz`
-- 保留天数：7 天（超期自动清理）
-- 日志：`/opt/ems/logs/backup.log`
+**背景**：每次 `docker load` 让上版 `ems-app:latest` 失去 tag 变成 dangling（约 1.7GB/次）。曾飙到 97% 占用 / 96GB dangling。
+
+**自 2026-05-06，`ssh-deploy` 尾部已自动 `docker image prune -f`**，无需手动维护。下列仅应急：
+```bash
+ssh deploy@ems.ben-le.cn "docker system df"            # 看 RECLAIMABLE；健康时 dangling=0
+ssh deploy@ems.ben-le.cn "docker image prune -f"       # 只删 dangling，安全（拒删运行中镜像引用）
+ssh deploy@ems.ben-le.cn "df -h /"                      # 系统盘
+```
+> `compose-only` 不 `docker load`，不产生 dangling，故不含清理步骤。
+
+---
+
+## 12. VPS 首次搭建（仅一次）
 
 ```bash
-# 手动触发备份
-ssh deploy@ems.ben-le.cn "/opt/ems/scripts/backup.sh"
+# 1. Docker
+ssh deploy@ems.ben-le.cn
+curl -fsSL https://get.docker.com | sh && sudo usermod -aG docker deploy
+exit && ssh deploy@ems.ben-le.cn && docker --version
 
-# 查看备份列表
-ssh deploy@ems.ben-le.cn "ls -lh /opt/ems/backups/"
+# 2. 目录
+mkdir -p /opt/ems/backups
 
-# 查看备份日志
-ssh deploy@ems.ben-le.cn "cat /opt/ems/logs/backup.log"
+# 3. 上传真值密钥（首次必须人工，之后 ssh-deploy 永不覆盖它）
+scp .env.production.local deploy@ems.ben-le.cn:/opt/ems/.env.production.local
+ssh deploy@ems.ben-le.cn "chmod 600 /opt/ems/.env.production.local"
 ```
 
-### 5.2 健康监控 + 自动重启
-已配置 crontab，每 5 分钟检查一次：
-- 脚本：`/opt/ems/scripts/healthcheck.sh`
-- 检测：`curl https://ems.ben-le.cn/api/health`
-- 策略：连续 3 次失败（即 15 分钟无响应）自动重启 `app-claude`
-- 日志：`/opt/ems/logs/healthcheck.log`
+`.env.production.local` 必备键（按当前 compose + 校验推断）：
+```
+POSTGRES_USER=ems_prod
+POSTGRES_PASSWORD=<openssl rand -base64 32>
+POSTGRES_DB=ems
+EMS_APP_DB_PASSWORD=<openssl rand -base64 24>   # M2.6 ems_app 非 superuser 业务连接
+AUTH_SECRET=<openssl rand -base64 32>
+AUTH_URL=https://ems.ben-le.cn
+MEILI_MASTER_KEY=<openssl rand -base64 32>
+REDIS_PASSWORD=<openssl rand -base64 24>        # BullMQ
+QINIU_ACCESS_KEY= / QINIU_SECRET_KEY= / QINIU_BUCKET= / QINIU_CDN_URL=https://cdn.ems.ben-le.cn
+WECHAT_APP_ID= / WECHAT_APP_SECRET= / WECHAT_TOKEN= / WECHAT_ENCODING_AES_KEY=
+WECHAT_MINI_APP_ID= / WECHAT_MINI_APP_SECRET=
+WECHAT_PAY_* / ALIPAY_*                          # 支付（多商户 MERCHANT_<校区拼音>_* 动态键，靠 env_file 全量注入）
+CHROMIUM_TOKEN=
+```
+- 腾讯云安全组放行：TCP 80 + 443 + 22。
+- DNS：`ems` A → `42.193.173.31`；`cdn.ems` CNAME → 七牛 CDN。
+- 首次部署：`./redeploy.sh` → `./deploy.sh prod db-reset`（写入基础数据 + 设 admin 密码）。
 
+---
+
+## 13. 自动运维（VPS crontab，如已配置）
+
+- **数据库备份**：每天 03:00 → `/opt/ems/scripts/backup.sh` → `backups/`，保留 7 天。
+- **健康监控**：每 5 分钟 `curl /api/health`，连续 3 次失败自动 `restart app-claude`。
+- **应用内定时任务**：迁移到 BullMQ + Redis（`/admin/jobs` 可视化），见 `docs/cron-catalog.md`。
 ```bash
-# 查看监控日志（仅失败时有记录，正常不写日志）
-ssh deploy@ems.ben-le.cn "cat /opt/ems/logs/healthcheck.log"
-
-# 查看当前 crontab
 ssh deploy@ems.ben-le.cn "crontab -l"
+ssh deploy@ems.ben-le.cn "ls -lh /opt/ems/backups/"
 ```
 
 ---
 
-## 6. 备案与域名切换记录（已完成 2026-04-25）
+## 14. 故障排查
 
-- 主域 `https://ems.ben-le.cn` Caddy + LE 证书自动签发
-- CDN 子域 `https://cdn.ems.ben-le.cn` 七牛 + TrustAsia DV 证书
-- 微信公众号业务/JS/网页授权域名 + 服务器配置 已全切换 HTTPS
-- 微信小程序服务器域名 已切换
-- 七牛 `QINIU_CDN_URL=https://cdn.ems.ben-le.cn`
-
----
-
-## 7. 踩坑记录
-
-| 问题 | 原因 | 解决 |
+| 现象 | 原因 | 解决 |
 |------|------|------|
-| 镜像平台不匹配 | Mac arm64 vs VPS amd64 | `docker build --platform linux/amd64` |
-| cross-platform build 极慢（~25min） | QEMU 模拟 x86 编译 Next.js | 方案 A：本地 native build + Docker 只打包（~4min） |
-| standalone 找不到 server.js | 多 lockfile 导致 outputFileTracingRoot 推断错误 | `next.config.ts` 设置 `outputFileTracingRoot: __dirname` |
-| env 占位符覆盖真实值 | `.env.production` 写了非空占位符 | 密钥变量注释掉，只在 `.env.production.local` 赋值 |
-| seed 找不到 bcryptjs | standalone 不追踪 seed 脚本依赖 | Dockerfile 额外 COPY bcryptjs |
-| 域名被拦截 | 域名指向国内 IP 但未备案 | 备案后启用（已解决，2026-04-25） |
-| 微信回调 URL 不支持非标端口 | 微信服务号只允许 80/443 | Caddy 反代 80 端口 → app:3000 |
-| WECHAT_TOKEN 未传入容器 | docker-compose.prod.yml 遗漏 | 补充环境变量映射 |
-| CSP 阻止七牛图片 | 302 重定向到 CDN 域名被 CSP 拦截 | 改为内容代理（/api/file 返回文件内容） |
-| 系统盘静默膨胀至 97% | `docker load` 替换同名 tag 导致旧 `ems-app:latest` 不断变成 dangling，部署流程未清理 | `ssh-deploy` 末尾自动 `docker image prune -f`（2026-05-06 一次性回收 88GB，详见 §4.7） |
+| `build 跳过：BUILD_ID 未变化` | Next.js 复用旧产物 | `rm -rf .next` 后重跑 |
+| 部署中 `ems_app 业务连接探测失败` | ems_app 密码与 `.env.production.local` 不符 | `./deploy.sh prod set-ems-app-password` + `restart app-claude` |
+| 门禁 2/2 `Authentication failed` | ems_app 异步连接不稳 / 密码漂移 | 对比 `docker exec app-claude printenv EMS_APP_DB_PASSWORD \| md5sum` 与 `.env.production.local` |
+| 部署后所有 prod 密钥被清空 | 旧 bug：scp 覆盖了 `.env.production.local` | 已根治（永不 scp .local）；如误删用 `/opt/ems/.env.production.local.bak.*` 恢复（lessons #168） |
+| dev/prod 同数据「本月」数字不同 | 容器 TZ 不一致（UTC vs Shanghai） | 两端 compose 都设 `TZ=Asia/Shanghai`（lessons #290） |
+| `docker compose restart` 刷一屏 `variable not set` | restart 命令没带 `--env-file` | 用 `remote_compose`/`compose` helper（已修） |
+| 系统盘膨胀至 97% | dangling 镜像堆积 | `docker image prune -f`（ssh-deploy 已自动，§11） |
+| 镜像平台不匹配 | Mac arm64 vs VPS amd64 | `docker build --platform linux/amd64`（已内置） |
+| cross-platform build ~25min | QEMU 模拟 x86 | 本地 native build + Docker 只打包（已内置，~4min） |
+| dev Tunnel 不通 / TLS handshake EOF | Clash fake-ip 陷阱 | `./deploy.sh dev tunnel-check` 诊断（lessons #156） |
+| 微信回调非标端口失败 | 微信只允许 80/443 | Caddy 反代（已配置） |
+```
