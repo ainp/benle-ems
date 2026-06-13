@@ -5,7 +5,7 @@ import { adminPass } from "./lib/test-creds.mjs";
 //   重构：直营按校区颗粒度、加盟按 org 汇总（神木 2 校区合并成 1 行为铁证）
 import { chromium } from "playwright";
 
-const BASE = "http://localhost:20300";
+const BASE = process.env.BASE ?? "http://localhost:20300"; // 支持 prod 验收：BASE=https://ems.ben-le.cn
 const DOUMEN_JINGAN = "cmpxr6yrb0002xrfd66fljsxb"; // 斗门井岸校区（直营 HQ 下，dev=prod 同 id）
 
 let pass = 0;
