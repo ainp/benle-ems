@@ -28,6 +28,12 @@
 }
 
 @theme {
+  /* 排版字体（全站 font-sans 工具类 + body 默认由此 token 驱动）：
+   * Nunito（next/font 注入 --font-nunito）在前接管拉丁字母/数字并启用 tabular-nums；
+   * Noto Sans SC（@fontsource unicode-range 分片，自托管）接管中文；末端系统 UI 字体兜底。*/
+  --font-sans: var(--font-nunito), "Noto Sans SC", ui-sans-serif, system-ui,
+    -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+
   --color-background: hsl(0 0% 100%);
   --color-foreground: hsl(222.2 84% 4.9%);
   --color-card: hsl(0 0% 100%);
@@ -112,6 +118,9 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-sans;
+    /* 等宽数字：全站金额/报表/表格数字列纵向对齐（Nunito tnum）。
+     * 中文正文偶发数字一并等宽，视觉整齐无副作用。*/
+    font-variant-numeric: tabular-nums;
   }
 }

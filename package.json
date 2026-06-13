@@ -36,6 +36,8 @@
     "@bull-board/express": "^7.1.5",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
+    "@fontsource/noto-sans-sc": "^5.2.9",
+    "@fontsource/nunito": "^5.2.7",
     "@hookform/resolvers": "^3.9.0",
     "@prisma/client": "^6.2.0",
     "@radix-ui/react-alert-dialog": "^1.1.15",

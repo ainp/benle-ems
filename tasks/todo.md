@@ -3895,3 +3895,28 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ⑥（Codex stop-gate 二轮指出）campus_admin 入口丢失修复：旧 Tab 可见性是 isAdmin（含校管），「校区管理」Tab 却是 isSuperAdmin 专属 → 校管被删成无替代入口（settings:read/write 权限矩阵明确含 campus_admin + service orgScope 行级过滤）。恢复 merchant-accounts-tab.tsx 但可见性改 `isAdmin && !isSuperAdmin`：超管无重复入口（用户诉求保留），校管保留唯一入口；深链/持久化兜底改为仅对超管生效
 - [x] ⑦ dev 12/12 全绿（新增第 5 段：临时建校管用户 + 容器内清 mustChangePassword（createUser 默认 true 首登跳改密页）+ 新 context 登录断言 Tab 可见/内容可用/校区管理 Tab 不可见，用毕删除）+ prod 重新部署验证
 - **结果**：收款账户管理唯一入口=校区管理行内弹窗；底层 API / 表单弹窗 / 轮换开关均不动
+
+---
+
+## 字体细节打磨（taste polish · Noto Sans SC + Nunito + tabular-nums 自托管 woff2）2026-06-13
+
+> 背景：layout.tsx 无任何 next/font（中文靠 OS 字体跨端不一致）；@theme 无 --font-sans；public/fonts 仅 1 个 16MB 未优化死 ttf（全仓零引用）；无数字对齐。面向大陆用户必须自托管 woff2（不依赖 Google Fonts CDN，铁律 7 项目背景）。
+> 注：用户口中的「taste-skill」非真实可调用 skill；沿用项目既有 taste polish 工作流（token 驱动 + Playwright 探针验证 + dev/prod 双验，对齐最近 ab6d7c9 commit + verify-taste-polish 模板）。
+
+**用户拍板 4 决策（AskUserQuestion）**：① 加载=混合（Nunito→next/font/local 自动 preload+零 CLS；Noto SC→@fontsource unicode-range 分片，全字符集按需不漏动态人名）② tabular-nums=全局 ③ 字重=400/500/600/700 四档 ④ 删 16MB 死 ttf。
+**font 链**：`var(--font-nunito), "Noto Sans SC", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`
+
+### 踩坑沉淀
+- **Fontsource noto-sans-sc 两套组织方式**：`chinese-simplified-400.css`=单个 1.1MB 大文件（无 unicode-range，一有中文整包下载）；`400.css`=101 个 unicode-range 分片（Google Fonts 风格按需）。**要引 `400.css` 不是 `chinese-simplified-400.css`**。
+- **next/font hash 命名 vs @fontsource 保留原名**：next/font/local 产物文件名纯 hash（不含 'nunito'），@fontsource woff2 保留 `noto-sans-sc-*`；验证脚本按 url 名匹配 Nunito 会假阴性，应按排除法 + FontFaceSet 互证。
+- **dev 容器依赖隔离**：app_node_modules 是独立 named volume（非 host node_modules），host `npm i` 后须靠 `docker restart app-claude`（command 含 `npm install`）才进容器。
+
+### Checklist
+- [x] ① `npm i @fontsource/noto-sans-sc@5.2.9 @fontsource/nunito@5.2.7`
+- [x] ② Nunito 四档 latin woff2（各 16KB，合计 72KB）复制到 `src/app/fonts/`
+- [x] ③ `layout.tsx`：`localFont(--font-nunito, 四档)` + import 4 个 noto-sans-sc weight css + `<html className={nunito.variable}>`
+- [x] ④ `globals.css @theme`：`--font-sans` 注入 + body `@apply font-sans` + `font-variant-numeric: tabular-nums`
+- [x] ⑤ `git rm public/fonts/NotoSansSC-Regular.ttf`（-16MB）
+- [x] ⑥ tsc 0 错 + `scripts/verify-font-polish-dev.mjs` **15/15 全绿**（font 链/顺序/tabular/FontFaceSet loaded/woff2 同源 200 font-woff2/零 CDN/Nunito 4+Noto 26 分片/旧 ttf 404/财务页对齐截图）
+- [x] ⑦ `docker restart app-claude` 重建（npm install→prisma→next build standalone）→ 健康后验证
+- [ ] ⑧ 用户看效果 → 部署 ssh-deploy + `verify-font-polish-prod.mjs`（铁律 17/18）→ 5 容器 healthy
