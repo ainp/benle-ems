@@ -31,6 +31,7 @@ import {
 } from "./lib/etl";
 import { getCampusConfig } from "./campus-config";
 import { parseSeasonTag } from "./lib/season"; // 季节口径单一真相源（08a/08f 共用，杜绝副本漂移）
+import { writeWorklist } from "./lib/review"; // 零静默丢弃：skip 订单落人类可读 worklist
 import type { Prisma } from "@prisma/client";
 
 // TARGET_DEPT/HQ_CODE 改由 main 内 opts.deptId + cfg.orgCode 提供（--dept 参数化）
@@ -131,11 +132,12 @@ async function main() {
     skipNoStudent: 0, crossCampusOrder: 0, virtualRecordItem: 0, goodsItem: 0, amountAnomaly: 0,
     statusDist: {} as Record<number, number>,
   };
+  const skippedOrders: any[] = []; // 学生全局未迁导致跳过的整单（落 worklist）
 
   // ---- 单订单迁移逻辑（抽出供分批事务复用）----
   const migrateOneOrder = async (tx: Prisma.TransactionClient, o: any, batchCreatedIds: string[]) => {
     const studentId = mapStudent(o.student_id);
-    if (!studentId) { stats.skipNoStudent++; return; } // 学生全局未迁（已删/未迁校区）→ 跳过整单
+    if (!studentId) { stats.skipNoStudent++; skippedOrders.push(o); return; } // 学生全局未迁（已删/未迁校区）→ 跳过整单 + 落 worklist
     if (!mapStudentLocal(o.student_id)) stats.crossCampusOrder++; // 经全局兜底命中的跨校区单
 
     // 幂等 order 解析：idmap 优先；DB 自然键 no 兜底。
@@ -482,6 +484,29 @@ async function main() {
     console.log(`  ✅ 未知未映射 SPU：批前预检已 fail-loud 拦截（零残缺订单；能跑到此即 0 未知）`);
     console.log(`  ℹ️ 疑似测试/脏单（教材原价>项实付，已钳制不变量仍成立）: ${stats.amountAnomaly}（prod 迁移前可加 pay_price 过滤）`);
     console.log(`  状态分布: ${JSON.stringify(stats.statusDist)}`);
+
+    // ---- 零静默丢弃（R3）：学生全局未迁导致跳过的整单落人类可读 worklist ----
+    if (skippedOrders.length > 0) {
+      const skipStuIds = [...new Set(skippedOrders.map((o) => o.student_id))].filter(Boolean);
+      const lg2 = await getLegacyConn();
+      const [stuRows] = skipStuIds.length
+        ? await lg2.query<any[]>(`SELECT id, name, mobile, (deleted+0) deleted FROM student_info WHERE id IN (${skipStuIds.join(",")})`)
+        : [[] as any[]];
+      await lg2.end();
+      const si = new Map(stuRows.map((s: any) => [String(s.id), s]));
+      const file = writeWorklist({
+        phase: "05_orders", topic: "skip_no_student", target: opts.target, dept: opts.deptId,
+        note: "学生全局未迁导致整单跳过。多为测试号(连号手机)或快照后新增(R2 全链重跑可补)；真实在职学生未迁需先补 03_students。按学生名/手机在旧系统核对",
+        header: ["订单号", "学生姓名", "手机号", "学生已删", "金额(元)", "订单状态", "旧学生ID", "旧订单ID"],
+        rows: skippedOrders.map((o) => {
+          const s = si.get(String(o.student_id));
+          return [String(o.no), s?.name ?? "(旧库无记录)", s?.mobile ?? "", s?.deleted === 1 ? "是" : "否",
+            (num(o.pay_price) / 100).toFixed(2), o.status, String(o.student_id), String(o.id)];
+        }),
+      });
+      console.log(`\n⚠️ 学生未迁跳过 ${skippedOrders.length} 单已写人工核验工作表: ${file}`);
+    }
+
     if (opts.apply) {
       idmap.save();
       console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`);

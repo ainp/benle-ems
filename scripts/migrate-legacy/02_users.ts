@@ -24,6 +24,7 @@ import {
   parseEtlOptions, banner, getPrisma, getLegacyConn, IdMapStore,
   ensureProdBackup, runInTx, SEED_PROTECTED_USERNAMES,
 } from "./lib/etl";
+import { writeWorklist } from "./lib/review"; // 零静默丢弃：无角色员工落人类可读 worklist
 import { getCampusConfig } from "./campus-config";
 import type { Connection } from "mysql2/promise";
 
@@ -43,7 +44,11 @@ async function queryIds(conn: Connection, sql: string): Promise<number[]> {
 }
 
 async function main() {
-  const opts = parseEtlOptions("02_users");
+  // --orphans-only：仅补「全局 02 idmap 未命中」的漏迁员工（早期 02 代码 idSet 未纳入 dept 全员所致，
+  //   2026-06-12 量化盘点见 review_migration_silent_drops.md）。跳过所有已迁用户 → 绝不 update 覆盖运营态
+  //   （改过的密码/昵称/角色），仅 create 漏掉的人。与 05_orders --orphans-only 同源（lessons #286）。
+  const opts = parseEtlOptions("02_users", { boolFlags: ["--orphans-only"] });
+  const orphansOnly = process.argv.includes("--orphans-only");
   banner(opts);
   ensureProdBackup(opts);
 
@@ -113,9 +118,13 @@ async function main() {
   }
   console.log("角色反推分布:", JSON.stringify(roleCount), `| 无角色 ${noRole} 人`);
 
+  // orphans-only：全局 02 idmap（跨 dept 合并）——判断某 user 是否已在任何 dept 迁入
+  const globalUserMap = orphansOnly ? idmap.loadGlobalUserMap() : {};
   const prisma = getPrisma(opts);
-  const stats = { created: 0, updated: 0, attached: 0, protectedSkip: 0, userRoles: 0, userCampuses: 0, left: 0 };
+  const stats = { created: 0, updated: 0, attached: 0, protectedSkip: 0, orphansSkip: 0, userRoles: 0, userCampuses: 0, left: 0 };
   const conflicts: string[] = [];
+  // 迁入但反推不出任何角色的员工（登录无权限）→ 落 worklist 供运营指派
+  const noRoleUsers: Array<{ oldId: string; newId: string; nickname: string; mobile: string; isHome: boolean }> = [];
   try {
     // 新系统 Role code→id
     const roleRows = await prisma.role.findMany({ select: { id: true, code: true } });
@@ -135,6 +144,8 @@ async function main() {
     await runInTx(prisma, opts, async (tx) => {
       for (const u of users) {
         const oldId = String(u.id);
+        // orphans-only：跳过全局已迁用户（只补漏迁的，绝不 update 覆盖运营态）
+        if (orphansOnly && globalUserMap[oldId]) { stats.orphansSkip++; continue; }
         const username = String(u.username);
         // 种子/系统账号保护：旧库若有同名用户，绝不迁移/覆盖（保护 seed admin 等），保留原撞名保护语义。
         if (SEED_PROTECTED_USERNAMES.has(username)) {
@@ -208,6 +219,7 @@ async function main() {
           if (left) stats.left++;
         }
         idmap.set("user", oldId, userId!);
+        if (roles.length === 0) noRoleUsers.push({ oldId, newId: userId!, nickname: String(u.nickname || username), mobile: String(u.mobile || ""), isHome });
 
         // UserRole：一律 union（upsert，不删）——角色非校区维度，多校区同一人按各校区业务累计；跨重跑/跨 dept 幂等。
         for (const code of roles) {
@@ -247,11 +259,23 @@ async function main() {
       }
     });
 
-    console.log(`\n统计: 新建 ${stats.created} / 更新(含本营认领) ${stats.updated} / 跨校区复用 ${stats.attached} / 系统账号保护跳过 ${stats.protectedSkip} | 其中标记离职 ${stats.left} 人（旧库 status=1 或 deleted=1）| UserRole ${stats.userRoles} / UserCampus ${stats.userCampuses}`);
+    console.log(`\n统计: 新建 ${stats.created} / 更新(含本营认领) ${stats.updated} / 跨校区复用 ${stats.attached} / 系统账号保护跳过 ${stats.protectedSkip}${orphansOnly ? ` / orphans 跳过已迁 ${stats.orphansSkip}` : ""} | 其中标记离职 ${stats.left} 人（旧库 status=1 或 deleted=1）| UserRole ${stats.userRoles} / UserCampus ${stats.userCampuses}`);
     if (conflicts.length) {
       console.log(`\nℹ 跨校区借用账号 → 复用（已补 idmap/UserCampus/角色；核心字段与主校区不动，由其本营校区维护）:`);
       conflicts.forEach((c) => console.log(`   - ${c}`));
     }
+
+    // ---- 零静默丢弃（R3）：迁入但无角色的员工落人类可读 worklist ----
+    if (noRoleUsers.length > 0) {
+      const file = writeWorklist({
+        phase: "02_users", topic: "no_role", target: opts.target, dept: opts.deptId,
+        note: "迁入但反推不出任何角色的员工（登录后无菜单/权限）。请在系统设置→用户管理为其指派角色，或确认其为无需登录的历史/离职账号",
+        header: ["昵称", "手机号", "本营校区", "旧用户ID", "新用户ID"],
+        rows: noRoleUsers.map((u) => [u.nickname, u.mobile, u.isHome ? "是" : "否(借用)", u.oldId, u.newId]),
+      });
+      console.log(`\nℹ️ 无角色员工 ${noRoleUsers.length} 人已写人工核验工作表: ${file}`);
+    }
+
     if (opts.apply) {
       idmap.save();
       console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`);

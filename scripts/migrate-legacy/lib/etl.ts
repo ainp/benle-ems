@@ -252,31 +252,50 @@ export class IdMapStore {
   }
 
   /**
-   * 跨 dept 全局学生映射：合并 _idmap 下所有 03_students.<target>[.d<dept>].json 的 student 表。
-   *
-   * 用途：教务层（08b/08e/08f）解析「跨校区借读」学生——班级在 dept A、学生学籍挂他 dept B，
-   * 本校区 03 idmap 无该生映射，但他已在所属 dept B 迁入 Student（有新 id）。借读关系/考勤应连到
-   * B 已建的那个 Student（学生不在 A 重建，仅复用），ClassStudent 经 classId 归 A、考勤 organizationId 归 A。
-   *
-   * 量化（07k 探查）证明借读生恰好关联 1 个其它 dept → 全局 newId 唯一、无冲突；仍对潜在冲突告警并取
-   * 字典序首个保证可复现。仅作「本校区 03 idmap 未命中」时的兜底，不改变本校区命中学生的解析。
+   * 通用：合并 _idmap 下某 phase 同 target 全部 dept 文件的某张映射表。
+   * 跨 dept 去重；同 legacyId 多 newId 冲突取字典序首个并告警（可复现）。
+   * loadGlobalStudentMap / loadGlobalUserMap 共用此实现（lessons #286：per-dept idmap 的跨 dept 引用必须全局兜底）。
    */
-  loadGlobalStudentMap(): Record<string, string> {
+  private loadGlobalMap(phase: string, table: string, label: string): Record<string, string> {
     if (!existsSync(IDMAP_DIR)) return {};
-    const re = new RegExp(`^03_students\\.${this.target}(\\.d\\d+)?\\.json$`);
+    const re = new RegExp(`^${phase}\\.${this.target}(\\.d\\d+)?\\.json$`);
     const files = readdirSync(IDMAP_DIR).filter((n) => re.test(n)).sort();
     const merged: Record<string, string> = {};
     let conflicts = 0;
     for (const f of files) {
       const data = JSON.parse(readFileSync(join(IDMAP_DIR, f), "utf8")) as IdMapData;
-      for (const [legacyId, newId] of Object.entries(data.student ?? {})) {
+      for (const [legacyId, newId] of Object.entries(data[table] ?? {})) {
         if (merged[legacyId] !== undefined && merged[legacyId] !== newId) { conflicts++; continue; }
         merged[legacyId] = newId;
       }
     }
     if (conflicts > 0)
-      console.warn(`⚠️ 全局学生映射 ${conflicts} 条 legacyId 跨 dept 出现多 newId（已取字典序首个；借读生本应唯一，请复核 07k 量化）`);
+      console.warn(`⚠️ 全局${label}映射 ${conflicts} 条 legacyId 跨 dept 出现多 newId（已取字典序首个，请复核冲突来源）`);
     return merged;
+  }
+
+  /**
+   * 跨 dept 全局学生映射：合并 _idmap 下所有 03_students.<target>[.d<dept>].json 的 student 表。
+   *
+   * 用途：教务层（08b/08e/08f）+ 05_orders 解析「跨校区借读/跨校区下单」学生——业务在 dept A、学生学籍挂他 dept B，
+   * 本校区 03 idmap 无该生映射，但他已在所属 dept B 迁入 Student（有新 id）。借读关系/考勤/订单应连到
+   * B 已建的那个 Student（学生不在 A 重建，仅复用）。
+   *
+   * 量化（07k 探查）证明借读生恰好关联 1 个其它 dept → 全局 newId 唯一、无冲突；仍对潜在冲突告警并取
+   * 字典序首个保证可复现。仅作「本校区 03 idmap 未命中」时的兜底，不改变本校区命中学生的解析。
+   */
+  loadGlobalStudentMap(): Record<string, string> {
+    return this.loadGlobalMap("03_students", "student", "学生");
+  }
+
+  /**
+   * 跨 dept 全局用户映射：合并所有 02_users.<target>[.d<dept>].json 的 user 表。
+   * 用途：04_marketing/05_orders 解析「跨 dept 引用的员工」——lead 销售/订单 seller 主校区在他 dept，
+   * 本 dept 02 idmap 无该员工，但他已在所属 dept 迁入 User。仅作本 dept idmap 未命中时的兜底
+   * （与 loadGlobalStudentMap 同源，lessons #286）；02_users --orphans-only 也用它判断「全局是否已迁」。
+   */
+  loadGlobalUserMap(): Record<string, string> {
+    return this.loadGlobalMap("02_users", "user", "用户");
   }
 }
 

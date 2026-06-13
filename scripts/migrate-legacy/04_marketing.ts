@@ -36,7 +36,10 @@ async function main() {
   const userMap = userSk.user || {};
   if (Object.keys(studentMap).length === 0) throw new Error("缺 Phase3a 学生 idmap → 先跑 03_students --apply");
   const newStudent = (oldId: any) => studentMap[String(oldId)];
-  const newUser = (oldId: any) => (oldId != null && userMap[String(oldId)]) || null;
+  // 用户解析：本 dept 02 idmap 优先；未命中再走全局 02 idmap（跨 dept 引用的员工主校区在他 dept）。
+  // lessons #286：per-dept idmap 的跨 dept 引用必须全局兜底，否则销售/创建人静默置 null（与 05 跨校区订单同根）。
+  const globalUserMap = idmap.loadGlobalUserMap();
+  const newUser = (oldId: any) => (oldId != null && (userMap[String(oldId)] ?? globalUserMap[String(oldId)])) || null;
   const stuOldIds = Object.keys(studentMap);
 
   const legacy = await getLegacyConn();
@@ -51,7 +54,7 @@ async function main() {
   console.log(`待迁: leads ${leads.length} / follow ${follows.length} / visit ${visits.length}`);
 
   const prisma = getPrisma(opts);
-  const stats = { leadC: 0, leadU: 0, leadSkip: 0, follow: 0, visit: 0, nullSales: 0 };
+  const stats = { leadC: 0, leadU: 0, leadSkip: 0, follow: 0, visit: 0, nullSales: 0, salesRescued: 0 };
   try {
     await runInTx(prisma, opts, async (tx) => {
       const studentToLead = new Map<string, string>(); // oldStudentId → newLeadId
@@ -61,7 +64,10 @@ async function main() {
         const sid = newStudent(l.student_id);
         if (!sid) { stats.leadSkip++; continue; }
         const salesUserId = newUser(l.sales_user_id);
-        if (l.sales_user_id && !salesUserId) stats.nullSales++;
+        if (l.sales_user_id) {
+          if (!salesUserId) stats.nullSales++;                                   // 销售员工全局未迁 → 归属丢失（根因见 02 漏迁清单）
+          else if (!userMap[String(l.sales_user_id)]) stats.salesRescued++;      // 本 dept 未命中、全局兜底救回（跨 dept 销售）
+        }
         const data = {
           campusId, organizationId: orgId,
           channel: (l.channel as string) || null, channelDetail: (l.detail_channel as string) || (l.custom_channel as string) || null,
@@ -141,7 +147,8 @@ async function main() {
       console.log(`   ✅ FollowUp 归属校验：全部 campusId=${cfg.campusName}`);
     });
 
-    console.log(`\n统计: Lead 新建 ${stats.leadC}/更新 ${stats.leadU}/跳过 ${stats.leadSkip} | FollowUp ${stats.follow} | Visit ${stats.visit} | 销售未迁置null ${stats.nullSales}`);
+    console.log(`\n统计: Lead 新建 ${stats.leadC}/更新 ${stats.leadU}/跳过 ${stats.leadSkip} | FollowUp ${stats.follow} | Visit ${stats.visit}`);
+    console.log(`  销售归属: 跨 dept 全局兜底救回 ${stats.salesRescued} | 仍置 null ${stats.nullSales}（根因=销售员工未迁，见 tasks/review_migration_silent_drops.md P2 + 02 --orphans-only 补迁）`);
     if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚）`);
   } finally {

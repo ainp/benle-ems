@@ -128,14 +128,24 @@ export function writeWorklist(o: WorklistOptions): string | null {
   return file;
 }
 
-/** 登记簿：_review/REGISTRY.md 一行一核验物（同名覆盖更新） */
+/** 登记簿：_review/REGISTRY.md 一行一核验物（同名覆盖更新，表格连续无空行） */
 function updateRegistry(o: WorklistOptions, fileName: string) {
   const reg = path.join(REVIEW_DIR, "REGISTRY.md");
-  const head = "# 人工核验物登记簿（writeWorklist 自动维护）\n\n| 文件 | 阶段 | 行数 | 生成时间 | 说明 |\n|---|---|---|---|---|\n";
   const stamp = new Date().toISOString().slice(0, 10);
   const line = `| ${fileName} | ${o.phase} | ${o.rows.length} | ${stamp} | ${o.note.split("。")[0].slice(0, 60)} |`;
-  let body = fs.existsSync(reg) ? fs.readFileSync(reg, "utf8") : head;
-  const lines = body.split("\n").filter((l) => !l.startsWith(`| ${fileName} |`));
-  lines.push(line);
-  fs.writeFileSync(reg, lines.join("\n").trimEnd() + "\n");
+  // 提取已有数据行（| 开头，排除表头/分隔行/同名），追加新行后整体重建
+  const existing = fs.existsSync(reg)
+    ? fs.readFileSync(reg, "utf8").split("\n").filter((l) =>
+        l.startsWith("| ") && !l.startsWith("| 文件 |") && !l.startsWith(`| ${fileName} |`))
+    : [];
+  existing.push(line);
+  const out = [
+    "# 人工核验物登记簿（writeWorklist 自动维护）",
+    "",
+    "| 文件 | 阶段 | 行数 | 生成时间 | 说明 |",
+    "|---|---|---|---|---|",
+    ...existing,
+    "",
+  ].join("\n");
+  fs.writeFileSync(reg, out);
 }

@@ -30,8 +30,9 @@
 - [x] 验证：dev+prod verify 各 7/7 全绿（孤儿=0、张颜麟 136 不回归）
 - [x] lessons #285 沉淀
 - [x] **R1（P0）已完成（2026-06-12 dev+prod）**：05_orders global studentMap 兜底（正常模式也生效）+ `--orphans-only`；8 校区补迁 256 单（217 已支付 ¥80.3万 + 39 待支付）/362 项/320 期/162 合同 + 06_payments 重跑（违例 0）+ `patch_link_classhour_orders` 回链 230 条 + 08f orphans-only 回填 201 期。终验：跨校区残留 0/0、已支付缺 Payment=0、金额不变量=0
-- [ ] **R2**：正式切换 SOP（冻结窗口 + 全链重跑 + 校验面板）
-- [ ] **R3**：worklist 体系铺到 02/03/04/05 各阶段
+- [x] **R3 完成（2026-06-12 dev 彩排全绿）**：`lib/review.ts`（writeWorklist + enrich + REGISTRY 登记簿）铺到 02（noRole worklist + --orphans-only）/04（global user 兜底 + salesRescued 统计）/05（skip_no_student worklist）；`lib/etl.ts` 加 `loadGlobalUserMap`（与 loadGlobalStudentMap 同源）。dev 验证：02 orphans 跳过 62 已迁只补 5 漏迁、05 skip worklist 人类可读（订单号/姓名/手机/已删）、REGISTRY 自动维护
+- [x] **R2 完成**：`tasks/plan_migration_cutover_sop.md` 正式切换 Runbook（T-1 预跑 + T0 冻结/全链重跑/orphans-only 补迁/校验面板 gate/切流量 + 回滚预案 + 08 force-rerun 边界 + 02 漏迁补迁清单）
+- [ ] **新发现（R3 副产）待拍板**：02 早期代码漏迁 15 员工（7 有业务引用，莫颖韬 206 单/103 线索）→ 04 nullSales 139 + 订单 sellerId 丢失。`--orphans-only` 补迁能力就绪+dev 验证。prod 补迁待运营确认范围（离职员工是否迁 / ID=1 总部账号 dept101 处理）
 
 ## 2026-06-11：支付多商户化 + 收入轮换（P1 地基 / P2 轮换）
 - 详细方案见 `tasks/plan_payment_multi_merchant.md`。核心：收款账户 ⟂ 记账归属解耦；法人=Campus，轮换边界=Organization（加盟商隔离）。
