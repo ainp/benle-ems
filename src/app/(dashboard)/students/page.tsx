@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DataTable } from "@/components/data-table";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Plus, Search, Users } from "lucide-react";
 import { useCampusStore } from "@/hooks/use-campus";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
@@ -129,6 +130,21 @@ export default function StudentsPage() {
         onPageChange={setPage}
         onPageSizeChange={setPageSize}
         loading={loading}
+        emptyState={
+          <EmptyState
+            size="sm"
+            icon={Users}
+            title={keyword ? "没有匹配的学生" : "暂无学生"}
+            description={keyword ? "换个姓名或手机号搜索试试" : "新增学生后，即可建立家长账号、报名下单与排班"}
+            action={
+              keyword ? undefined : (
+                <Button onClick={() => { setEditStudent(null); setFormOpen(true); }}>
+                  <Plus className="mr-2 h-4 w-4" />新增学生
+                </Button>
+              )
+            }
+          />
+        }
       />
 
       <StudentFormDialog

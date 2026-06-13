@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Network, ListTree } from "lucide-react";
 import { gradeLabel } from "@/lib/school-class-normalize";
 
 interface StudentBrief {
@@ -48,25 +50,26 @@ export function StudentGrid({ schoolDictId, selectedGrade, selectedClassNo }: St
 
   if (!schoolDictId) {
     return (
-      <div className="flex h-full flex-1 items-center justify-center bg-muted/20 p-8 text-center">
-        <div className="max-w-md space-y-2">
-          <h3 className="text-base font-semibold">校英 SchoolIn</h3>
-          <p className="text-sm text-muted-foreground">
-            通过同校同班关系拓客 — 先在左侧选择学校，再选具体班级查看所有同学。
-          </p>
-          <p className="text-xs text-muted-foreground">
-            本功能跨校区、跨销售展示全公司学生（不暴露家长 PII），
-            <br />
-            如需联系学生家长，请通过卡片上的「课程顾问」内部协作。
-          </p>
-        </div>
+      <div className="flex h-full flex-1 items-center justify-center bg-muted/20">
+        <EmptyState
+          icon={Network}
+          title="校英 SchoolIn"
+          description={
+            <>
+              通过同校同班关系拓客 — 先在左侧选择学校，再选具体班级查看所有同学。
+              <span className="mt-2 block text-xs">
+                本功能跨校区、跨销售展示全公司学生（不暴露家长 PII），如需联系学生家长，请通过卡片上的「课程顾问」内部协作。
+              </span>
+            </>
+          }
+        />
       </div>
     );
   }
   if (selectedGrade === null && selectedClassNo === null && !data) {
     return (
-      <div className="flex h-full flex-1 items-center justify-center bg-muted/20 p-8 text-sm text-muted-foreground">
-        请在中间列选择一个班级
+      <div className="flex h-full flex-1 items-center justify-center bg-muted/20">
+        <EmptyState icon={ListTree} title="请选择一个班级" description="在中间列点选具体班级，即可查看该班同学与同校其他班" />
       </div>
     );
   }

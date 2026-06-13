@@ -6,10 +6,11 @@ import { Badge } from "@/components/ui/badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { Pencil, Trash2, School, Eye } from "lucide-react";
+import { Pencil, Trash2, School, Eye, Plus } from "lucide-react";
 import type { ClassRow } from "./types";
 import { CLASS_STATUS } from "./types";
 import { formatSeasonBadge } from "@/lib/course-mode";
+import { EmptyState } from "@/components/ui/empty-state";
 
 // 班级列表表格组件的属性
 interface ClassTableProps {
@@ -21,9 +22,11 @@ interface ClassTableProps {
   isTeacherOnly?: boolean;
   /** 当前用户 ID，教师视角下与 cls.createdBy 比对决定删除按钮可见性 */
   currentUserId?: string | null;
+  /** 空状态 CTA：点击新建班级（由父页传入 openCreateClass） */
+  onCreate?: () => void;
 }
 
-export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, currentUserId }: ClassTableProps) {
+export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, currentUserId, onCreate }: ClassTableProps) {
   const router = useRouter();
 
   // SWR 模式：有缓存数据时直接展示，仅首次加载显示骨架态
@@ -33,10 +36,18 @@ export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, 
 
   if (!loading && classes.length === 0) {
     return (
-      <div className="text-center py-16">
-        <School className="mx-auto h-12 w-12 text-muted-foreground/50" />
-        <p className="mt-4 text-muted-foreground">暂无班级</p>
-      </div>
+      <EmptyState
+        icon={School}
+        title="暂无班级"
+        description="还没有创建班级，新建班级后即可排课、入班和考勤"
+        action={
+          onCreate && (
+            <Button onClick={onCreate}>
+              <Plus className="mr-2 h-4 w-4" />新增班级
+            </Button>
+          )
+        }
+      />
     );
   }
 

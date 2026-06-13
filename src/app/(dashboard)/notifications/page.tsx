@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Bell, CheckCheck } from "lucide-react";
+import { Bell, CheckCheck, Inbox } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/badge";
 import {
   Select,
@@ -127,7 +128,11 @@ export default function NotificationsPage() {
         {loading && items.length === 0 ? (
           <div className="px-6 py-20 text-center text-sm text-muted-foreground">加载中...</div>
         ) : items.length === 0 ? (
-          <div className="px-6 py-20 text-center text-sm text-muted-foreground">暂无消息</div>
+          onlyUnread || filterType !== "all" ? (
+            <EmptyState icon={Inbox} title="没有符合条件的消息" description="试试切换类型筛选或关闭「仅看未读」" />
+          ) : (
+            <EmptyState icon={Inbox} title="暂无消息" description="课时告急提醒、经营周月报等通知会出现在这里" />
+          )
         ) : (
           <div className="divide-y">
             {items.map((n) => {

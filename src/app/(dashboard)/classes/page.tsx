@@ -76,7 +76,7 @@ export default function ClassesPage() {
           </div>
 
           <ClassTable classes={classes} loading={loading} onEdit={openEditClass} onDelete={handleDeleteClass}
-            isTeacherOnly={isTeacherOnly} currentUserId={userId} />
+            isTeacherOnly={isTeacherOnly} currentUserId={userId} onCreate={openCreateClass} />
 
           {total > 0 && (
             <div className="flex items-center justify-between">
@@ -102,7 +102,7 @@ export default function ClassesPage() {
             </Button>
           </div>
 
-          <ClassroomTable classrooms={classrooms} loading={classroomLoading} onEdit={openEditRoom} onDelete={handleDeleteRoom} />
+          <ClassroomTable classrooms={classrooms} loading={classroomLoading} onEdit={openEditRoom} onDelete={handleDeleteRoom} onCreate={openCreateRoom} />
         </TabsContent>
       </Tabs>
 

@@ -4,8 +4,9 @@ import { Button } from "@/components/ui/button";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Trash2, DoorOpen, Plus } from "lucide-react";
 import type { ClassroomRow } from "./types";
+import { EmptyState } from "@/components/ui/empty-state";
 
 // 教室列表表格组件的属性
 interface ClassroomTableProps {
@@ -13,16 +14,31 @@ interface ClassroomTableProps {
   loading: boolean;
   onEdit: (room: ClassroomRow) => void;
   onDelete: (room: ClassroomRow) => void;
+  /** 空状态 CTA：点击新建教室 */
+  onCreate?: () => void;
 }
 
-export function ClassroomTable({ classrooms, loading, onEdit, onDelete }: ClassroomTableProps) {
+export function ClassroomTable({ classrooms, loading, onEdit, onDelete, onCreate }: ClassroomTableProps) {
   // SWR 模式：有缓存数据时直接展示，仅首次加载显示骨架态
   if (loading && classrooms.length === 0) {
     return <p className="text-center text-muted-foreground py-8">加载中...</p>;
   }
 
   if (!loading && classrooms.length === 0) {
-    return <p className="text-center text-muted-foreground py-8">暂无教室</p>;
+    return (
+      <EmptyState
+        icon={DoorOpen}
+        title="暂无教室"
+        description="先创建教室，排课时即可为班级分配上课地点"
+        action={
+          onCreate && (
+            <Button onClick={onCreate}>
+              <Plus className="mr-2 h-4 w-4" />新增教室
+            </Button>
+          )
+        }
+      />
+    );
   }
 
   return (

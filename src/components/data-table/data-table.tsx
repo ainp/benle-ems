@@ -1,5 +1,6 @@
 "use client";
 
+import { type ReactNode } from "react";
 import {
   type ColumnDef,
   flexRender,
@@ -25,6 +26,8 @@ interface DataTableProps<TData, TValue> {
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
   loading?: boolean;
+  /** 自定义空状态（建议传 <EmptyState size="sm" .../>）；不传则回退「暂无数据」 */
+  emptyState?: ReactNode;
 }
 
 export function DataTable<TData, TValue>({
@@ -36,6 +39,7 @@ export function DataTable<TData, TValue>({
   onPageChange,
   onPageSizeChange,
   loading,
+  emptyState,
 }: DataTableProps<TData, TValue>) {
   const table = useReactTable({
     data,
@@ -86,9 +90,11 @@ export function DataTable<TData, TValue>({
                 </TableRow>
               ))
             ) : (
-              <TableRow>
-                <TableCell colSpan={columns.length} className="h-24 text-center">
-                  暂无数据
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={columns.length} className="p-0">
+                  {emptyState ?? (
+                    <p className="h-24 flex items-center justify-center text-center text-muted-foreground">暂无数据</p>
+                  )}
                 </TableCell>
               </TableRow>
             )}

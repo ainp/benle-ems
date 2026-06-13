@@ -18,6 +18,7 @@ import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
 import { usePageStateStore, getPageState } from "@/hooks/use-page-state";
 import { CancelOrderDialog } from "./cancel-order-dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 
 interface OrderRow {
   id: string; no: string; status: number; approvalStatus: number; totalPrice: number; discountPrice: number;
@@ -112,10 +113,20 @@ export default function OrdersPage() {
       {loading && orders.length === 0 ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : !loading && orders.length === 0 ? (
-        <div className="text-center py-16">
-          <ShoppingCart className="mx-auto h-12 w-12 text-muted-foreground/50" />
-          <p className="mt-4 text-muted-foreground">暂无订单</p>
-        </div>
+        keyword || statusFilter !== "all" ? (
+          <EmptyState icon={Search} title="没有匹配的订单" description="换个搜索词或调整状态筛选试试" />
+        ) : (
+          <EmptyState
+            icon={ShoppingCart}
+            title="暂无订单"
+            description="本校区还没有订单，去创建第一笔报名订单吧"
+            action={
+              <Button onClick={() => router.push("/orders/create")}>
+                <Plus className="mr-2 h-4 w-4" />新建订单
+              </Button>
+            }
+          />
+        )
       ) : (
         <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>

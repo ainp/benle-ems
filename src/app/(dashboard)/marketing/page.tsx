@@ -12,7 +12,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DataTable } from "@/components/data-table";
-import { Plus, Search } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Plus, Search, UserPlus } from "lucide-react";
 import { useCampusStore } from "@/hooks/use-campus";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useRoleName } from "@/hooks/use-role-names";
@@ -179,6 +180,30 @@ export default function MarketingPage() {
     ].join(" ");
   }
 
+  // 按当前筛选场景给出贴切的空状态：未跟进/今日为筛选结果（不引导新增），全部+无筛选才是真·首次空态
+  const isFilteredView =
+    boardFilter !== "all" || keyword.trim() !== "" || progress !== "all";
+  const leadEmptyState =
+    boardFilter === "unfollowed" ? (
+      <EmptyState size="sm" icon={UserPlus} title="暂无未跟进线索" description="该范围内的线索都已跟进，做得不错" />
+    ) : boardFilter === "today" ? (
+      <EmptyState size="sm" icon={UserPlus} title="今日暂无新增线索" description="新线索进来后会出现在这里" />
+    ) : isFilteredView ? (
+      <EmptyState size="sm" icon={Search} title="没有匹配的线索" description="换个关键词或调整阶段筛选试试" />
+    ) : (
+      <EmptyState
+        size="sm"
+        icon={UserPlus}
+        title="暂无线索"
+        description="新增第一条销售线索，开始跟进、约访与成交转化"
+        action={
+          <Button onClick={() => { setEditLead(null); setFormOpen(true); }}>
+            <Plus className="mr-2 h-4 w-4" />新增线索
+          </Button>
+        }
+      />
+    );
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -297,6 +322,7 @@ export default function MarketingPage() {
         onPageChange={setPage}
         onPageSizeChange={setPageSize}
         loading={loading}
+        emptyState={leadEmptyState}
       />
 
       <LeadFormDialog
