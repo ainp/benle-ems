@@ -128,9 +128,19 @@ export interface DataListPayload {
 
 // ============== 各角色 Summary 类型 ==============
 
+/** 营收对比单行（直营=校区颗粒度，加盟=加盟商 org 颗粒度，共用结构） */
+export interface RevenueComparisonRow {
+  name: string;
+  activeStudents: number;
+  revenueYuan: number;
+}
+
 export interface AdminHomeSummary {
   kpis: KpiPayload[];
-  campusComparison: Array<{ campusName: string; activeStudents: number; revenueYuan: number }>;
+  /** 直营（type=direct，含 HQ）各校区营收对比，校区颗粒度，按营收降序由前端排 */
+  directCampusComparison: RevenueComparisonRow[];
+  /** 加盟商（type=franchisee）营收对比，按 org 汇总（多校区求和），加盟商颗粒度 */
+  franchiseComparison: RevenueComparisonRow[];
   alerts: TodoPayload[];
   revenueTrend: TrendPoint[];
 }
@@ -259,13 +269,25 @@ export async function collectAdminSummary(ctx: AuthContext, params: HomeSummaryP
   const monthStartUtc = monthStart.toISOString().slice(0, 23).replace("T", " ");
   const monthEndUtc = monthEnd.toISOString().slice(0, 23).replace("T", " ");
   const campusRows = await prisma.$queryRaw<
-    Array<{ campus_id: string; campus_name: string; active_students: number; revenue_cents: bigint | null }>
+    Array<{
+      campus_id: string;
+      campus_name: string;
+      org_id: string;
+      org_type: string;
+      org_name: string;
+      active_students: number;
+      revenue_cents: bigint | null;
+    }>
   >`
     SELECT c."id" AS campus_id,
            c."name" AS campus_name,
+           o."id" AS org_id,
+           o."type" AS org_type,
+           o."name" AS org_name,
            COALESCE(stu.student_count, 0)::int AS active_students,
            COALESCE(rev.revenue_cents, 0)::bigint AS revenue_cents
     FROM campuses c
+    JOIN organizations o ON o.id = c."organizationId" AND o."deletedAt" IS NULL
     LEFT JOIN (
       SELECT cls."campusId" AS campus_id,
              COUNT(DISTINCT cs."studentId") AS student_count
@@ -290,10 +312,29 @@ export async function collectAdminSummary(ctx: AuthContext, params: HomeSummaryP
       ${buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND c."organizationId" IN (${Prisma.join(ids)})`)}
     ORDER BY c."name";
   `;
-  const campusComparison = campusRows.map((r) => ({
-    campusName: r.campus_name,
-    activeStudents: r.active_students,
-    revenueYuan: Math.round(Number(r.revenue_cents ?? 0) / 100),
+  // 直营按校区平铺；加盟按 org 汇总（多校区求和）。
+  // 累加用 cents（BigInt）再统一取整，避免「各校区先取整再相加」的累计误差。
+  const directCampusComparison: RevenueComparisonRow[] = [];
+  const franchiseAgg = new Map<string, { name: string; activeStudents: number; revenueCents: bigint }>();
+  for (const r of campusRows) {
+    const cents = BigInt(r.revenue_cents ?? 0);
+    if (r.org_type === "direct") {
+      directCampusComparison.push({
+        name: r.campus_name,
+        activeStudents: r.active_students,
+        revenueYuan: Math.round(Number(cents) / 100),
+      });
+    } else {
+      const cur = franchiseAgg.get(r.org_id) ?? { name: r.org_name, activeStudents: 0, revenueCents: BigInt(0) };
+      cur.activeStudents += r.active_students;
+      cur.revenueCents += cents;
+      franchiseAgg.set(r.org_id, cur);
+    }
+  }
+  const franchiseComparison: RevenueComparisonRow[] = Array.from(franchiseAgg.values()).map((o) => ({
+    name: o.name,
+    activeStudents: o.activeStudents,
+    revenueYuan: Math.round(Number(o.revenueCents) / 100),
   }));
 
   // ====== 近 7 天营收趋势 ======
@@ -349,7 +390,8 @@ export async function collectAdminSummary(ctx: AuthContext, params: HomeSummaryP
       { label: "本月新签", value: monthNewOrders._count ?? 0, unit: "单", hint: formatYuan(monthNewOrders._sum.payPrice ?? 0) },
       { label: "本月退费", value: formatYuan(refundCents), hint: `${monthRefund._count ?? 0} 笔已通过` },
     ],
-    campusComparison,
+    directCampusComparison,
+    franchiseComparison,
     alerts: [
       { key: "reconcile-anomaly", label: "对账异常", count: reconcileAnomalyCount, href: "/finance?tab=reconcile", tone: reconcileAnomalyCount > 0 ? "danger" : "default" },
       { key: "refund-pending", label: "退款待审", count: refundPendingCount, href: "/finance?tab=refunds", tone: refundPendingCount > 0 ? "warning" : "default" },

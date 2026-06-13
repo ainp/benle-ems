@@ -1,11 +1,12 @@
 import { adminPass } from "./lib/test-creds.mjs";
-// 验证 admin 首页跨校区营收修复（两 bug）：
-//   Bug #1：跨校区对比图不再被侧栏选中校区收窄 —— 带/不带 campusId 都返回全部校区
-//   Bug #2：柱子营收与 KPI 本月营收同口径（上海月窗口）—— 选中校区的柱子 === 该校区 KPI
+// 验证 admin 首页跨校区营收（双 bug 修复 + 直营/加盟分组重构）：
+//   Bug#1：直营/加盟两图都不被侧栏选中校区收窄 —— 带/不带 campusId 条目数一致
+//   Bug#2：柱子营收与 KPI 同口径（上海月）—— 选中校区柱子 === 该校区 KPI；Σ全部柱子 === 全公司 KPI
+//   重构：直营按校区颗粒度、加盟按 org 汇总（神木 2 校区合并成 1 行为铁证）
 import { chromium } from "playwright";
 
 const BASE = "http://localhost:20300";
-const DOUMEN_JINGAN = "cmpxr6yrb0002xrfd66fljsxb"; // 斗门井岸校区（dev=prod 同 id）
+const DOUMEN_JINGAN = "cmpxr6yrb0002xrfd66fljsxb"; // 斗门井岸校区（直营 HQ 下，dev=prod 同 id）
 
 let pass = 0;
 let fail = 0;
@@ -18,6 +19,7 @@ function assert(cond, msg) {
     console.log(`  ❌ ${msg}`);
   }
 }
+const toYuan = (v) => (v ? Math.round(Number(String(v).replace(/[^\d.]/g, ""))) : null);
 
 (async () => {
   const browser = await chromium.launch({ headless: true });
@@ -38,38 +40,46 @@ function assert(cond, msg) {
     }, url);
     const d = j?.data?.data ?? {};
     const kpi = (d.kpis ?? []).find((k) => k.label === "本月营收");
-    return { kpiValue: kpi?.value ?? null, cc: d.campusComparison ?? [] };
+    return {
+      kpiYuan: toYuan(kpi?.value),
+      direct: d.directCampusComparison ?? [],
+      franchise: d.franchiseComparison ?? [],
+    };
   }
 
   console.log("【A】不带 campusId（全公司视图）");
   const all = await fetchSummary(`/api/home/summary?role=admin`);
-  assert(all.cc.length > 1, `跨校区返回多校区（${all.cc.length} 个）`);
+  assert(all.direct.length > 1, `直营返回多校区（${all.direct.length} 个）`);
+  assert(all.franchise.length >= 1, `加盟返回加盟商（${all.franchise.length} 个）`);
+
+  // 重构铁证：神木加盟商有 2 个校区，按 org 汇总后应只剩 1 行（按校区会是 2 行）
+  const shenmu = all.franchise.filter((f) => f.name.includes("神木"));
+  assert(shenmu.length === 1, `加盟按 org 汇总：神木 2 校区合并成 1 行（实际 ${shenmu.length} 行）`);
+
+  // Bug#2 口径一致：Σ(直营 + 加盟) 营收 ≈ 全公司 KPI（容差 ¥1 取整误差）
+  const sumAll = [...all.direct, ...all.franchise].reduce((s, c) => s + c.revenueYuan, 0);
+  assert(
+    all.kpiYuan != null && Math.abs(sumAll - all.kpiYuan) <= 1,
+    `口径一致：Σ(直营+加盟) ¥${sumAll.toLocaleString()} ≈ 全公司 KPI ¥${all.kpiYuan?.toLocaleString()}（差 ${Math.abs(sumAll - (all.kpiYuan ?? 0))}）`,
+  );
 
   console.log("【B】带 campusId=斗门井岸（侧栏选中单校区）");
   const scoped = await fetchSummary(`/api/home/summary?role=admin&campusId=${DOUMEN_JINGAN}`);
-
-  // Bug #1：选中单校区时跨校区图仍是全公司，校区数与不带时一致
   assert(
-    scoped.cc.length === all.cc.length,
-    `Bug#1 跨校区图不被收窄：带 campusId 返回 ${scoped.cc.length} 个 == 不带时 ${all.cc.length} 个`,
+    scoped.direct.length === all.direct.length,
+    `Bug#1 直营图不被收窄：带 campusId ${scoped.direct.length} 个 == 不带时 ${all.direct.length} 个`,
+  );
+  assert(
+    scoped.franchise.length === all.franchise.length,
+    `Bug#1 加盟图不被收窄：带 campusId ${scoped.franchise.length} 个 == 不带时 ${all.franchise.length} 个`,
   );
 
-  // Bug #2：选中校区的柱子营收 === 该校区 KPI 本月营收（同口径）
-  const bar = scoped.cc.find((c) => c.campusName.includes("斗门井岸"));
-  assert(!!bar, "找到斗门井岸柱子");
-  // KPI value 形如 "¥243,347.00"，取出整数元
-  const kpiYuan = scoped.kpiValue ? Math.round(Number(String(scoped.kpiValue).replace(/[^\d.]/g, ""))) : null;
+  // Bug#2：选中校区柱子营收 === 该校区 KPI 本月营收（同口径）
+  const bar = scoped.direct.find((c) => c.name.includes("斗门井岸"));
+  assert(!!bar, "斗门井岸出现在直营校区图");
   assert(
-    bar && kpiYuan != null && bar.revenueYuan === kpiYuan,
-    `Bug#2 柱子营收 === KPI：柱子 ¥${bar?.revenueYuan?.toLocaleString()} == KPI ¥${kpiYuan?.toLocaleString()}`,
-  );
-
-  // 一致性：全公司柱子营收总和 ≈ 不带 campusId 的 KPI（容差 ¥1 内，取整误差）
-  const sumBars = all.cc.reduce((s, c) => s + c.revenueYuan, 0);
-  const allKpiYuan = all.kpiValue ? Math.round(Number(String(all.kpiValue).replace(/[^\d.]/g, ""))) : null;
-  assert(
-    allKpiYuan != null && Math.abs(sumBars - allKpiYuan) <= 1,
-    `口径一致：Σ柱子 ¥${sumBars.toLocaleString()} ≈ 全公司 KPI ¥${allKpiYuan?.toLocaleString()}（差 ${Math.abs(sumBars - (allKpiYuan ?? 0))}）`,
+    bar && scoped.kpiYuan != null && bar.revenueYuan === scoped.kpiYuan,
+    `Bug#2 柱子 === KPI：柱子 ¥${bar?.revenueYuan?.toLocaleString()} == KPI ¥${scoped.kpiYuan?.toLocaleString()}`,
   );
 
   await browser.close();

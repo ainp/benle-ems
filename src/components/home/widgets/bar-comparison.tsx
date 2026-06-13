@@ -18,7 +18,11 @@ export interface BarComparisonProps {
   height?: number;
   loading?: boolean;
   color?: string;
+  /** 超过该条目数时启用卡片内纵向滚动（全部条目按固定行高渲染，靠滚动查看）。不设则用固定 height。 */
+  scrollAfter?: number;
 }
+
+const PER_BAR = 32; // 滚动模式下每根固定行高（px）
 
 export function BarComparison({
   title,
@@ -27,8 +31,12 @@ export function BarComparison({
   height = 260,
   loading,
   color = "hsl(var(--chart-1))",
+  scrollAfter,
 }: BarComparisonProps) {
   const sorted = [...data].sort((a, b) => b.value - a.value);
+  const scroll = scrollAfter != null && sorted.length > scrollAfter;
+  const chartHeight = scroll ? sorted.length * PER_BAR : height;
+  const maxHeight = scroll ? scrollAfter * PER_BAR + 16 : undefined; // 可视约 scrollAfter 根高
   return (
     <Card className={cn(loading && "animate-pulse")}>
       <CardHeader className="pb-2">
@@ -38,7 +46,8 @@ export function BarComparison({
         {data.length === 0 ? (
           <p className="py-12 text-center text-sm text-muted-foreground">暂无数据</p>
         ) : (
-          <ResponsiveContainer width="100%" height={height}>
+          <div style={scroll ? { maxHeight, overflowY: "auto" } : undefined}>
+          <ResponsiveContainer width="100%" height={chartHeight}>
             <BarChart data={sorted} layout="vertical" margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" horizontal={false} />
               <XAxis type="number" tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
@@ -58,6 +67,7 @@ export function BarComparison({
               </Bar>
             </BarChart>
           </ResponsiveContainer>
+          </div>
         )}
       </CardContent>
     </Card>

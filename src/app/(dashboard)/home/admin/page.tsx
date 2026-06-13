@@ -62,22 +62,35 @@ export default function AdminHomePage() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <BarComparison
-          title="跨校区本月营收对比"
-          data={(data?.campusComparison ?? []).map((c) => ({
-            name: c.campusName,
+          title="直营校区营收对比"
+          data={(data?.directCampusComparison ?? []).map((c) => ({
+            name: c.name,
             value: c.revenueYuan,
             secondary: { label: "在校学员", value: c.activeStudents },
           }))}
           formatValue={(v) => `¥${v.toLocaleString()}`}
+          scrollAfter={9}
           loading={loading}
         />
-        <TrendChart
-          title="近 7 天营收趋势（元）"
-          data={(data?.revenueTrend ?? []).map((p) => ({ date: p.date.slice(5), value: p.value }))}
-          height={260}
+        <BarComparison
+          title="加盟商营收对比"
+          data={(data?.franchiseComparison ?? []).map((c) => ({
+            name: c.name,
+            value: c.revenueYuan,
+            secondary: { label: "在校学员", value: c.activeStudents },
+          }))}
+          formatValue={(v) => `¥${v.toLocaleString()}`}
+          scrollAfter={12}
           loading={loading}
         />
       </div>
+
+      <TrendChart
+        title="近 7 天营收趋势（元）"
+        data={(data?.revenueTrend ?? []).map((p) => ({ date: p.date.slice(5), value: p.value }))}
+        height={260}
+        loading={loading}
+      />
     </div>
   );
 }
