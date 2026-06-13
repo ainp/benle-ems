@@ -89,3 +89,37 @@
 - dev 改码 `docker restart app-claude` 重建（lessons #141：NODE_ENV=production chunk 漂移）
 - 每阶段截图自验，关键节点请用户确认（尤其 L1 校色）
 - shadcn 组件改 variant/样式，不改 API
+
+---
+
+## 实施进度（2026-06-13）
+
+### ✅ L1 设计令牌 + 字体（commit d4326da）— 已验证
+- globals.css 重写 shadcn v4 :root/.dark + @theme inline，sage 绿色阶 + 黄 accent + 中性灰
+- next/font/local self-host Nunito（容器无法访问 Google，故 self-host）+ 中文系统栈思源黑→PingFang
+- 验证：body rgb(252,253,251) / 主按钮 rgb(63,99,49)=brand-700 / 字体 Nunito，全部命中
+- 用户已确认看到颜色变化 ✓
+
+### ✅ L2 暗色模式 + 浓郁版侧栏（commit d4326da）— 已验证
+- 自实现轻量 theme（use-theme + FOUC 内联脚本 + suppressHydrationWarning），零依赖（未用 next-themes）
+- header 加亮/暗切换按钮；sidebar 深 sage 绿底 + 6 分组 + 黄 active 条 + 黄 logo/头像点缀
+- 验证（scripts/ui-verify.mjs 自登录）：侧栏 light rgb(49,72,40)/dark rgb(20,28,17)，暗色 body rgb(18,23,18)，OK
+
+### ✅ L3-1 图表/仪表盘配色（commit d191411）— 已验证
+- 热力图/漏斗/饼图/今日课表 蓝色调色板 → 品牌 sage 绿 + chart token
+- reports/home 页编译无 "unknown utility" 报错
+
+### ⏳ L3 剩余精修 backlog（需逐处判断 + 暗色适配，待推进）
+- **蓝色信息框/链接（24 处 / 15 文件）**：链接→primary；纯说明框→bg-muted（暗色安全）；语义"干净"态→brand 绿
+  - 核心：finance/payment-review-dialog、orders/[id]/{page,order-refund-dialog,payment-dialog,period-transfer-*}、orders/create/order-item-periods-editor
+  - 次要：franchise/*、students/[id]/transfer-campus-dialog、components/payment-dialog、homework-editor
+- **状态徽标语义色统一（25+ 文件）**：green/amber/red 语义色审阅；散落 gray-xxx → muted-foreground（暗色适配）
+- **公共签约页**（sign/[id]、sign/order/[orderId]）：大量 gray/blue → token，customer 首屏观感
+- **L3 批2 表格**：密度/空态/骨架屏/行 hover（多数已随 token 自动品牌化，余补充态）
+- **L3 批4 表单/弹窗**：focus ring/表单态（多数已随 token 化）
+- 注：known issue — auth.setup.ts 硬编码 admin/abc123 对当前 dev DB 失效（rollback 所致），验证改用 scripts/ui-verify.mjs（读 .env.test.local ADMIN_PASS）
+
+### 环境备忘（避免重复踩坑）
+- dev 是 `npm run dev` + NODE_ENV=development；`.next` 命名卷 nextcache_claude 会缓存旧 CSS
+- 改 CSS/token 后须 `docker exec app-claude sh -c 'rm -rf /app/.next/*' && docker restart app-claude`（组件 .tsx 改动 fast-refresh 自动生效，无需清缓存）
+- 容器无法访问 Google（字体 self-host）；宿主可访问 jsdelivr/npmmirror
