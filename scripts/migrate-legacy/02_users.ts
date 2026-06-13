@@ -125,6 +125,9 @@ async function main() {
   const conflicts: string[] = [];
   // 迁入但反推不出任何角色的员工（登录无权限）→ 落 worklist 供运营指派
   const noRoleUsers: Array<{ oldId: string; newId: string; nickname: string; mobile: string; isHome: boolean }> = [];
+  // 本次循环实际处理（create/update/attached）的 userId——门禁只验本次写的，不验历史已迁
+  // （orphans 模式跳过历史已迁用户不补 UserCampus，若用 idmap.all 全量会误检历史 UserCampus 缺失）
+  const touchedUserIds: string[] = [];
   try {
     // 新系统 Role code→id
     const roleRows = await prisma.role.findMany({ select: { id: true, code: true } });
@@ -157,6 +160,9 @@ async function main() {
         }
         const roles = reverseRoles(Number(u.id));
         const isHome = Number(u.dept_id) === DEPT; // 旧库 home dept == 当前 dept → 当前校区是其本营
+        // orphans-only 只补「本营在当前 dept」的漏迁员工；借用账号（isHome=false）由其本营 dept 的 orphans-only 负责。
+        // 副作用：本营 dept 不在迁移范围的账号（如 dept101「本乐戏剧」总部默认账号）永不被补 → 不会误建到校区。
+        if (orphansOnly && !isHome) { stats.orphansSkip++; continue; }
 
         let userId = idmap.get("user", oldId);
         // 解析现有账号（idmap 优先；username 兜底——更早校区因业务引用先把同 username 建过号）。
@@ -219,6 +225,7 @@ async function main() {
           if (left) stats.left++;
         }
         idmap.set("user", oldId, userId!);
+        touchedUserIds.push(userId!);
         if (roles.length === 0) noRoleUsers.push({ oldId, newId: userId!, nickname: String(u.nickname || username), mobile: String(u.mobile || ""), isHome });
 
         // UserRole：一律 union（upsert，不删）——角色非校区维度，多校区同一人按各校区业务累计；跨重跑/跨 dept 幂等。
@@ -241,7 +248,10 @@ async function main() {
       }
 
       // ---- 安全门禁：commit 前校验（users 非 RLS 表，用关联+唯一性断言）----
-      const migratedIds = Object.values(idmap.all("user"));
+      // 用 touchedUserIds（本次实际处理的）而非 idmap.all（全部历史）：orphans 模式跳过历史已迁用户、
+      // 不重补其 UserCampus，若用全量会误检历史遗留的 UserCampus 缺失（prod dept120 实测踩中）。
+      // 正常全量模式下 touchedUserIds == 本次处理全部，与原 idmap.all 等价。
+      const migratedIds = touchedUserIds;
       if (migratedIds.length > 0) {
         // 关联：本次迁入/复用用户必须全部有 UserCampus 关联到当前校区。
         // （不再断言 campusId 相等——跨校区复用用户主校区合法地保留在先迁校区，仅多挂当前校区）
