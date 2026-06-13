@@ -2,42 +2,172 @@
 
 @custom-variant dark (&:is(.dark *));
 
-@theme {
-  --color-background: hsl(0 0% 100%);
-  --color-foreground: hsl(222.2 84% 4.9%);
-  --color-card: hsl(0 0% 100%);
-  --color-card-foreground: hsl(222.2 84% 4.9%);
-  --color-popover: hsl(0 0% 100%);
-  --color-popover-foreground: hsl(222.2 84% 4.9%);
-  --color-primary: hsl(222.2 47.4% 11.2%);
-  --color-primary-foreground: hsl(210 40% 98%);
-  --color-secondary: hsl(210 40% 96.1%);
-  --color-secondary-foreground: hsl(222.2 47.4% 11.2%);
-  --color-muted: hsl(210 40% 96.1%);
-  --color-muted-foreground: hsl(215.4 16.3% 46.9%);
-  --color-accent: hsl(210 40% 96.1%);
-  --color-accent-foreground: hsl(222.2 47.4% 11.2%);
-  --color-destructive: hsl(0 84.2% 60.2%);
-  --color-destructive-foreground: hsl(210 40% 98%);
-  --color-border: hsl(214.3 31.8% 91.4%);
-  --color-input: hsl(214.3 31.8% 91.4%);
-  --color-ring: hsl(222.2 84% 4.9%);
+/* ============================================================
+   本乐戏剧 Beloved Drama — 设计令牌
+   主色: sage green（VI 规范 C33 M15 Y39 K0 ≈ #A8BC98）
+   强调: logo 黄
+   字体: 见 layout.tsx（思源黑 / Nunito）
+   架构: shadcn v4 :root/.dark + @theme inline（支持暗色覆盖）
+   ============================================================ */
+
+:root {
+  /* —— 品牌 sage 绿色阶（hue ~95-107 黄绿橄榄方向）—— */
+  --brand-50:  hsl(96 33% 96%);
+  --brand-100: hsl(95 30% 90%);
+  --brand-200: hsl(94 26% 81%);
+  --brand-300: hsl(93 23% 70%);   /* ≈ 规范色 #A8BC98 邻域 */
+  --brand-400: hsl(96 24% 56%);
+  --brand-500: hsl(99 27% 45%);   /* 图表主色 / 次级强调 */
+  --brand-600: hsl(101 31% 37%);
+  --brand-700: hsl(103 34% 29%);  /* 主按钮 / active / 链接（白字 WCAG AA ≈6.9:1）*/
+  --brand-800: hsl(105 35% 22%);
+  --brand-900: hsl(107 36% 15%);
+
+  /* —— logo 黄 accent —— */
+  --brand-yellow:    hsl(46 90% 58%);
+  --brand-yellow-fg: hsl(40 65% 15%);
+
+  /* —— 语义令牌（light）—— */
+  --background: hsl(80 20% 99%);
+  --foreground: hsl(120 9% 14%);
+  --card: hsl(0 0% 100%);
+  --card-foreground: hsl(120 9% 14%);
+  --popover: hsl(0 0% 100%);
+  --popover-foreground: hsl(120 9% 14%);
+  --primary: var(--brand-700);
+  --primary-foreground: hsl(90 33% 97%);
+  --secondary: hsl(90 16% 95%);
+  --secondary-foreground: hsl(103 30% 22%);
+  --muted: hsl(90 14% 95%);
+  --muted-foreground: hsl(100 7% 42%);
+  --accent: var(--brand-100);
+  --accent-foreground: var(--brand-800);
+  --destructive: hsl(2 72% 50%);
+  --destructive-foreground: hsl(0 0% 98%);
+  --success: var(--brand-600);
+  --success-foreground: hsl(90 33% 97%);
+  --warning: hsl(38 92% 50%);
+  --warning-foreground: hsl(40 65% 12%);
+  --border: hsl(95 14% 88%);
+  --input: hsl(95 14% 86%);
+  --ring: var(--brand-500);
   --radius: 0.5rem;
 
-  --color-sidebar-background: hsl(0 0% 98%);
-  --color-sidebar-foreground: hsl(240 5.3% 26.1%);
-  --color-sidebar-primary: hsl(240 5.9% 10%);
-  --color-sidebar-primary-foreground: hsl(0 0% 98%);
-  --color-sidebar-accent: hsl(240 4.8% 95.9%);
-  --color-sidebar-accent-foreground: hsl(240 5.9% 10%);
-  --color-sidebar-border: hsl(220 13% 91%);
-  --color-sidebar-ring: hsl(217.2 91.2% 59.8%);
+  /* —— 侧边栏（浓郁版：深 sage 绿底 + 浅字 + 黄 active 条）—— */
+  --sidebar: hsl(104 28% 22%);                  /* 深 sage 绿底 */
+  --sidebar-foreground: hsl(95 22% 80%);        /* 浅 sage 字（未选中）*/
+  --sidebar-primary: var(--brand-yellow);       /* 黄 active 强调条 */
+  --sidebar-primary-foreground: var(--brand-yellow-fg);
+  --sidebar-accent: hsl(104 30% 30%);           /* active/hover 行底（亮一档）*/
+  --sidebar-accent-foreground: hsl(0 0% 100%);  /* 白色 active 文字 */
+  --sidebar-border: hsl(104 22% 31%);
+  --sidebar-ring: var(--brand-yellow);
 
-  --color-chart-1: hsl(12 76% 61%);
-  --color-chart-2: hsl(173 58% 39%);
-  --color-chart-3: hsl(197 37% 24%);
-  --color-chart-4: hsl(43 74% 66%);
-  --color-chart-5: hsl(27 87% 67%);
+  /* —— 图表（sage 主 + 黄 + teal/橙呼应展架与吉祥物）—— */
+  --chart-1: var(--brand-500);
+  --chart-2: var(--brand-yellow);
+  --chart-3: hsl(182 32% 42%);   /* 青（展架 teal 呼应）*/
+  --chart-4: hsl(25 72% 58%);    /* 暖橙（吉祥物呼应）*/
+  --chart-5: var(--brand-300);
+}
+
+.dark {
+  --background: hsl(120 12% 8%);
+  --foreground: hsl(95 12% 92%);
+  --card: hsl(120 10% 11%);
+  --card-foreground: hsl(95 12% 92%);
+  --popover: hsl(120 10% 11%);
+  --popover-foreground: hsl(95 12% 92%);
+  --primary: var(--brand-400);          /* 暗底用更亮的绿 */
+  --primary-foreground: hsl(108 45% 9%);
+  --secondary: hsl(110 8% 18%);
+  --secondary-foreground: hsl(95 15% 90%);
+  --muted: hsl(110 8% 16%);
+  --muted-foreground: hsl(100 8% 60%);
+  --accent: hsl(110 12% 20%);
+  --accent-foreground: hsl(95 20% 88%);
+  --destructive: hsl(2 65% 55%);
+  --destructive-foreground: hsl(0 0% 98%);
+  --success: var(--brand-400);
+  --success-foreground: hsl(108 45% 9%);
+  --warning: hsl(40 90% 55%);
+  --warning-foreground: hsl(40 65% 10%);
+  --border: hsl(110 8% 22%);
+  --input: hsl(110 8% 24%);
+  --ring: var(--brand-400);
+
+  --sidebar: hsl(108 24% 9%);           /* 暗色侧栏：近黑深绿 */
+  --sidebar-foreground: hsl(95 16% 78%);
+  --sidebar-primary: var(--brand-yellow);
+  --sidebar-primary-foreground: var(--brand-yellow-fg);
+  --sidebar-accent: hsl(108 18% 16%);
+  --sidebar-accent-foreground: hsl(95 22% 92%);
+  --sidebar-border: hsl(108 14% 18%);
+  --sidebar-ring: var(--brand-yellow);
+
+  --chart-1: var(--brand-400);
+  --chart-2: var(--brand-yellow);
+  --chart-3: hsl(182 38% 55%);
+  --chart-4: hsl(25 72% 62%);
+  --chart-5: var(--brand-200);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius: var(--radius);
+
+  /* 品牌色阶暴露为 utility：bg-brand-500 / text-brand-700 / border-brand-200 ... */
+  --color-brand-50: var(--brand-50);
+  --color-brand-100: var(--brand-100);
+  --color-brand-200: var(--brand-200);
+  --color-brand-300: var(--brand-300);
+  --color-brand-400: var(--brand-400);
+  --color-brand-500: var(--brand-500);
+  --color-brand-600: var(--brand-600);
+  --color-brand-700: var(--brand-700);
+  --color-brand-800: var(--brand-800);
+  --color-brand-900: var(--brand-900);
+  --color-brand-yellow: var(--brand-yellow);
+  --color-brand-yellow-foreground: var(--brand-yellow-fg);
+
+  /* sidebar：保留原有 *-background 别名，避免现有组件 utility 失效 */
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-background: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
 }
 
 @layer base {
@@ -46,5 +176,13 @@
   }
   body {
     @apply bg-background text-foreground;
+    font-family: var(--font-sans-en), "Source Han Sans CN", "Source Han Sans SC",
+      "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+  /* 数据/财务表格列对齐：等宽数字 */
+  table,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
 }

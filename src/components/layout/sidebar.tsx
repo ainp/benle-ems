@@ -8,17 +8,19 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CampusSwitcher } from "./campus-switcher";
-import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/hooks/use-auth";
 import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
 import { useCampusStore } from "@/hooks/use-campus";
 import { PENDING_REMEDIAL_DEFAULT_RECENT_DAYS } from "@/schemas/class";
 
+type NavGroup = "overview" | "acquisition" | "teaching" | "finance" | "analytics" | "franchise" | "system";
+
 interface NavItem {
   title: string;
   href: string;
   icon: React.ComponentType<{ className?: string }>;
+  group: NavGroup;
   permission?: string;
   hideForRoles?: string[];
   superAdminOnly?: boolean;
@@ -27,20 +29,30 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
-  { title: "首页", href: "/", icon: Home },
-  { title: "线索管理", href: "/marketing", icon: Megaphone, permission: "marketing:read" },
-  { title: "学生管理", href: "/students", icon: Users, permission: "students:read" },
-  { title: "校英 SchoolIn", href: "/schoolin", icon: Network, permission: "schoolin:read" },
-  { title: "订单管理", href: "/orders", icon: ShoppingCart, permission: "orders:read", hideForRoles: ["teacher"] },
-  { title: "财务管理", href: "/finance", icon: CreditCard, permission: "finance:read" },
-  { title: "班级排课", href: "/classes", icon: Calendar, permission: "classes:read" },
-  { title: "补课管理", href: "/remedials", icon: CalendarClock, permission: "classes:read" },
-  { title: "课时管理", href: "/class-hours", icon: Clock, permission: "class-hours:read" },
-  { title: "数据报表", href: "/reports", icon: BarChart3, permission: "reports:read" },
-  { title: "系统设置", href: "/settings", icon: Settings },
-  { title: "加盟商管理", href: "/admin/franchise/organizations", icon: Building2, superAdminOnly: true },
-  { title: "加盟分润", href: "/admin/franchise/settlements", icon: Wallet, franchiseAccess: true },
-  { title: "任务管理", href: "/admin/jobs", icon: ListChecks, superAdminOnly: true },
+  { title: "首页", href: "/", icon: Home, group: "overview" },
+  { title: "线索管理", href: "/marketing", icon: Megaphone, permission: "marketing:read", group: "acquisition" },
+  { title: "学生管理", href: "/students", icon: Users, permission: "students:read", group: "acquisition" },
+  { title: "校英 SchoolIn", href: "/schoolin", icon: Network, permission: "schoolin:read", group: "acquisition" },
+  { title: "班级排课", href: "/classes", icon: Calendar, permission: "classes:read", group: "teaching" },
+  { title: "补课管理", href: "/remedials", icon: CalendarClock, permission: "classes:read", group: "teaching" },
+  { title: "课时管理", href: "/class-hours", icon: Clock, permission: "class-hours:read", group: "teaching" },
+  { title: "订单管理", href: "/orders", icon: ShoppingCart, permission: "orders:read", hideForRoles: ["teacher"], group: "finance" },
+  { title: "财务管理", href: "/finance", icon: CreditCard, permission: "finance:read", group: "finance" },
+  { title: "数据报表", href: "/reports", icon: BarChart3, permission: "reports:read", group: "analytics" },
+  { title: "加盟商管理", href: "/admin/franchise/organizations", icon: Building2, superAdminOnly: true, group: "franchise" },
+  { title: "加盟分润", href: "/admin/franchise/settlements", icon: Wallet, franchiseAccess: true, group: "franchise" },
+  { title: "系统设置", href: "/settings", icon: Settings, group: "system" },
+  { title: "任务管理", href: "/admin/jobs", icon: ListChecks, superAdminOnly: true, group: "system" },
+];
+
+const GROUPS: { key: NavGroup; label: string }[] = [
+  { key: "overview", label: "" },
+  { key: "acquisition", label: "招生获客" },
+  { key: "teaching", label: "教学教务" },
+  { key: "finance", label: "财务交易" },
+  { key: "analytics", label: "数据分析" },
+  { key: "franchise", label: "加盟运营" },
+  { key: "system", label: "系统" },
 ];
 
 export function Sidebar() {
@@ -101,59 +113,73 @@ export function Sidebar() {
     router.prefetch(href);
   }
 
+  function renderItem(item: NavItem) {
+    const isActive = item.href === "/"
+      ? pathname === "/" || pathname.startsWith("/home/")
+      : pathname === item.href || pathname.startsWith(item.href + "/");
+    return (
+      <li key={item.href}>
+        <a
+          href={item.href}
+          onClick={(e) => handleNavClick(e, item.href)}
+          onMouseEnter={() => handleHover(item.href)}
+          className={cn(
+            "relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+            isActive
+              ? "bg-sidebar-accent text-sidebar-accent-foreground"
+              : "text-sidebar-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-accent-foreground"
+          )}
+        >
+          {isActive && (
+            <span className="absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-sidebar-primary" />
+          )}
+          <item.icon className="h-4 w-4 shrink-0" />
+          <span className="flex-1 truncate">{item.title}</span>
+          {item.href === "/remedials" && pendingRemedialCount > 0 && (
+            <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px]">
+              {pendingRemedialCount > 99 ? "99+" : pendingRemedialCount}
+            </Badge>
+          )}
+        </a>
+      </li>
+    );
+  }
+
   return (
-    <aside className="flex h-screen w-60 flex-col border-r bg-sidebar-background">
-      <div className="flex h-14 items-center px-4">
-        <GraduationCap className="mr-2 h-6 w-6" />
-        <span className="text-lg font-semibold">EMS 教务系统</span>
+    <aside className="flex h-screen w-60 flex-col bg-sidebar text-sidebar-foreground">
+      {/* 品牌区：黄色图标点缀呼应 logo 双圆点 */}
+      <div className="flex h-14 items-center gap-2 px-4 text-sidebar-accent-foreground">
+        <GraduationCap className="h-6 w-6 text-sidebar-primary" />
+        <span className="text-base font-bold tracking-tight">EMS 教务系统</span>
       </div>
 
-      <Separator />
-
-      <div className="px-3 py-3">
+      <div className="border-t border-sidebar-border/60 px-3 py-3">
         <CampusSwitcher />
       </div>
 
-      <Separator />
-
-      <nav className="flex-1 overflow-y-auto px-3 py-2">
-        <ul className="space-y-1">
-          {visibleItems.map((item) => {
-            const isActive = item.href === "/"
-              ? pathname === "/" || pathname.startsWith("/home/")
-              : pathname === item.href || pathname.startsWith(item.href + "/");
-            return (
-              <li key={item.href}>
-                <a href={item.href}
-                  onClick={(e) => handleNavClick(e, item.href)}
-                  onMouseEnter={() => handleHover(item.href)}
-                  className={cn(
-                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                    isActive
-                      ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                      : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                  )}>
-                  <item.icon className="h-4 w-4" />
-                  <span className="flex-1">{item.title}</span>
-                  {item.href === "/remedials" && pendingRemedialCount > 0 && (
-                    <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px]">
-                      {pendingRemedialCount > 99 ? "99+" : pendingRemedialCount}
-                    </Badge>
-                  )}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
+      <nav className="flex-1 overflow-y-auto border-t border-sidebar-border/60 px-3 py-2">
+        {GROUPS.map((g) => {
+          const items = visibleItems.filter((it) => it.group === g.key);
+          if (items.length === 0) return null;
+          return (
+            <div key={g.key} className="mb-1">
+              {g.label && (
+                <div className="px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-sidebar-foreground/45">
+                  {g.label}
+                </div>
+              )}
+              <ul className="space-y-0.5">{items.map(renderItem)}</ul>
+            </div>
+          );
+        })}
       </nav>
 
-      <Separator />
-      <div className="p-3">
-        <div className="flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-          <div className="h-7 w-7 rounded-full bg-muted flex items-center justify-center text-xs font-medium">
+      <div className="border-t border-sidebar-border/60 p-3">
+        <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm">
+          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sidebar-primary text-sm font-semibold text-sidebar-primary-foreground">
             {firstChar}
           </div>
-          <span className="truncate">{userName}</span>
+          <span className="truncate text-sidebar-foreground">{userName}</span>
         </div>
       </div>
     </aside>
