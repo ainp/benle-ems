@@ -3928,5 +3928,5 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] R2 verify-font-polish dev/prod「ttf 404」断言改为「前端零 ttf 请求」（前端走 woff2，ttf 仅留作 PDF 字体源；监听正则加 ttf/otf）
 - [x] R3 新增 `scripts/verify-pdf-font-smoke.cjs` 回归脚本复现崩溃点；dev 容器内 **64KB %PDF 通过**（中文+生僻字嵌入）
 - [x] R4 前端代码相对 041b7d6 零改动（git diff 空）→ 前端字体逻辑不变，首轮 dev/prod 15/15 已证；dev 此刻 woff2 400 是 host deploy build 污染共享 .next 的 hash 漂移（lessons #141），非字体问题
-- [ ] R5 commit+push 修复 → 重新 `prod ssh-deploy`（带回字体）→ prod 验证：前端 15 项 + 合同 PDF smoke(ssh docker exec) → restart dev 修复污染
+- [x] R5 `9d010c1` commit+push → 重新 `prod ssh-deploy`（清 426MB）→ **prod 前端 15/15 + 合同 PDF smoke 64KB %PDF + 5 容器 healthy** → restart dev 重建 → **dev 前端 15/15 + 合同 PDF smoke 通过**。回归闭环 ✅ lessons #292 沉淀
 - **二期可选**：ttf 移出 public（防 HTTP 暴露 16MB）+ next.config `outputFileTracingIncludes` 让 standalone 带上——本次紧急修复不动部署链路
