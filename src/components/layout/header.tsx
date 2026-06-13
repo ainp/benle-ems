@@ -13,7 +13,6 @@ import {
 import { LogOut, User } from "lucide-react";
 import { GlobalSearch } from "./global-search";
 import { NotificationBell } from "./notification-bell";
-import { ThemeToggle } from "./theme-toggle";
 import { useAuth } from "@/hooks/use-auth";
 import { useTabStore } from "@/hooks/use-tab-store";
 
@@ -31,7 +30,6 @@ export function Header() {
     <header className="flex h-14 items-center justify-between border-b bg-background px-6">
       <GlobalSearch />
       <div className="flex items-center gap-2">
-        <ThemeToggle />
         <NotificationBell />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>

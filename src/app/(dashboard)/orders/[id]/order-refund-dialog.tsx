@@ -168,7 +168,7 @@ export function OrderRefundDialog({ open, onOpenChange, orderId, orderNo, onSucc
         ) : preview ? (
           <div className="space-y-4">
             {/* 提示 banner */}
-            <div className={`rounded-md border p-3 text-sm ${preview.isAllUnconsumed ? "border-brand-200 bg-brand-50 text-brand-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
+            <div className={`rounded-md border p-3 text-sm ${preview.isAllUnconsumed ? "border-blue-200 bg-blue-50 text-blue-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
               {preview.isAllUnconsumed
                 ? `📋 本订单所有期未消耗课时，理论可全额退（学费 + 教材），订单实付 ¥${formatMoney(preview.payPrice)}`
                 : `⚠️ 订单已开始消耗课时，按业务规则：教材已确认收入的不退，仅按未消耗课时比例退学费`}
@@ -201,7 +201,7 @@ export function OrderRefundDialog({ open, onOpenChange, orderId, orderNo, onSucc
                         {p.consumedHours > 0 ? (
                           <span>已消耗 {p.consumedHours}/{p.periodHours} · 剩余 <span className="font-semibold">{p.remainsHours}</span></span>
                         ) : (
-                          <span className="text-primary">未消耗 0/{p.periodHours}</span>
+                          <span className="text-blue-700">未消耗 0/{p.periodHours}</span>
                         )}
                       </td>
                       <td className="px-3 py-2 text-right">¥{formatMoney(p.theoreticalTuition)}</td>

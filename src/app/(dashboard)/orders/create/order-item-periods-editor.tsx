@@ -33,8 +33,8 @@ export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoin
     <div className="mt-2 border-t pt-2 space-y-2">
       {/* 多期 seasonal：起点选择器 */}
       {isMultiSeasonal && onUpdateStartPoint && (
-        <div className="rounded-md bg-muted/50 border px-3 py-2 space-y-2">
-          <p className="text-xs text-muted-foreground">
+        <div className="rounded-md bg-blue-50/50 border border-blue-100 px-3 py-2 space-y-2">
+          <p className="text-xs text-blue-800">
             <strong>选择起点</strong>：从哪个季节、哪学年开始？后面 {item.periods.length} 期会按规格自动顺延（季节/学年/学费）。
           </p>
           <div className="flex items-center gap-3 text-xs">

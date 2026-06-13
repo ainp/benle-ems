@@ -1,21 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import localFont from "next/font/local";
 import { Toaster } from "sonner";
 import "./globals.css";
-
-// 西文/数字：Nunito（self-host variable woff2，对齐品牌 Gotham Rounded 圆体调性）。
-// 中文走系统栈（见 globals.css：思源黑体 → PingFang SC → 微软雅黑）。
-const fontSans = localFont({
-  src: [
-    { path: "./fonts/nunito-variable.woff2", weight: "400 800", style: "normal" },
-    { path: "./fonts/nunito-italic-variable.woff2", weight: "400 800", style: "italic" },
-  ],
-  variable: "--font-sans-en",
-  display: "swap",
-});
-
-// 防暗色模式首屏闪烁（FOUC）：SSR 注入，在 body 渲染前读 localStorage 设置 .dark。
-const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('theme')||'system';var m=window.matchMedia('(prefers-color-scheme:dark)').matches;if(t==='dark'||(t==='system'&&m))document.documentElement.classList.add('dark');}catch(e){}})();`;
 
 export const metadata: Metadata = {
   title: {
@@ -38,10 +23,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-CN" className={fontSans.variable} suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-      </head>
+    <html lang="zh-CN">
       <body className="min-h-screen antialiased">
         {children}
         <Toaster

@@ -255,8 +255,8 @@ export function TransferCampusDialog({
 
               {/* 未完成订单/课时提示 */}
               {(preview.pendingOrders > 0 || preview.remainPeriods > 0) && (
-                <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm space-y-2">
-                  <div className="flex items-start gap-2 text-amber-800">
+                <div className="rounded-md border border-blue-300 bg-blue-50 p-3 text-sm space-y-2">
+                  <div className="flex items-start gap-2 text-blue-800">
                     <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
                     <div className="flex-1">
                       <div className="font-medium">原校区有未完成业务</div>

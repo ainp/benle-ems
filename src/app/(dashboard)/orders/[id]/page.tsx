@@ -534,7 +534,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         const t = order.sourceTransfer;
         const delta = t.priceDeltaCents ?? 0;
         return (
-          <Card className="border-brand-200 bg-brand-50/40">
+          <Card className="border-blue-200 bg-blue-50/40">
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
                 🔄 关于合同

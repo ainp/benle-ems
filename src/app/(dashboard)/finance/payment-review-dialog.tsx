@@ -267,9 +267,9 @@ export function PaymentReviewDialog({ open, onOpenChange, payment, onSuccess }: 
                 </div>
               </div>
             ) : isReviewing ? (
-              <div className="rounded-md border bg-muted/50 p-3 text-sm space-y-1">
-                <p className="font-medium text-foreground">{methodLabel}支付对账</p>
-                <p className="text-muted-foreground">
+              <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm space-y-1">
+                <p className="font-medium text-blue-900">{methodLabel}支付对账</p>
+                <p className="text-blue-800">
                   请到{methodLabel}商户后台核对该流水号是否已结算到公司银行账户（T+1）。
                   确认入账后点「通过」；如发现渠道方说收款但银行账户没收到，点「标记对账异常」生成财务工单。
                 </p>
