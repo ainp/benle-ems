@@ -201,7 +201,7 @@ export function PendingTab({ campusId, onChanged, onSwitchToScheduled }: Props) 
                     <TableCell className="text-sm">{r.schedule.class.name}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{absenceDate}</TableCell>
                     <TableCell>
-                      <Badge variant={r.status === 3 ? "secondary" : "destructive"} className="text-xs">
+                      <Badge variant={r.status === 3 ? "secondary" : "warning"} className="text-xs">
                         {r.status === 3 ? "请假" : "缺课"}
                       </Badge>
                     </TableCell>

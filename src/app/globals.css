@@ -2,6 +2,30 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * 本乐品牌色 —— A-4.2 标准色（视觉识别管理手册）
+ * 裸 HSL 单一来源：供 recharts 内联 style 的 hsl(var(--xxx)) 引用。
+ * （同时修复了组件里原本引用 --border / --muted-foreground 等裸变量却从未定义、导致失效的隐藏 bug。）
+ */
+:root {
+  /* 主色：青绿 #32B6A0 RGB(50,182,160) PANTONE 3265C（精确 HSL，反算=50/182/160）*/
+  --brand: 170 56.9% 45.5%;
+  /* 辅色：黄 #FFE100 RGB(255,225,0) PANTONE 115C */
+  --brand-accent: 53 100% 50%;
+
+  /* recharts 内联 style 引用（不含 hsl() 包裹，与 shadcn 约定一致）*/
+  --border: 214.3 31.8% 91.4%;
+  --muted: 210 40% 96.1%;
+  --muted-foreground: 215.4 16.3% 46.9%;
+
+  /* 图表色板：以品牌青绿为主，黄做点缀，邻近青蓝/少量暖橙做对比 */
+  --chart-1: 170 56.9% 45.5%; /* 主青绿 #32B6A0 */
+  --chart-2: 168 45% 64%; /* 浅青绿 */
+  --chart-3: 47 95% 55%;  /* 品牌黄（白底降饱避刺眼）*/
+  --chart-4: 194 44% 52%; /* 青蓝（邻近协调）*/
+  --chart-5: 22 78% 62%;  /* 暖橙（对比，少量）*/
+}
+
 @theme {
   --color-background: hsl(0 0% 100%);
   --color-foreground: hsl(222.2 84% 4.9%);
@@ -9,35 +33,48 @@
   --color-card-foreground: hsl(222.2 84% 4.9%);
   --color-popover: hsl(0 0% 100%);
   --color-popover-foreground: hsl(222.2 84% 4.9%);
-  --color-primary: hsl(222.2 47.4% 11.2%);
-  --color-primary-foreground: hsl(210 40% 98%);
+
+  /* primary = 交互深青绿（品牌青绿的可访问深调，teal-700 级）。
+   * 用于按钮/选中/链接等——这些常配白字或需白底可读，纯 #32B6A0 配白仅 ~2.5:1 不达标，
+   * 此深调配白 ~5.2:1。品牌标准色 #32B6A0 本身保留在图表色板（--chart-1）展示。*/
+  --color-primary: hsl(172 64% 29%);
+  --color-primary-foreground: hsl(0 0% 100%);
+
   --color-secondary: hsl(210 40% 96.1%);
   --color-secondary-foreground: hsl(222.2 47.4% 11.2%);
   --color-muted: hsl(210 40% 96.1%);
   --color-muted-foreground: hsl(215.4 16.3% 46.9%);
-  --color-accent: hsl(210 40% 96.1%);
-  --color-accent-foreground: hsl(222.2 47.4% 11.2%);
+
+  /* accent = 极浅青绿 tint（hover/选中底色，克制）*/
+  --color-accent: hsl(168 52% 95%);
+  --color-accent-foreground: hsl(171 55% 22%);
+
   --color-destructive: hsl(0 84.2% 60.2%);
   --color-destructive-foreground: hsl(210 40% 98%);
   --color-border: hsl(214.3 31.8% 91.4%);
   --color-input: hsl(214.3 31.8% 91.4%);
-  --color-ring: hsl(222.2 84% 4.9%);
+  /* ring = 交互深青绿（focus 环，与 primary 一致）*/
+  --color-ring: hsl(172 64% 29%);
   --radius: 0.5rem;
 
+  /* 侧栏：克制浅色 —— 背景中性，仅 active 项用品牌青绿实色，hover 用浅青绿 tint */
   --color-sidebar-background: hsl(0 0% 98%);
   --color-sidebar-foreground: hsl(240 5.3% 26.1%);
-  --color-sidebar-primary: hsl(240 5.9% 10%);
-  --color-sidebar-primary-foreground: hsl(0 0% 98%);
-  --color-sidebar-accent: hsl(240 4.8% 95.9%);
-  --color-sidebar-accent-foreground: hsl(240 5.9% 10%);
+  /* active 实色填充：品牌青绿的深色调（teal-700 级），保证白字 WCAG 对比度 ≥4.5:1
+   * （纯 #32B6A0 中亮青绿配白字仅 ~2.5:1 不达标；此深调 ~5.2:1，且仅 active 单项用，侧栏整体仍浅）*/
+  --color-sidebar-primary: hsl(172 64% 29%);
+  --color-sidebar-primary-foreground: hsl(0 0% 100%);
+  --color-sidebar-accent: hsl(168 52% 95%);
+  --color-sidebar-accent-foreground: hsl(171 55% 22%);
   --color-sidebar-border: hsl(220 13% 91%);
-  --color-sidebar-ring: hsl(217.2 91.2% 59.8%);
+  --color-sidebar-ring: hsl(172 64% 29%);
 
-  --color-chart-1: hsl(12 76% 61%);
-  --color-chart-2: hsl(173 58% 39%);
-  --color-chart-3: hsl(197 37% 24%);
-  --color-chart-4: hsl(43 74% 66%);
-  --color-chart-5: hsl(27 87% 67%);
+  /* 图表工具类（bg-chart-1 等），与上方 :root --chart-* 同源 */
+  --color-chart-1: hsl(170 56.9% 45.5%);
+  --color-chart-2: hsl(168 45% 64%);
+  --color-chart-3: hsl(47 95% 55%);
+  --color-chart-4: hsl(194 44% 52%);
+  --color-chart-5: hsl(22 78% 62%);
 }
 
 @layer base {

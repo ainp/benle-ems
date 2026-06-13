@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
+import { cn, SELECTED_ITEM_CLASS } from "@/lib/utils";
 
 interface ClassItem {
   normalizedGrade: number | null;
@@ -63,14 +63,17 @@ export function ClassList({ schoolDictId, selectedGrade, selectedClassNo, onSele
               type="button"
               onClick={() => onSelect(c.normalizedGrade, c.normalizedClassNo)}
               className={cn(
-                "block w-full rounded-md px-2 py-2 text-left text-sm transition-colors",
-                selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
-                isUnrecognized && "text-muted-foreground",
+                "relative block w-full rounded-md px-2 py-2 text-left text-sm transition-colors",
+                selected ? SELECTED_ITEM_CLASS : "hover:bg-accent/50",
+                isUnrecognized && !selected && "text-muted-foreground",
               )}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate font-medium">{c.label}</span>
-                <Badge variant={isUnrecognized ? "outline" : "secondary"} className="shrink-0 text-[10px]">
+                <Badge
+                  variant={isUnrecognized ? "outline" : selected ? "default" : "secondary"}
+                  className="shrink-0 text-[10px]"
+                >
                   {c.studentCount}
                 </Badge>
               </div>

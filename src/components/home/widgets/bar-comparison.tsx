@@ -26,7 +26,7 @@ export function BarComparison({
   formatValue,
   height = 260,
   loading,
-  color = "hsl(217 91% 60%)",
+  color = "hsl(var(--chart-1))",
 }: BarComparisonProps) {
   const sorted = [...data].sort((a, b) => b.value - a.value);
   return (

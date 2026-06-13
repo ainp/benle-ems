@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Search } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, SELECTED_ITEM_CLASS } from "@/lib/utils";
 
 interface SchoolItem {
   schoolDictId: string;
@@ -112,13 +112,13 @@ function SchoolRow({ school, selected, onClick }: { school: SchoolItem; selected
       type="button"
       onClick={onClick}
       className={cn(
-        "block w-full rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-        selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
+        "relative block w-full rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+        selected ? SELECTED_ITEM_CLASS : "hover:bg-accent/50",
       )}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate font-medium">{school.name}</span>
-        <Badge variant="secondary" className="shrink-0 text-[10px]">{school.studentCount}</Badge>
+        <Badge variant={selected ? "default" : "secondary"} className="shrink-0 text-[10px]">{school.studentCount}</Badge>
       </div>
       <div className="mt-0.5 text-[10px] text-muted-foreground">
         {school.city}·{school.district}·{school.level}

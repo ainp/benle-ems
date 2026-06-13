@@ -5,7 +5,7 @@ import { ChevronRight, ChevronsUpDown, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { GRADE_TREE, getGradeDisplay } from "@/lib/grade-data";
-import { cn } from "@/lib/utils";
+import { cn, SELECTED_ITEM_CLASS } from "@/lib/utils";
 
 interface GradeCascaderProps {
   value?: string;
@@ -61,8 +61,8 @@ export function GradeCascader({ value, onChange, placeholder = "请选择年级"
                 key={group.label}
                 type="button"
                 className={cn(
-                  "flex w-full items-center justify-between px-3 py-2 text-sm hover:bg-accent",
-                  activeGroup === idx && "bg-accent font-medium"
+                  "relative flex w-full items-center justify-between px-3 py-2 text-sm hover:bg-accent",
+                  activeGroup === idx && SELECTED_ITEM_CLASS
                 )}
                 onClick={() => setActiveGroup(idx)}
               >
@@ -78,8 +78,8 @@ export function GradeCascader({ value, onChange, placeholder = "请选择年级"
                 key={grade}
                 type="button"
                 className={cn(
-                  "flex w-full items-center rounded-sm px-3 py-2 text-sm hover:bg-accent",
-                  value === grade && "bg-accent font-medium"
+                  "relative flex w-full items-center rounded-sm px-3 py-2 text-sm hover:bg-accent",
+                  value === grade && SELECTED_ITEM_CLASS
                 )}
                 onClick={() => {
                   onChange(grade);

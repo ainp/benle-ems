@@ -52,7 +52,7 @@ export function DonutProgress({
                 dataKey="value"
                 stroke="none"
               >
-                <Cell fill="hsl(217 91% 60%)" />
+                <Cell fill="hsl(var(--chart-1))" />
                 <Cell fill="hsl(var(--muted))" />
               </Pie>
             </PieChart>

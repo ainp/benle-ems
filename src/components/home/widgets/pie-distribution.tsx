@@ -19,11 +19,11 @@ export interface PieDistributionProps {
 }
 
 const DEFAULT_COLORS = [
-  "hsl(217 91% 60%)",
-  "hsl(142 71% 45%)",
-  "hsl(38 92% 50%)",
-  "hsl(0 84% 60%)",
-  "hsl(262 83% 58%)",
+  "hsl(var(--chart-1))",
+  "hsl(var(--chart-2))",
+  "hsl(var(--chart-3))",
+  "hsl(var(--chart-4))",
+  "hsl(var(--chart-5))",
 ];
 
 export function PieDistribution({ title, data, formatValue, height = 220, loading }: PieDistributionProps) {

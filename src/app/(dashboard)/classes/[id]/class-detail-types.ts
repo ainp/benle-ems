@@ -84,11 +84,12 @@ export const SCHEDULE_STATUS: Record<number, { label: string; variant: "default"
 };
 
 // 考勤状态常量
-export const ATTENDANCE_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+export const ATTENDANCE_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "warning" | "outline" }> = {
   1: { label: "到课", variant: "default" },
   2: { label: "迟到", variant: "secondary" },
   3: { label: "请假", variant: "outline" },
-  4: { label: "缺课", variant: "destructive" },
+  // 缺课 = 警示（需注意，非系统错误）→ 琥珀，而非红色 destructive
+  4: { label: "缺课", variant: "warning" },
 };
 
 // 考勤记录（查看已完成考勤）
