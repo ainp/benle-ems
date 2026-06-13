@@ -5,6 +5,9 @@ import { config as loadEnv } from "dotenv";
 // 从 gitignored 的本地 env 文件加载进 process.env——必须在 defineConfig 之前、
 // worker 进程 fork 之前注入，子进程才能继承（凭证绝不硬编码进仓库）。
 loadEnv({ path: ".env.development.local" });
+// 测试登录凭据单一来源（gitignored）：ADMIN_PASS。与 scripts/lib/test-creds.mjs 的 adminPass() 同源。
+// override:true 确保测试凭据优先于其它 env，绝不硬编码明文密码。
+loadEnv({ path: ".env.test.local", override: true });
 
 export default defineConfig({
   testDir: "./tests/e2e",
