@@ -29,7 +29,7 @@ export function FunnelChart({ title, data, showRate, loading }: FunnelChartProps
               <div className="w-24 shrink-0 text-right text-muted-foreground">{stage.label}</div>
               <div className="flex-1 h-7 rounded bg-muted relative overflow-hidden">
                 <div
-                  className="absolute inset-y-0 left-0 bg-blue-500 transition-all"
+                  className="absolute inset-y-0 left-0 bg-primary transition-all"
                   style={{ width: `${widthPct}%` }}
                 />
                 <div className="absolute inset-0 flex items-center px-2 text-xs font-medium tabular-nums">

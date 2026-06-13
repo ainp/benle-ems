@@ -15,10 +15,10 @@ export function HeatmapChart({ title, data, loading }: HeatmapChartProps) {
   const tone = (v: number): string => {
     if (v <= 0) return "bg-muted";
     const ratio = v / max;
-    if (ratio < 0.25) return "bg-blue-200";
-    if (ratio < 0.5) return "bg-blue-400";
-    if (ratio < 0.75) return "bg-blue-600";
-    return "bg-blue-800";
+    if (ratio < 0.25) return "bg-brand-200";
+    if (ratio < 0.5) return "bg-brand-400";
+    if (ratio < 0.75) return "bg-brand-600";
+    return "bg-brand-800";
   };
 
   return (
@@ -45,10 +45,10 @@ export function HeatmapChart({ title, data, loading }: HeatmapChartProps) {
         <div className="mt-3 flex items-center gap-1 text-xs text-muted-foreground">
           <span>少</span>
           <div className="size-3 rounded-sm bg-muted" />
-          <div className="size-3 rounded-sm bg-blue-200" />
-          <div className="size-3 rounded-sm bg-blue-400" />
-          <div className="size-3 rounded-sm bg-blue-600" />
-          <div className="size-3 rounded-sm bg-blue-800" />
+          <div className="size-3 rounded-sm bg-brand-200" />
+          <div className="size-3 rounded-sm bg-brand-400" />
+          <div className="size-3 rounded-sm bg-brand-600" />
+          <div className="size-3 rounded-sm bg-brand-800" />
           <span>多</span>
         </div>
       </CardContent>

@@ -18,12 +18,13 @@ export interface PieDistributionProps {
   loading?: boolean;
 }
 
+// 品牌化图表配色（跟随 light/dark token：sage 主 + 黄 + teal/橙呼应）
 const DEFAULT_COLORS = [
-  "hsl(217 91% 60%)",
-  "hsl(142 71% 45%)",
-  "hsl(38 92% 50%)",
-  "hsl(0 84% 60%)",
-  "hsl(262 83% 58%)",
+  "var(--color-chart-1)",
+  "var(--color-chart-2)",
+  "var(--color-chart-3)",
+  "var(--color-chart-4)",
+  "var(--color-chart-5)",
 ];
 
 export function PieDistribution({ title, data, formatValue, height = 220, loading }: PieDistributionProps) {
