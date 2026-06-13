@@ -9,7 +9,12 @@
  *
  * 映射：
  *  - studentId ← idmap.student（珠峰学生，必命中）；campusId=珠峰；organizationId=HQ
- *  - orderId/orderItemId ← idmap（命中则关联，约 78.5% 命中）；courseId 继承自命中的 orderItem
+ *  - orderId/orderItemId ← idmap（命中则关联）
+ *  - courseId 解析链（2026-06-12 修根因，杜绝孤儿行——旧版只走①，未命中 21.5% 全落 NULL）：
+ *      ① orderItem 命中 → 继承其 courseId（最精确，绑定真实订单）
+ *      ② 旧 course_id 经 06_products spu idmap → 新 courseId
+ *      ③ 旧 root_category_id 四桶映射（65英文戏剧/66中文戏剧/62其他/63周边→其他；全表每行必有值）
+ *      ④ 仍未解析 → _review/ 人类可读 worklist（姓名/手机/旧学生ID），预期 0 条
  *  - period/periodRemains：旧 decimal 课时 → int（课时本身整数，round）
  *  - tuition/tuitionRemains/unitPrice：旧「元」DECIMAL → 「分」INT（×100）
  *  - periodType ← period_type；仅迁 deleted=0；deprecated=false
@@ -22,6 +27,8 @@ import {
   parseEtlOptions, banner, getPrisma, getLegacyConn, IdMapStore,
   ensureProdBackup, runInTx, assertVisibleInTx,
 } from "./lib/etl";
+import { writeWorklist } from "./lib/review";
+import { ROOT_CAT_COURSE_NAME } from "./lib/course-fallback";
 import { getCampusConfig } from "./campus-config";
 import type { Prisma } from "@prisma/client";
 
@@ -58,9 +65,8 @@ async function main() {
     `SELECT * FROM student_class_hour
      WHERE tenant_id=1 AND deleted=0 AND student_id IN (${oldStuIds.join(",")})
      ORDER BY id ASC`);
-  await legacy.end();
 
-  // 命中的新 orderItemId → 新 courseId（courseId 继承订单项）
+  // 规则①素材：命中的新 orderItemId → 新 courseId（继承订单项）
   const prisma = getPrisma(opts);
   const hitNewOiIds = [...new Set(rows.map((r) => orderItemMap[String(r.order_item_id)]).filter(Boolean))] as string[];
   const oiRows = hitNewOiIds.length
@@ -68,7 +74,35 @@ async function main() {
     : [];
   const oiCourseMap = new Map(oiRows.map((o) => [o.id, o.courseId]));
 
-  const stats = { ch: 0, withOi: 0, withCourse: 0, sumPeriod: 0, sumRemains: 0, skipNoStu: 0 };
+  // 规则②素材：旧 spu → 新 courseId（06_products idmap，平台级单份）
+  const spuMap: Record<string, string> = idmap.loadFrom("06_products").spu ?? {};
+  if (Object.keys(spuMap).length === 0) throw new Error("缺 06_products idmap（先跑 06_products --apply）");
+
+  // 规则③素材：root_category 四桶 → 新课程 id（按名称运行时解析；课程由 06_products 创建）
+  const fallbackNames = [...new Set(Object.values(ROOT_CAT_COURSE_NAME))];
+  const fallbackCourses = await prisma.course.findMany({
+    where: { name: { in: fallbackNames } }, select: { id: true, name: true },
+  });
+  const nameToCourse = new Map(fallbackCourses.map((c) => [c.name, c.id]));
+  for (const n of fallbackNames) {
+    if (!nameToCourse.has(n)) throw new Error(`root_category 兜底课程「${n}」不存在（06_products 未跑或课名变更）`);
+  }
+
+  // courseId 解析链（①→②→③；④ 残留收集进 worklist）
+  type Unresolved = { oldId: string; oldStudentId: string; courseTag: string; seasonTag: string; period: number; remains: number };
+  const unresolvedRows: Unresolved[] = [];
+  const resolveCourseId = (h: any, newOrderItemId: string | null): { courseId: string | null; src: "oi" | "spu" | "rootCat" | null } => {
+    const oiCourse = newOrderItemId ? oiCourseMap.get(newOrderItemId) ?? null : null;
+    if (oiCourse) return { courseId: oiCourse, src: "oi" };
+    const spuCourse = spuMap[String(h.course_id)] ?? null;
+    if (spuCourse) return { courseId: spuCourse, src: "spu" };
+    const catName = ROOT_CAT_COURSE_NAME[String(h.root_category_id)];
+    const catCourse = catName ? nameToCourse.get(catName) ?? null : null;
+    if (catCourse) return { courseId: catCourse, src: "rootCat" };
+    return { courseId: null, src: null };
+  };
+
+  const stats = { ch: 0, withOi: 0, byOi: 0, bySpu: 0, byRootCat: 0, unresolved: 0, sumPeriod: 0, sumRemains: 0, skipNoStu: 0 };
   const createdIds: string[] = [];
 
   try {
@@ -78,9 +112,19 @@ async function main() {
         if (!studentId) { stats.skipNoStu++; continue; } // 不应发生（已按珠峰学生过滤）
         const newOrderItemId = orderItemMap[String(h.order_item_id)] ?? null;
         const newOrderId = orderMap[String(h.order_id)] ?? null;
-        const courseId = newOrderItemId ? (oiCourseMap.get(newOrderItemId) ?? null) : null;
+        const { courseId, src } = resolveCourseId(h, newOrderItemId);
         if (newOrderItemId) stats.withOi++;
-        if (courseId) stats.withCourse++;
+        if (src === "oi") stats.byOi++;
+        else if (src === "spu") stats.bySpu++;
+        else if (src === "rootCat") stats.byRootCat++;
+        else {
+          stats.unresolved++;
+          unresolvedRows.push({
+            oldId: String(h.id), oldStudentId: String(h.student_id),
+            courseTag: String(h.course_tag ?? ""), seasonTag: String(h.season_tag ?? ""),
+            period: toPeriod(h.period), remains: toPeriod(h.period_remains),
+          });
+        }
 
         const period = toPeriod(h.period);
         const periodRemains = toPeriod(h.period_remains);
@@ -131,11 +175,32 @@ async function main() {
     });
 
     console.log(`\n统计:`);
-    console.log(`  ClassHour ${stats.ch}（关联订单项 ${stats.withOi} / 继承课程 ${stats.withCourse}）`);
+    console.log(`  ClassHour ${stats.ch}（关联订单项 ${stats.withOi}）`);
+    console.log(`  courseId 解析链: ①orderItem ${stats.byOi} / ②spu ${stats.bySpu} / ③rootCat ${stats.byRootCat} / ④未解析 ${stats.unresolved}`);
     console.log(`  总课时 ${stats.sumPeriod} | 剩余课时合计 ${stats.sumRemains}`);
+
+    // ④ 残留 worklist（零静默丢弃铁律；dry-run 也写盘以便提前人工介入）
+    if (unresolvedRows.length > 0) {
+      const oldStuIdSet = [...new Set(unresolvedRows.map((u) => u.oldStudentId))];
+      const [stuRows] = await legacy.query<any[]>(
+        `SELECT id, name, mobile FROM student_info WHERE id IN (${oldStuIdSet.join(",")})`);
+      const stuInfo = new Map(stuRows.map((s: any) => [String(s.id), s]));
+      const file = writeWorklist({
+        phase: "06m_class_hours", topic: "unresolved_course", target: opts.target, dept: opts.deptId,
+        note: "courseId 三级解析链全部未命中的课时账户。请按姓名/手机在旧系统确认课程归属，在「终审课程名」列填新系统课程名",
+        header: ["学生姓名", "手机号", "旧学生ID", "旧课时账户ID", "courseTag", "seasonTag", "总课时", "剩余课时", "终审课程名(必填)"],
+        rows: unresolvedRows.map((u) => {
+          const s = stuInfo.get(u.oldStudentId);
+          return [s?.name ?? "", s?.mobile ?? "", u.oldStudentId, u.oldId, u.courseTag, u.seasonTag, u.period, u.remains, ""];
+        }),
+      });
+      console.log(`\n⚠️ ④未解析 ${unresolvedRows.length} 条已写人工核验工作表: ${file}`);
+    }
+
     if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚未落库）。加 --apply 真正执行。`);
   } finally {
+    await legacy.end().catch(() => {});
     await prisma.$disconnect();
   }
 }

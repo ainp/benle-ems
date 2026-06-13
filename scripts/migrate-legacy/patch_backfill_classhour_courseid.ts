@@ -1,21 +1,19 @@
 /**
- * patch_backfill_classhour_courseid - 回填孤儿 ClassHour.courseId（2026-06-12 方案 A）
+ * patch_backfill_classhour_courseid v2 - 迁移课时行 courseId 旧库真值对账（2026-06-12）
  *
- * 背景：06m_class_hours 的 courseId 继承自命中的 orderItem（命中率 ~78.5%），旧订单
- *   未命中 idmap 的课时账户落成 courseId=NULL 孤儿行（prod 2798 条 / 2293 学生 / 97217 节余额）。
- *   补课「剩余课时」、考勤 Balance.deduct、按期退费等所有 studentId+courseId 口径的入口
- *   全部看不到这批课时（考勤 allowPartial:true 还会静默扣 0）。
+ * v1（经验映射：courseTag 统计/在读班/同学生课时行）已被本版取代：v2 直接用旧库真值键
+ *   `student_class_hour.course_id`（经 06_products spu idmap）+ `root_category_id`（四桶兜底），
+ *   与修复后的 06m 解析链完全一致——执行后现库 ≡ 修复后 06m 全链重迁结果，无需重置重迁。
  *
- * 映射规则（优先级从高到低，只填 NULL 绝不覆盖已有值，天然幂等）：
- *  R1 courseTag 经验映射：用非孤儿行统计每个 courseTag 实际指向的 courseId，
- *     单一 courseId 占比 ≥95% 才采纳（prod 实测 54 tag 中 51 个 100% 一致；
- *     course3/course5/course7 不达标自动排除）。数据驱动，不手写字典。
- *  R2 在读班级归属：该学生 ClassStudent(status=1) 班级的 distinct courseId 唯一则采纳。
- *  R3 同学生其余课时行归属：该学生其他非孤儿 ClassHour 的 distinct courseId 唯一则采纳。
- *  兜底：三规则都判不了的输出 CSV 人工清单（_data/orphan_classhour_manual_<target>.csv）。
- *
- * 范围：courseId IS NULL AND deprecated=false 全量（含 periodRemains=0 的历史行，
- *   课时管理按课程列表同样受益）；--dept 对本脚本无意义（全库跨校区），忽略。
+ * 对账范围：06m idmap 内全部迁移课时行（新系统自建的 ClassHour 不在 idmap，不触碰）。
+ * 每行期望值 expected：
+ *   ① 行上 orderItemId 非空且该订单项 courseId 非空 → 继承（迁移时已正确，优先级最高）
+ *   ② 旧 course_id ∈ spuMap → 映射
+ *   ③ 旧 root_category_id 四桶 → 兜底
+ * 与现值比对：
+ *   - 现值 NULL → 回填 expected（v1 漏掉的 807 条在此清零）
+ *   - 现值 ≠ expected → 校正（v1 经验映射与旧库真值不一致的行），明细出人类可读报告
+ *   - expected 解析不出 → _review/ worklist（预期 0）
  *
  *   npx tsx scripts/migrate-legacy/patch_backfill_classhour_courseid.ts                 # dry-run dev
  *   npx tsx scripts/migrate-legacy/patch_backfill_classhour_courseid.ts --apply         # 写 dev
@@ -23,118 +21,147 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parseEtlOptions, banner, getPrisma, ensureProdBackup, runInTx } from "./lib/etl";
+import { parseEtlOptions, banner, getPrisma, getLegacyConn, ensureProdBackup, runInTx } from "./lib/etl";
+import { ROOT_CAT_COURSE_NAME } from "./lib/course-fallback";
+import { writeWorklist, enrichStudents, REVIEW_DIR } from "./lib/review";
 
-const TAG_CONSISTENCY_THRESHOLD = 0.95;
+const IDMAP_DIR = path.join(__dirname, "_idmap");
+
+function loadMergedClassHourIdMap(target: "dev" | "prod"): Map<string, string> {
+  const re = new RegExp(`^06m_class_hours\\.${target}(\\.d\\d+)?\\.json$`);
+  const oldToNew = new Map<string, string>();
+  for (const f of fs.readdirSync(IDMAP_DIR)) {
+    if (!re.test(f)) continue;
+    const m = JSON.parse(fs.readFileSync(path.join(IDMAP_DIR, f), "utf8")).classHour ?? {};
+    for (const [oldId, newId] of Object.entries(m)) oldToNew.set(oldId, newId as string);
+  }
+  return oldToNew;
+}
+
+const chunk = <T,>(arr: T[], n: number): T[][] =>
+  Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, (i + 1) * n));
 
 async function main() {
   const opts = parseEtlOptions("patch_backfill_classhour_courseid");
   banner(opts);
   ensureProdBackup(opts);
 
+  const oldToNew = loadMergedClassHourIdMap(opts.target);
+  if (oldToNew.size === 0) throw new Error("缺 06m_class_hours idmap");
+  console.log(`\n06m idmap（全 dept 合并）: ${oldToNew.size} 条`);
+
+  // 旧库真值：course_id / root_category_id
+  const legacy = await getLegacyConn();
+  type LegacyRow = { id: string; course_id: string; root_category_id: string };
+  const legacyById = new Map<string, LegacyRow>();
+  for (const ids of chunk([...oldToNew.keys()], 5000)) {
+    const [rows] = await legacy.query<any[]>(
+      `SELECT id, course_id, root_category_id FROM student_class_hour WHERE id IN (${ids.join(",")})`);
+    for (const r of rows) legacyById.set(String(r.id), {
+      id: String(r.id), course_id: String(r.course_id ?? ""), root_category_id: String(r.root_category_id ?? ""),
+    });
+  }
+  await legacy.end();
+  console.log(`旧库行: ${legacyById.size} 条`);
+
   const prisma = getPrisma(opts);
   try {
-    // ① 孤儿行全量（只取 courseId IS NULL；apply 只填 NULL → 重跑天然幂等）
-    const orphans = await prisma.classHour.findMany({
-      where: { courseId: null, deprecated: false },
-      select: {
-        id: true, studentId: true, courseTag: true, seasonTag: true,
-        periodRemains: true, period: true, orderId: true, orderItemId: true,
-      },
-      orderBy: { createdAt: "asc" },
-    });
-    console.log(`\n孤儿 ClassHour（courseId=NULL, deprecated=false）: ${orphans.length} 条`);
-    console.log(`  其中 periodRemains>0: ${orphans.filter((o) => o.periodRemains > 0).length} 条，` +
-      `合计余额 ${orphans.reduce((s, o) => s + (o.periodRemains > 0 ? o.periodRemains : 0), 0)} 节`);
-    if (orphans.length === 0) { console.log("无孤儿行，退出"); return; }
+    // 规则②素材：spu idmap（平台级单份）
+    const spuMap: Record<string, string> =
+      JSON.parse(fs.readFileSync(path.join(IDMAP_DIR, `06_products.${opts.target}.json`), "utf8")).spu ?? {};
 
-    // ② R1：非孤儿行 courseTag → courseId 经验分布
-    const tagged = await prisma.classHour.groupBy({
-      by: ["courseTag", "courseId"],
-      where: { courseId: { not: null }, courseTag: { not: null }, deprecated: false },
-      _count: { _all: true },
-    });
-    const tagDist = new Map<string, Map<string, number>>();
-    for (const row of tagged) {
-      const tag = row.courseTag!;
-      if (tag === "") continue;
-      if (!tagDist.has(tag)) tagDist.set(tag, new Map());
-      const m = tagDist.get(tag)!;
-      m.set(row.courseId!, (m.get(row.courseId!) ?? 0) + row._count._all);
+    // 规则③素材：四桶课程按名称解析
+    const fallbackNames = [...new Set(Object.values(ROOT_CAT_COURSE_NAME))];
+    const courses = await prisma.course.findMany({ where: { name: { in: fallbackNames } }, select: { id: true, name: true } });
+    const nameToCourse = new Map(courses.map((c) => [c.name, c.id]));
+    for (const n of fallbackNames) {
+      if (!nameToCourse.has(n)) throw new Error(`四桶兜底课程「${n}」不存在`);
     }
-    const tagMap = new Map<string, string>(); // tag → courseId（达阈值）
-    const tagRejected: string[] = [];
-    for (const [tag, dist] of tagDist) {
-      const total = [...dist.values()].reduce((s, n) => s + n, 0);
-      const [topCourseId, topN] = [...dist.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (topN / total >= TAG_CONSISTENCY_THRESHOLD) tagMap.set(tag, topCourseId);
-      else tagRejected.push(`${tag}(top ${(100 * topN / total).toFixed(1)}%)`);
-    }
-    console.log(`\nR1 经验映射：${tagMap.size} 个 tag 达 ≥${TAG_CONSISTENCY_THRESHOLD * 100}% 一致率` +
-      (tagRejected.length ? `；排除 ${tagRejected.join("、")}` : ""));
+    const courseName = new Map(courses.map((c) => [c.id, c.name]));
 
-    // ③ R2/R3 预加载：孤儿学生的在读班级课程 + 其余课时行课程
-    const stuIds = [...new Set(orphans.map((o) => o.studentId))];
-    const [enrollments, siblingHours] = await Promise.all([
-      prisma.classStudent.findMany({
-        where: { studentId: { in: stuIds }, status: 1, class: { courseId: { not: null } } },
-        select: { studentId: true, class: { select: { courseId: true } } },
-      }),
-      prisma.classHour.findMany({
-        where: { studentId: { in: stuIds }, courseId: { not: null }, deprecated: false },
-        select: { studentId: true, courseId: true },
-      }),
-    ]);
-    const enrollCourse = new Map<string, Set<string>>();
-    for (const e of enrollments) {
-      if (!enrollCourse.has(e.studentId)) enrollCourse.set(e.studentId, new Set());
-      enrollCourse.get(e.studentId)!.add(e.class.courseId!);
+    // 现库行 + 规则①素材（orderItem courseId）
+    type NewRow = { id: string; courseId: string | null; orderItemId: string | null; studentId: string };
+    const newRows: NewRow[] = [];
+    for (const ids of chunk([...oldToNew.values()], 5000)) {
+      newRows.push(...await prisma.classHour.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, courseId: true, orderItemId: true, studentId: true },
+      }));
     }
-    const siblingCourse = new Map<string, Set<string>>();
-    for (const h of siblingHours) {
-      if (!siblingCourse.has(h.studentId)) siblingCourse.set(h.studentId, new Set());
-      siblingCourse.get(h.studentId)!.add(h.courseId!);
+    const oiIds = [...new Set(newRows.map((r) => r.orderItemId).filter((x): x is string => !!x))];
+    const oiCourse = new Map<string, string | null>();
+    for (const ids of chunk(oiIds, 5000)) {
+      for (const oi of await prisma.orderItem.findMany({ where: { id: { in: ids } }, select: { id: true, courseId: true } })) {
+        oiCourse.set(oi.id, oi.courseId);
+      }
+    }
+    // 补充 courseName 字典（报告用，覆盖①②来源的课程）
+    const extraCourseIds = [...new Set([
+      ...newRows.map((r) => r.courseId), ...oiCourse.values(), ...Object.values(spuMap),
+    ])].filter((x): x is string => !!x && !courseName.has(x));
+    for (const ids of chunk(extraCourseIds, 5000)) {
+      for (const c of await prisma.course.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })) {
+        courseName.set(c.id, c.name);
+      }
     }
 
-    // ④ 逐行决策
-    type Decision = { id: string; courseId: string; rule: "R1" | "R2" | "R3" };
-    const decisions: Decision[] = [];
-    const manual: typeof orphans = [];
-    for (const o of orphans) {
-      const tag = o.courseTag ?? "";
-      if (tag && tagMap.has(tag)) { decisions.push({ id: o.id, courseId: tagMap.get(tag)!, rule: "R1" }); continue; }
-      const enr = enrollCourse.get(o.studentId);
-      if (enr?.size === 1) { decisions.push({ id: o.id, courseId: [...enr][0], rule: "R2" }); continue; }
-      const sib = siblingCourse.get(o.studentId);
-      if (sib?.size === 1) { decisions.push({ id: o.id, courseId: [...sib][0], rule: "R3" }); continue; }
-      manual.push(o);
-    }
-    const ruleCount = (r: string) => decisions.filter((d) => d.rule === r).length;
-    console.log(`\n决策：可回填 ${decisions.length} 条（R1=${ruleCount("R1")} R2=${ruleCount("R2")} R3=${ruleCount("R3")}）` +
-      `，人工清单 ${manual.length} 条`);
+    const newToOld = new Map([...oldToNew.entries()].map(([o, n]) => [n, o]));
 
-    // 按目标课程汇总（dry-run 核对用）
-    const byCourse = new Map<string, number>();
-    for (const d of decisions) byCourse.set(d.courseId, (byCourse.get(d.courseId) ?? 0) + 1);
-    const courseNames = await prisma.course.findMany({
-      where: { id: { in: [...byCourse.keys()] } }, select: { id: true, name: true },
-    });
-    const cname = new Map(courseNames.map((c) => [c.id, c.name]));
-    console.log("\n目标课程分布：");
-    for (const [cid, n] of [...byCourse.entries()].sort((a, b) => b[1] - a[1])) {
-      console.log(`  ${String(n).padStart(5)} 条 → ${cname.get(cid) ?? cid}`);
+    // 逐行对账
+    type Change = { id: string; studentId: string; from: string | null; to: string; kind: "fill" | "correct"; src: string };
+    const changes: Change[] = [];
+    const unresolved: NewRow[] = [];
+    let ok = 0;
+    for (const row of newRows) {
+      const lg = legacyById.get(newToOld.get(row.id) ?? "");
+      const inherited = row.orderItemId ? oiCourse.get(row.orderItemId) ?? null : null;
+      const expected =
+        inherited
+        ?? (lg ? spuMap[lg.course_id] ?? null : null)
+        ?? (lg ? nameToCourse.get(ROOT_CAT_COURSE_NAME[lg.root_category_id] ?? "") ?? null : null);
+      const src = inherited ? "①orderItem" : lg && spuMap[lg.course_id] ? "②spu" : "③rootCat";
+      if (!expected) { unresolved.push(row); continue; }
+      if (row.courseId === expected) { ok++; continue; }
+      changes.push({ id: row.id, studentId: row.studentId, from: row.courseId, to: expected, kind: row.courseId ? "correct" : "fill", src });
+    }
+    const fills = changes.filter((c) => c.kind === "fill");
+    const corrects = changes.filter((c) => c.kind === "correct");
+    console.log(`\n对账：一致 ${ok} / 回填 NULL ${fills.length} / 校正 ${corrects.length} / 未解析 ${unresolved.length}`);
+    const bySrc = (arr: Change[]) => ["①orderItem", "②spu", "③rootCat"].map((s) => `${s}=${arr.filter((c) => c.src === s).length}`).join(" ");
+    console.log(`  回填来源: ${bySrc(fills)} | 校正来源: ${bySrc(corrects)}`);
+
+    // 人类可读报告：校正明细（v1 经验映射 vs 旧库真值）；dry-run 也写盘供核对
+    if (corrects.length > 0) {
+      const stu = await enrichStudents(prisma, opts.target, corrects.map((c) => c.studentId));
+      fs.mkdirSync(REVIEW_DIR, { recursive: true });
+      const rpt = path.join(REVIEW_DIR, `patch_classhour_corrections.${opts.target}.csv`);
+      const lines = [
+        "# v1 经验回填与旧库真值不一致的校正明细（v2 自动执行，本表仅供核查，无需人工回灌）",
+        "学生姓名,手机号,校区,原课程(v1),校正为(旧库真值),来源,classHourId",
+        ...corrects.map((c) => {
+          const s = stu.get(c.studentId);
+          return [s?.name ?? "", s?.mobile ?? "", s?.campusName ?? "",
+            courseName.get(c.from ?? "") ?? c.from ?? "(空)", courseName.get(c.to) ?? c.to, c.src, c.id]
+            .map((v) => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v)).join(",");
+        }),
+      ];
+      fs.writeFileSync(rpt, lines.join("\n") + "\n");
+      console.log(`  校正明细报告: ${rpt}`);
     }
 
-    // ⑤ 人工清单 CSV（无论 dry-run/apply 都写，便于跟进）
-    if (manual.length > 0) {
-      const dir = path.join(__dirname, "_data");
-      fs.mkdirSync(dir, { recursive: true });
-      const csvPath = path.join(dir, `orphan_classhour_manual_${opts.target}.csv`);
-      const header = "classHourId,studentId,courseTag,seasonTag,period,periodRemains,orderId,orderItemId";
-      const lines = manual.map((o) =>
-        [o.id, o.studentId, o.courseTag ?? "", o.seasonTag ?? "", o.period, o.periodRemains, o.orderId ?? "", o.orderItemId ?? ""].join(","));
-      fs.writeFileSync(csvPath, [header, ...lines].join("\n") + "\n");
-      console.log(`\n人工清单已写出: ${csvPath}（${manual.length} 条）`);
+    // 未解析 worklist（预期 0；人类可用键铁律）
+    if (unresolved.length > 0) {
+      const stu = await enrichStudents(prisma, opts.target, unresolved.map((r) => r.studentId));
+      const file = writeWorklist({
+        phase: "patch_classhour", topic: "unresolved_course", target: opts.target,
+        note: "courseId 三级解析链全部未命中。请按姓名/手机在旧系统确认课程归属，在「终审课程名」列填新系统课程名",
+        header: ["学生姓名", "手机号", "校区", "旧学生ID", "终审课程名(必填)", "classHourId"],
+        rows: unresolved.map((r) => {
+          const s = stu.get(r.studentId);
+          return [s?.name ?? "", s?.mobile ?? "", s?.campusName ?? "", s?.legacyStudentId ?? "", "", r.id];
+        }),
+      });
+      console.log(`  ⚠️ 未解析 worklist: ${file}`);
     }
 
     if (!opts.apply) {
@@ -142,26 +169,23 @@ async function main() {
       return;
     }
 
-    // ⑥ 单事务回填：按目标课程分组 updateMany；where 带 courseId:null 双保险（绝不覆盖已有值）
-    const byCourseIds = new Map<string, string[]>();
-    for (const d of decisions) {
-      if (!byCourseIds.has(d.courseId)) byCourseIds.set(d.courseId, []);
-      byCourseIds.get(d.courseId)!.push(d.id);
+    // 单事务执行：按目标课程分组 updateMany（id 精确集合，courseId 单字段，不可能动余额）
+    const byTarget = new Map<string, string[]>();
+    for (const c of changes) {
+      if (!byTarget.has(c.to)) byTarget.set(c.to, []);
+      byTarget.get(c.to)!.push(c.id);
     }
     let updated = 0;
     await runInTx(prisma, opts, async (tx) => {
-      for (const [courseId, ids] of byCourseIds) {
-        const r = await tx.classHour.updateMany({
-          where: { id: { in: ids }, courseId: null },
-          data: { courseId },
-        });
-        updated += r.count;
+      for (const [courseId, ids] of byTarget) {
+        for (const part of chunk(ids, 5000)) {
+          const r = await tx.classHour.updateMany({ where: { id: { in: part } }, data: { courseId } });
+          updated += r.count;
+        }
       }
     });
-    console.log(`\n🔴 APPLY 完成：实际回填 ${updated} 条（决策 ${decisions.length} 条）`);
-    if (updated !== decisions.length) {
-      console.warn("⚠️ 实际回填数与决策数不一致（可能并发写入或重跑），请核查");
-    }
+    console.log(`\n🔴 APPLY 完成：实际更新 ${updated} 条（回填 ${fills.length} + 校正 ${corrects.length}）`);
+    if (updated !== changes.length) console.warn("⚠️ 实际更新数与对账数不一致，请核查");
   } finally {
     await prisma.$disconnect();
   }

@@ -19,7 +19,19 @@
 - [x] prod dry-run（与 dev 完全一致）→ apply（自动 pg_dump 快照 premig_patch_backfill_classhour_courseid_d114_2026-06-13）
 - [x] prod 验证：`verify-orphan-classhour-backfill-prod.mjs` 7/7 全绿；孤儿行剩 807 条=人工清单（有余额 322 条/6965 节，CSV: `scripts/migrate-legacy/_data/orphan_classhour_manual_prod.csv`）
 - [x] lessons #284 沉淀（迁移外键命中率缺口必须当期闭环）
-- [ ] **跟进**：807 条人工清单（含余额 322 条/6965 节）待人工评估归属——三规则都判不了（无 tag/tag 歧义 + 无在读班 + 历史多课程）
+- [x] ~~807 条人工清单待人工评估~~ → 升级为「人工核验体系重规划」，见下
+
+## 2026-06-12：迁移人工核验体系重规划（批次 1+2，用户已拍板）
+> 方案详见 `tasks/plan_migration_review_system.md`。根因：旧库 `student_class_hour.course_id`+`root_category_id` 真值键 06m 没用；807 条人工清单本不该存在且全是 cuid 人没法用。
+- [x] W3 通用核验物 lib（`lib/review.ts`：enrichStudents/Orders/Classes + writeWorklist + REGISTRY.md 登记簿；_review/ 已 gitignore 防 PII 入库）
+- [x] W1 修 06m 根因：解析链 ①orderItem ②spuMap ③root_category 四桶 ④worklist；d114 dev 重迁验证 ①1539 ②22 ③398 ④**0**
+- [x] W2 patch v2（旧库真值对账取代 v1 经验映射）：dev+prod 各「一致 28194 / 回填 807 / 校正 280 / 未解析 0」；校正明细 `_review/patch_classhour_corrections.{dev,prod}.csv`；旧 cuid 清单已删
+- [x] W4 盘点报告 `tasks/review_migration_silent_drops.md`：**炸出 P0——05_orders 256 笔跨校区订单漏迁（¥105.9万），per-dept studentMap 与 08f 同根**；03/04/08 残留全是快照后增量漂移（正式切换需冻结+重跑 SOP）；05 订单项 0 丢失；07 家长 prod 未跑是等微信路线拍板
+- [x] 验证：dev+prod verify 各 7/7 全绿（孤儿=0、张颜麟 136 不回归）
+- [x] lessons #285 沉淀
+- [ ] **R1（P0 待拍板）**：05 跨校区修复（global studentMap 兜底 + --orphans-only 补迁 256 单，连带 06_payments/06m）
+- [ ] **R2**：正式切换 SOP（冻结窗口 + 全链重跑 + 校验面板）
+- [ ] **R3**：worklist 体系铺到 02/03/04/05 各阶段
 
 ## 2026-06-11：支付多商户化 + 收入轮换（P1 地基 / P2 轮换）
 - 详细方案见 `tasks/plan_payment_multi_merchant.md`。核心：收款账户 ⟂ 记账归属解耦；法人=Campus，轮换边界=Organization（加盟商隔离）。

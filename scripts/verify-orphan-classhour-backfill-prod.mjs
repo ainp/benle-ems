@@ -3,7 +3,7 @@
 // 覆盖：
 //  1. 补课待安排 API 搜索张颜麟 → remainPeriods=136（修复前为 0）
 //  2. 学生列表 API 课时余额仍为 136（回填只改归属不改数值）
-//  3. DB：孤儿行只剩人工清单 807（有余额 322）；总余额数值未被改动
+//  3. DB：孤儿行清零（patch v2 旧库真值对账后）
 //
 // 用法：node scripts/verify-orphan-classhour-backfill-prod.mjs
 import { chromium } from "playwright";
@@ -59,8 +59,8 @@ try {
 
   const left = prodSql(`SELECT count(*) FROM class_hours WHERE "courseId" IS NULL AND deprecated=false;`);
   const leftRemain = prodSql(`SELECT count(*) FROM class_hours WHERE "courseId" IS NULL AND deprecated=false AND "periodRemains">0;`);
-  check(`孤儿行剩 807（实际 ${left}）`, left === "807");
-  check(`有余额孤儿剩 322（实际 ${leftRemain}）`, leftRemain === "322");
+  check(`孤儿行清零（实际 ${left}）`, left === "0");
+  check(`有余额孤儿清零（实际 ${leftRemain}）`, leftRemain === "0");
 
   console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
   process.exit(fail > 0 ? 1 : 0);

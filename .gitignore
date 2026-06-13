@@ -75,3 +75,4 @@ tests/explore/
 
 # Claude Code
 .claude/
+scripts/migrate-legacy/_review/
