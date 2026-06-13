@@ -29,7 +29,7 @@
 - [x] W4 盘点报告 `tasks/review_migration_silent_drops.md`：**炸出 P0——05_orders 256 笔跨校区订单漏迁（¥105.9万），per-dept studentMap 与 08f 同根**；03/04/08 残留全是快照后增量漂移（正式切换需冻结+重跑 SOP）；05 订单项 0 丢失；07 家长 prod 未跑是等微信路线拍板
 - [x] 验证：dev+prod verify 各 7/7 全绿（孤儿=0、张颜麟 136 不回归）
 - [x] lessons #285 沉淀
-- [ ] **R1（P0 待拍板）**：05 跨校区修复（global studentMap 兜底 + --orphans-only 补迁 256 单，连带 06_payments/06m）
+- [x] **R1（P0）已完成（2026-06-12 dev+prod）**：05_orders global studentMap 兜底（正常模式也生效）+ `--orphans-only`；8 校区补迁 256 单（217 已支付 ¥80.3万 + 39 待支付）/362 项/320 期/162 合同 + 06_payments 重跑（违例 0）+ `patch_link_classhour_orders` 回链 230 条 + 08f orphans-only 回填 201 期。终验：跨校区残留 0/0、已支付缺 Payment=0、金额不变量=0
 - [ ] **R2**：正式切换 SOP（冻结窗口 + 全链重跑 + 校验面板）
 - [ ] **R3**：worklist 体系铺到 02/03/04/05 各阶段
 

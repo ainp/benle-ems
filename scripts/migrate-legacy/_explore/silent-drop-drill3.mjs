@@ -6,10 +6,11 @@ config({ path: ".env.development" });
 config({ path: ".env.development.local" });
 const DEPTS = "113,114,115,116,117,118,119,120,121,122,123,124,125,126,127";
 const IDMAP = "scripts/migrate-legacy/_idmap";
+const TARGET = process.env.TARGET ?? "prod";
 // 学生 → 在哪个 dept 的 03 idmap 文件里
 const stuDept = new Map();
 for (const f of fs.readdirSync(IDMAP)) {
-  const m = f.match(/^03_students\.prod(?:\.d(\d+))?\.json$/);
+  const m = f.match(new RegExp(`^03_students\\.${TARGET}(?:\\.d(\\d+))?\\.json$`));
   if (!m) continue;
   const dept = m[1] ?? "114";
   for (const k of Object.keys(JSON.parse(fs.readFileSync(path.join(IDMAP, f), "utf8")).student ?? {})) {
@@ -19,7 +20,7 @@ for (const f of fs.readdirSync(IDMAP)) {
 }
 const orderKeys = new Set();
 for (const f of fs.readdirSync(IDMAP)) {
-  if (!/^05_orders\.prod(\.d\d+)?\.json$/.test(f)) continue;
+  if (!new RegExp(`^05_orders\\.${TARGET}(\\.d\\d+)?\\.json$`).test(f)) continue;
   for (const k of Object.keys(JSON.parse(fs.readFileSync(path.join(IDMAP, f), "utf8")).order ?? {})) orderKeys.add(k);
 }
 const legacy = await mysql.createConnection({

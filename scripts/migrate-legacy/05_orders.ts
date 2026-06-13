@@ -9,6 +9,10 @@
  *   npx tsx scripts/migrate-legacy/05_orders.ts --limit 50      # dry-run 仅前 50 单（快速验算法）
  *   npx tsx scripts/migrate-legacy/05_orders.ts --batch 400     # 自定义分批大小（默认 400）
  *   npx tsx scripts/migrate-legacy/05_orders.ts --prod --apply  # 写 prod
+ *   npx tsx scripts/migrate-legacy/05_orders.ts --dept=115 --orphans-only --apply
+ *       # 仅补迁「跨校区单」：学生不在本 dept 03 idmap、但在全局 03 idmap（迁在别的校区）的漏单。
+ *       # 2026-06-12 盘点（review_migration_silent_drops.md P0）：per-dept studentMap 查不到外校区学生
+ *       # 整单 skip，全网漏 256 单 ¥105.9万。与 08f 借读问题同根，修法同源（loadGlobalStudentMap）。
  *
  * 决策（tasks/explore_phase5_orders.md A~E）：
  *  - 范围：仅 dept_id=114 斗门珠峰（本轮单校区）。
@@ -45,7 +49,9 @@ async function main() {
   // 数字校验在 parseEtlOptions 内完成（numeric:true）→ 早于下方 ensureProdBackup 的 prod 副作用；非法值在任何 pg_dump 前即拒。
   const opts = parseEtlOptions("05_orders", {
     valueFlags: [{ name: "--limit", numeric: true }, { name: "--batch", numeric: true }],
+    boolFlags: ["--orphans-only"],
   });
+  const orphansOnly = process.argv.includes("--orphans-only");
   banner(opts);
   ensureProdBackup(opts);
 
@@ -68,7 +74,11 @@ async function main() {
   const campusId = org.dept?.[String(TARGET_DEPT)];
   if (!orgId || !campusId) throw new Error("缺 01_org_campus 的 org/dept idmap，请先跑 01");
   if (!prd.spu || !prd.sku) throw new Error("缺 06_products 的 spu/sku idmap，请先 apply 06_products");
-  const mapStudent = (id: unknown) => stu.student?.[String(id)];
+  // 跨校区兜底（2026-06-12 P0 修复，同 08f 借读先例）：学生主校区在 A、在本 dept 下单的「跨校区单」，
+  // 本 dept 03 idmap 查不到 → 旧版整单 skip（全网漏 256 单）。先本 dept 命中（语义不变），miss 再全局兜底。
+  const globalStudentMap = idmap.loadGlobalStudentMap();
+  const mapStudentLocal = (id: unknown) => stu.student?.[String(id)];
+  const mapStudent = (id: unknown) => mapStudentLocal(id) ?? globalStudentMap[String(id)];
   const mapSeller = (id: unknown) => usr.user?.[String(id)];
   const mapLead = (id: unknown) => mkt.lead?.[String(id)];
   const mapCourse = (spuId: unknown) => prd.spu?.[String(spuId)];
@@ -118,14 +128,15 @@ async function main() {
 
   const stats = {
     order: 0, item: 0, period: 0, agreement: 0,
-    skipNoStudent: 0, virtualRecordItem: 0, goodsItem: 0, amountAnomaly: 0,
+    skipNoStudent: 0, crossCampusOrder: 0, virtualRecordItem: 0, goodsItem: 0, amountAnomaly: 0,
     statusDist: {} as Record<number, number>,
   };
 
   // ---- 单订单迁移逻辑（抽出供分批事务复用）----
   const migrateOneOrder = async (tx: Prisma.TransactionClient, o: any, batchCreatedIds: string[]) => {
     const studentId = mapStudent(o.student_id);
-    if (!studentId) { stats.skipNoStudent++; return; } // 学生未迁（非珠峰/已删）→ 跳过整单
+    if (!studentId) { stats.skipNoStudent++; return; } // 学生全局未迁（已删/未迁校区）→ 跳过整单
+    if (!mapStudentLocal(o.student_id)) stats.crossCampusOrder++; // 经全局兜底命中的跨校区单
 
     // 幂等 order 解析：idmap 优先；DB 自然键 no 兜底。
     // 注：批循环内 idmap.get("order") 恒 undefined（doneSnapshot 已滤掉已落 idmap 的单 + 单内唯一），
@@ -391,10 +402,14 @@ async function main() {
     }
   }
 
-  const pending = orders.filter((o) => !doneSnapshot.has(String(o.id)));
+  // --orphans-only：严格只补「本 dept miss + 全局命中」的跨校区单。漂移单（快照后新单，学生在本 dept）、
+  // 已删/未迁学生的单都不在范围——保证增量补迁不掺入快照不一致数据。
+  const pending = orders
+    .filter((o) => !doneSnapshot.has(String(o.id)))
+    .filter((o) => !orphansOnly || (!mapStudentLocal(o.student_id) && !!globalStudentMap[String(o.student_id)]));
   const batchCount = Math.ceil(pending.length / BATCH);
   console.log(`分批迁移：待处理 ${pending.length} / 总 ${orders.length}（已完成 ${orders.length - pending.length}）` +
-    ` | 批大小 ${BATCH} | 批数 ${batchCount}`);
+    `${orphansOnly ? "【orphans-only 跨校区补迁】" : ""} | 批大小 ${BATCH} | 批数 ${batchCount}`);
 
   // ★ 未知未映射 SPU 预检（写库前 fail-loud，lessons #237 收尾 / #235·#236 同源）：扫【全部 dept 订单】（含续跑已迁的）
   //   的每个 item，若某 SPU 既非 catalog 课程/教材、又不在虚拟商品白名单（isKnownVirtualSpu）→ 真异常（多半 catalog
@@ -462,7 +477,7 @@ async function main() {
 
     console.log(`\n统计:`);
     console.log(`  Order ${stats.order} | OrderItem ${stats.item}（商品/教材项 ${stats.goodsItem} / 虚拟记录项[定金·补差·券] ${stats.virtualRecordItem}） | Period ${stats.period} | Agreement ${stats.agreement}`);
-    console.log(`  预期跳过：跨校区/已删学生整单 ${stats.skipNoStudent}`);
+    console.log(`  预期跳过：全局未迁/已删学生整单 ${stats.skipNoStudent} | 跨校区单（全局兜底迁入）${stats.crossCampusOrder}`);
     console.log(`  ✅ 虚拟记录项（定金/补差价/优惠券→无关联 OrderItem 保留收款，不建期/不生课时）: ${stats.virtualRecordItem}`);
     console.log(`  ✅ 未知未映射 SPU：批前预检已 fail-loud 拦截（零残缺订单；能跑到此即 0 未知）`);
     console.log(`  ℹ️ 疑似测试/脏单（教材原价>项实付，已钳制不变量仍成立）: ${stats.amountAnomaly}（prod 迁移前可加 pay_price 过滤）`);
