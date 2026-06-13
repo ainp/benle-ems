@@ -13,6 +13,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      TZ: Asia/Shanghai
+    # 与 dev 一致：会话时区设为上海，确保 now()/timestamptz 与应用层口径统一（lessons #290）
+    command: postgres -c timezone=Asia/Shanghai
     volumes:
       - postgres_data_prod:/var/lib/postgresql/data
     healthcheck:
@@ -137,6 +140,8 @@ services:
       # 仅环回；公网通过 Caddy 反代访问 https://ems.ben-le.cn
       - "127.0.0.1:21300:3000"
     environment:
+      # 与 dev 一致：应用进程时区设为上海，date-fns 的 startOfMonth/Day 等边界按上海算（lessons #290）
+      TZ: Asia/Shanghai
       # M2.6 阶段 7：业务运行时连接走非 superuser ems_app，让 RLS policy 真正生效（lessons #209）
       DATABASE_URL: "postgresql://ems_app:${EMS_APP_DB_PASSWORD}@postgres-claude:5432/${POSTGRES_DB}?schema=public&connection_limit=10"
       # DDL/migration/seed/shadow DB drift 走 superuser ${POSTGRES_USER}（即 ems_prod）
