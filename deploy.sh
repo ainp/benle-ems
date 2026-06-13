@@ -39,7 +39,7 @@ for arg in "$@"; do
 done
 
 if [[ -z "$ENV" || -z "$CMD" ]]; then
-  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|set-ems-app-password|logs|status|deploy|ssh-deploy|db-reset|encrypt|decrypt|tunnel-check} [--skip-seed]"
+  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|set-ems-app-password|logs|status|deploy|ssh-deploy|compose-only|db-reset|encrypt|decrypt|tunnel-check} [--skip-seed]"
   echo ""
   echo "  环境:"
   echo "    dev   - 本地开发环境（app + postgres + meilisearch + tunnel）"
@@ -57,6 +57,7 @@ if [[ -z "$ENV" || -z "$CMD" ]]; then
   echo "    status     - 查看服务状态"
   echo "    deploy     - 完整部署（构建+启动+迁移）"
   echo "    ssh-deploy - 本地构建 → 传输镜像到 VPS → 远程重启（仅 prod）"
+  echo "    compose-only - 仅传 compose+重启+健康门禁，不 build/不传镜像（仅 prod；改 TZ/资源/env 等配置用，本次无代码改动）"
   echo "    db-reset   - 重置数据库到初始状态（清空数据+重新迁移+种子）"
   echo "    encrypt      - sops 加密 .env.\$ENV.local → .env.\$ENV.local.enc（提交 Git 用）"
   echo "    decrypt      - sops 解密 .env.\$ENV.local.enc → .env.\$ENV.local（首次 onboard 用）"
@@ -333,6 +334,70 @@ ssh_cmd() {
   ssh -p "$VPS_PORT" "${VPS_USER}@${VPS_HOST}" "$@"
 }
 
+# ───────────────────────────────────────────────────────────────────
+# 复合健康门禁（ssh-deploy 与 compose-only 共用，避免门禁逻辑两份漂移）
+# 等 /api/health 200 + 容器内 prisma 真实查 DB + 30s 日志无 Authentication failed
+# /api/health 不查 DB（lessons #79），200 只证明 Next.js HTTP 在跑，必须复合证据才能证 ems_app 业务连接生效
+# ───────────────────────────────────────────────────────────────────
+_verify_app_db_health() {
+  log "等待 app HTTP 就绪..."
+  local r=0
+  while [ $r -lt 60 ]; do
+    if ssh_cmd "wget -q --spider http://127.0.0.1:21300/api/health" 2>/dev/null; then
+      log "  ✅ /api/health 200（HTTP 通路就绪，但尚未证明 DB 连接）"
+      break
+    fi
+    r=$((r + 1))
+    sleep 2
+  done
+  if [ $r -ge 60 ]; then
+    err "app HTTP 启动超时（120s）"
+  fi
+
+  # 容器内 prisma probe 函数（同步用法：调用 + 判定 PROBE_OK 标记）
+  local probe_cmd='docker exec app-claude node -e "const{PrismaClient}=require(\"@prisma/client\");const p=new PrismaClient();p.\$queryRaw\`SELECT 1 AS ok\`.then(r=>{console.log(\"PROBE_OK:\"+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(\"PROBE_FAIL:\"+e.message.split(\"\\n\")[0]);process.exit(1)})"'
+
+  log "门禁 1/2：容器内 prisma 真实查 DB（证明 ems_app 业务连接生效）..."
+  # ⚠️ bash set -e 坑：`local x; x=$(cmd)` 两行写法，第二行赋值语句的退出码 = cmd 退出码
+  #   PROBE_FAIL 时 cmd 退出码 1 → 触发 set -e 让脚本提前 exit，丢失下方 err 分支的详细消息
+  #   修复：`|| true` 兜底让赋值始终成功，由 grep 判定决定走 err 分支
+  local probe_out
+  probe_out=$(ssh_cmd "$probe_cmd" 2>&1 || true)
+  if echo "$probe_out" | grep -q "^PROBE_OK:"; then
+    log "  ✅ 首次 prisma raw query 成功 → ems_app 业务连接已生效"
+  else
+    err "ems_app 业务连接探测失败：$probe_out\n  排查：./deploy.sh prod set-ems-app-password 重设密码后 docker compose restart app-claude"
+  fi
+
+  # M2.6 阶段 7 — 门禁 2 设计要点（Codex stop-time 第四轮拦截）：
+  # ① 首次 PROBE_OK 后立刻在 VPS 本机抓 RFC3339 时间戳，作为日志窗口起点
+  #   ——避免 `--since 35s` 这种相对时间窗在健康路径上回溯到 restart 完到首次 PROBE 之间
+  #   的瞬时 BullMQ 冷启动连接错（如 prisma 连接池首次初始化 race），false positive 误 fail 部署
+  # ② sleep 30s 让 BullMQ outbox-worker(every 5s) 至少跑 6 次 tick，覆盖异步路径
+  # ③ 双兜底：日志窗口必须 0 Authentication failed + 第二次 PROBE 仍 PROBE_OK
+  #   日志门禁防 BullMQ 异步路径失败（HTTP/PROBE 看不到）；二次 PROBE 防连接池失稳
+  local probe_done_at
+  probe_done_at=$(ssh_cmd "date -u -Iseconds")
+  log "门禁 2/2：等 30s 后二次探测 + 检查 BullMQ 异步路径日志（窗口起点 ${probe_done_at}）..."
+  sleep 30
+  # 二次 PROBE：直接证连接池稳定（不依赖日志 grep）— `|| true` 防 set -e 提前退出
+  probe_out=$(ssh_cmd "$probe_cmd" 2>&1 || true)
+  if ! echo "$probe_out" | grep -q "^PROBE_OK:"; then
+    err "二次 prisma 探测失败（30s 后连接池失稳）：$probe_out"
+  fi
+  # ⚠️ bash set -e 坑（Codex 第五轮拦截）：
+  #   `grep -c pattern` 在 0 匹配（健康路径）时退出码 1 → 远端 pipeline 退出码 1 → ssh 退出码 1
+  #   `local x; x=$(...)` 两行写法，赋值语句继承命令退出码 → set -e 触发让脚本提前 exit，
+  #   根本走不到 if [ "$x" -gt 0 ] 判定，"0 个 Authentication failed" 的成功路径被误终止
+  #   修复：`|| true` 兜底，让赋值始终成功；by 判定 $auth_fail_cnt 数值决定走 err 分支
+  local auth_fail_cnt
+  auth_fail_cnt=$(ssh_cmd "docker logs app-claude --since '$probe_done_at' 2>&1 | grep -c 'Authentication failed against database' || true")
+  if [ "${auth_fail_cnt:-0}" -gt 0 ]; then
+    err "PROBE 通过后 30s 内仍有 ${auth_fail_cnt} 次 Authentication failed → ems_app 异步连接不稳\n  诊断：ssh deploy@${VPS_HOST} 'docker exec app-claude printenv EMS_APP_DB_PASSWORD | md5sum | cut -c1-12' 与 .env.production.local 对比"
+  fi
+  log "  ✅ 二次 PROBE + 30s 日志窗口（since=${probe_done_at}）全清白 → ems_app 业务连接稳定"
+}
+
 cmd_ssh_deploy() {
   if [ "$ENV" != "prod" ]; then
     err "ssh-deploy 仅支持 prod 环境"
@@ -442,66 +507,10 @@ cmd_ssh_deploy() {
   #   让 prisma 用新密码重连。
   cmd_set_ems_app_password
   log "重启 app-claude 让 prisma 用新 ems_app 密码重连（避免旧 credentials 缓存）..."
-  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml restart app-claude"
+  remote_compose "restart app-claude"  # 带 --env-file，避免 compose 解析时变量未插值的 warning
 
-  # M2.6 阶段 7 关键门禁：等 /api/health 200 + 容器内 prisma 真实查 DB + 30s 日志无 Authentication failed
-  # /api/health 不查 DB（lessons #79），200 只证明 Next.js HTTP 在跑，必须复合证据才能证 ems_app 业务连接生效
-  log "等待 app HTTP 就绪..."
-  local r=0
-  while [ $r -lt 60 ]; do
-    if ssh_cmd "wget -q --spider http://127.0.0.1:21300/api/health" 2>/dev/null; then
-      log "  ✅ /api/health 200（HTTP 通路就绪，但尚未证明 DB 连接）"
-      break
-    fi
-    r=$((r + 1))
-    sleep 2
-  done
-  if [ $r -ge 60 ]; then
-    err "app HTTP 启动超时（120s）"
-  fi
-
-  # 容器内 prisma probe 函数（同步用法：调用 + 判定 PROBE_OK 标记）
-  local probe_cmd='docker exec app-claude node -e "const{PrismaClient}=require(\"@prisma/client\");const p=new PrismaClient();p.\$queryRaw\`SELECT 1 AS ok\`.then(r=>{console.log(\"PROBE_OK:\"+JSON.stringify(r));process.exit(0)}).catch(e=>{console.error(\"PROBE_FAIL:\"+e.message.split(\"\\n\")[0]);process.exit(1)})"'
-
-  log "门禁 1/2：容器内 prisma 真实查 DB（证明 ems_app 业务连接生效）..."
-  # ⚠️ bash set -e 坑：`local x; x=$(cmd)` 两行写法，第二行赋值语句的退出码 = cmd 退出码
-  #   PROBE_FAIL 时 cmd 退出码 1 → 触发 set -e 让脚本提前 exit，丢失下方 err 分支的详细消息
-  #   修复：`|| true` 兜底让赋值始终成功，由 grep 判定决定走 err 分支
-  local probe_out
-  probe_out=$(ssh_cmd "$probe_cmd" 2>&1 || true)
-  if echo "$probe_out" | grep -q "^PROBE_OK:"; then
-    log "  ✅ 首次 prisma raw query 成功 → ems_app 业务连接已生效"
-  else
-    err "ems_app 业务连接探测失败：$probe_out\n  排查：./deploy.sh prod set-ems-app-password 重设密码后 docker compose restart app-claude"
-  fi
-
-  # M2.6 阶段 7 — 门禁 2 设计要点（Codex stop-time 第四轮拦截）：
-  # ① 首次 PROBE_OK 后立刻在 VPS 本机抓 RFC3339 时间戳，作为日志窗口起点
-  #   ——避免 `--since 35s` 这种相对时间窗在健康路径上回溯到 restart 完到首次 PROBE 之间
-  #   的瞬时 BullMQ 冷启动连接错（如 prisma 连接池首次初始化 race），false positive 误 fail 部署
-  # ② sleep 30s 让 BullMQ outbox-worker(every 5s) 至少跑 6 次 tick，覆盖异步路径
-  # ③ 双兜底：日志窗口必须 0 Authentication failed + 第二次 PROBE 仍 PROBE_OK
-  #   日志门禁防 BullMQ 异步路径失败（HTTP/PROBE 看不到）；二次 PROBE 防连接池失稳
-  local probe_done_at
-  probe_done_at=$(ssh_cmd "date -u -Iseconds")
-  log "门禁 2/2：等 30s 后二次探测 + 检查 BullMQ 异步路径日志（窗口起点 ${probe_done_at}）..."
-  sleep 30
-  # 二次 PROBE：直接证连接池稳定（不依赖日志 grep）— `|| true` 防 set -e 提前退出
-  probe_out=$(ssh_cmd "$probe_cmd" 2>&1 || true)
-  if ! echo "$probe_out" | grep -q "^PROBE_OK:"; then
-    err "二次 prisma 探测失败（30s 后连接池失稳）：$probe_out"
-  fi
-  # ⚠️ bash set -e 坑（Codex 第五轮拦截）：
-  #   `grep -c pattern` 在 0 匹配（健康路径）时退出码 1 → 远端 pipeline 退出码 1 → ssh 退出码 1
-  #   `local x; x=$(...)` 两行写法，赋值语句继承命令退出码 → set -e 触发让脚本提前 exit，
-  #   根本走不到 if [ "$x" -gt 0 ] 判定，"0 个 Authentication failed" 的成功路径被误终止
-  #   修复：`|| true` 兜底，让赋值始终成功；by 判定 $auth_fail_cnt 数值决定走 err 分支
-  local auth_fail_cnt
-  auth_fail_cnt=$(ssh_cmd "docker logs app-claude --since '$probe_done_at' 2>&1 | grep -c 'Authentication failed against database' || true")
-  if [ "${auth_fail_cnt:-0}" -gt 0 ]; then
-    err "PROBE 通过后 30s 内仍有 ${auth_fail_cnt} 次 Authentication failed → ems_app 异步连接不稳\n  诊断：ssh deploy@${VPS_HOST} 'docker exec app-claude printenv EMS_APP_DB_PASSWORD | md5sum | cut -c1-12' 与 .env.production.local 对比"
-  fi
-  log "  ✅ 二次 PROBE + 30s 日志窗口（since=${probe_done_at}）全清白 → ems_app 业务连接稳定"
+  # M2.6 阶段 7 复合健康门禁（ssh-deploy 与 compose-only 共用，逻辑见 _verify_app_db_health）
+  _verify_app_db_health
 
   # 幂等同步种子数据（角色 + admin 已存在则跳过 + 课程级别字典 + 优惠政策）
   if [ "$SKIP_SEED" -eq 1 ]; then
@@ -519,6 +528,45 @@ cmd_ssh_deploy() {
 
   echo ""
   log "🎉 部署完成！"
+  info "访问地址: https://ems.ben-le.cn"
+}
+
+# 仅更新 compose 配置（TZ/资源/环境变量等）并重启，不重新 build/传镜像 —— 比 ssh-deploy 快得多。
+# 适用：改了 docker-compose.prod.yml 后让 prod 生效，且本次【无代码/schema 变更】。
+# 若同时改了代码或新增 migration，请用 ssh-deploy（它含 build + 镜像传输 + migrate）。
+# 不做：本地 build、镜像打包/传输/load、prisma migrate、种子同步、dangling 清理（都不涉及）。
+cmd_compose_only() {
+  if [ "$ENV" != "prod" ]; then
+    err "compose-only 仅支持 prod 环境（dev 直接 ./deploy.sh dev up 即可，无需 ssh）"
+  fi
+  check_env
+
+  log "[compose-only] 1/3: 传输 compose + .env.production 模板（永不传 .env.production.local，lessons #168）..."
+  scp -P "$VPS_PORT" "$COMPOSE_FILE" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/docker-compose.prod.yml"
+  scp -P "$VPS_PORT" "$ENV_FILE" "${VPS_USER}@${VPS_HOST}:${VPS_EMS_DIR}/.env.production"
+
+  # 校验 VPS 上 .env.production.local 存在且非空、权限 600（与 ssh-deploy 同一道关）
+  local remote_local_check
+  remote_local_check=$(ssh_cmd "if [ -s ${VPS_EMS_DIR}/.env.production.local ]; then perm=\$(stat -c '%a' ${VPS_EMS_DIR}/.env.production.local 2>/dev/null); echo \"OK \$perm\"; else echo MISSING; fi")
+  case "$remote_local_check" in
+    OK\ 600) log "VPS .env.production.local 检查通过（chmod 600）" ;;
+    OK\ *)   warn "VPS .env.production.local 权限非 600（${remote_local_check#OK }），建议 ssh 后 chmod 600" ;;
+    MISSING|*) err "VPS ${VPS_EMS_DIR}/.env.production.local 不存在或为空 → 请先用 ssh-deploy 完整部署一次" ;;
+  esac
+
+  log "[compose-only] 2/3: docker compose up -d（仅重建配置变更的容器，复用现有镜像）..."
+  ssh_cmd "cd ${VPS_EMS_DIR} && docker compose -f docker-compose.prod.yml --env-file .env.production --env-file .env.production.local up -d"
+
+  # 配置变更可能重建 app/postgres：postgres 重建后 ems_app role 在 volume 不丢，
+  # 但幂等同步密码兜底（若 EMS_APP_DB_PASSWORD 轮换过）+ restart 让 prisma 用新密码重连，避免旧 credentials 缓存。
+  log "[compose-only] 3/3: 幂等同步 ems_app 密码 + restart app-claude + 复合健康门禁..."
+  cmd_set_ems_app_password
+  remote_compose "restart app-claude"  # 带 --env-file，避免 compose 解析时变量未插值的 warning
+
+  _verify_app_db_health
+
+  echo ""
+  log "🎉 compose-only 更新完成（未重新 build，镜像不变）！"
   info "访问地址: https://ems.ben-le.cn"
 }
 
@@ -758,6 +806,7 @@ case "$CMD" in
   status)  cmd_status ;;
   deploy)     cmd_deploy ;;
   ssh-deploy) cmd_ssh_deploy ;;
+  compose-only) cmd_compose_only ;;
   db-reset)   cmd_db_reset ;;
   encrypt)    cmd_encrypt ;;
   decrypt)    cmd_decrypt ;;
