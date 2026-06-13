@@ -251,6 +251,13 @@ export async function collectAdminSummary(ctx: AuthContext, params: HomeSummaryP
 
   // ====== 跨校区对比（单条 raw SQL，避免 N 校区 × 2 queries）======
   // Why: 一个 LEFT JOIN 子查询的语句替代 N × 2 个 query，性能从 52 校区 × 2 = 104 个查询降到 1 个
+  //
+  // 时区口径对齐（lessons #140 变体）：Prisma aggregate 对无时区 timestamp 列按 Date 的「UTC 分量」
+  // 比较，而 $queryRaw 直接注入 Date 会被 node-postgres 按容器本地时区（TZ=Asia/Shanghai）序列化，
+  // 与无时区列比较时整体偏 8 小时（退化成 naive UTC 月窗口），导致柱子营收与 KPI 对不上。
+  // 解法：显式转成与 Prisma 一致的「UTC naive 字符串」再以 ::timestamp 注入，两条路径统一到上海月口径。
+  const monthStartUtc = monthStart.toISOString().slice(0, 23).replace("T", " ");
+  const monthEndUtc = monthEnd.toISOString().slice(0, 23).replace("T", " ");
   const campusRows = await prisma.$queryRaw<
     Array<{ campus_id: string; campus_name: string; active_students: number; revenue_cents: bigint | null }>
   >`
@@ -274,13 +281,12 @@ export async function collectAdminSummary(ctx: AuthContext, params: HomeSummaryP
       JOIN orders o ON p."orderId" = o.id
       WHERE p.status = 10
         AND (
-          (p."successTime" >= ${monthStart} AND p."successTime" <= ${monthEnd})
-          OR (p."reviewTime" >= ${monthStart} AND p."reviewTime" <= ${monthEnd})
+          (p."successTime" >= ${monthStartUtc}::timestamp AND p."successTime" <= ${monthEndUtc}::timestamp)
+          OR (p."reviewTime" >= ${monthStartUtc}::timestamp AND p."reviewTime" <= ${monthEndUtc}::timestamp)
         )
       GROUP BY o."campusId"
     ) rev ON c.id = rev.campus_id
     WHERE c."deletedAt" IS NULL
-      ${campusIds && campusIds.length > 0 ? Prisma.sql`AND c.id IN (${Prisma.join(campusIds)})` : Prisma.empty}
       ${buildOrgScopeClause(orgScope, (ids) => Prisma.sql`AND c."organizationId" IN (${Prisma.join(ids)})`)}
     ORDER BY c."name";
   `;
