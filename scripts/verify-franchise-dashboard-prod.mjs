@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3-A 第五批 prod smoke：加盟商运营看板（HQ 视角，零写入只读验证）
 //
 // 策略：
@@ -12,7 +13,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

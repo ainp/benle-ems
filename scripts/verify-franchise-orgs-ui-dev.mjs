@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M2.3+M2.4 阶段 6.5 UI 重构验证（dev）：
 //   - 列表页 /admin/franchise/organizations 渲染 + 跳转
 //   - 详情页 /admin/franchise/organizations/[id] 4 tab 渲染
@@ -19,7 +20,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const SALES_USER = process.env.SALES_USER ?? "sales01";
 const SALES_PASS = process.env.SALES_PASS ?? "abc123";
 

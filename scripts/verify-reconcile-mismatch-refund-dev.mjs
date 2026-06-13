@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright + API 验证（dev）：对账异常「金额不符退款」端到端
 // 流程：登录 admin → 找 dev 任一 status=5+reviewStatus=3+wechat/alipay 的 Payment（或先 markReconcileAnomaly 一个）
 //      → 调 /api/payments/[id]/reconcile/mismatch-refund 传 actualAmount + reason
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // prod 验证：
 //   1. tab 栏标题不再 fallback 到「页面」（覆盖 19 条二级路径）
 //   2. 站内消息「PDF 经营周报」点击后真的能下载 PDF（不再 404）
@@ -7,7 +8,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

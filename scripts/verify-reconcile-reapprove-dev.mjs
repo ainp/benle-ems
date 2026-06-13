@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright + Prisma prep 验证（dev）：对账异常「重新对账通过」端到端
 // 流程：找一个 dev 上 status=5+reviewStatus=1 的订单（任意 payMethod）
 //      → docker exec Prisma prep：改成 wechat + status=10 + reviewStatus=3（模拟对账异常）
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

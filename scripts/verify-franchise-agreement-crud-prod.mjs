@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M2.4 验证（prod smoke）：FranchiseAgreement CRUD 主路径 + terminate + 七牛 PDF 上传
 //
 // 跑法：node scripts/verify-franchise-agreement-crud-prod.mjs
@@ -8,7 +9,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";
 const VPS_USER = process.env.VPS_USER ?? "deploy";
 const VPS_PORT = process.env.VPS_PORT ?? "22";

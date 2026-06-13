@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证全局搜索"跨索引最佳匹配置顶 + 受控高亮"（dev）
 //
 // 覆盖（纯后端契约，前端高亮靠 DOM 顺序 + 受控 value，由人工/E2E 兜底）：
@@ -15,7 +16,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

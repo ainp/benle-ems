@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 4 批次 1 验证：考勤扣课时 → OrderItemPeriod 按期消耗 + 首次消耗确认教材
 // 流程：
 //   0) 建教材 / 课程 / 4 期 SKU
@@ -12,7 +13,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p4b1_${Date.now().toString(36)}`;
 
 (async () => {

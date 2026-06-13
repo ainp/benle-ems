@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证（prod）：班级状态推进
 //   A) prod 探测：找一个 status=0 且至少 1 节 schedule.status=1 的班（用户截图场景），记录 before
 //   B) 调 POST /api/admin/backfill-class-status，期望 scanned>=1, updated>=1
@@ -10,7 +11,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

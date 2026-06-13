@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // prod 验证：作业图片批注（双轨 + 双端 API + CDN 签名 + 行级权限）
 //
 // 与 dev 脚本几乎一致，区别：
@@ -14,7 +15,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";
 const VPS_USER = process.env.VPS_USER ?? "deploy";
 

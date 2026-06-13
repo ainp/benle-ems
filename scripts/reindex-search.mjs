@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // 全局搜索索引一次性全量重建（止血 + 验证修复）
 //
 // 背景（2026-06-05 诊断）：Meili 索引冻结在 06-03 快照，迁移/新建数据全缺（吕金鉴搜不到）。
@@ -16,7 +17,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:21300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

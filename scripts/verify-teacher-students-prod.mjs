@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Prod 只读验证：斗门珠峰校区下，新教师过滤逻辑能返回应有学生。
 // 不构造任何数据；通过 admin session 在 prod prisma 层模拟「新 vs 旧」查询对比。
 
@@ -6,7 +7,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

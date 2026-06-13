@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * Prod 只读验证 + 影响面评估
  *
@@ -18,7 +19,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123abc"; // prod 密码（铁律 #16）
+const ADMIN_PASS = adminPass(); // prod 密码（铁律 #16）
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

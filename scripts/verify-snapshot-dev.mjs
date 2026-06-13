@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // W2.6 snapshot 回填 dev 端到端验证
 // 1) POST /api/admin/snapshot-rebuild?date=YYYY-MM-DD&force=true
 // 2) 返回 metricsWritten > 0
@@ -9,7 +10,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

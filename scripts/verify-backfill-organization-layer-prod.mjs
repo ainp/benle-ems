@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M0 验证（prod）：加盟模式底层数据层 backfill
 //   流程对照 dev 版（verify-backfill-organization-layer-dev.mjs）：
 //   1. baseline：13 业务表 + course_skus 的 NULL 计数（ssh psql）
@@ -15,7 +16,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";
 const VPS_USER = process.env.VPS_USER ?? "deploy";
 const VPS_PORT = process.env.VPS_PORT ?? "22";

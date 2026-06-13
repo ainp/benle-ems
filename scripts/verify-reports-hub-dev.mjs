@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // /reports 枢纽页 dev 验证
 // admin 登录 → /reports 渲染 4 个组 16 张报表卡片 + 老入口
 
@@ -6,7 +7,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

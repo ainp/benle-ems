@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 5 验证：待审批订单接口返回 items + periods，供小程序按期展示
 // 流程：
 //   1) 建教材/课程/4 期 SKU
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p5_${Date.now().toString(36)}`;
 
 (async () => {

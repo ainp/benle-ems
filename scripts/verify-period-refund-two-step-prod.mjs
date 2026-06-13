@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 只读验证：按期退费两步审批流改造（prod）
 //   1) sales 登录 → 进订单 O20260511933648 → 点退费 → dialog 显示「提交申请」按钮（不点击）
 //   2) admin 登录 → /finance?tab=refunds → 看到 refundType=2 工单 + 「按期退」Badge + 明细表格（不审批）
@@ -9,7 +10,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_ORDER_NO = "O20260511933648";
 const TARGET_ORDER_ID = "cmp1oe3bz007cl401isak8kas";
 const TARGET_CAMPUS = "cmokq5qab00jqqo015raay33f";

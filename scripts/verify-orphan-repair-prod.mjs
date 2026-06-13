@@ -1,8 +1,9 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证修复后两条转期的当前状态：active + 合同已生成
 import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TRANSFER_IDS = ["cmowdnek90004nm01q6cjbk0j", "cmoweyx720006o501qozxi11p"];
 
 (async () => {

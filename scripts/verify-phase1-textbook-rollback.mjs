@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证：Phase 1 SPU 级教材绑定下线
 // 断言：
 //   1. 课程新建/编辑 Dialog 不再有"关联教材"和"基础课时单位"字段
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p1_${Date.now().toString(36)}`;
 
 (async () => {

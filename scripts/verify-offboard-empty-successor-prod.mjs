@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * Prod smoke：离职「0 业务依赖用户」空接收人 FK 修复（users_successorUserId_fkey）
  *
@@ -15,7 +16,7 @@ import { execFileSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const PSQL = "scripts/migrate-legacy/lib/psql.sh";
 
 const ID = "txfixprodsmoke0000000001";

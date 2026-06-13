@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // dev 验证：BullMQ 任务系统全链路
 //   1. /admin/jobs 仅 super_admin 可见
 //   2. /api/admin/jobs 返回 8 个任务 + 各队列状态
@@ -11,7 +12,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems-dev-claude.ben-le.net";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const EXPECTED_JOBS = [
   "outbox-worker",

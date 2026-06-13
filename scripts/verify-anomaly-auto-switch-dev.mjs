@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证（dev）：点「标记对账异常」后弹窗自动切换到三出口面板（不需要再按"详情"）
 //
 // 流程：登录 admin → 财务对账 tab → 找 reviewStatus=1 + status=5 + offline 的支付单
@@ -11,7 +12,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 只读 UI 验证：
 //   1) 登录 admin
 //   2) 访问 O20260512453875 详情，确认新版 banner（红色"审批被拒+客户已扣款"）+ 按钮文案改为「前往退款审批」
@@ -11,7 +12,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const USER = process.env.ADMIN_USER ?? "admin";
-const PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const PASS = adminPass();
 const TARGET_ORDER_NO = process.env.TARGET_ORDER ?? "O20260512453875";
 
 const ok = (m) => console.log(`✅ ${m}`);

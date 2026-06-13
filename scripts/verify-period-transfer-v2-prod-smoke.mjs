@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 转期 v2.0 生产 smoke（只读，不修改数据）
 // 按 lessons #88：生产 Playwright 不能走破坏性流程
 //
@@ -13,7 +14,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const USER = process.env.ADMIN_USER ?? "admin";
-const PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const PASS = adminPass();
 
 (async () => {
   const browser = await chromium.launch({ headless: true });

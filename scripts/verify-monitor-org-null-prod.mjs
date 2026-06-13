@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M1.2 B 路径验证（prod）：monitor-organization-null cron 端到端
 //
 //   1. 登录 admin
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";
 const VPS_USER = process.env.VPS_USER ?? "deploy";
 const VPS_PORT = process.env.VPS_PORT ?? "22";

@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证：作业 content 富文本里的 /api/file/{key} 引用 → 七牛 CDN 签名 URL
 //
 // 适用场景：用户报告的 prod 实际数据 — 图片/音频/视频不是存 homework_attachments 表，
@@ -15,7 +16,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const HOMEWORK_ID = "cmp6j4tga000ttn01rhiawly8"; // "测试作业1" — 用户截图所示
 
 (async () => {

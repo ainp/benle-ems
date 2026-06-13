@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // prod 验证：BullMQ cron 治理（只读，无破坏性操作）
 //
 // 安全规则（feedback_prod_playwright_safety.md）：仅 GET，不手动触发任务（避免在生产
@@ -16,7 +17,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const EXPECTED_JOBS = [
   "outbox-worker",

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3-A 第五批 dev 验证：加盟商运营看板（HQ 视角）
 //
 // 覆盖：
@@ -43,7 +44,7 @@ function prismaExec(script) {
 }
 
 const STAMP = Date.now();
-const PASS = "abc123";
+const PASS = adminPass();
 
 function offsetMonth(n) {
   const d = new Date();

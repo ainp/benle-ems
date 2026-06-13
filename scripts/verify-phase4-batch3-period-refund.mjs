@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 4 批次 3 验证：按期退费
 // 流程：
 //   1) 建课程/SKU(4期)/学生/订单
@@ -13,7 +14,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p4b3_${Date.now().toString(36)}`;
 
 (async () => {

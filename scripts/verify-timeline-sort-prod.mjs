@@ -1,8 +1,9 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证：截图订单期 + 合同按时间线展示
 import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
-const PASS = "abc123abc";
+const PASS = adminPass();
 // 截图订单：O20260502514227（240课时 8期 + 2次转期 + 2份新合同 + 2份作废）
 const ORDER_ID = "cmonpzase003ds901hmdrb8f6";
 

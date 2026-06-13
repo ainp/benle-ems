@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // GET /api/wechat/mini/me/report-kpi dev 验证
 // 用 jose 签 mini JWT，分 3 角色断言 kind + 关键 KPI 字段非空
 
@@ -8,7 +9,7 @@ import { readFileSync } from "node:fs";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const envText = readFileSync(new URL("../.env.development.local", import.meta.url), "utf8");
 const secretLine = envText.split("\n").find((l) => l.startsWith("AUTH_SECRET="));

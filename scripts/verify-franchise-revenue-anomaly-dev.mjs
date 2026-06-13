@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3-A 第四批 dev 验证：营收异常告警（同比/环比 ±20%）
 //
 // 推荐跑法（容器内直连应用，避免 Colima 宿主机端口转发影响）：
@@ -23,7 +24,7 @@ const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? proce
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const JOB_NAME = "franchise-revenue-anomaly";
 
 const ok = (m) => console.log(`✅ ${m}`);

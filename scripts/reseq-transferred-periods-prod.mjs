@@ -1,7 +1,8 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 一次性触发生产 DB 重排：所有有 active 转期的 OrderItem
 import { chromium } from "playwright";
 const BASE = "https://ems.ben-le.cn";
-const PASS = "abc123abc";
+const PASS = adminPass();
 
 (async () => {
   const browser = await chromium.launch({ headless: true });

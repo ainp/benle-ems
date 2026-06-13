@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M4 dev 验证：加盟商离场移交 — terminate 触发 → BullMQ 消费 → xlsx 七牛上传 → 下载 → 通知 → 幂等 → cron deactivator
 //
 // 跑法（必须在 app-claude 容器内，否则 Redis 不通）：
@@ -37,7 +38,7 @@ const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? proce
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

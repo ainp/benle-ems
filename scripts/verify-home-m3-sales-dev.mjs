@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证（dev）：首页 M3 sales collector 真实数据接入
 //
 // 验证项：
@@ -13,7 +14,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const SALES_USER = process.env.SALES_USER ?? "test_sales";
 const SALES_PASS = process.env.SALES_PASS ?? "abc123";
 

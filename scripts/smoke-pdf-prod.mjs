@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // W1 #11 PDF skeleton 烟测（prod）
 // 与 smoke-pdf-dev.mjs 同流程，只是 BASE + ADMIN_PASS 默认值不同。
 // 仅只读 GET 请求，符合 feedback_prod_playwright_safety（不做破坏性 UI 操作）。
@@ -7,7 +8,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc"; // prod 密码（MEMORY 铁律 #16）
+const ADMIN_PASS = adminPass(); // prod 密码（MEMORY 铁律 #16）
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

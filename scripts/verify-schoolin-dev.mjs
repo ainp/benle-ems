@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * 校英 SchoolIn dev 端验证
  *
@@ -19,7 +20,7 @@ import { readFileSync } from "node:fs";
 
 const BASE = "https://ems-dev-claude.ben-le.net";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123";
+const ADMIN_PASS = adminPass();
 
 const envText = readFileSync(new URL("../.env.development.local", import.meta.url), "utf8");
 const secretLine = envText.split("\n").find((l) => l.startsWith("AUTH_SECRET="));

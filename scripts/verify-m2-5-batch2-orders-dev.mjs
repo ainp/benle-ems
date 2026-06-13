@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M2.5 批 2 订单线 withOrgScope 接入验证（dev）
 //
 // 端到端：建 2 个测试 org + 2 套 order/approval/agreement，模拟 3 种 ctx 跑订单线 service，
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

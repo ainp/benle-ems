@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证：Phase 2 SKU 期模板配置
 // 断言：
 //  A) POST /api/courses/:id/skus 支持 periodTemplates，SKU.period 自动汇总
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p2_${Date.now().toString(36)}`;
 
 (async () => {

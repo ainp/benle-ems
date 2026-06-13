@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * Playwright + DB 验证：课时入账时机推迟到 status=5（lessons #135）
  *
@@ -25,7 +26,7 @@ config({ path: ".env.development.local" });
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123";
+const ADMIN_PASS = adminPass();
 
 const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL });
 const ok = (m) => console.log(`✅ ${m}`);

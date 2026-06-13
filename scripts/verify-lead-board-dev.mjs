@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * dev 端验证：销售线索看板（未跟进 + 今日新增）
  *
@@ -21,7 +22,7 @@ import { readFileSync } from "node:fs";
 
 const BASE = process.env.BASE ?? "https://ems-dev-claude.ben-le.net";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const envText = readFileSync(new URL("../.env.development.local", import.meta.url), "utf8");
 const secretLine = envText.split("\n").find((l) => l.startsWith("AUTH_SECRET="));

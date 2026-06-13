@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 只读验证（prod）：班级 C202605153959 _count.schedules 应剔除已取消
 //
 // 用户报告：
@@ -11,7 +12,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_NO = "C202605153959";
 
 const ok = (m) => console.log(`✅ ${m}`);

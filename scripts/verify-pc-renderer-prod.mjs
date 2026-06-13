@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证 PC 后台 ContentRenderer 渲染：用 Playwright 打开作业详情页，
 // 检查 DOM 中是否出现 <audio> + <video> 元素，并验证 src 指向 CDN。
 
@@ -5,7 +6,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const CLASS_ID = "cmp5dz3ri001jlg01qrwcki9g"; // 30课时班 - 截图 URL 直接拿到
 const HOMEWORK_ID = "cmp6j4tga000ttn01rhiawly8"; // 测试作业1
 

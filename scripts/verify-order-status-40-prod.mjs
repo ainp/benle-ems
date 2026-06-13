@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证：Order.status=40「已退费」终态 + 数据修复 + UI Badge + 期级按钮置灰
 // 1) admin 登录 → 调 /api/admin/backfill-order-status-40 修复存量
 // 2) 列表 /orders 看 O20260511933648 和 O20260511824660 显示「已退费 + 按期退（全）」
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_CAMPUS = "cmokq5qab00jqqo015raay33f";
 const TARGET_ORDERS = [
   { no: "O20260511933648", id: "cmp1oe3bz007cl401isak8kas" },

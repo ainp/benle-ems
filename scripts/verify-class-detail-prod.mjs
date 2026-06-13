@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 班级详情 bug 修复后 prod 只读验证
 // 验证目标：
 //  1) /api/classes/[id] 不再 500（曾因 prod 缺 homeworks.deletedAt 列报错）
@@ -8,7 +9,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const USER = process.env.ADMIN_USER ?? "admin";
-const PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const PASS = adminPass();
 // 截图中已知的两个 prod 班级 id（cmp12r3zv0009..., cmp12p9f70006...）
 const KNOWN_IDS = [
   "cmp12r3zv0009o101uu35k38y",

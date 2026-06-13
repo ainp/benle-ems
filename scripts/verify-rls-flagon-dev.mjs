@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M2.6 阶段 5 — dev ENABLE_RLS=true 全链路验证（注入路径真实承载流量，不破业务）
 //
 // 跑法（前置：.env.development.local 设 ENABLE_RLS=true + docker restart app-claude + /login 200）：
@@ -13,7 +14,7 @@
 import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
-const PASS = process.env.ADMIN_PASS ?? "abc123";
+const PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

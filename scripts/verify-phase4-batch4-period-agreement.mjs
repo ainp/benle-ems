@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 4 批次 4 验证：一期一合同
 // 流程：
 //   1) 建 4 期 SKU + 学生 + 订单
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p4b4_${Date.now().toString(36)}`;
 
 (async () => {

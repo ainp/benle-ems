@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证修复：去掉微信/支付宝/mock 回调里的 approvalStatus 守卫
 //
 // 修复前：待审批订单（approvalStatus=1）即使收到回调，Order.status 也卡在 0
@@ -15,7 +16,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const USER = process.env.ADMIN_USER ?? "admin";
-const PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const PASS = adminPass();
 const TAG = `NOGATE_${Date.now().toString(36)}`;
 
 (async () => {

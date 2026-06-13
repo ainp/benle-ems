@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * dev 端验证：销售线索 audit-leads.md 11 条修复
  *
@@ -21,7 +22,7 @@ import { readFileSync } from "node:fs";
 
 const BASE = process.env.BASE ?? "https://ems-dev-claude.ben-le.net";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const SALES_USER = process.env.SALES_USER ?? "test_sales";
 const SALES_PASS = process.env.SALES_PASS ?? "abc123";
 

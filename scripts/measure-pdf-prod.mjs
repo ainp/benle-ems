@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 import { chromium } from "playwright";
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const browser = await chromium.launch({ headless: true });
@@ -5,7 +6,7 @@ const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
 const page = await ctx.newPage();
 await page.goto(`${BASE}/login`);
 await page.fill('input[name="username"], input[type="text"]', "admin");
-await page.fill('input[type="password"]', process.env.ADMIN_PASS ?? "abc123abc");
+await page.fill('input[type="password"]', adminPass());
 await page.click('button[type="submit"]');
 await page.waitForURL(/\/$|dashboard/, { timeout: 20000 }).catch(() => {});
 await page.waitForLoadState("networkidle", { timeout: 12000 }).catch(() => {});

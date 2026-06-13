@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * dev 验证：M1 全局搜索基础修复
  *
@@ -20,7 +21,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems-dev-claude.ben-le.net";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123";
+const ADMIN_PASS = adminPass();
 
 const results = [];
 const ok = (m) => { console.log(`✅ ${m}`); results.push({ ok: true, m }); };

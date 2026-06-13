@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证（prod）：用户管理「方案A 服务端搜索/筛选 + 方案B ⌘K 深链高亮」线上生效
 //
 // 基准经 ssh 从 VPS 容器实时采集（避免硬编码），API/DOM 走 https://ems.ben-le.cn 真实鉴权。
@@ -18,7 +19,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const VPS = process.env.VPS_SSH ?? "deploy@ems.ben-le.cn";
 const VPS_PORT = process.env.VPS_PORT ?? "22";
 

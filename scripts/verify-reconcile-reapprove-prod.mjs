@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证（prod smoke）：对账异常「重新对账通过」端到端
 // 流程：登录 admin → 进财务对账 tab → 找一笔 reviewStatus=3 + payMethod=wechat 的 Payment
 //      → 打开对账弹窗 → 选「重新对账通过」→ 填说明 → 提交 → 验证 reviewStatus 3→2 + Order 5→10
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_ORDER_NO = "O20260513253283"; // 用户截图显示 020260513253283，前端把首位 O 渲染成 0
 const TARGET_CAMPUS = "cmokq5qab00jqqo015raay33f"; // 斗门珠峰校区（prod ID）
 

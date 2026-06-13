@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // PC 端端到端：admin 登录 → 进班级 → 打开作业详情 → 验证图片/音视频是否真的渲染 + 加载成功
 // 输出：
 //   1) service 返回的 content 字段（前 200 字）
@@ -9,7 +10,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const CLASS_ID = "cmp5dz3ri001jlg01qrwcki9g";
 const HOMEWORK_ID = "cmp6j4tga000ttn01rhiawly8";
 

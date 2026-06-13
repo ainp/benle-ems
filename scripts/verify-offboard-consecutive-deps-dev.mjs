@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * 回归（Codex stop-time review）：连续处理【有依赖】用户离职时，向导 mode 不能卡在无效的 disable_only。
  *
@@ -16,7 +17,7 @@ import bcrypt from "bcryptjs";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const CAMPUS = "cmpxr6yrb0002xrfd66fljsxb"; // 斗门井岸校区
 const ROLE_SALES = "cmpxqpckz0003oq7qw8nkz4sa";
 const ROLE_CAMPUS_ADMIN = "cmpxqpckx0002oq7q70s2qvc2";

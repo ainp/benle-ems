@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 4 批次 2 验证：订单期选班 API
 // 流程：
 //   1) 建课程/SKU/学生/订单（4 期）
@@ -10,7 +11,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p4b2_${Date.now().toString(36)}`;
 
 (async () => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Prod 只读验证：优惠政策 v2 schema/数据/API/UI（不动任何业务数据）
 //
 // 8 项断言：
@@ -15,7 +16,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

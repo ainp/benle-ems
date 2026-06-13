@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3-A 第二批 UI 验证（dev）：/admin/franchise/settlements 路由 + Dialog + 三视角隔离
 //
 // 与 verify-franchise-settlement-crud-dev.mjs 互补：crud-dev 覆盖 API 算法+状态机；
@@ -16,7 +17,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const SALES_USER = "test_sales";
 const SALES_PASS = "abc123";
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // P2 prod smoke：
 //   1. 非法 periodMonth 手动 payload 被 cron handler 拒绝
 //   2. ALREADY_EXISTS 分支在 pending 通知缺失时补发，重复触发不重复发送
@@ -10,7 +11,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const JOB_NAME = "franchise-monthly-settlement";
 
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";

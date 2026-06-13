@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M0 验证（dev）：加盟模式底层数据层 backfill
 //   1. baseline：14 张表 organizationId IS NULL 计数 → 与 dry-run 返回一致
 //   2. execute：实际跑 backfill，验证 hqCreated=true + updatedCounts 与 baseline 一致
@@ -12,7 +13,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

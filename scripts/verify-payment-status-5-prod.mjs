@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证：财务管理页第三方支付状态显示「已支付待对账」
 // 1) admin 登录 prod
 // 2) 调 /api/admin/backfill-payment-status-5 回填存量 Payment（offline + status=0 + reviewStatus=1 → 5）
@@ -11,7 +12,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_CAMPUS = "cmokq5qab00jqqo015raay33f"; // 斗门珠峰
 const TARGET_ORDER_NO = "O20260512087252";
 

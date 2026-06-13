@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3-A 第四批 prod smoke：营收异常告警 cron 通路验证（零副作用）
 //
 // 策略（对齐 lessons #189）：只用 dryRun + 远期 periodMonth，service 内部走完检测路径但不写通知。
@@ -10,7 +11,7 @@
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const JOB_NAME = "franchise-revenue-anomaly";
 
 const ok = (m) => console.log(`✅ ${m}`);

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // dev 验证：首页改造后双 tab 修复
 //   1. 登录后只有 1 个 tab，且不可关闭（无 × 按钮）
 //   2. 切换到其他页面后再切回首页：仍只有 1 个不可关闭首页 tab
@@ -9,7 +10,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems-dev-claude.ben-le.net";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => {

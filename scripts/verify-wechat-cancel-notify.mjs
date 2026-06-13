@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证订单取消的微信订阅通知真发送
 // 用一个已绑定家长服务号的测试学生（斗门-测试-井岸-学生11）创建并取消订单，
 // 等 outbox cron 处理后查 wechat_notifications.status 应为 1（已发送）
@@ -6,7 +7,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 // 测试学生（已知绑定过家长服务号 openid）
 const TEST_STUDENT_ID = "cmonpi9nf002hs901shr9lozw";
 const TEST_CAMPUS_ID  = "cmokpzj2i00joqo01ja2ctkid"; // 斗门井岸（非灰度，走 Phase 1 硬释放）

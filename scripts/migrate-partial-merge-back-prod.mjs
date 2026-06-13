@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * v3.7.2 prod 一次性迁移：合并 partial 新期回原期
  *
@@ -13,7 +14,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.PROD_BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.PROD_ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const APPLY = process.argv.includes("--apply");
 
 const ok = (m) => console.log(`✅ ${m}`);

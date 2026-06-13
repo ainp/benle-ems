@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * Phase 7 prod 端到端测试（隔离测试订单 + 完整闭环）
  *
@@ -28,7 +29,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.PROD_BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.PROD_ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const SSH_TARGET = "deploy@ems.ben-le.cn";
 
 const ok = (m) => console.log(`✅ ${m}`);

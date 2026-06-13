@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3-A prod smoke：FranchiseSettlement 路由上线 + 守卫 + 简化算法（gross=0 月结）
 //
 // 选择性策略（避免污染 prod）：
@@ -14,7 +15,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const SALES_USER = process.env.SALES_USER ?? "test_sales";
 const SALES_PASS = process.env.SALES_PASS ?? "abc123";
 const VPS_HOST = process.env.VPS_HOST ?? "ems.ben-le.cn";

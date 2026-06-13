@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 2 订单取消现代化验证（生产 E2E，FF=true + 印象城白名单）
 // 覆盖：
 //  G) 软冻结模式：取消后 Coupon/Deposit 状态不变（仍 status=2/2），仅 pendingReleaseAt 设置
@@ -11,7 +12,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p2_${Date.now().toString(36)}`;
 
 (async () => {

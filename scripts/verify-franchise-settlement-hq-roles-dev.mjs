@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3-A 修复验证（dev）：HQ 三子角色边界（hq_finance / hq_admin / hq_bd）
 //
 // 触发本验证的根因：Codex stop-time review 指出
@@ -56,7 +57,7 @@ const FIN_USER = `__e2e_fs_hq_fin_${STAMP}`;
 const ADM_USER = `__e2e_fs_hq_adm_${STAMP}`;
 const BD_USER  = `__e2e_fs_hq_bd_${STAMP}`;
 const LINE_FIN_USER = `__e2e_fs_line_fin_${STAMP}`; // 一线 finance（非 HQ，挂加盟商 B 校区）
-const PASS = "abc123";
+const PASS = adminPass();
 
 const cleanup = { orgId: null, orgIdB: null, campusId: null, campusIdB: null, agId: null, settlementId: null,
   studentId: null, orderId: null, itemId: null, periodId: null, paymentId: null,

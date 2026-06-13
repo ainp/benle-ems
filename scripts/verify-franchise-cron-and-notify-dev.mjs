@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // P2 dev 验证：
 //   1. 非法 periodMonth 手动 payload 会被 cron handler 拒绝，且不生成脏月结
 //   2. ALREADY_EXISTS 分支会在缺失 pending 通知时补发，重复触发不重复发送
@@ -18,7 +19,7 @@ const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL ?? proce
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const JOB_NAME = "franchise-monthly-settlement";
 
 const ok = (m) => console.log(`✅ ${m}`);

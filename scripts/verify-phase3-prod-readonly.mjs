@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 3 生产只读验证（无数据写入）
 //
 // 按 lessons.md #88：生产 Playwright 不能走破坏性 UI。本脚本仅做 GET 验证：
@@ -11,7 +12,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = process.env.ADMIN_PASS ?? "abc123abc"; // 生产密码
+const PASS = adminPass(); // 生产密码
 
 (async () => {
   const browser = await chromium.launch({ headless: true });

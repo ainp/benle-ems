@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证全局搜索索引修复（dev + prod 通用）
 //
 // 覆盖：
@@ -15,7 +16,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:21300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_Q = process.env.TARGET_Q ?? "吕金鉴";
 const TRIGGER_JOB = process.env.TRIGGER_JOB !== "0"; // 默认触发 JOB；设 0 只验搜索
 

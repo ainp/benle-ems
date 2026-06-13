@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // prod 只读验证：成员管理 scopeRole 中文化已上线（不写库）
 //   P1 加盟商成员管理弹窗：成员角色下拉 = 2 项中文（加盟商所有者/加盟商管理员）→ 证明「点不开」已解 + 中文化
 //   P2 HQ 成员管理弹窗：成员角色下拉 = 3 项中文（总部运营/财务总监/加盟 BD 经理）
@@ -9,7 +10,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };
 const note = (m) => console.log(`ℹ️  ${m}`);

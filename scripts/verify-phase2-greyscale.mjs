@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 2 灰度策略验证：非白名单校区应走 Phase 1 硬释放模式
 // 印象城（白名单）→ soft_freeze；斗门（非白名单）→ hard_release
 
@@ -5,7 +6,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `pgs_${Date.now().toString(36)}`;
 
 (async () => {

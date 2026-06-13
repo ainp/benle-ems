@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证：按期退提交后期级按钮变「待审批」disabled + service 幂等守卫拒绝重复提交
 // 目标订单 O20260511480362（dev/prod 都有该订单 + 1 条 pending refundType=2）
 
@@ -6,7 +7,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_ORDER_ID = "cmp1oye92008el401zcsfl50x";
 const TARGET_CAMPUS = "cmokq5qab00jqqo015raay33f";
 

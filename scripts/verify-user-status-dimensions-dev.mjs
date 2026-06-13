@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * 验证：用户管理「状态」双维度拆分（在职状态 employment + 账号状态 account）
  *   - 后端双维度筛选正确
@@ -11,7 +12,7 @@ import { PrismaClient } from "@prisma/client";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 let pass = 0, failed = 0;
 const ok = (m) => { console.log(`✅ ${m}`); pass++; };

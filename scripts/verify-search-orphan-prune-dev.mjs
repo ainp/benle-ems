@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // 验证 full reindex 权威重建 — 孤儿清理 + 零空窗 + 安全阀（dev）
 //
 // 覆盖：
@@ -18,7 +19,7 @@ const BASE = process.env.BASE ?? "http://localhost:20300";
 const MEILI_URL = process.env.MEILI_URL ?? "http://localhost:20700";
 const MEILI_KEY = process.env.MEILI_KEY ?? "ems_meili_dev_key";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 const ORPHAN_ID = "__orphan_prune_probe__";
 

@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 3「准已支付待对账（status=5）」验证脚本（dev 环境）
 //
 // 覆盖场景：
@@ -14,7 +15,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems-dev-claude.ben-le.net";
 const USER = "admin";
-const PASS = "abc123";
+const PASS = adminPass();
 const TAG = `P3_${Date.now().toString(36)}`;
 
 (async () => {

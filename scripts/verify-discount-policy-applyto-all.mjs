@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证：优惠政策 applyTo=all 跨学费+教材减免（修复"减免被学费上限封顶"bug）
 //
 // 流程：
@@ -16,7 +17,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123abc";
+const ADMIN_PASS = adminPass();
 const TARGET_CAMPUS = "cmokq5qab00jqqo015raay33f"; // 斗门珠峰
 const TARGET_STUDENT_NAME = "测试-珠峰学生20";
 

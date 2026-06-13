@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 6 验证：学员转期（same / downgrade / upgrade）
 // 覆盖：
 //  A) 同档互转（春↔秋）：直接生效
@@ -11,7 +12,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p6_${Date.now().toString(36)}`;
 
 (async () => {

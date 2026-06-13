@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * dev 端验证：GET /api/wechat/mini/me/workbench 对不同角色返回正确 tabLabel/workbench/badge
  *
@@ -17,7 +18,7 @@ import { readFileSync } from "node:fs";
 
 const BASE = "https://ems-dev-claude.ben-le.net";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = "abc123";
+const ADMIN_PASS = adminPass();
 
 // 从 .env.development.local 读 AUTH_SECRET（不打印值）
 const envText = readFileSync(new URL("../.env.development.local", import.meta.url), "utf8");

@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * prod 验证：用户管理「状态」双维度拆分（在职 employment + 账号 account）
  * 基准经 ssh 在 VPS 容器内跑 prisma（只读）；API/DOM 走 https://ems.ben-le.cn 真实鉴权。
@@ -7,7 +8,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const VPS = process.env.VPS_SSH ?? "deploy@ems.ben-le.cn";
 const VPS_PORT = process.env.VPS_PORT ?? "22";
 

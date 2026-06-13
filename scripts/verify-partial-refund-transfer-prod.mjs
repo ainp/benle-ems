@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * Phase 7 prod 只读安全验证
  *
@@ -16,7 +17,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.PROD_ADMIN_PASS ?? "abc123abc"; // prod 默认密码（铁律 16）
+const ADMIN_PASS = adminPass(); // prod 默认密码（铁律 16）
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

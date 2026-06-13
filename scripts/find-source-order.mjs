@@ -1,7 +1,8 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 通过历史 transfer ID 反查原订单
 import { chromium } from "playwright";
 const BASE = "https://ems.ben-le.cn";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TRANSFER_IDS = ["cmowdnek90004nm01q6cjbk0j", "cmoweyx720006o501qozxi11p"];
 
 (async () => {

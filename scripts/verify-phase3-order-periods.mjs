@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证：Phase 3 订单按期创建 + 2:1 分摊 + 二胎年报教材免
 // 流程：
 //   1) 建教材 + 分类 + 含 4 期模板的课程 SKU（四季年报）
@@ -13,7 +14,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `p3_${Date.now().toString(36)}`;
 
 (async () => {

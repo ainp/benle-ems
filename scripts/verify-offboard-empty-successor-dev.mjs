@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 /**
  * 验证：离职「0 业务依赖用户」空接收人 FK 修复（users_successorUserId_fkey）
  *
@@ -18,7 +19,7 @@ import bcrypt from "bcryptjs";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 
 let pass = 0, failed = 0;
 const ok = (m) => { console.log(`✅ ${m}`); pass++; };

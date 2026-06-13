@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M2.3+M2.4 阶段 6.5 UI 重构 prod smoke（只读 8-10 case）：
 //   - admin 登录
 //   - /api/organizations 列表字段契约
@@ -16,7 +17,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "https://ems.ben-le.cn";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123abc";
+const ADMIN_PASS = adminPass();
 const SALES_USER = process.env.SALES_USER ?? "sales01";
 const SALES_PASS = process.env.SALES_PASS ?? "abc123abc";
 

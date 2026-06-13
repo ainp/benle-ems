@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M3.6 验证（dev）：FranchiseSettlement 算法 + 状态机 + 跨 Org 越权
 //
 // 流程：
@@ -19,7 +20,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const SALES_USER = "test_sales";
 const SALES_PASS = "abc123";
 

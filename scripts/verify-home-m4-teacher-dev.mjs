@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // Playwright 验证（dev）：首页 M4 teacher collector 真实数据接入
 //
 // 验证项：
@@ -12,7 +13,7 @@ import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const TEACHER_USER = process.env.TEACHER_USER ?? "test_teacher";
 const TEACHER_PASS = process.env.TEACHER_PASS ?? "abc123";
 

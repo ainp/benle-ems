@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // PDF 经营月报 + 经营年报 dev 端到端验证
 // 1) GET /api/reports/exec/monthly-pdf 默认上月 + 显式 range 200 + application/pdf
 // 2) GET /api/reports/exec/yearly-pdf 默认去年 + 显式 range 200 + application/pdf
@@ -7,7 +8,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 
 const ok = (m) => console.log(`✅ ${m}`);
 const fail = (m) => { console.log(`❌ ${m}`); process.exitCode = 1; };

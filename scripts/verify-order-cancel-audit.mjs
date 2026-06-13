@@ -1,3 +1,4 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // Phase 1 订单取消审计验证（生产 E2E）
 // 覆盖：
 //  A) UI 取消流：登录 → 列表点取消 → Dialog 必填项校验 → 提交 → 列表刷新
@@ -12,7 +13,7 @@ import { chromium } from "playwright";
 
 const BASE = "https://ems.ben-le.cn";
 const USER = "admin";
-const PASS = "abc123abc";
+const PASS = adminPass();
 const TAG = `cancelP1_${Date.now().toString(36)}`;
 
 (async () => {

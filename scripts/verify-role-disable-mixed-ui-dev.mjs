@@ -1,10 +1,11 @@
+import { adminPass } from "./lib/test-creds.mjs";
 // 真实弹窗验证：admin 打开混合角色用户（吕金鉴 super_admin+sales）编辑弹窗，
 // 断言已勾选角色可点（死锁解除）、未勾选执行层仍禁用（互斥保留）。只读，不保存。
 import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = process.env.ADMIN_USER ?? "__e2e_super__";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const TARGET = "13603079156"; // 吕金鉴
 
 let pass = 0, fail = 0;

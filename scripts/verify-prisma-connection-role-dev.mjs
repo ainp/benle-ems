@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { adminPass } from "./lib/test-creds.mjs";
 // M2.6 阶段 7 — Prisma 连接改非 superuser ems_app 验证（dev）
 //
 // 验证维度：
@@ -17,7 +18,7 @@ import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:20300";
 const ADMIN_USER = "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS ?? "abc123";
+const ADMIN_PASS = adminPass();
 const PG_SUPERUSER = process.env.POSTGRES_USER ?? "ems";
 const PG_PASSWORD = process.env.POSTGRES_PASSWORD ?? "ems_dev_2026";
 const EMS_APP_PASSWORD = process.env.EMS_APP_DB_PASSWORD ?? "ems_app_dev_2026";
