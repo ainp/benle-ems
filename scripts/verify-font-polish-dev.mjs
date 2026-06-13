@@ -19,7 +19,7 @@ const PASS = adminPass();
   const fontReqs = [];
   page.on("response", (res) => {
     const u = res.url();
-    if (/\.woff2?(\?|$)/i.test(u)) {
+    if (/\.(woff2?|ttf|otf)(\?|$)/i.test(u)) {
       fontReqs.push({ url: u, status: res.status(), ct: res.headers()["content-type"] || "" });
     }
   });
@@ -75,10 +75,11 @@ const PASS = adminPass();
   if (nunReq.length > 0) ok(`Nunito woff2 自托管命中 ${nunReq.length} 个（next/font hash 命名，已与 FontFaceSet 互证）`); else fail("无 Nunito（next/font）woff2 请求");
   if (notoReq.length > 0) ok(`Noto Sans SC 分片 woff2 命中 ${notoReq.length} 个（按需）`); else fail("无 Noto Sans SC 分片 woff2 请求");
 
-  // ===== 5) 旧 16MB 死 ttf 已删除（404）=====
-  const oldTtf = await page.request.get(`${BASE}/fonts/NotoSansSC-Regular.ttf`);
-  if (oldTtf.status() === 404) ok("旧 16MB NotoSansSC-Regular.ttf 已 404（死资产清除）");
-  else fail(`旧 ttf 仍可访问 status=${oldTtf.status()}`);
+  // ===== 5) 前端零 ttf 字体请求（前端字体全 woff2）；ttf 保留作合同 PDF(PDFKit) 字体源 =====
+  // 注：NotoSansSC-Regular.ttf 被 agreement-pdf.service.ts 的 PDFKit registerFont 依赖，不可删，仅前端不加载它
+  const ttfReqs = fontReqs.filter((r) => /\.ttf(\?|$)/i.test(r.url));
+  if (ttfReqs.length === 0) ok("前端零 ttf 字体请求（字体全 woff2；ttf 仅留作合同 PDF 字体源）");
+  else fail(`前端仍请求 ttf：${ttfReqs.map((r) => r.url).slice(0, 3).join(", ")}`);
 
   // ===== 6) 数字密集页对齐截图（人工核对 tabular 对齐）=====
   await page.goto(`${BASE}/reports/finance`).catch(() => {});

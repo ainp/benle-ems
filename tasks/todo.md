@@ -3919,4 +3919,14 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ⑤ `git rm public/fonts/NotoSansSC-Regular.ttf`（-16MB）
 - [x] ⑥ tsc 0 错 + `scripts/verify-font-polish-dev.mjs` **15/15 全绿**（font 链/顺序/tabular/FontFaceSet loaded/woff2 同源 200 font-woff2/零 CDN/Nunito 4+Noto 26 分片/旧 ttf 404/财务页对齐截图）
 - [x] ⑦ `docker restart app-claude` 重建（npm install→prisma→next build standalone）→ 健康后验证
-- [ ] ⑧ 用户看效果 → 部署 ssh-deploy + `verify-font-polish-prod.mjs`（铁律 17/18）→ 5 容器 healthy
+- [x] ⑧ 用户验收 → `041b7d6` commit+push main → `prod ssh-deploy`（6/6 步骤 + 健康门禁 1/2+2/2 全过，清 355MB dangling）+ `verify-font-polish-prod.mjs` **15/15 全绿** → 5 容器 healthy + caddy up
+
+### ⚠️ P0 回归修复（Codex stop-time 复审抓出）— 删 ttf 误伤合同 PDF
+- **根因**：删 `public/fonts/NotoSansSC-Regular.ttf` 前只从前端 CSS 视角 grep，漏了服务端 PDF 嵌字。`agreement-pdf.service.ts:222` `new PDFDocument({font: fontPath})` 构造即传字体 + `:230` `registerFont("CN")` 依赖该 ttf；文件缺失则 PDFKit 构造 throw → **041b7d6 上线后 prod 合同 PDF 生成全崩**。**ttf 非死资产，是合同 PDF 中文字体源**（PDFKit 自动 subset embed，文件大不影响 PDF 输出体积）。违反「删除前核清引用 + 举一反三」。
+- **举一反三**：全仓 grep 两条 PDF 链路——① 合同 PDF（PDFKit+ttf，受损）② 报表周/月/年报 PDF（`pdf-render.service.ts` 走 puppeteer 远程渲染 HTML，**不依赖 ttf，不受影响**）。仅一处需修。
+- [x] R1 `git checkout ab6d7c9 -- public/fonts/NotoSansSC-Regular.ttf` 恢复（16MB）
+- [x] R2 verify-font-polish dev/prod「ttf 404」断言改为「前端零 ttf 请求」（前端走 woff2，ttf 仅留作 PDF 字体源；监听正则加 ttf/otf）
+- [x] R3 新增 `scripts/verify-pdf-font-smoke.cjs` 回归脚本复现崩溃点；dev 容器内 **64KB %PDF 通过**（中文+生僻字嵌入）
+- [x] R4 前端代码相对 041b7d6 零改动（git diff 空）→ 前端字体逻辑不变，首轮 dev/prod 15/15 已证；dev 此刻 woff2 400 是 host deploy build 污染共享 .next 的 hash 漂移（lessons #141），非字体问题
+- [ ] R5 commit+push 修复 → 重新 `prod ssh-deploy`（带回字体）→ prod 验证：前端 15 项 + 合同 PDF smoke(ssh docker exec) → restart dev 修复污染
+- **二期可选**：ttf 移出 public（防 HTTP 暴露 16MB）+ next.config `outputFileTracingIncludes` 让 standalone 带上——本次紧急修复不动部署链路
