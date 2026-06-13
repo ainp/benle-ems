@@ -119,6 +119,9 @@ services:
       - CHROMIUM_TOKEN=${CHROMIUM_TOKEN:-ems_chromium_dev_token}
       - AUTH_SECRET=${AUTH_SECRET:-0IKa9KSTPjORSEQ4RT0lmsRCW3aOOLZtzzgDJTF1mY}
       - AUTH_URL=https://ems-dev-claude.ben-le.net
+      # 客户端拼签署二维码 URL 的公网 base：dev 用 tunnel 域名让手机微信可扫码
+      # （prod 不设此变量 → 回退 window.location.origin = ems.ben-le.cn，零影响）
+      - NEXT_PUBLIC_APP_URL=https://ems-dev-claude.ben-le.net
       - TZ=Asia/Shanghai
       - NODE_ENV=production
       - NEXT_TELEMETRY_DISABLED=1

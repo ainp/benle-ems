@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useParams } from "next/navigation";
-import { useForm } from "react-hook-form";
+import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { signAgreementPublicSchema, type SignAgreementPublicInput } from "@/schemas/promotion";
@@ -137,6 +137,25 @@ export default function SignPage() {
     }
   };
 
+  // 校验失败回调：toast 提示 + 滚动到首个错误字段（与整单签署页同一修复，见 sign/order/[orderId]）。
+  const onInvalid = (errors: FieldErrors<SignAgreementPublicInput>) => {
+    const fieldOrder: (keyof SignAgreementPublicInput)[] = [
+      "parentName", "parentIdNo", "parentMobile", "parentRelation", "signatureData",
+    ];
+    const firstKey =
+      fieldOrder.find((k) => errors[k]) ??
+      (Object.keys(errors)[0] as keyof SignAgreementPublicInput | undefined);
+    const rawMsg = firstKey ? errors[firstKey]?.message : undefined;
+    toast.error(typeof rawMsg === "string" && rawMsg ? rawMsg : "请完善必填项后再提交");
+    if (firstKey) {
+      const el = document.getElementById(firstKey as string);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (typeof (el as HTMLElement).focus === "function") (el as HTMLElement).focus();
+      }
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -223,7 +242,7 @@ export default function SignPage() {
       </Card>
 
       {/* 签署表单 */}
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+      <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} className="space-y-4">
         {/* 监护人信息 */}
         <Card>
           <CardHeader className="pb-2">
@@ -257,7 +276,7 @@ export default function SignPage() {
                 value={form.watch("parentRelation")}
                 onValueChange={(v) => form.setValue("parentRelation", v, { shouldValidate: true })}
               >
-                <SelectTrigger>
+                <SelectTrigger id="parentRelation">
                   <SelectValue placeholder="请选择" />
                 </SelectTrigger>
                 <SelectContent>
@@ -322,7 +341,7 @@ export default function SignPage() {
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">电子签名 *</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent id="signatureData">
             <SignaturePad onSignatureChange={handleSignature} />
             {form.formState.errors.signatureData && (
               <p className="text-xs text-red-500 mt-2">{form.formState.errors.signatureData.message}</p>

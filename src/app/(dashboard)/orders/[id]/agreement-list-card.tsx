@@ -28,8 +28,12 @@ const STATUS_LABEL: Record<number, { label: string; variant: "default" | "second
 };
 
 function getSignOrderUrl(orderId: string) {
-  if (typeof window === "undefined") return "";
-  return `${window.location.origin}/sign/order/${orderId}`;
+  // 优先用 NEXT_PUBLIC_APP_URL（dev 设为 tunnel 公网域名，手机微信才能扫码进入）；
+  // 未配置时回退 window.location.origin（prod 即 ems.ben-le.cn，正常工作）。
+  const base =
+    process.env.NEXT_PUBLIC_APP_URL ||
+    (typeof window !== "undefined" ? window.location.origin : "");
+  return `${base}/sign/order/${orderId}`;
 }
 
 /** 签署二维码弹窗 — 轮询订单合同状态，签署完成自动关闭 */

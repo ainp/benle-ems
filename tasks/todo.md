@@ -3930,3 +3930,19 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] R4 前端代码相对 041b7d6 零改动（git diff 空）→ 前端字体逻辑不变，首轮 dev/prod 15/15 已证；dev 此刻 woff2 400 是 host deploy build 污染共享 .next 的 hash 漂移（lessons #141），非字体问题
 - [x] R5 `9d010c1` commit+push → 重新 `prod ssh-deploy`（清 426MB）→ **prod 前端 15/15 + 合同 PDF smoke 64KB %PDF + 5 容器 healthy** → restart dev 重建 → **dev 前端 15/15 + 合同 PDF smoke 通过**。回归闭环 ✅ lessons #292 沉淀
 - **二期可选**：ttf 移出 public（防 HTTP 暴露 16MB）+ next.config `outputFileTracingIncludes` 让 standalone 带上——本次紧急修复不动部署链路
+
+---
+
+## 合同签署链路双修：确认签署无反应 + dev 二维码指向 localhost (2026-06-13)
+> 用户测合同 PDF 链路时发现（非字体任务引入）：① prod 扫码进签署页但「确认签署」无任何反应 ② dev 二维码指向 localhost 手机微信扫不到。
+
+**问题2 根因（prod P1）**：`sign/order/[orderId]/page.tsx` + `sign/[id]/page.tsx` 的 `<form onSubmit={form.handleSubmit(onSubmit)}>` **只传 onValid 缺 onInvalid**。校验失败（「与学员关系」parentRelation 必填未选，`promotion.ts:111`）时 RHF 静默——onSubmit 不跑、按钮不进 loading、无 toast；且 RHF 默认 shouldFocusError 只聚焦原生 input，而 parentRelation 是 Radix Select、签名是 canvas（均 setValue 非 register）无法被聚焦，错误红字又在页面上方，用户在底部点按钮 = 完全无反馈。
+**问题1 根因（dev）**：`agreement-list-card.tsx:32` 二维码 URL 用 `window.location.origin` → dev 即 localhost:20300，手机扫不到本机（prod=ems.ben-le.cn 正常）。
+
+### 修复（举一反三：两个签署页同病一起修）
+- [x] ① 两个签署页 `handleSubmit(onSubmit, onInvalid)`：onInvalid 按 fieldOrder 取首个错误 → toast 该错误文案 + `getElementById(firstKey).scrollIntoView` + focus
+- [x] ② 给非原生控件加滚动锚点：SelectTrigger `id="parentRelation"` + 电子签名 CardContent `id="signatureData"`
+- [x] ③ `agreement-list-card.tsx` base 改 `process.env.NEXT_PUBLIC_APP_URL || window.location.origin`；`docker-compose.dev.yml` 注入 `NEXT_PUBLIC_APP_URL=https://ems-dev-claude.ben-le.net`（prod 不设 → fallback origin 零影响）
+- [x] ④ tsc 0 错 + `verify-sign-feedback-dev.mjs` **7/7 全绿**（待签署页渲染 / 空表单点确认弹 toast / 未误提交 / 签名绘制 / 漏选关系精确 toast / 自动滚动到字段 / 漏填未提交）
+- [x] ⑤ **工程坑**：compose `environment` 改动必须 `compose up -d` 重建容器（`docker restart` 只重启进程用旧配置，NEXT_PUBLIC build-time env 注入不进 client）→ `./deploy.sh dev up` 重建后容器内 env 已注入 + client chunk 命中 1
+- [ ] ⑥ commit+push → `prod ssh-deploy`（问题2 影响 prod；问题1 prod 不设 env fallback 不变）→ prod 验证问题2（待签署 order 漏填点确认弹 toast）
