@@ -86,24 +86,24 @@ interface DashboardData {
 }
 
 const STATUS_COLORS: Record<number, string> = {
-  1: "hsl(38 92% 50%)",   // 待确认 黄
-  2: "hsl(217 91% 60%)",  // 已确认 蓝
-  3: "hsl(142 71% 45%)",  // 已付款 绿
-  4: "hsl(0 84% 60%)",    // 争议中 红
-  5: "hsl(220 14% 71%)",  // 已核销 灰
+  1: "hsl(38 92% 50%)",          // 待确认 黄
+  2: "hsl(var(--chart-1))",      // 已确认 品牌青绿（原硬编码蓝，去体系外色）
+  3: "hsl(142 71% 45%)",         // 已付款 绿
+  4: "hsl(0 84% 60%)",           // 争议中 红
+  5: "hsl(220 14% 71%)",         // 已核销 灰
 };
 
 const ROYALTY_COLORS: Record<string, string> = {
-  royalty: "hsl(217 91% 60%)",
+  royalty: "hsl(var(--chart-1))",     // 品牌青绿（原硬编码蓝）
   management_fee: "hsl(262 83% 58%)",
   org_net: "hsl(142 71% 45%)",
 };
 
 const TONE_BADGE: Record<NonNullable<DashboardKpi["tone"]>, string> = {
   default: "bg-muted text-foreground",
-  success: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-200",
-  warning: "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200",
-  danger: "bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200",
+  success: "bg-success text-success-foreground",
+  warning: "bg-warning text-warning-foreground",
+  danger: "bg-destructive/10 text-destructive",
 };
 
 const DIMENSION_LABEL: Record<string, string> = {

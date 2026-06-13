@@ -143,7 +143,7 @@ export function AgreementsTab({ orgId, isHQ }: Props) {
                     <TableCell><Badge variant={badge.variant}>{badge.label}</Badge></TableCell>
                     <TableCell>
                       {r.contractPdfUrl ? (
-                        <a href={r.contractPdfUrl} target="_blank" rel="noreferrer" className="text-xs text-blue-600 underline">
+                        <a href={r.contractPdfUrl} target="_blank" rel="noreferrer" className="text-xs text-primary underline">
                           查看
                         </a>
                       ) : (

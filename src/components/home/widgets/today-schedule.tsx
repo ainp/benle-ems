@@ -26,8 +26,8 @@ export interface TodayScheduleProps {
 }
 
 const STATUS_LABEL: Record<NonNullable<ScheduleItem["status"]>, { text: string; tone: string }> = {
-  upcoming: { text: "待开始", tone: "bg-blue-100 text-blue-800" },
-  ongoing: { text: "进行中", tone: "bg-emerald-100 text-emerald-800" },
+  upcoming: { text: "待开始", tone: "bg-info text-info-foreground" },
+  ongoing: { text: "进行中", tone: "bg-success text-success-foreground" },
   finished: { text: "已结束", tone: "bg-muted text-muted-foreground" },
 };
 

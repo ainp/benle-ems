@@ -19,16 +19,16 @@ export interface TodoCardProps {
 
 const TONE_BG: Record<NonNullable<TodoCardProps["tone"]>, string> = {
   default: "bg-muted",
-  warning: "bg-amber-100 text-amber-800",
-  danger: "bg-red-100 text-red-800",
-  success: "bg-emerald-100 text-emerald-800",
+  warning: "bg-warning text-warning-foreground",
+  danger: "bg-destructive/10 text-destructive",
+  success: "bg-success text-success-foreground",
 };
 
 const TONE_TEXT: Record<NonNullable<TodoCardProps["tone"]>, string> = {
   default: "text-foreground",
-  warning: "text-amber-600",
-  danger: "text-red-600",
-  success: "text-emerald-600",
+  warning: "text-warning-foreground",
+  danger: "text-destructive",
+  success: "text-success-foreground",
 };
 
 export function TodoCard({ label, count, hint, icon: Icon, cta, onClick, tone = "default", loading }: TodoCardProps) {

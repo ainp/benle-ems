@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Callout } from "@/components/ui/callout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertCircle, Loader2 } from "lucide-react";
 
@@ -255,8 +256,8 @@ export function TransferCampusDialog({
 
               {/* 未完成订单/课时提示 */}
               {(preview.pendingOrders > 0 || preview.remainPeriods > 0) && (
-                <div className="rounded-md border border-blue-300 bg-blue-50 p-3 text-sm space-y-2">
-                  <div className="flex items-start gap-2 text-blue-800">
+                <Callout tone="info" className="space-y-2">
+                  <div className="flex items-start gap-2">
                     <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
                     <div className="flex-1">
                       <div className="font-medium">原校区有未完成业务</div>
@@ -274,7 +275,7 @@ export function TransferCampusDialog({
                     />
                     我已知悉，仍要执行转校区
                   </label>
-                </div>
+                </Callout>
               )}
 
               {/* 备注 */}

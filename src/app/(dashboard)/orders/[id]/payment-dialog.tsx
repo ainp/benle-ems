@@ -254,7 +254,7 @@ export function PaymentDialog({ open, onOpenChange, order, onSuccess }: PaymentD
               className="flex flex-col items-center gap-2 rounded-lg border-2 p-4 hover:border-primary hover:bg-accent transition-colors"
               onClick={() => handleSelectMethod("offline")}
             >
-              <Smartphone className="h-8 w-8 text-blue-600" />
+              <Smartphone className="h-8 w-8 text-muted-foreground" />
               <span className="text-sm font-medium">第三方</span>
               <span className="text-xs text-muted-foreground">线下支付</span>
             </button>

@@ -58,14 +58,14 @@
 | danger | 错误/失败/退费/取消终态 | `destructive`（已有） | bg-destructive 红 / 白 |
 | **info** 🆕 | 信息/系统/购课/提示框（**受控靛蓝，非品牌青绿**） | `info` 🆕 | --info 浅靛蓝 / 深蓝字 |
 
-### 执行步骤（待批准）
-- [ ] **1. globals.css 加 6 个语义令牌**（@theme）：`--color-success`/`-foreground`、`--color-warning`/`-foreground`(沿用上轮 amber-800 6.36:1)、`--color-info`/`-foreground`。软底+深字模式（对齐现有 warning 审美），同时支持 `bg-info`/`text-info-foreground` 两种用法。
-- [ ] **2. badge.tsx 加 `success`/`info` variant**，并把 `warning` 从硬编码 amber-100/800 改走 `bg-warning text-warning-foreground` token。
-- [ ] **3. D 裸色字典改走 token/variant**：ENTRY_TYPE_MAP（文本色 → text-*-foreground 语义）、cancel-log TONE_CLASS(system→info)、today-schedule(upcoming→info/ongoing→success)、todo-card、dashboard-tab 三 map、period-transfer downgrade。
-- [ ] **4. A 信息框**：抽 `<Callout tone="info|warning|success">` 小组件（DRY），8 处替换。
-- [ ] **5. B 外链**：统一 `text-primary hover:underline`（品牌青绿链接）。
-- [ ] **6. C 图标**：签约页 FileText 主图标 → `text-primary`（品牌强调）；支付弹窗 Smartphone 小图标 → `text-muted-foreground`（中性）。
-- [ ] **7. 验证**：tsc + 重建容器 + Playwright computed-style（info 框靛蓝非青绿、success badge 浅绿、外链 text-primary、各 token 对比度 ≥4.5）。
+### 执行步骤（已完成 ✅）
+- [x] **1. globals.css 加 6 个语义令牌**（@theme）：success/warning/info 各 bg+foreground，软底+深字，HSL 精确对齐 Tailwind emerald/amber/blue-100&800。
+- [x] **2. badge.tsx 加 `success`/`info` variant**，`warning` 从硬编码 amber-100/800 改走 `bg-warning text-warning-foreground` token。
+- [x] **3. D 裸色字典改走 token/variant**：ENTRY_TYPE_MAP（info/success/danger/warning/中性）、cancel-log TONE_CLASS、today-schedule（upcoming→info/ongoing→success）、todo-card TONE_BG/TEXT、dashboard-tab 三 map（含 STATUS/ROYALTY 硬编码蓝 hsl→chart-1）、period-transfer 两对 kind、period-transfer-history 补差/退差金额色、homework-editor 上传进度状态文本。
+- [x] **4. A 信息框**：建轻量 `<Callout tone>`（只统一 chrome+令牌，不规定内部布局，避免抽象过度）。Callout 用于 6 处（transfer-campus/payment-review/order-item-periods-editor/order-refund banner/cancel-log 撤销框+押金框）；orders/[id]/page Card + order-refund/period-refund 内联文本走 token 直换。
+- [x] **5. B 外链**：4 处真外链（franchise×2/settlement/transfer-history）统一 `text-primary`。
+- [x] **6. C 图标**：签约页 FileText 主图标 → `text-primary`；第三方支付 Smartphone → `text-muted-foreground`（与子渠道图标一致）。微信 #07C160 / 支付宝 #1677FF SVG 是支付商官方品牌色，刻意保留。
+- [x] **7. 验证**：blue-[0-9] 全仓清零（仅余支付商品牌 SVG）；tsc exit 0；重建容器后 `verify-brand-tokens-dev.mjs` 全绿——info 软底偏蓝 rgb(220,235,254)+字饱和靛蓝 rgb(30,63,174)（非青绿）对比 7.30:1、success 绿 6.69:1、warning 琥珀 6.41:1、外链 text-primary=品牌青绿 rgb(27,121,109)；回归 `verify-semantic-color-dev.mjs` 全绿（缺课琥珀 6.41:1/任务失败仍红）。
 
 ### 明确不做（避免 182 处连锁）
 - 散落的 inline 语义色（已正确编码 red/amber/green 的一次性用法，如删除按钮 text-red-600）**不做地毯式替换**——它们语义已对、视觉已一致，全改风险大收益低。只动"成体系所需"的字典定义与 A/B/C。

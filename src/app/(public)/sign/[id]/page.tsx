@@ -172,7 +172,7 @@ export default function SignPage() {
     <div className="max-w-lg mx-auto p-4 pb-8 space-y-4">
       {/* 标题 */}
       <div className="text-center py-4">
-        <FileText className="h-10 w-10 mx-auto text-blue-600 mb-2" />
+        <FileText className="h-10 w-10 mx-auto text-primary mb-2" />
         <h1 className="text-lg font-bold">培训服务合同签署</h1>
         <p className="text-xs text-gray-500 mt-1">{campus.contractCompanyName || campus.name}</p>
       </div>

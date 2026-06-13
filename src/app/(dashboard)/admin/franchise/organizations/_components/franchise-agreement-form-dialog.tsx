@@ -280,7 +280,7 @@ export function FranchiseAgreementFormDialog({ open, onOpenChange, agreement, on
                 {uploading ? "上传中..." : contractPdfUrl ? "重新上传" : "上传 PDF"}
               </Button>
               {contractPdfUrl ? (
-                <a href={contractPdfUrl} target="_blank" rel="noreferrer" className="text-xs text-blue-600 underline truncate flex-1">
+                <a href={contractPdfUrl} target="_blank" rel="noreferrer" className="text-xs text-primary underline truncate flex-1">
                   {contractPdfUrl}
                 </a>
               ) : (

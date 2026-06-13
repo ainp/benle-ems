@@ -318,7 +318,7 @@ function UploadProgressBar({
       {task.status === "uploading" && (
         <>
           {task.stage === "compressing" && (
-            <span className="shrink-0 text-blue-600 text-[10px] font-medium">压缩中</span>
+            <span className="shrink-0 text-info-foreground text-[10px] font-medium">压缩中</span>
           )}
           <div className="flex-1 min-w-[80px]">
             <Progress value={task.percent} className="h-2" />
@@ -328,7 +328,7 @@ function UploadProgressBar({
           </span>
           {task.stage !== "compressing" && (
             task.percent >= 100 ? (
-              <span className="shrink-0 text-blue-600 text-[10px] font-medium flex items-center gap-1">
+              <span className="shrink-0 text-info-foreground text-[10px] font-medium flex items-center gap-1">
                 <Loader2 className="h-3 w-3 animate-spin" />处理中
               </span>
             ) : (

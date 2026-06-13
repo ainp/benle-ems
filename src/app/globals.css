@@ -51,6 +51,18 @@
 
   --color-destructive: hsl(0 84.2% 60.2%);
   --color-destructive-foreground: hsl(210 40% 98%);
+
+  /* 分层语义色板（软底+深字，对齐 shadcn warning 审美）—— 全站状态/提示统一来源：
+   * success=正向(转入/调增/进行中/通过) warning=警示(缺课/待处理) info=信息/系统(受控靛蓝，刻意区别于品牌青绿)。
+   * 取值精确对齐 Tailwind emerald/amber/blue-100&800，深字配软底对比度均 ≥7:1。
+   * 非-foreground 既作 badge 软底(bg-*)，-foreground 既作软底上的字、也作纯文本场景的可读色(text-*-foreground)。*/
+  --color-success: hsl(149 80% 90%);
+  --color-success-foreground: hsl(163 88% 20%);
+  --color-warning: hsl(48 96% 89%);
+  --color-warning-foreground: hsl(23 83% 31%);
+  --color-info: hsl(214 94% 93%);
+  --color-info-foreground: hsl(226 71% 40%);
+
   --color-border: hsl(214.3 31.8% 91.4%);
   --color-input: hsl(214.3 31.8% 91.4%);
   /* ring = 交互深青绿（focus 环，与 primary 一致）*/

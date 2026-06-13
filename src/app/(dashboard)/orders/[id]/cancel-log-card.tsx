@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
 import { ChevronDown, ChevronUp, XCircle, Undo2 } from "lucide-react";
 import { CANCEL_REASONS, type CancelReasonCode } from "@/lib/order-cancel-reasons";
 import { formatMoney } from "@/lib/money";
@@ -18,9 +19,9 @@ interface Props {
 }
 
 const TONE_CLASS: Record<"neutral" | "system" | "warning", string> = {
-  neutral: "bg-muted text-muted-foreground border-muted",
-  system:  "bg-blue-50 text-blue-700 border-blue-200",
-  warning: "bg-orange-50 text-orange-700 border-orange-200",
+  neutral: "bg-muted text-muted-foreground border-border",
+  system:  "bg-info text-info-foreground border-info-foreground/20",
+  warning: "bg-warning text-warning-foreground border-warning-foreground/20",
 };
 
 export function CancelLogCard({ order, onUndone }: Props) {
@@ -101,21 +102,21 @@ export function CancelLogCard({ order, onUndone }: Props) {
         )}
 
         {canUndo && (
-          <div className="flex items-center justify-between rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-700">
+          <Callout tone="info" className="flex items-center justify-between text-xs">
             <span>
               ⏱ 还可在 {remainingMin}:{String(remainingSec).padStart(2, "0")} 内撤销取消
             </span>
             <Button size="sm" variant="outline" disabled={undoing} onClick={handleUndo}>
               <Undo2 className="mr-1 h-3 w-3" /> 撤销
             </Button>
-          </div>
+          </Callout>
         )}
 
         {depositAmount > 0 && (
-          <div className="rounded-md border border-orange-200 bg-orange-50 p-3 text-xs text-orange-700">
+          <Callout tone="warning" className="text-xs">
             ⚠️ 释放了 <span className="font-semibold">{formatMoney(depositAmount)}</span> 定金回到学生账户（仍留在系统作可用余额）。
             如需现金退款到银行卡，请到学生详情页「定金」tab 单独发起退款审批。
-          </div>
+          </Callout>
         )}
 
         {hasSnapshot && (

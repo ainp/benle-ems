@@ -148,12 +148,12 @@ export function PeriodTransferDialog({ open, onOpenChange, periodId, currentSeas
   const effectiveKind = isPartial && preview?.partial ? preview.partial.settlementKind : preview?.kind ?? "same";
   const kindBadge = preview ? (isPartial ? {
     same: { text: "拆期转期（差价 0，立即生效）", color: "bg-muted text-foreground" },
-    upgrade: { text: "拆期转期（需补差）", color: "bg-orange-100 text-orange-700" },
-    downgrade: { text: "拆期转期（退差价）", color: "bg-blue-100 text-blue-700" },
+    upgrade: { text: "拆期转期（需补差）", color: "bg-warning text-warning-foreground" },
+    downgrade: { text: "拆期转期（退差价）", color: "bg-info text-info-foreground" },
   }[effectiveKind] : {
     same: { text: "同档互转（免费）", color: "bg-muted text-foreground" },
-    upgrade: { text: "升档（需补差）", color: "bg-orange-100 text-orange-700" },
-    downgrade: { text: "降档（退差价）", color: "bg-blue-100 text-blue-700" },
+    upgrade: { text: "升档（需补差）", color: "bg-warning text-warning-foreground" },
+    downgrade: { text: "降档（退差价）", color: "bg-info text-info-foreground" },
   }[preview.kind]) : null;
 
   const periodHours = preview?.period.periodHours ?? 0;

@@ -30,14 +30,14 @@ export interface LedgerEntry {
   createdAt: string;
 }
 
-// 变更日志条目类型映射
+// 变更日志条目类型映射（统一语义色板：info=购课 success=增/入 danger=减/出/退 warning=矫正 中性=正常考勤消耗）
 export const ENTRY_TYPE_MAP: Record<string, { label: string; color: string }> = {
-  PURCHASE: { label: "购课", color: "text-blue-600" },
-  ATTENDANCE: { label: "考勤", color: "text-orange-600" },
-  ADJUST_ADD: { label: "调增", color: "text-green-600" },
-  ADJUST_DEDUCT: { label: "调减", color: "text-red-600" },
-  TRANSFER_OUT: { label: "转出", color: "text-red-600" },
-  TRANSFER_IN: { label: "转入", color: "text-green-600" },
-  REFUND: { label: "退课", color: "text-red-600" },
-  CORRECTION: { label: "矫正", color: "text-yellow-600" },
+  PURCHASE: { label: "购课", color: "text-info-foreground" },
+  ATTENDANCE: { label: "考勤", color: "text-foreground" },
+  ADJUST_ADD: { label: "调增", color: "text-success-foreground" },
+  ADJUST_DEDUCT: { label: "调减", color: "text-destructive" },
+  TRANSFER_OUT: { label: "转出", color: "text-destructive" },
+  TRANSFER_IN: { label: "转入", color: "text-success-foreground" },
+  REFUND: { label: "退课", color: "text-destructive" },
+  CORRECTION: { label: "矫正", color: "text-warning-foreground" },
 };

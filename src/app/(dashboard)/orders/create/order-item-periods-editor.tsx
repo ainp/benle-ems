@@ -3,6 +3,7 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Callout } from "@/components/ui/callout";
 import { formatMoney } from "@/lib/money";
 import { seasonLabels, type OrderPeriodRow, type OrderItemRow, type SeasonCode } from "./types";
 
@@ -33,8 +34,8 @@ export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoin
     <div className="mt-2 border-t pt-2 space-y-2">
       {/* 多期 seasonal：起点选择器 */}
       {isMultiSeasonal && onUpdateStartPoint && (
-        <div className="rounded-md bg-blue-50/50 border border-blue-100 px-3 py-2 space-y-2">
-          <p className="text-xs text-blue-800">
+        <Callout tone="info" className="px-3 py-2 space-y-2">
+          <p className="text-xs">
             <strong>选择起点</strong>：从哪个季节、哪学年开始？后面 {item.periods.length} 期会按规格自动顺延（季节/学年/学费）。
           </p>
           <div className="flex items-center gap-3 text-xs">
@@ -65,7 +66,7 @@ export function OrderItemPeriodsEditor({ item, onUpdatePeriod, onUpdateStartPoin
               />
             </label>
           </div>
-        </div>
+        </Callout>
       )}
 
       <p className="text-xs text-muted-foreground">

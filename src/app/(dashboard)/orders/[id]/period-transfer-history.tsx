@@ -123,12 +123,12 @@ export function PeriodTransferHistory({ periodId, onChanged }: Props) {
                   <Badge variant="outline" className="text-[9px] px-1">{KIND_LABEL[t.transferKind] ?? t.transferKind}</Badge>
                   <span>{t.fromSeasonYear}{SEASON[t.fromSeason]} → {t.toSeasonYear}{SEASON[t.toSeason]}</span>
                   {t.priceDeltaCents != null && t.priceDeltaCents !== 0 && (
-                    <span className={t.priceDeltaCents > 0 ? "text-orange-600" : "text-blue-600"}>
+                    <span className={t.priceDeltaCents > 0 ? "text-warning-foreground" : "text-info-foreground"}>
                       {t.priceDeltaCents > 0 ? `补 ${formatMoney(t.priceDeltaCents)}` : `退 ${formatMoney(-t.priceDeltaCents)}`}
                     </span>
                   )}
                   {t.upgradeOrder && (
-                    <a href={`/orders/${t.upgradeOrder.id}`} className="text-blue-600 hover:underline">
+                    <a href={`/orders/${t.upgradeOrder.id}`} className="text-primary hover:underline">
                       补差单 {t.upgradeOrder.no}
                     </a>
                   )}

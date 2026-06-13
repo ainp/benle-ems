@@ -154,7 +154,7 @@ export function SettlementDetailDialog({ settlementId, isHq, isHqFinance, onClos
                   <KV k="付款时间" v={fmtDt(row.paidAt)} />
                   <KV k="发票号" v={row.invoiceNo ?? "—"} />
                   {row.invoiceUrl && (
-                    <KV k="发票链接" v={<a href={row.invoiceUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline">打开</a>} />
+                    <KV k="发票链接" v={<a href={row.invoiceUrl} target="_blank" rel="noreferrer" className="text-primary underline">打开</a>} />
                   )}
                 </div>
                 {row.remark && (
