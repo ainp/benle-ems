@@ -72,7 +72,7 @@ export function CoursesSkuDialog({ course, open, onOpenChange, onSkuChange }: Pr
               <Button size="sm" onClick={openCreate}>新增规格</Button>
             </div>
             {skus.length > 0 ? (
-              <div className="rounded-md border max-h-[60vh] overflow-y-auto">
+              <div className="rounded-lg border max-h-[60vh] overflow-y-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>

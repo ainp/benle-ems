@@ -171,7 +171,7 @@ export function PendingTab({ campusId, onChanged, onSwitchToScheduled }: Props) 
           )}
         </div>
       ) : (
-        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>
             <TableHeader className="sticky top-0 z-10 bg-background">
               <TableRow>

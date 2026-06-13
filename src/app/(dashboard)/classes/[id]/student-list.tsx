@@ -67,7 +67,7 @@ export function StudentList({ classId, campusId, maxStudent, deduct, courseId, c
           <p className="text-xs text-muted-foreground mt-1">点击上方按钮将学生加入班级</p>
         </div>
       ) : (
-        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>
             <TableHeader>
               <TableRow>

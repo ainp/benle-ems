@@ -122,7 +122,7 @@ export function HolidayPresetSourcesTab() {
       ) : rows.length === 0 ? (
         <p className="text-center py-8 text-muted-foreground">暂无预设数据，请先拉取年份</p>
       ) : (
-        <div className="rounded-md border">
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>
             <TableHeader>
               <TableRow>

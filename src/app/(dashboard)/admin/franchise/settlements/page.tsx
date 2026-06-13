@@ -232,7 +232,7 @@ export default function FranchiseSettlementsPage() {
       </div>
 
       {/* 列表 */}
-      <div className="flex-1 min-h-0 overflow-y-auto rounded-md border" style={{ maxHeight: "calc(100vh - 320px)" }}>
+      <div className="flex-1 min-h-0 overflow-y-auto rounded-lg border" style={{ maxHeight: "calc(100vh - 320px)" }}>
         <Table>
           <TableHeader>
             <TableRow>

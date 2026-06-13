@@ -10,7 +10,7 @@ import type { CompareTableProps } from "./types";
  */
 export function CompareTable({ rows, columns, loading }: CompareTableProps) {
   return (
-    <div className={cn("rounded-md border", loading && "animate-pulse opacity-50")}>
+    <div className={cn("rounded-lg border overflow-y-auto", loading && "animate-pulse opacity-50")} style={{ maxHeight: "calc(100vh - 300px)" }}>
       <Table>
         <TableHeader>
           <TableRow>

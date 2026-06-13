@@ -15,7 +15,7 @@ export function ReportDataTable<T extends object>({
   emptyText = "暂无数据",
 }: ReportTableProps<T>) {
   return (
-    <div className={cn("rounded-md border", loading && "animate-pulse opacity-50")}>
+    <div className={cn("rounded-lg border overflow-y-auto", loading && "animate-pulse opacity-50")} style={{ maxHeight: "calc(100vh - 300px)" }}>
       <Table>
         <TableHeader>
           <TableRow>

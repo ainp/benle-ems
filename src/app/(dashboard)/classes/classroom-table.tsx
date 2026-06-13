@@ -42,7 +42,7 @@ export function ClassroomTable({ classrooms, loading, onEdit, onDelete, onCreate
   }
 
   return (
-    <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
+    <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
       <Table>
         <TableHeader>
           <TableRow>

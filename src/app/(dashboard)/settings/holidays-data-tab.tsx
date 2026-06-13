@@ -91,7 +91,7 @@ export function HolidaysDataTab() {
       ) : holidays.length === 0 ? (
         <p className="text-center py-8 text-muted-foreground">暂无假期数据，点击「快速导入」导入年度法定假日</p>
       ) : (
-        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>
             <TableHeader>
               <TableRow>

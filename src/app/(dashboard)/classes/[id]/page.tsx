@@ -256,7 +256,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
               <p className="mt-2 text-muted-foreground">暂无排课记录</p>
             </div>
           ) : (
-            <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
+            <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -353,7 +353,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
               <p className="mt-2 text-muted-foreground">暂无补课记录</p>
             </div>
           ) : (
-            <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
+            <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
               <Table>
                 <TableHeader>
                   <TableRow>

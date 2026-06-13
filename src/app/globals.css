@@ -16,7 +16,8 @@
   /* recharts 内联 style 引用（不含 hsl() 包裹，与 shadcn 约定一致）*/
   --border: 214.3 31.8% 91.4%;
   --muted: 210 40% 96.1%;
-  --muted-foreground: 215.4 16.3% 46.9%;
+  /* L 46.9%→43%：muted 文字配 muted 底原仅 4.34:1（<WCAG AA 4.5），加深至 5.0:1 达标；色相/饱和不变，肉眼几乎无感 */
+  --muted-foreground: 215.4 16.3% 43%;
 
   /* 图表色板：以品牌青绿为主，黄做点缀，邻近青蓝/少量暖橙做对比 */
   --chart-1: 170 56.9% 45.5%; /* 主青绿 #32B6A0 */
@@ -43,7 +44,8 @@
   --color-secondary: hsl(210 40% 96.1%);
   --color-secondary-foreground: hsl(222.2 47.4% 11.2%);
   --color-muted: hsl(210 40% 96.1%);
-  --color-muted-foreground: hsl(215.4 16.3% 46.9%);
+  /* 与上方裸变量同步加深至 L43%（AA 5.0:1）；text-muted-foreground 实际走此令牌 */
+  --color-muted-foreground: hsl(215.4 16.3% 43%);
 
   /* accent = 极浅青绿 tint（hover/选中底色，克制）*/
   --color-accent: hsl(168 52% 95%);
@@ -67,7 +69,23 @@
   --color-input: hsl(214.3 31.8% 91.4%);
   /* ring = 交互深青绿（focus 环，与 primary 一致）*/
   --color-ring: hsl(172 64% 29%);
-  --radius: 0.5rem;
+
+  /* 圆角：单基准派生三级标度（容器 lg > 控件 md > 微元 sm），全站 rounded-* 由此 token 统一驱动。
+   * 基准 0.625rem（柔和档）；Tailwind v4 默认 sm/md/lg/xl=4/6/8/12px → 此处统一上调约 2px 更圆润。
+   * 层级约定：容器(Card/Dialog/表格外框)=lg；控件(Button/Input/Select/Badge/Tabs)=md；微元(Checkbox/菜单项)=sm。*/
+  --radius: 0.625rem;
+  --radius-sm: 0.375rem; /* 6px  微元素 */
+  --radius-md: 0.5rem;   /* 8px  控件 */
+  --radius-lg: 0.625rem; /* 10px 容器 */
+  --radius-xl: 0.875rem; /* 14px 大容器（预留）*/
+
+  /* 阴影：冷灰 tint（hsl 222 47% 11% = 中性 slate 深调），去掉纯黑阴影的"脏"感。
+   * 静止 Card 用 shadow-sm（轻）；浮层 Dialog/Popover/Dropdown 用 md/lg；层级靠不透明度递进。*/
+  --shadow-xs: 0 1px 2px 0 hsl(222 47% 11% / 0.05);
+  --shadow-sm: 0 1px 2px 0 hsl(222 47% 11% / 0.05), 0 1px 3px 0 hsl(222 47% 11% / 0.06);
+  --shadow-md: 0 2px 4px -2px hsl(222 47% 11% / 0.06), 0 4px 8px -2px hsl(222 47% 11% / 0.10);
+  --shadow-lg: 0 4px 8px -4px hsl(222 47% 11% / 0.08), 0 12px 20px -4px hsl(222 47% 11% / 0.12);
+  --shadow-xl: 0 8px 16px -6px hsl(222 47% 11% / 0.10), 0 20px 28px -8px hsl(222 47% 11% / 0.16);
 
   /* 侧栏：克制浅色 —— 背景中性，仅 active 项用品牌青绿实色，hover 用浅青绿 tint */
   --color-sidebar-background: hsl(0 0% 98%);

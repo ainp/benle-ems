@@ -1,5 +1,38 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-13：UI 细节打磨（圆角统一 / 卡片阴影间距 / 表格密度）— taste-skill
+
+> 触发：用户用 taste-skill（redesign-existing-projects + minimalist-ui）做视觉品味打磨。方法论：保技术栈、零重写、token 驱动、小步可审。
+> 拍板（AskUserQuestion）：圆角=柔和 0.625rem 三级层级；阴影=克制 shadow-sm + 冷灰 tint；表格=表头浅灰底 + 紧凑行高 + 外框圆角对齐 Card；范围=最深。
+
+### 已完成（全部 dev 验证通过）✅
+- **globals.css**：`--radius` 0.5→0.625rem + `@theme` 派生标度 `--radius-sm/md/lg/xl`=6/8/10/14px（此前 rounded-* 与 token 脱钩）+ 冷灰 tint 阴影 token `--shadow-xs/sm/md/lg/xl`（slate hsl 222 47% 11%，alpha 0.05~0.16）。
+- **card.tsx**：`rounded-xl`→`rounded-lg` + `shadow`→`shadow-sm` + Header/Content/Footer `p-6`→`p-5`。
+- **table.tsx**：TableHeader `bg-background`→`bg-muted`（与表体分层）。
+- **button/badge/tabs.tsx**：裸 `shadow`→`shadow-sm`（吃 tint，与 input 齐）。
+- **三级圆角层级**：容器(Card/Dialog/表格外框)=lg10 > 控件(Button/Input/Badge/Tabs)=md8 > 微元(Checkbox/菜单项)=sm6。
+- **48 个表格外框统一**：手写 `rounded-md border` 包 `<Table>` 的 → `rounded-lg border`（对齐 Card 容器层）。
+- **页面级 gap 巡检**：结论=无需改动（非 gap-4 网格几乎全是表单字段网格 grid-cols-2 gap-2，合理紧凑密度；首页 widget 已全 gap-4）。
+
+### Codex stop-time review 三轮回归修复 ✅
+- **R1 灰表头漏圆角方角**：`bg-muted` 表头在无裁剪的 6 个外框（2 报表 ReportDataTable/compare-table + 4 settings 短表）左上/右上露灰方角（子背景不受父 border-radius 裁剪）。其余 42 个本就带 `overflow-y-auto` 裁剪正常。
+- **R2 误用 overflow-hidden 破坏 sticky**：hidden 建立滚动容器、捕获 sticky 表头致其随页滚走。
+- **R3 overflow-clip 又有横向裁剪风险**：clip 双轴裁剪，宽报表（finance 17 列 / campus-matrix 多列）会被切列且无横向滚动。
+- **最终解（收敛到全站成熟范式）**：6 外框统一 `overflow-y-auto` + `style maxHeight: calc(100vh-300px)`（= data-table.tsx 既有范式）。一举满足三者：裁圆角 ✓ + sticky 在滚动盒内吸顶 ✓ + 宽表横向滚动不丢列 ✓。**关键认知**：单层外框无法同时{裁圆角+视口吸顶+横向滚动}（横向滚动必须有滚动容器、滚动容器捕获 sticky）；唯一同时满足的是「滚动盒 + max-height」让 sticky 在盒内吸顶。lessons #291 沉淀。
+
+### 验证脚本
+- `scripts/verify-taste-polish-dev.mjs` 12/12：圆角 6/8/10/14px、shadow-sm 冷灰 tint(15,23,41,.05)、Card 10px、表头 muted、外框 10px、Button 8px。
+- `scripts/verify-table-corner-clip-dev.mjs`：合成范式 5 断言（overflowY/X=auto + sticky 盒内 delta=1px + 宽表 scrollWidth>clientWidth 可滚 + scrollLeft=80）+ 真实报表表格 maxH=600/radius10/灰表头。
+- 截图：/tmp/taste-home.png、/tmp/clip3-campus-matrix.png（7 列完整 + 圆角干净 + 灰表头分层）。
+
+### 改动面
+- `globals.css` token + 8 基元/组件 + 48 表格外框统一 + 6 外框裁剪范式 = **约 60 文件，纯 className/token/style，零业务逻辑**。改动**未提交**。
+
+### backlog（v2 之后仍待推进，可选）
+- 字体（Noto Sans SC + Nunito + tabular-nums）/ 暗色模式 / 公共签约页观感 / 表格外框收敛到共享 DataTable 组件（消除两套写法）。
+
+---
+
 ## 2026-06-12：孤儿 ClassHour courseId 回填（方案 A，用户已拍板）
 
 ### 背景

@@ -112,7 +112,7 @@ export function HomeworkTab({ classId, onCountChange }: HomeworkTabProps) {
           <p className="mt-2 text-muted-foreground">暂无作业</p>
         </div>
       ) : (
-        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>
             <TableHeader>
               <TableRow>

@@ -1,11 +1,7 @@
 // 班级详情页类型定义和常量
 
-export const CLASS_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
-  0: { label: "待开课", variant: "outline" },
-  1: { label: "开课有座", variant: "default" },
-  2: { label: "开课无座", variant: "secondary" },
-  3: { label: "已结课", variant: "destructive" },
-};
+// CLASS_STATUS 单一定义源在 ../types（列表与详情共用，避免两处漂移）；此处 re-export 保持详情页 import 路径不变
+export { CLASS_STATUS } from "../types";
 
 export interface ClassDetail {
   id: string;

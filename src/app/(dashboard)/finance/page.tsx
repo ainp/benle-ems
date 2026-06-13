@@ -198,7 +198,7 @@ export default function FinancePage() {
               <p className="mt-4 text-muted-foreground">暂无支付记录</p>
             </div>
           ) : (
-            <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
+            <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
               <Table>
                 <TableHeader>
                   <TableRow>

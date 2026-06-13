@@ -84,7 +84,7 @@ export function CoursesCategorySection() {
         <h3 className="text-sm font-medium">课程分类</h3>
         <Button size="sm" onClick={openCatCreate}>新增分类</Button>
       </div>
-      <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "240px" }}>
+      <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "240px" }}>
         <Table>
           <TableHeader>
             <TableRow>

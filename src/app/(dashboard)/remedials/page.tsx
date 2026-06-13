@@ -210,7 +210,7 @@ export default function RemedialsPage() {
           <p className="mt-4 text-muted-foreground">暂无补课记录</p>
         </div>
       ) : (
-        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>
             <TableHeader className="sticky top-0 z-10 bg-background">
               <TableRow>

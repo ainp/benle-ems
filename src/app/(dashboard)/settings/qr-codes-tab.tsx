@@ -98,7 +98,7 @@ export function QrCodesTab() {
           {Object.entries(grouped).map(([campusId, group]) => (
             <div key={campusId}>
               <h3 className="text-sm font-medium mb-2">{group.campusName}</h3>
-              <div className="rounded-md border">
+              <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
                 <Table>
                   <TableHeader>
                     <TableRow>

@@ -7,12 +7,14 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-transparent bg-primary text-primary-foreground shadow hover:bg-primary/80",
+        default: "border-transparent bg-primary text-primary-foreground shadow-sm hover:bg-primary/80",
         secondary: "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        destructive: "border-transparent bg-destructive text-destructive-foreground shadow hover:bg-destructive/80",
+        destructive: "border-transparent bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/80",
         warning: "border-transparent bg-warning text-warning-foreground hover:bg-warning/80",
         success: "border-transparent bg-success text-success-foreground hover:bg-success/80",
         info: "border-transparent bg-info text-info-foreground hover:bg-info/80",
+        // 弱化归档态（如班级「已结课」）：同 secondary 底色但用 muted-foreground 灰字，视觉「退后」，与 today-schedule 的 finished 全站统一
+        muted: "border-transparent bg-muted text-muted-foreground hover:bg-muted/80",
         outline: "text-foreground",
       },
     },

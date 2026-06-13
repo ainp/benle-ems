@@ -102,7 +102,7 @@ export function HolidayConflictsTab() {
           ✅ 暂无冲突。{!includeDismissed && "（勾选\"包含已忽略\"查看曾忽略的项）"}
         </p>
       ) : (
-        <div className="rounded-md border">
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>
             <TableHeader>
               <TableRow>

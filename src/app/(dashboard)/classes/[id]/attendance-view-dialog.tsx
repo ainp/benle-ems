@@ -184,7 +184,7 @@ export function AttendanceViewDialog({ open, onOpenChange, schedule, classId, ca
           ) : (
             <>
               <p className="text-xs text-muted-foreground">点击状态可修改考勤，修改后点【保存修改】生效</p>
-              <div className="flex-1 overflow-y-auto rounded-md border" style={{ maxHeight: "calc(85vh - 280px)" }}>
+              <div className="flex-1 overflow-y-auto rounded-lg border" style={{ maxHeight: "calc(85vh - 280px)" }}>
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-background">
                     <TableRow>

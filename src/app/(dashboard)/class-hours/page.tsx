@@ -101,7 +101,7 @@ export default function ClassHoursPage() {
           <p className="mt-4 text-muted-foreground">暂无课时记录</p>
         </div>
       ) : (
-        <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
+        <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>
             <TableHeader>
               <TableRow>

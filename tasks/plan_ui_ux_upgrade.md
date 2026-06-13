@@ -1,7 +1,9 @@
 # UI/UX 系统性升级 — 规划与调研（Phase 1）
 
 > 触发：用户希望借助 https://github.com/Leonxlnx/taste-skill 把 EMS 全部 UI/UX 提升到新高度。
-> 状态：v1 全量方案（sage 绿 + 浓郁侧栏 + 字体 + 暗色）已 **git revert**（色相错误 + 变量过多）；**v2 克制版已落地验证**（配色令牌 + 图表去蓝 + 缺课语义色）。权威规范见下方「品牌色彩系统（v2 最终版）」。
+> 状态：v1 全量方案（sage 绿 + 浓郁侧栏 + 字体 + 暗色）已 **git revert**（色相错误 + 变量过多）；**v2 克制版已落地验证**（配色令牌 + 图表去蓝 + 分层语义色 + 列表选中态 + 颜色收口 + 空状态档1）。权威色彩规范见下方「品牌色彩系统（v2 最终版）」。
+>
+> 📍 **读文档先看这里**：本文档含 v1（已作废）与 v2（现行）两套方案，时间顺序交错。**当前权威现状 ＝ 文末「实施进度」节**；中段「v1 历史方案存档」（待用户决策 / v1 浓郁版拍板 / v1 执行蓝图）仅留复盘，**勿照搬**。
 
 ## 调研结论
 
@@ -73,7 +75,7 @@
 - 侧栏**浅色中性**，青绿只点在 logo + active 选中项（用户拍板"克制浅色"，否决 v1 深绿色块）。
 - 本轮只动**配色令牌 + 图表数据色 + 缺课语义色**；**不动字体、不动暗色、不动布局**（v1 变量过多是翻车主因）。
 - 暂保留（有意，非遗漏）：info 浅蓝提示框、零散外链蓝字（信息/链接语义，非品牌主色）；"进行中/待开始/已结束"状态蓝绿灰（三态需区分）。
-- 待评估：`CLASS_STATUS` 的「已结课」用了 red destructive，但结课是正常终态、语义欠妥，后续单独理顺终态色。
+- ✅ 已理顺：`CLASS_STATUS`「已结课」原 red destructive（红=取消/错误语义）→ 改 `muted` 灰归档态（结课是正常终态）。详见文末 §v2 后续增量收口。
 
 ## 品牌字体（来自 VI 手册 PDF 元数据，确凿）
 > v2 状态：**本轮未做字体**（v1 字体已随回退移除）。以下为手册字体规范留存，待后续单独小步推进。
@@ -83,19 +85,29 @@
 - 财务/数据表格数字：启用 tabular-nums（font-feature-settings 'tnum'）解决列对齐。
 - VI 手册 40 页（标准字体含 SourceHanSansCN Normal/Medium + GothamRounded Medium/Bold）；标准色页因 Bash 环境不稳未逐页取，黄色精确值落地后截图校。
 
-## 待用户决策（AskUserQuestion 收口中）
+---
+
+> # 📦 v1 历史方案存档（已作废 · 勿照搬）
+>
+> ⚠️ 从这里到下方「实施进度」之前的全部内容（待用户决策 / v1「浓郁版」拍板 / v1 执行蓝图 L1-L3）描述的是 **v1 全量方案**，已于 2026-06-13 `git revert b63feab`。
+> 用户随后**推翻了"浓郁深绿侧栏"**，最终落地的是 **v2 克制浅色版**。本节仅留复盘价值，**当前权威现状请直接跳到文末 §实施进度 → ✅ v2 克制版**。
+
+---
+
+### （v1 存档）当时待用户决策
 1. 投入范围/深度（L1 / L1+L2 / 全量 L1+L2+L3）
 2. 品牌色浓淡基调（克制专业 / 品牌浓郁 / 沉浸式）
 3. 优先聚焦界面（多选）
 
-## ✅ 用户已拍板（2026-06-13）
+### （v1 存档 · 已被 v2 推翻）v1 用户拍板「浓郁版」
 1. 范围：**全量 L1+L2+L3**（最彻底）
 2. 浓淡：**品牌浓郁版**（侧栏整块 sage 绿色块 + 黄/白 active；顶栏白底；主体中性灰白）
 3. 优先界面：**全覆盖**（首页/仪表盘 · 数据列表/表格 · 订单/详情/对账 · 表单/弹窗+登录公共页）
+> ⚠️ 已被取代：v2 改为**克制浅色侧栏**（青绿只点 logo + active 选中项），此"浓郁版"不再执行。
 
-## 执行蓝图
+### （v1 存档）v1 执行蓝图（L1+L2+L3 全量 · 浓郁版）
 
-### L1 设计令牌品牌化 + 字体（地基，零功能风险）
+#### L1 设计令牌品牌化 + 字体（地基，零功能风险）
 - **L1a globals.css 重写**：改 shadcn v4 标准 `:root/.dark + @theme inline` 模式（支持暗色）。
   - sage 绿色阶 brand-50..900（锚点规范色 #A8BC98）
   - 黄 accent（brand-yellow + foreground）
@@ -107,19 +119,19 @@
 - **L1b 字体**：layout.tsx 接 next/font（Noto Sans SC + Nunito）+ tabular-nums；构建期网络受限则 self-host 子集兜底
 - 验证：重建 dev → Playwright 截首页/列表 → **截图校色（用户确认 sage/黄还原度）**
 
-### L2 暗色模式 + 导航/IA（浓郁版侧栏）
+#### L2 暗色模式 + 导航/IA（浓郁版侧栏）
 - next-themes ThemeProvider + 顶栏切换（header.tsx）
 - sidebar.tsx 浓郁版重构：sage 色块底 + 分组（学员/教学/财务/运营/系统）+ 可折叠 + 黄 active 条 + 徽标统一
 - 暗色全站回归
 
-### L3 全界面巡检精修（4 批，按优先级）
+#### L3 全界面巡检精修（4 批，按优先级）
 - 批1 首页/角色仪表盘：6 角色 widgets、KPI 卡、图表品牌色、空/加载/错误态
 - 批2 数据列表/表格：密度、tabular-nums 对齐、空态、分页、骨架屏、行 hover
 - 批3 订单/详情/对账：信息层级、状态 Badge 品牌化、对账弹窗、死锁 banner
 - 批4 表单/弹窗 + 登录/签约公共页：表单态、focus ring、Dialog、公共页观感
 - 每批：redesign 审计清单逐项过 + Playwright 截图自验 + **零业务逻辑改动**
 
-### 验证与铁律
+#### 验证与铁律
 - 纯视觉层，绝不碰业务逻辑/数据/状态机；新依赖进 package.json
 - dev 改码 `docker restart app-claude` 重建（lessons #141：NODE_ENV=production chunk 漂移）
 - 每阶段截图自验，关键节点请用户确认（尤其 L1 校色）
@@ -137,8 +149,23 @@
 - 验证：`verify-brand-v2-dev.mjs`（body 白/侧栏 active/按钮/折线/SVG var proof + 双对比度）+ `verify-semantic-color-dev.mjs` 全绿；tsc 0 错
 - 范围克制：未动字体/暗色/布局
 
+### ✅ v2 后续增量收口（2026-06-13，均已落地验证）
+- **A+B+C+D 颜色收口**（commit `460be05`）：统一 7 色语义板 + 消灭散落硬编码蓝（信息框/链接/语义态按语义分流，详见 `todo_ui_brand_v2.md`）
+- **硬编码蓝清零补漏**（commit `e894f46`，Codex 复审）：补修内联 chart 蓝 + PDF 标题蓝遗漏
+- **列表选中态统一**（详见 `todo_ui_brand_v2.md`）：schoolin 学校/班级 + grade-cascader 弱 `bg-accent`（几乎看不出选中）→ `SELECTED_ITEM_CLASS`（浅青绿底 + 深青绿粗字 + 左缘品牌竖条）；`verify-schoolin-selection-dev.mjs` 全绿
+- **空状态打磨档1**（commit `d2554be`，详见 `todo_ui_empty_states.md`）：建 `EmptyState` 复用组件 + 共享 DataTable `emptyState` 插槽 + 6 高频首屏接 CTA 引导（orders/classes/students/marketing/schoolin/notifications）；`verify-empty-states-dev.mjs` 12/12 全绿
+- **状态终态色理顺**（`CLASS_STATUS`「已结课」红→灰）：① `badge.tsx` 新增 `muted` variant（`bg-muted text-muted-foreground`，与 `today-schedule` finished 归档态全站统一）② 两处 `CLASS_STATUS` 定义（`classes/types.ts` 列表 + `classes/[id]/class-detail-types.ts` 详情）status=3 由 `destructive`→`muted` 并补联合类型 `| "muted"`。语义：结课是正常终态，红 destructive 是「已取消」语义（见 SCHEDULE_STATUS/REMEDIAL_STATUS 的「已取消」）。③ **顺带修全站 muted 文字无障碍**：像素验证发现 `muted-foreground` 配 `muted` 底仅 4.34:1（<WCAG AA 4.5），`globals.css` 两处（裸变量 line19 + `@theme` 令牌 line46）`--muted-foreground` L 46.9%→43%（对比度→5.0:1，色相/饱和不变，全站 6 处 muted 用法统一受益）。tsc 0 错；`verify-class-status-color-dev.mjs` 列表+详情双页全绿（bg=rgb(241,245,249) 浅灰、脱离红、对比度达标）。
+
+### ⏳ 当前 backlog（v2 之后仍待推进 · 有效）
+- **字体**（Noto Sans SC + Nunito + tabular-nums）：v2 刻意未动，待后续单独小步推进
+- **暗色模式**：v1 做过随回退移除，目前无；若恢复需 light+dark 双套 token + ThemeProvider
+- **导航 IA**（侧栏分组/折叠）：浓郁版被否决后未做
+- **公共签约页**（sign/[id]、sign/order/[orderId]）：大量 gray/blue → token，customer 首屏观感
+- **空状态档2/档3**：全站 89 处地毯式（档2）、分步 tour / 首登 welcome（档3，倾向过度设计）
+
 ---
 ### ❌ 以下为 v1 存档（commit d4326da/d191411，已 git revert b63feab；仅留复盘，勿照搬）
+> 注：本区内标 ✅ 的条目表示 **v1 当时验证通过**，但均已随整体 `git revert b63feab` 作废，现状以上方 v2 节为准。
 
 #### ~~L1 设计令牌 + 字体（commit d4326da）~~ — 已回退
 - globals.css 重写 shadcn v4 :root/.dark + @theme inline，sage 绿色阶 + 黄 accent + 中性灰
@@ -146,16 +173,16 @@
 - 验证：body rgb(252,253,251) / 主按钮 rgb(63,99,49)=brand-700 / 字体 Nunito，全部命中
 - 用户已确认看到颜色变化 ✓
 
-### ✅ L2 暗色模式 + 浓郁版侧栏（commit d4326da）— 已验证
+#### ~~L2 暗色模式 + 浓郁版侧栏（commit d4326da）~~ — 当时验证通过，已随回退作废
 - 自实现轻量 theme（use-theme + FOUC 内联脚本 + suppressHydrationWarning），零依赖（未用 next-themes）
 - header 加亮/暗切换按钮；sidebar 深 sage 绿底 + 6 分组 + 黄 active 条 + 黄 logo/头像点缀
 - 验证（scripts/ui-verify.mjs 自登录）：侧栏 light rgb(49,72,40)/dark rgb(20,28,17)，暗色 body rgb(18,23,18)，OK
 
-### ✅ L3-1 图表/仪表盘配色（commit d191411）— 已验证
+#### ~~L3-1 图表/仪表盘配色（commit d191411）~~ — 当时验证通过，已随回退作废
 - 热力图/漏斗/饼图/今日课表 蓝色调色板 → 品牌 sage 绿 + chart token
 - reports/home 页编译无 "unknown utility" 报错
 
-### ⏳ L3 剩余精修 backlog（需逐处判断 + 暗色适配，待推进）
+#### 🗂️ （v1 时代）L3 残留清单 — 多数蓝/语义色已被上方 v2「A+B+C+D 收口」完成，保留供查漏 + auth.setup.ts known issue
 - **蓝色信息框/链接（24 处 / 15 文件）**：链接→primary；纯说明框→bg-muted（暗色安全）；语义"干净"态→brand 绿
   - 核心：finance/payment-review-dialog、orders/[id]/{page,order-refund-dialog,payment-dialog,period-transfer-*}、orders/create/order-item-periods-editor
   - 次要：franchise/*、students/[id]/transfer-campus-dialog、components/payment-dialog、homework-editor
@@ -165,7 +192,9 @@
 - **L3 批4 表单/弹窗**：focus ring/表单态（多数已随 token 化）
 - 注：known issue — auth.setup.ts 硬编码 admin/abc123 对当前 dev DB 失效（rollback 所致），验证改用 scripts/ui-verify.mjs（读 .env.test.local ADMIN_PASS）
 
-### 环境备忘（避免重复踩坑）
-- dev 是 `npm run dev` + NODE_ENV=development；`.next` 命名卷 nextcache_claude 会缓存旧 CSS
-- 改 CSS/token 后须 `docker exec app-claude sh -c 'rm -rf /app/.next/*' && docker restart app-claude`（组件 .tsx 改动 fast-refresh 自动生效，无需清缓存）
-- 容器无法访问 Google（字体 self-host）；宿主可访问 jsdelivr/npmmirror
+## 环境备忘（dev 容器 — 依 docker-compose.dev.yml 核实于 2026-06-13）
+> ⚠️ 旧版本曾写"dev = npm run dev + NODE_ENV=development + .tsx fast-refresh 自动生效"，与 compose 实情及 lessons #141 矛盾，已订正如下。
+- dev 容器 `app-claude`：**NODE_ENV=production**，启动走 `npm run build` + standalone（`node .next/standalone/server.js`），**非 `npm run dev`，无 fast-refresh**（compose line 123/185；顶部注释 line 8）。
+- **任何代码改动（.tsx / CSS / token 一律）须 `docker restart app-claude` 触发重新 build**，否则 chunk hash 漂移、`_next/static/*.js` 返回 text/html（lessons #141）。
+- CSS/token 改动若仍残留旧样式，重建前先清缓存卷：`docker exec app-claude sh -c 'rm -rf /app/.next/*'`（缓存卷 `app_next_cache`）。
+- 容器无法访问 Google（字体须 self-host）；宿主可访问 jsdelivr/npmmirror。

@@ -1,10 +1,12 @@
 // 班级排课模块 - 类型定义
 
-export const CLASS_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
+// CLASS_STATUS 单一定义源（列表 class-table + 详情页 class-detail-types 共用；详情页从此处 re-export，勿在他处重复定义以防漂移）
+export const CLASS_STATUS: Record<number, { label: string; variant: "default" | "secondary" | "destructive" | "muted" | "outline" }> = {
   0: { label: "待开课", variant: "outline" },
   1: { label: "开课有座", variant: "default" },
   2: { label: "开课无座", variant: "secondary" },
-  3: { label: "已结课", variant: "destructive" },
+  // 已结课 = 班级正常终态（自然完成），用 muted 灰归档态而非红 destructive（红是「已取消」语义）
+  3: { label: "已结课", variant: "muted" },
 };
 
 export interface ClassRow {

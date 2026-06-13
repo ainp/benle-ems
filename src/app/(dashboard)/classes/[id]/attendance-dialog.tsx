@@ -215,7 +215,7 @@ export function AttendanceDialog({ open, onOpenChange, schedule, classId, course
               </p>
             </div>
 
-            <div className="flex-1 overflow-y-auto rounded-md border" style={{ maxHeight: "calc(85vh - 260px)" }}>
+            <div className="flex-1 overflow-y-auto rounded-lg border" style={{ maxHeight: "calc(85vh - 260px)" }}>
               <Table>
                 <TableHeader className="sticky top-0 z-10 bg-background">
                   <TableRow>

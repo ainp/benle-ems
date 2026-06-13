@@ -101,7 +101,7 @@ export function CoursesLevelSection() {
         <h3 className="text-sm font-medium">课程级别</h3>
         <Button size="sm" onClick={openCreate}>新增级别</Button>
       </div>
-      <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "240px" }}>
+      <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "240px" }}>
         <Table>
           <TableHeader>
             <TableRow>

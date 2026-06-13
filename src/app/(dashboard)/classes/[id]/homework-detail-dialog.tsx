@@ -180,7 +180,7 @@ export function HomeworkDetailDialog({ open, onOpenChange, homeworkId, onUpdated
             {/* 学生提交列表 */}
             <div>
               <h3 className="font-medium mb-2">学生提交 ({detail.students.length})</h3>
-              <div className="rounded-md border overflow-y-auto" style={{ maxHeight: "300px" }}>
+              <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "300px" }}>
                 <Table>
                   <TableHeader>
                     <TableRow>

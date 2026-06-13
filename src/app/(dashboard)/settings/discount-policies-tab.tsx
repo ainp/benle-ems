@@ -170,7 +170,7 @@ export function DiscountPoliciesTab() {
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : (
-        <div className="rounded-md border flex-1 min-h-0 overflow-y-auto" style={{ maxHeight: "calc(100vh - 380px)" }}>
+        <div className="rounded-lg border flex-1 min-h-0 overflow-y-auto" style={{ maxHeight: "calc(100vh - 380px)" }}>
           <Table>
             <TableHeader className="sticky top-0 z-10 bg-background">
               <TableRow>
