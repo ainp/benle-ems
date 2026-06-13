@@ -59,7 +59,7 @@ const note = (m) => console.log(`ℹ️  ${m}`);
     const r = await fetch("/api/home/summary?role=admin");
     return { status: r.status };
   });
-  if (home.status !== 200) fail(`home/summary admin status=${home.status}`); else ok(`home/summary admin 200 (campusComparison raw SQL 已 scope)`);
+  if (home.status !== 200) fail(`home/summary admin status=${home.status}`); else ok(`home/summary admin 200 (直营/加盟营收对比 raw SQL 已 scope)`);
 
   await browser.close();
   if (process.exitCode === 1) console.log("\n❌ 存在失败项");

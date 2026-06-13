@@ -213,7 +213,7 @@ export async function collectAdminSummary(ctx: AuthContext, params: HomeSummaryP
   const campusIds = resolveCampusIds(params);
   const clauses = buildCampusClauses(campusIds);
   const { orderFilter, refundCampusFilter, orderWhere, classStudentWhere } = clauses;
-  // M2.2-ii 加盟模式 raw SQL scope（campusComparison/getRepeatAbsentStudents/getLowBalanceStudents）
+  // M2.2-ii 加盟模式 raw SQL scope（直营/加盟营收对比 + getRepeatAbsentStudents/getLowBalanceStudents）
   const orgScope = { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll };
 
   const now = new Date();

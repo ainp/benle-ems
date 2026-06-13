@@ -50,7 +50,9 @@ async function login(page, user, pass) {
       const r = await fetch(`/api/home/summary?role=admin`);
       const j = await r.json();
       const dt = performance.now() - t0;
-      return { dt, campusCount: j.data?.data?.campusComparison?.length ?? 0, cached: j.data?.meta?.cached };
+      const dd = j.data?.data;
+      const cmpLen = (dd?.directCampusComparison?.length ?? 0) + (dd?.franchiseComparison?.length ?? 0);
+      return { dt, campusCount: cmpLen, cached: j.data?.meta?.cached };
     });
     note(`admin summary cold: ${t1.dt.toFixed(0)}ms, ${t1.campusCount} 校区, cached=${t1.cached}`);
     if (t1.dt < 2000) ok(`A: admin summary 冷响应 ${t1.dt.toFixed(0)}ms < 2000ms（raw SQL 优化生效）`);

@@ -8,9 +8,9 @@
  *  - 传 campusId=campus_3 → 只看 campus_3
  *  - 聚合 ≈ campus_1 + campus_3 各自单值
  *  - 越权 campusId=campus_2 → 403
- *  - admin（super_admin）不传 → 跨校区对比全公司；传单值 → 仅 1 校区对比
+ *  - admin（super_admin）不传 → 直营/加盟营收对比全公司；传单值 → 不被收窄（Bug#1 修复后）
  *
- * 接口响应嵌套：response.data.data.{kpis|todos|campusComparison}
+ * 接口响应嵌套：response.data.data.{kpis|todos|directCampusComparison|franchiseComparison}
  */
 import { chromium } from "playwright";
 
@@ -102,19 +102,23 @@ try {
   await login(page, "admin");
   ok("admin（super_admin）登录");
 
+  const allCmp = (d) => [...(d?.directCampusComparison ?? []), ...(d?.franchiseComparison ?? [])];
   const r5 = await page.request.get(`${BASE}/api/home/summary?role=admin`);
   const j5 = await r5.json();
   const d5 = j5.data?.data;
-  j5.success && Array.isArray(d5?.campusComparison) && d5.campusComparison.length >= 3
-    ? ok(`admin 不传 campusId → 跨校区对比 ${d5.campusComparison.length} 个校区`)
-    : fail(`admin 跨校区对比失败 len=${d5?.campusComparison?.length}：${JSON.stringify(d5).slice(0, 200)}`);
+  const cmp5 = allCmp(d5);
+  j5.success && cmp5.length >= 3
+    ? ok(`admin 不传 campusId → 营收对比 ${cmp5.length} 项（直营校区 ${d5.directCampusComparison.length} + 加盟商 ${d5.franchiseComparison.length}）`)
+    : fail(`admin 营收对比失败 len=${cmp5.length}：${JSON.stringify(d5 ?? j5).slice(0, 200)}`);
 
+  // Bug#1 修复后：传 campusId 不再收窄营收对比（侧栏只影响 KPI）
   const r6 = await page.request.get(`${BASE}/api/home/summary?role=admin&campusId=campus_1`);
   const j6 = await r6.json();
   const d6 = j6.data?.data;
-  j6.success && d6?.campusComparison?.length === 1
-    ? ok(`admin 传 campusId=campus_1 → 对比仅 1 校区（${d6.campusComparison[0].campusName}）`)
-    : fail(`admin 单校区对比 len=${d6?.campusComparison?.length}：${JSON.stringify(d6).slice(0, 200)}`);
+  const cmp6 = allCmp(d6);
+  j6.success && cmp6.length === cmp5.length
+    ? ok(`admin 传 campusId=campus_1 → 营收对比不被收窄（仍 ${cmp6.length} 项）`)
+    : fail(`admin 单校区对比应不收窄 len=${cmp6.length} ≠ ${cmp5.length}：${JSON.stringify(d6 ?? j6).slice(0, 200)}`);
 } catch (e) {
   fail(`脚本异常：${e?.message ?? e}`);
 } finally {

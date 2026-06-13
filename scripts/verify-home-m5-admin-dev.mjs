@@ -5,7 +5,7 @@ import { adminPass } from "./lib/test-creds.mjs";
 // 验证项：
 //   1) admin 登录 /api/home/summary?role=admin 返回真实 KPI + 跨校区对比 + 趋势 + 异常
 //   2) DB 直查 4 KPI 与 API 一致
-//   3) campusComparison 与 DB 各校区 groupBy 一致
+//   3) directCampusComparison/franchiseComparison 与 DB（按 org type 分组）一致
 //   4) BullMQ failed 数与 /api/admin/jobs 聚合一致
 //   5) 7 天趋势数组长度=7
 //   6) admin 看 /home/campus 视角也能渲染
@@ -71,8 +71,13 @@ async function login(page, user, pass) {
         _sum: { refundPrice: true }, _count: true,
         where: { approvalStatus: 1, approvedAt: { gte: monthStart, lte: monthEnd } },
       }),
-      p.campus.findMany({ where: { deletedAt: null }, select: { id: true, name: true } }),
+      p.campus.findMany({ where: { deletedAt: null }, select: { id: true, name: true, organization: { select: { id: true, type: true } } } }),
     ]);
+    // 直营按校区颗粒度，加盟按 org 汇总 —— 对照 API 的 directCampusComparison / franchiseComparison
+    const directCampusCount = campuses.filter(c => c.organization?.type === 'direct').length;
+    const franchiseOrgIds = new Set(
+      campuses.filter(c => c.organization?.type === 'franchisee').map(c => c.organization.id)
+    );
     console.log('DB:' + JSON.stringify({
       revenueCents: monthRevenue._sum.price ?? 0,
       revenueCount: monthRevenue._count ?? 0,
@@ -81,12 +86,14 @@ async function login(page, user, pass) {
       newOrderAmount: monthOrders._sum.payPrice ?? 0,
       refundCents: monthRefund._sum.refundPrice ?? 0,
       campusCount: campuses.length,
+      directCampusCount,
+      franchiseOrgCount: franchiseOrgIds.size,
     }));
   `);
   const match = dbOut.match(/DB:(\{.+\})/);
   if (!match) { fail(`DB 直查失败：${dbOut}`); return; }
   const db = JSON.parse(match[1]);
-  note(`DB: revenue=¥${(db.revenueCents/100).toFixed(2)} (${db.revenueCount}笔) students=${db.activeStudents} newOrders=${db.newOrderCount}单 refund=¥${(db.refundCents/100).toFixed(2)} campuses=${db.campusCount}`);
+  note(`DB: revenue=¥${(db.revenueCents/100).toFixed(2)} (${db.revenueCount}笔) students=${db.activeStudents} newOrders=${db.newOrderCount}单 refund=¥${(db.refundCents/100).toFixed(2)} 直营校区=${db.directCampusCount} 加盟商=${db.franchiseOrgCount}`);
 
   const browser = await chromium.launch({ headless: true });
   try {
@@ -107,7 +114,7 @@ async function login(page, user, pass) {
     }
     const apiA = r1.body.data.data;
     note(`API admin kpis=${JSON.stringify(apiA.kpis.map(k => `${k.label}:${k.value}`))}`);
-    note(`API admin campusComparison=${apiA.campusComparison.length} 项 trend=${apiA.revenueTrend.length} 点 alerts=${JSON.stringify(apiA.alerts.map(a => ({ k: a.key, n: a.count })))}`);
+    note(`API admin 直营校区=${apiA.directCampusComparison.length} 加盟商=${apiA.franchiseComparison.length} trend=${apiA.revenueTrend.length} 点 alerts=${JSON.stringify(apiA.alerts.map(a => ({ k: a.key, n: a.count })))}`);
 
     // 4 KPI
     const revenueKpi = apiA.kpis.find(k => k.label === "本月营收");
@@ -128,9 +135,11 @@ async function login(page, user, pass) {
     if (refundKpi?.value === expectedRefund) ok(`本月退费 ${expectedRefund} 与 DB 一致`);
     else fail(`本月退费 API=${refundKpi?.value} ≠ DB=${expectedRefund}`);
 
-    // 跨校区对比项数
-    if (apiA.campusComparison.length === db.campusCount) ok(`跨校区对比 ${db.campusCount} 个校区与 DB 一致`);
-    else fail(`跨校区对比 API=${apiA.campusComparison.length} ≠ DB=${db.campusCount}`);
+    // 营收对比项数：直营按校区、加盟按 org 汇总
+    if (apiA.directCampusComparison.length === db.directCampusCount) ok(`直营校区对比 ${db.directCampusCount} 个与 DB 一致`);
+    else fail(`直营校区对比 API=${apiA.directCampusComparison.length} ≠ DB=${db.directCampusCount}`);
+    if (apiA.franchiseComparison.length === db.franchiseOrgCount) ok(`加盟商对比 ${db.franchiseOrgCount} 个（org 汇总）与 DB 一致`);
+    else fail(`加盟商对比 API=${apiA.franchiseComparison.length} ≠ DB=${db.franchiseOrgCount}`);
 
     // 7 天趋势点数
     if (apiA.revenueTrend.length === 7) ok(`营收趋势 7 个数据点`);
@@ -163,13 +172,15 @@ async function login(page, user, pass) {
     // ====== 3) /home/admin 页面渲染 ======
     await page.goto(`${BASE}/home/admin`);
     await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
-    const bar = await page.locator('text="跨校区本月营收对比"').count();
+    const directBar = await page.locator('text="直营校区营收对比"').count();
+    const franchiseBar = await page.locator('text="加盟商营收对比"').count();
+    const bar = directBar > 0 && franchiseBar > 0 ? 1 : 0;
     const trend = await page.locator(':text-matches("近.*7.*天营收趋势", "i")').count();
     const reconcile = await page.locator('text="对账异常"').count();
     if (bar > 0 && trend > 0 && reconcile > 0) {
-      ok(`/home/admin 渲染 BarComparison + TrendChart + 异常监控`);
+      ok(`/home/admin 渲染 直营+加盟 BarComparison + TrendChart + 异常监控`);
     } else {
-      fail(`/home/admin 渲染异常 bar=${bar} trend=${trend} reconcile=${reconcile}`);
+      fail(`/home/admin 渲染异常 direct=${directBar} franchise=${franchiseBar} trend=${trend} reconcile=${reconcile}`);
     }
 
     await ctx.close();

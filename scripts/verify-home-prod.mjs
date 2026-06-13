@@ -55,7 +55,7 @@ async function login(page, user, pass) {
       if (r.status === 200 && r.body?.success && r.body.data?.role === role) {
         const data = r.body.data.data;
         let detail = "";
-        if (role === "admin") detail = `kpi=${data.kpis.length} campus=${data.campusComparison.length} trend=${data.revenueTrend.length}`;
+        if (role === "admin") detail = `kpi=${data.kpis.length} 直营=${data.directCampusComparison.length} 加盟=${data.franchiseComparison.length} trend=${data.revenueTrend.length}`;
         else if (role === "finance") detail = `todos=${data.todos.length} kpi=${data.kpis.length}`;
         else if (role === "sales") detail = `progress=${data.progress.achievedYuan}元 leadBuckets=${JSON.stringify(data.leadBuckets)}`;
         else if (role === "teacher") detail = `today=${data.todaySchedule.length} kpi=${data.kpis.length}`;
@@ -70,13 +70,15 @@ async function login(page, user, pass) {
     // ====== 8) /home/admin 页面关键 widget 渲染 ======
     await page.goto(`${BASE}/home/admin`);
     await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
-    const bar = await page.locator('text="跨校区本月营收对比"').count();
+    const directBar = await page.locator('text="直营校区营收对比"').count();
+    const franchiseBar = await page.locator('text="加盟商营收对比"').count();
+    const bar = directBar > 0 && franchiseBar > 0 ? 1 : 0;
     const trend = await page.locator(':text-matches("近.*7.*天营收趋势", "i")').count();
     const reconcile = await page.locator('text="对账异常"').count();
     if (bar > 0 && trend > 0 && reconcile > 0) {
-      ok(`/home/admin 渲染 BarComparison + TrendChart + 异常监控`);
+      ok(`/home/admin 渲染 直营+加盟 BarComparison + TrendChart + 异常监控`);
     } else {
-      fail(`/home/admin 渲染异常 bar=${bar} trend=${trend} reconcile=${reconcile}`);
+      fail(`/home/admin 渲染异常 direct=${directBar} franchise=${franchiseBar} trend=${trend} reconcile=${reconcile}`);
     }
 
     // ====== 9) /home/finance 页面渲染 ======

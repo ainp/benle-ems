@@ -5,8 +5,8 @@
  * 用 admin（super_admin，已知密码 abc123abc）做合法路径验证：
  *  - GET /api/agreements 返回全公司合同（M6-A：admin 视角不受 sales 行级限制）
  *  - POST /api/agreements 用 prod 真实 orderId 创建后清理
- *  - GET /api/home/summary?role=admin → 跨校区对比有多个校区（M6-B）
- *  - GET /api/home/summary?role=admin&campusId=<一个真实校区> → 对比仅 1 校区
+ *  - GET /api/home/summary?role=admin → 直营/加盟营收对比有多项（M6-B）
+ *  - GET /api/home/summary?role=admin&campusId=<一个真实校区> → 营收对比不被收窄（Bug#1 修复后，侧栏只影响 KPI）
  *  - GET 6 个 list route（leads/coupons/classrooms/promotion-codes/campus-qr-codes/students）传合法 campusId → 200
  *
  * Prod 越权场景已在 dev 41/41 全绿验证，prod smoke 仅做合法路径
@@ -71,20 +71,24 @@ try {
     ok(`清理测试合同 id=${newId.slice(0, 16)}…`);
   }
 
-  // ====== M6-B：home-summary 多校区 ======
+  // ====== M6-B：home-summary 营收对比（直营校区 + 加盟商 org 汇总）======
+  const allCmp = (d) => [...(d?.directCampusComparison ?? []), ...(d?.franchiseComparison ?? [])];
   const r3 = await page.request.get(`${BASE}/api/home/summary?role=admin`);
   const j3 = await r3.json();
   const d3 = j3.data?.data;
-  j3.success && Array.isArray(d3?.campusComparison) && d3.campusComparison.length >= 2
-    ? ok(`admin 不传 campusId → 跨校区对比 ${d3.campusComparison.length} 个校区`)
-    : fail(`admin 跨校区对比失败 len=${d3?.campusComparison?.length}：${JSON.stringify(d3).slice(0, 200)}`);
+  const cmp3 = allCmp(d3);
+  j3.success && cmp3.length >= 2
+    ? ok(`admin 不传 campusId → 营收对比 ${cmp3.length} 项（直营校区 ${d3.directCampusComparison.length} + 加盟商 ${d3.franchiseComparison.length}）`)
+    : fail(`admin 营收对比失败 len=${cmp3.length}：${JSON.stringify(d3).slice(0, 200)}`);
 
+  // Bug#1 修复后：传 campusId 不再收窄营收对比（跨校区/加盟对比始终全公司，侧栏只影响 KPI）
   const r4 = await page.request.get(`${BASE}/api/home/summary?role=admin&campusId=${realCampusId}`);
   const j4 = await r4.json();
   const d4 = j4.data?.data;
-  j4.success && d4?.campusComparison?.length === 1
-    ? ok(`admin 传 campusId=${realCampusId} → 对比仅 1 校区（${d4.campusComparison[0].campusName}）`)
-    : fail(`admin 单校区对比失败：${JSON.stringify(d4).slice(0, 200)}`);
+  const cmp4 = allCmp(d4);
+  j4.success && cmp4.length === cmp3.length
+    ? ok(`admin 传 campusId=${realCampusId} → 营收对比不被收窄（仍 ${cmp4.length} 项）`)
+    : fail(`admin 单校区对比应不收窄 len=${cmp4.length} ≠ ${cmp3.length}：${JSON.stringify(d4).slice(0, 200)}`);
 
   // ====== M6-C：6 个 list route 合法路径 ======
   const ROUTES = [
