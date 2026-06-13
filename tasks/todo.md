@@ -32,7 +32,8 @@
 - [x] **R1（P0）已完成（2026-06-12 dev+prod）**：05_orders global studentMap 兜底（正常模式也生效）+ `--orphans-only`；8 校区补迁 256 单（217 已支付 ¥80.3万 + 39 待支付）/362 项/320 期/162 合同 + 06_payments 重跑（违例 0）+ `patch_link_classhour_orders` 回链 230 条 + 08f orphans-only 回填 201 期。终验：跨校区残留 0/0、已支付缺 Payment=0、金额不变量=0
 - [x] **R3 完成（2026-06-12 dev 彩排全绿）**：`lib/review.ts`（writeWorklist + enrich + REGISTRY 登记簿）铺到 02（noRole worklist + --orphans-only）/04（global user 兜底 + salesRescued 统计）/05（skip_no_student worklist）；`lib/etl.ts` 加 `loadGlobalUserMap`（与 loadGlobalStudentMap 同源）。dev 验证：02 orphans 跳过 62 已迁只补 5 漏迁、05 skip worklist 人类可读（订单号/姓名/手机/已删）、REGISTRY 自动维护
 - [x] **R2 完成**：`tasks/plan_migration_cutover_sop.md` 正式切换 Runbook（T-1 预跑 + T0 冻结/全链重跑/orphans-only 补迁/校验面板 gate/切流量 + 回滚预案 + 08 force-rerun 边界 + 02 漏迁补迁清单）
-- [ ] **新发现（R3 副产）待拍板**：02 早期代码漏迁 15 员工（7 有业务引用，莫颖韬 206 单/103 线索）→ 04 nullSales 139 + 订单 sellerId 丢失。`--orphans-only` 补迁能力就绪+dev 验证。prod 补迁待运营确认范围（离职员工是否迁 / ID=1 总部账号 dept101 处理）
+- [x] **02 漏迁员工补迁闭环（2026-06-12 dev+prod，用户拍板补 14 人排除 ID=1）**：`02 --orphans-only`（isHome 守卫排除 dept101 ID=1 总部账号）各 dept 补 14 人 + `patch_backfill_seller_attribution`（只填 null）回填 210 订单 sellerId（莫颖韬 206 单全归位）+ 105 线索 salesUserId。修门禁 bug（idmap.all 全量误检历史 UserCampus 缺失 → touchedUserIds 本次处理的，prod dept120 踩中）。prod 终验：sellerId=null 归 0、salesUserId=null 仅 2（ID=1 的 lead）、漏迁残留仅 ID=1（按拍板排除）。lessons #288
+- [x] ID=1「本乐戏剧」dept101 总部账号按拍板排除不迁（其 87 单学生为测试号未迁、不在新库；2 条 lead salesUserId 留 null）
 
 ## 2026-06-11：支付多商户化 + 收入轮换（P1 地基 / P2 轮换）
 - 详细方案见 `tasks/plan_payment_multi_merchant.md`。核心：收款账户 ⟂ 记账归属解耦；法人=Campus，轮换边界=Organization（加盟商隔离）。
