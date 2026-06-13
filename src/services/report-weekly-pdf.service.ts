@@ -34,9 +34,9 @@ export async function buildWeeklyPdf(opts: WeeklyPdfOptions): Promise<Buffer> {
 <title>EMS 经营周报 ${ymd(opts.range.from)} ~ ${ymd(opts.range.to)}</title>
 <style>
   body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; padding: 32px 36px; color: #0f172a; }
-  h1 { margin: 0 0 4px 0; font-size: 26px; color: #1d4ed8; }
+  h1 { margin: 0 0 4px 0; font-size: 26px; color: #1B796D; }
   .meta { color: #64748b; font-size: 12px; margin-bottom: 18px; }
-  h2 { font-size: 16px; margin: 22px 0 10px 0; border-left: 3px solid #1d4ed8; padding-left: 8px; }
+  h2 { font-size: 16px; margin: 22px 0 10px 0; border-left: 3px solid #1B796D; padding-left: 8px; }
   .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .kpi { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 12px; }
   .kpi .lbl { color: #64748b; font-size: 11px; }

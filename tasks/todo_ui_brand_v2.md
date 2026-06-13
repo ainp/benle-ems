@@ -67,6 +67,15 @@
 - [x] **6. C 图标**：签约页 FileText 主图标 → `text-primary`；第三方支付 Smartphone → `text-muted-foreground`（与子渠道图标一致）。微信 #07C160 / 支付宝 #1677FF SVG 是支付商官方品牌色，刻意保留。
 - [x] **7. 验证**：blue-[0-9] 全仓清零（仅余支付商品牌 SVG）；tsc exit 0；重建容器后 `verify-brand-tokens-dev.mjs` 全绿——info 软底偏蓝 rgb(220,235,254)+字饱和靛蓝 rgb(30,63,174)（非青绿）对比 7.30:1、success 绿 6.69:1、warning 琥珀 6.41:1、外链 text-primary=品牌青绿 rgb(27,121,109)；回归 `verify-semantic-color-dev.mjs` 全绿（缺课琥珀 6.41:1/任务失败仍红）。
 
+### Codex stop-time 复审发现的遗漏（已补修）
+- **dashboard-tab.tsx「毛收入」面积图**：第一次只改了 `STATUS_COLORS`/`ROYALTY_COLORS` 字典，漏了同文件 recharts `<Area>` 内联的 `hsl(217 91% 60%)`（渐变 stop ×2 + stroke ×1）——正是声称清零的体系外蓝，且就在已改文件里。已改 `hsl(var(--chart-1))`。
+- **PDF 服务 `#1d4ed8`**：`report-weekly-pdf.service.ts`(h1/h2 ×2) + `pdf-render.service.ts`(h1 color+border) 周报/导出 PDF 标题蓝，品牌外发文档，已改品牌深青绿 `#1B796D`。
+- 教训：grep `blue-[0-9]` 只覆盖 tailwind 类，漏了 hex/hsl/inline chart 形式；复查须同时扫 hex 蓝、高饱和蓝色相 hsl、sky/indigo/cyan/violet 类。
+
+### 刻意保留的"蓝"——支付商品牌色（唯一例外类）
+- 微信 `#07C160`（绿）/ 支付宝 `#1677FF`≈`hsl(217 91% 60%)`（蓝）：payment-dialog SVG + 二维码步骤色 + `home-summary.service.ts` 渠道分布饼图 alipay 段。属支付方品牌识别，非装饰用色，全部保留。
+- 低饱和 slate 灰（`hsl(210 40% 96%)` 无数据态 / `#64748b` 等 PDF 文字灰）：非蓝，保留。
+
 ### 明确不做（避免 182 处连锁）
 - 散落的 inline 语义色（已正确编码 red/amber/green 的一次性用法，如删除按钮 text-red-600）**不做地毯式替换**——它们语义已对、视觉已一致，全改风险大收益低。只动"成体系所需"的字典定义与 A/B/C。
 - 字体（思源黑体/Nunito）、暗色模式：v1 翻车来源，仍不碰。

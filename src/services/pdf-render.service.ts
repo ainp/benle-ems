@@ -75,7 +75,7 @@ export async function renderHelloPdf(): Promise<Buffer> {
     <title>EMS PDF Skeleton</title>
     <style>
       body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; padding: 40px; }
-      h1 { color: #1d4ed8; border-bottom: 2px solid #1d4ed8; padding-bottom: 8px; }
+      h1 { color: #1B796D; border-bottom: 2px solid #1B796D; padding-bottom: 8px; }
       p { color: #475569; }
     </style>
   </head>

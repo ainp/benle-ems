@@ -286,8 +286,8 @@ export function DashboardTab() {
               <AreaChart data={trendData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="gross-grad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="hsl(217 91% 60%)" stopOpacity={0.4} />
-                    <stop offset="95%" stopColor="hsl(217 91% 60%)" stopOpacity={0} />
+                    <stop offset="5%" stopColor="hsl(var(--chart-1))" stopOpacity={0.4} />
+                    <stop offset="95%" stopColor="hsl(var(--chart-1))" stopOpacity={0} />
                   </linearGradient>
                   <linearGradient id="net-grad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="hsl(142 71% 45%)" stopOpacity={0.4} />
@@ -306,7 +306,7 @@ export function DashboardTab() {
                   formatter={(v) => `¥${Number(v).toLocaleString("zh-CN")}`}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Area type="monotone" dataKey="毛收入" stroke="hsl(217 91% 60%)" fill="url(#gross-grad)" strokeWidth={2} />
+                <Area type="monotone" dataKey="毛收入" stroke="hsl(var(--chart-1))" fill="url(#gross-grad)" strokeWidth={2} />
                 <Area type="monotone" dataKey="净收入" stroke="hsl(142 71% 45%)" fill="url(#net-grad)" strokeWidth={2} />
                 <Area type="monotone" dataKey="学费" stroke="hsl(262 83% 58%)" fill="url(#tuition-grad)" strokeWidth={2} />
               </AreaChart>
