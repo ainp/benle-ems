@@ -1,5 +1,26 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-12：孤儿 ClassHour courseId 回填（方案 A，用户已拍板）
+
+### 背景
+- 症状：学生管理显示张颜麟 136 节，补课管理「剩余课时」却 0（不足）。
+- 根因：`06m_class_hours.ts` 迁移时 courseId 继承自命中的 orderItem（命中率 ~78.5%），未命中的课时账户落成 `courseId=NULL` 孤儿行；补课/考勤/退费等所有按 `studentId+courseId` 查余额的入口看不到。
+- 影响面（prod 实测）：2798 条孤儿行 / 2293 学生 / 97217 节余额；考勤 `Balance.deduct` 带 `allowPartial:true` 会对这批学生**静默扣 0 课时**。
+
+### 回填映射规则（优先级从高到低）
+1. **courseTag 经验映射**：用非孤儿行统计每个 courseTag 实际指向的 courseId，一致率 ≥95% 才采纳。prod 实测 54 tag 中 51 个 100% 一致（course3/5/7 不达标排除），可覆盖 1647 条带 tag 孤儿行。
+2. **学生在读班级归属**：courseTag 为空的孤儿行（1151 条），看该学生 ClassStudent(status=1) 班级的 distinct courseId，唯一则采纳。
+3. **兜底人工清单**：以上都判不了的输出明细报表，人工评估。
+
+### 步骤
+- [x] prod SQL 验证规则 1 一致率（51/54 tag 100% 一致）
+- [x] 写补丁脚本 `scripts/migrate-legacy/patch_backfill_classhour_courseid.ts`（dry-run 默认 / --apply / --prod）
+- [x] dev dry-run + apply：7181/7988 回填，`verify-orphan-classhour-backfill-dev.mjs` 7/7 全绿（remainPeriods 0→136）
+- [x] prod dry-run（与 dev 完全一致）→ apply（自动 pg_dump 快照 premig_patch_backfill_classhour_courseid_d114_2026-06-13）
+- [x] prod 验证：`verify-orphan-classhour-backfill-prod.mjs` 7/7 全绿；孤儿行剩 807 条=人工清单（有余额 322 条/6965 节，CSV: `scripts/migrate-legacy/_data/orphan_classhour_manual_prod.csv`）
+- [x] lessons #284 沉淀（迁移外键命中率缺口必须当期闭环）
+- [ ] **跟进**：807 条人工清单（含余额 322 条/6965 节）待人工评估归属——三规则都判不了（无 tag/tag 歧义 + 无在读班 + 历史多课程）
+
 ## 2026-06-11：支付多商户化 + 收入轮换（P1 地基 / P2 轮换）
 - 详细方案见 `tasks/plan_payment_multi_merchant.md`。核心：收款账户 ⟂ 记账归属解耦；法人=Campus，轮换边界=Organization（加盟商隔离）。
 - 已与用户对齐语义 + 分期（P1 地基→P2 轮换）。**待拍板凭证存储路线（sops 引用 vs 加密入库），未开工。**
