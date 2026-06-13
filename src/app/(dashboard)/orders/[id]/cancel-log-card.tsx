@@ -19,7 +19,7 @@ interface Props {
 
 const TONE_CLASS: Record<"neutral" | "system" | "warning", string> = {
   neutral: "bg-muted text-muted-foreground border-muted",
-  system:  "bg-blue-50 text-blue-700 border-blue-200",
+  system:  "bg-brand-50 text-brand-700 border-brand-200",
   warning: "bg-orange-50 text-orange-700 border-orange-200",
 };
 
@@ -101,7 +101,7 @@ export function CancelLogCard({ order, onUndone }: Props) {
         )}
 
         {canUndo && (
-          <div className="flex items-center justify-between rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-700">
+          <div className="flex items-center justify-between rounded-md border border-brand-200 bg-brand-50 p-3 text-xs text-brand-700">
             <span>
               ⏱ 还可在 {remainingMin}:{String(remainingSec).padStart(2, "0")} 内撤销取消
             </span>

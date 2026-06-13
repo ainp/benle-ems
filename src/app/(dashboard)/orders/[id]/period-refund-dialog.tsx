@@ -216,7 +216,7 @@ export function PeriodRefundDialog({ open, onOpenChange, orderItemId, seqNo, onD
                         {p.consumedHours > 0 ? (
                           <span>已消耗 {p.consumedHours}/{p.periodHours} · 剩余 <span className="font-semibold">{p.remainsHours}</span></span>
                         ) : (
-                          <span className="text-blue-700">未消耗 0/{p.periodHours}</span>
+                          <span className="text-primary">未消耗 0/{p.periodHours}</span>
                         )}
                       </td>
                       <td className="px-3 py-2 text-right">¥{formatMoney(p.theoreticalTuition)}</td>
