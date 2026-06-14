@@ -109,7 +109,7 @@ export const signAgreementPublicSchema = z.object({
   parentMobile: z.string().min(11, "请填写手机号").max(20),
   parentAddress: z.string().max(500).optional(),
   parentRelation: z.string().min(1, "请选择与学员关系").max(50),
-  studentGender: z.number().int().min(0).max(1).optional(),
+  studentGender: z.number().int().min(0, "性别取值无效").max(1, "性别取值无效").optional(),
   studentBirthday: z.string().optional(),
   studentGrade: z.string().max(50).optional(),
   studentSchool: z.string().max(200).optional(),

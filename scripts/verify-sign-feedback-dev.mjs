@@ -54,6 +54,22 @@ const ORDER_ID = process.env.ORDER_ID ?? "cmpxs1gdy1l1zxr00t2i0el8f";
   if (inView) ok("自动滚动到「与学员关系」字段（已在视口内）"); else fail("未滚动到错误字段（scrollIntoView 未生效）");
   if (!(await page.getByText("合同已签署").count())) ok("漏填未提交成功（停留签署页）"); else fail("漏填竟提交成功");
 
+  // ===== C) gender=2 预填守卫：填全(含选关系)仅漏签名 → toast「请签名」而非性别英文越界错误 =====
+  // 该学员 DB gender=2 越界 max(1)；修复前预填灌入会卡校验且性别下拉空、用户无从修改 → 永远签不了。
+  await page.reload();
+  await submitBtn.waitFor({ timeout: 15000 }).catch(() => {});
+  await page.fill("#parentName", "测试");
+  await page.fill("#parentIdNo", "110108196708106450");
+  await page.fill("#parentMobile", "13543898575");
+  await page.locator("#parentRelation").click();
+  await page.getByRole("option", { name: "父亲" }).click();
+  await page.waitForTimeout(300);
+  await submitBtn.click();
+  const toastSign = await page.getByText("请签名").first().waitFor({ timeout: 4000 }).then(() => true).catch(() => false);
+  const genderErr = await page.getByText(/less than or equal|性别取值无效/).count();
+  if (toastSign) ok("填全漏签名 → toast「请签名」（校验已推进过性别，gender=2 不再卡）"); else fail("漏签名未弹「请签名」(可能仍被性别卡住)");
+  if (!genderErr) ok("无性别越界错误（DB gender=2 预填守卫生效）"); else fail("仍出现性别越界错误（gender 守卫未生效）");
+
   console.log(failed === 0 ? "\n🎉 签署校验反馈修复 dev 验证全绿" : `\n⚠️ ${failed} 项未通过`);
   await browser.close();
   process.exit(failed === 0 ? 0 : 1);

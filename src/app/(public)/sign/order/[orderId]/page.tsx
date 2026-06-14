@@ -106,7 +106,9 @@ export default function SignOrderPage() {
         if (student?.mobile) form.setValue("parentMobile", student.mobile);
 
         // 预填学生信息
-        if (student?.gender !== null && student?.gender !== undefined) {
+        // 仅当性别为合法值（0女/1男）才预填；DB 中 gender=2（未知/未填）等无效值不灌入，
+        // 否则会卡 schema max(1) 校验，且性别下拉显示空、用户无从察觉与修改 → 整单永远无法签署。
+        if (student?.gender === 0 || student?.gender === 1) {
           form.setValue("studentGender", student.gender);
         }
         if (student?.birthday) {

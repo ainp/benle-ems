@@ -96,7 +96,8 @@ export default function SignPage() {
         // 预填学生信息
         const student = j.data.order?.student;
         if (student) {
-          if (student.gender !== null) form.setValue("studentGender", student.gender);
+          // 仅预填合法性别值（0女/1男），避免 DB gender=2 等无效值卡 max(1) 校验（详见 sign/order）
+          if (student.gender === 0 || student.gender === 1) form.setValue("studentGender", student.gender);
           if (student.birthday) form.setValue("studentBirthday", student.birthday.split("T")[0]);
           if (student.detail?.grade) form.setValue("studentGrade", student.detail.grade);
           if (student.detail?.campusSchool?.schoolDict?.name) {
