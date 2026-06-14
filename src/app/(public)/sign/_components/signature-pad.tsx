@@ -1,13 +1,18 @@
 "use client";
 
 import { useRef, useEffect, useCallback, useState } from "react";
+import { Eraser } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface SignaturePadProps {
   onSignatureChange: (dataUrl: string) => void;
 }
 
-/** Canvas 手写签名组件（移动端触摸 + 桌面端鼠标） */
+/**
+ * Canvas 手写签名组件（移动端触摸 + 桌面端鼠标）。
+ * 两个公共签约页（sign/[id] 与 sign/order/[orderId]）共用，原为各目录下完全重复的两份。
+ * 绘制逻辑（init / getPos / draw / clear / onSignatureChange 契约）保持不变。
+ */
 export function SignaturePad({ onSignatureChange }: SignaturePadProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isDrawing, setIsDrawing] = useState(false);
@@ -98,7 +103,7 @@ export function SignaturePad({ onSignatureChange }: SignaturePadProps) {
 
   return (
     <div className="space-y-2">
-      <div className="relative border-2 border-dashed border-gray-300 rounded-lg overflow-hidden bg-white">
+      <div className="relative overflow-hidden rounded-md border border-dashed border-input bg-background">
         <canvas
           ref={canvasRef}
           className="w-full touch-none"
@@ -112,13 +117,20 @@ export function SignaturePad({ onSignatureChange }: SignaturePadProps) {
           onTouchEnd={endDraw}
         />
         {!hasContent && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-gray-400">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
             请在此处签名
           </div>
         )}
       </div>
-      <Button type="button" variant="outline" size="sm" onClick={clear}>
-        清除签名
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={clear}
+        className="text-muted-foreground"
+      >
+        <Eraser />
+        清除重写
       </Button>
     </div>
   );

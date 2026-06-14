@@ -1,5 +1,48 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-14：公共签约页打磨（C 端电子签约）— taste-skill（重度）
+
+> 触发：用户用 taste-skill（redesign-existing-projects + minimalist-ui）打磨「公共签约页」。
+> 拍板（AskUserQuestion）：强度=**重度**（视觉打磨 + 结构去重）；配色=**沿用品牌 token**（teal/slate，只取 minimalist 留白/扁平/数字等宽方法论，不套暖色）；动效=**加克制动效**（staggered 淡入 + active scale + prefers-reduced-motion 兜底）。
+> 范围：`src/app/(public)/sign/**` + `globals.css` 动效 token + `(public)/layout.tsx` 背景。纯视觉/结构，零业务逻辑。
+>
+> ✅ **完成（dev 验证全绿，改动未提交）**：新增 `sign/_components/`（signature-pad / use-sign-form / sign-form / sign-states / sign-shell）+ 两 page 瘦身（~390→~210 行）+ 删两份重复 signature-pad + globals 动效 token + layout 背景走 token。tsc 0 错；红线回归 `verify-sign-feedback` **10/10**、打磨 `verify-sign-polish` **13/13**；截图 `/tmp/sign-polish-order.png` 确认品牌头/卡片/tabular/staggered 动效。
+
+### 🚫 红线（lessons #293，绝不破坏）
+- onInvalid + 字段 id 锚点（parentName/parentIdNo/parentMobile/parentRelation/signatureData/studentGender）
+- gender 编码转码（DB 1男2女→表单 0女1男）留各页 prefill
+- RHF register/setValue/watch 绑定 + SignaturePad onSignatureChange 契约
+- 数据 fetch / API / RLS bypass 不动
+
+### 结构去重（重度核心）—— sign/_components/
+- [ ] signature-pad.tsx —— 合并两份完全重复 + 打磨（border-input、品牌占位、清除重写按钮），canvas 逻辑原样
+- [ ] use-sign-form.ts —— 封装 useForm(defaultValues) + onInvalid（id 锚点滚动）+ handleSignature
+- [ ] sign-form.tsx —— 公共表单（监护人卡+学员卡+签名卡+提交+声明），id 锚点原样保留
+- [ ] sign-states.tsx —— SignLoading(skeleton) / SignNotFound / SignSuccess
+- [ ] sign-shell.tsx —— 品牌头 + max-w 容器 + staggered 进场包裹
+
+### 改写 / 删除
+- [ ] [id]/page.tsx 瘦身：fetch + gender 转码 prefill + 只读「合同信息」卡 + <SignForm/>
+- [ ] order/[orderId]/page.tsx 瘦身：fetch + prefill + 只读「课程信息」卡 + <SignForm/>
+- [ ] 删 [id]/signature-pad.tsx + order/[orderId]/signature-pad.tsx（引用面仅各自 page，移动安全）
+
+### 视觉打磨（沿用品牌 token）
+- [ ] 配色：text-gray-*→text-muted-foreground；bg-gray-50→bg-muted；border-gray-300→border-input；text-green-500→品牌青绿成功态；text-red-500→text-destructive
+- [ ] 数字 .tabular：金额/课时/合计/合同编号
+- [ ] 品牌头：图标品牌青绿圆底 + 标题 text-xl（中文 tracking-normal）+ 公司名 muted
+- [ ] 三态状态页：skeleton loading / 品牌化失效页 / 完成感成功页
+
+### 动效（globals.css 新增，纯增量）
+- [ ] keyframes sign-fade-up + @utility animate-fade-up + @media prefers-reduced-motion 禁用
+- [ ] 卡片 staggered（animation-delay 由 --index 驱动）
+- [ ] 签约按钮 active:scale-[0.98]（局部 className，不动全站 Button）
+
+### 验证
+- [ ] tsc 0 错 + docker restart app-claude（铁律 #294：dev 改代码须 restart 触发 build，禁主机另跑 next build）
+- [ ] verify-sign-polish-dev.mjs：id 锚点在 / onInvalid toast+滚动 / gender=2女预填 / 签名提交成功 / 无裸 gray-green-red class / 数字 tabular / skeleton loading
+
+---
+
 ## 2026-06-13：UI 细节打磨（圆角统一 / 卡片阴影间距 / 表格密度）— taste-skill
 
 > 触发：用户用 taste-skill（redesign-existing-projects + minimalist-ui）做视觉品味打磨。方法论：保技术栈、零重写、token 驱动、小步可审。

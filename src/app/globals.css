@@ -144,3 +144,28 @@
     font-variant-numeric: slashed-zero;
   }
 }
+
+/* 进场动效（克制）—— 公共签约页等场景的 staggered 淡入。
+ * 仅 transform/opacity（GPU 友好，不触发 layout）；prefers-reduced-motion 自动禁用。
+ * 用法：元素加 `animate-fade-up`，并用内联 style 设 `--index`（0,1,2…）控制级联延迟。*/
+@keyframes sign-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@utility animate-fade-up {
+  animation: sign-fade-up 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--index, 0) * 80ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up {
+    animation: none;
+  }
+}
