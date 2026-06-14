@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { Building2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -85,7 +87,7 @@ export function CampusesTab() {
             </TableHeader>
             <TableBody>
               {campuses.length === 0 ? (
-                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">暂无校区</TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className="p-0"><EmptyState size="sm" icon={Building2} title="暂无校区" /></TableCell></TableRow>
               ) : campuses.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell className="font-medium">{c.name}</TableCell>

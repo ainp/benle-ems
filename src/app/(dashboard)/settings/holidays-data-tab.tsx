@@ -9,7 +9,8 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { Pencil, Trash2, Plus, Download } from "lucide-react";
+import { Pencil, Trash2, Plus, Download, CalendarDays } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "sonner";
 import { useMutation } from "@/hooks/use-fetch";
 import { HOLIDAY_LEVEL_MAP } from "@/lib/holiday-presets";
@@ -89,7 +90,7 @@ export function HolidaysDataTab() {
       {loading ? (
         <p className="text-center py-8 text-muted-foreground">加载中...</p>
       ) : holidays.length === 0 ? (
-        <p className="text-center py-8 text-muted-foreground">暂无假期数据，点击「快速导入」导入年度法定假日</p>
+        <EmptyState size="sm" icon={CalendarDays} title="暂无假期数据" description="点击「快速导入」导入年度法定假日" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>

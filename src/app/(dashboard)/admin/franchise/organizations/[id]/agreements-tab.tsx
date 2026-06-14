@@ -18,7 +18,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { useMutation } from "@/hooks/use-fetch";
-import { Pencil, FileSignature, Ban } from "lucide-react";
+import { Pencil, FileSignature, Ban, FileText } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   FranchiseAgreementFormDialog,
 } from "../_components/franchise-agreement-form-dialog";
@@ -120,8 +121,8 @@ export function AgreementsTab({ orgId, isHQ }: Props) {
             <TableBody>
               {rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
-                    暂无加盟协议，点击右上角「新增合同」开始
+                  <TableCell colSpan={8} className="p-0">
+                    <EmptyState size="sm" icon={FileText} title="暂无加盟协议" description="点击右上角「新增合同」开始" />
                   </TableCell>
                 </TableRow>
               ) : rows.map((r) => {

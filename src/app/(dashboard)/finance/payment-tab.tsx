@@ -8,6 +8,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { CreditCard, CheckCircle } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { formatMoney } from "@/lib/money";
 import { PaymentRow, PAY_STATUS } from "./types";
 
@@ -35,10 +36,7 @@ export function PaymentTab({
 
   if (!loading && payments.length === 0) {
     return (
-      <div className="text-center py-16">
-        <CreditCard className="mx-auto h-12 w-12 text-muted-foreground/50" />
-        <p className="mt-4 text-muted-foreground">暂无支付记录</p>
-      </div>
+      <EmptyState icon={CreditCard} title="暂无支付记录" />
     );
   }
 

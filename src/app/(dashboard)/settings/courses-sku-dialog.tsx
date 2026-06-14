@@ -1,4 +1,6 @@
 "use client";
+import { Tags } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -148,7 +150,7 @@ export function CoursesSkuDialog({ course, open, onOpenChange, onSkuChange }: Pr
                 </Table>
               </div>
             ) : (
-              <p className="text-center text-sm text-muted-foreground py-8">暂无规格，点击「新增规格」开始配置</p>
+              <EmptyState size="sm" icon={Tags} title="暂无规格" description="点击「新增规格」开始配置" />
             )}
           </div>
         </DialogContent>

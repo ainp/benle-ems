@@ -1,4 +1,6 @@
 "use client";
+import { BookOpen } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -137,7 +139,7 @@ export function CoursesListSection() {
             </TableHeader>
             <TableBody>
               {courses.length === 0 ? (
-                <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">暂无课程</TableCell></TableRow>
+                <TableRow><TableCell colSpan={6} className="p-0"><EmptyState size="sm" icon={BookOpen} title="暂无课程" /></TableCell></TableRow>
               ) : courses.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell className="font-medium">{c.name}</TableCell>

@@ -1,4 +1,6 @@
 "use client";
+import { Receipt } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +14,7 @@ interface Props {
 
 export function StudentOrdersTab({ orders }: Props) {
   if (orders.length === 0) {
-    return <p className="py-8 text-center text-muted-foreground">暂无订单记录</p>;
+    return <EmptyState size="sm" icon={Receipt} title="暂无订单记录" />;
   }
 
   return (

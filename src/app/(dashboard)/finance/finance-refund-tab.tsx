@@ -15,6 +15,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
 import { RotateCcw } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { usePaginatedFetch } from "@/hooks/use-fetch";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
@@ -200,10 +201,7 @@ export function FinanceRefundTab({ campusId }: { campusId: string }) {
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : data.length === 0 ? (
-        <div className="text-center py-16">
-          <RotateCcw className="mx-auto h-12 w-12 text-muted-foreground/50" />
-          <p className="mt-4 text-muted-foreground">暂无退款申请</p>
-        </div>
+        <EmptyState icon={RotateCcw} title="暂无退款申请" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>

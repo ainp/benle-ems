@@ -25,6 +25,7 @@ import {
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { UserPlus } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   UserOrganizationFormDialog,
   SCOPE_ROLE_LABELS,
@@ -113,8 +114,8 @@ export function MembersTab({ orgId, orgType }: Props) {
             <TableBody>
               {members.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
-                    暂无成员，点击右上角「新增成员」开始授权
+                  <TableCell colSpan={5} className="p-0">
+                    <EmptyState size="sm" icon={UserPlus} title="暂无成员" description="点击右上角「新增成员」开始授权" />
                   </TableCell>
                 </TableRow>
               ) : members.map((m) => (

@@ -1,9 +1,10 @@
 "use client";
 
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, type LucideIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 
 export interface DataListItem {
@@ -19,6 +20,7 @@ export interface DataListProps {
   title: string;
   items: DataListItem[];
   emptyText?: string;
+  emptyIcon?: LucideIcon;
   loading?: boolean;
   moreText?: string;
   onMore?: () => void;
@@ -32,7 +34,7 @@ const BADGE_VARIANT: Record<NonNullable<DataListItem["badge"]>["tone"] & string,
   success: "bg-emerald-100 text-emerald-800",
 };
 
-export function DataList({ title, items, emptyText = "暂无数据", loading, moreText, onMore, maxRows = 6 }: DataListProps) {
+export function DataList({ title, items, emptyText = "暂无数据", emptyIcon, loading, moreText, onMore, maxRows = 6 }: DataListProps) {
   const visible = items.slice(0, maxRows);
   return (
     <Card className={cn(loading && "animate-pulse")}>
@@ -47,7 +49,7 @@ export function DataList({ title, items, emptyText = "暂无数据", loading, mo
       </CardHeader>
       <CardContent className="pt-0">
         {visible.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">{emptyText}</p>
+          <EmptyState size="sm" icon={emptyIcon} title={emptyText} />
         ) : (
           <ul className="divide-y">
             {visible.map((item) => (

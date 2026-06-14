@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { BarChart3 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -144,7 +146,7 @@ export default function ReportsPage() {
                   </TableRow>
                 ))}
                 {data.leadFunnel.length === 0 && (
-                  <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">暂无数据</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={2} className="p-0"><EmptyState size="sm" icon={BarChart3} title="暂无数据" /></TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
@@ -172,7 +174,7 @@ export default function ReportsPage() {
                   </TableRow>
                 ))}
                 {data.orderStatus.length === 0 && (
-                  <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">暂无数据</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={3} className="p-0"><EmptyState size="sm" icon={BarChart3} title="暂无数据" /></TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
@@ -198,7 +200,7 @@ export default function ReportsPage() {
                   </TableRow>
                 ))}
                 {data.attendance.length === 0 && (
-                  <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">暂无数据</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={2} className="p-0"><EmptyState size="sm" icon={BarChart3} title="暂无数据" /></TableCell></TableRow>
                 )}
               </TableBody>
             </Table>

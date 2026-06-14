@@ -1,4 +1,6 @@
 "use client";
+import { Receipt } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 /**
  * 加盟分润 — 月度月结管理（M3-A 第二批 + Codex stop-time review 修正）
@@ -250,7 +252,7 @@ export default function FranchiseSettlementsPage() {
             {loading ? (
               <TableRow><TableCell colSpan={isHq ? 8 : 7} className="text-center py-8 text-muted-foreground">加载中...</TableCell></TableRow>
             ) : rows.length === 0 ? (
-              <TableRow><TableCell colSpan={isHq ? 8 : 7} className="text-center py-8 text-muted-foreground">暂无月结记录</TableCell></TableRow>
+              <TableRow><TableCell colSpan={isHq ? 8 : 7} className="p-0"><EmptyState size="sm" icon={Receipt} title="暂无月结记录" /></TableCell></TableRow>
             ) : rows.map((r) => {
               const badge = STATUS_BADGE[r.status] ?? { label: `未知(${r.status})`, variant: "outline" as const };
               const ratePct = r.agreement ? `${(Number(r.agreement.royaltyRate) * 100).toFixed(2).replace(/\.?0+$/, "")}%` : "—";

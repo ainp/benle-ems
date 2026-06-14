@@ -1,6 +1,8 @@
 "use client";
 
+import { Building2 } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import type { CompareTableProps } from "./types";
 
@@ -25,8 +27,8 @@ export function CompareTable({ rows, columns, loading }: CompareTableProps) {
         <TableBody>
           {rows.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={columns.length + 1} className="text-center text-muted-foreground py-6">
-                暂无数据
+              <TableCell colSpan={columns.length + 1} className="p-0">
+                <EmptyState size="sm" icon={Building2} title="暂无数据" />
               </TableCell>
             </TableRow>
           ) : (

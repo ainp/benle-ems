@@ -4,7 +4,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Check, Search, X, Loader2, ChevronRight, ChevronDown } from "lucide-react";
+import { Check, Search, X, Loader2, ChevronRight, ChevronDown, Users, SearchX } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
@@ -270,11 +271,13 @@ export function EnrollStudentDialog({
             </div>
           )}
           {!loading && visibleStudents.length === 0 && (
-            <p className="text-center text-sm text-muted-foreground py-4">
-              {isFiltered
+            <EmptyState
+              size="sm"
+              icon={isFiltered || keyword ? SearchX : Users}
+              title={isFiltered
                 ? `该校区暂无有${courseLabel}${seasonLabel}可用期的学生`
                 : (keyword ? "未找到匹配的学生" : "该校区暂无可添加的学生")}
-            </p>
+            />
           )}
           {!loading && visibleStudents.map((s) => {
             const isSelected = selectedIds.has(s.id);

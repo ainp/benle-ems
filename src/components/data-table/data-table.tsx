@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode } from "react";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   type ColumnDef,
   flexRender,
@@ -92,9 +93,7 @@ export function DataTable<TData, TValue>({
             ) : (
               <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={columns.length} className="p-0">
-                  {emptyState ?? (
-                    <p className="h-24 flex items-center justify-center text-center text-muted-foreground">暂无数据</p>
-                  )}
+                  {emptyState ?? <EmptyState size="sm" title="暂无数据" />}
                 </TableCell>
               </TableRow>
             )}

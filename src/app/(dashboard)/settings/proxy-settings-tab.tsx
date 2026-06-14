@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { Loader2, RotateCcw } from "lucide-react";
+import { Loader2, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 type SettingRow = {
   key: string;
@@ -91,7 +92,7 @@ export function ProxySettingsTab() {
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : rows.length === 0 ? (
-        <p className="text-center text-muted-foreground py-8">暂无可配置项</p>
+        <EmptyState size="sm" icon={SlidersHorizontal} title="暂无可配置项" />
       ) : (
         <div className="space-y-4">
           {rows.map((row) => {

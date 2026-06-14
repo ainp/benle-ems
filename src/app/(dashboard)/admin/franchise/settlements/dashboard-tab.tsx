@@ -1,4 +1,6 @@
 "use client";
+import { TrendingUp } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 /**
  * 加盟商运营看板 Tab — HQ 视角（M3-A 第五批 — 2026-05-21）
@@ -280,7 +282,7 @@ export function DashboardTab() {
         </CardHeader>
         <CardContent>
           {trendData.length === 0 ? (
-            <p className="py-12 text-center text-sm text-muted-foreground">暂无数据</p>
+            <EmptyState size="sm" icon={TrendingUp} title="暂无数据" />
           ) : (
             <ResponsiveContainer width="100%" height={280}>
               <AreaChart data={trendData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>

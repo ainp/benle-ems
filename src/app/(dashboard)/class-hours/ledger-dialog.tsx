@@ -1,6 +1,8 @@
 "use client";
 
+import { History } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -33,7 +35,7 @@ export function LedgerDialog({ open, onOpenChange, target, entries, loading }: L
         {loading ? (
           <p className="text-center text-muted-foreground py-4">加载中...</p>
         ) : entries.length === 0 ? (
-          <p className="text-center text-muted-foreground py-4">暂无变更记录</p>
+          <EmptyState size="sm" icon={History} title="暂无变更记录" />
         ) : (
           <div className="space-y-2">
             {entries.map((entry) => {

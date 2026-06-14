@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Plus, MapPin, Check, X } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { format } from "date-fns";
 import { usePaginatedFetch } from "@/hooks/use-fetch";
 import { VisitFormDialog } from "./visit-form-dialog";
@@ -53,7 +54,7 @@ export function VisitList({ leadId, studentId, campusId }: VisitListProps) {
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : data.length === 0 ? (
-        <p className="text-center text-muted-foreground py-8">暂无到访记录</p>
+        <EmptyState size="sm" icon={MapPin} title="暂无到访记录" />
       ) : (
         <div className="space-y-3">
           {data.map((item) => (

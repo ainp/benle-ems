@@ -10,7 +10,8 @@ import {
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { Eye, RefreshCw, Trash2, Loader2, Download } from "lucide-react";
+import { Eye, RefreshCw, Trash2, Loader2, Download, Database } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { format } from "date-fns";
 import { toast } from "sonner";
 import { HOLIDAY_LEVEL_MAP, type HolidayPreset } from "@/lib/holiday-presets";
@@ -120,7 +121,7 @@ export function HolidayPresetSourcesTab() {
       {loading ? (
         <p className="text-center py-8 text-muted-foreground">加载中...</p>
       ) : rows.length === 0 ? (
-        <p className="text-center py-8 text-muted-foreground">暂无预设数据，请先拉取年份</p>
+        <EmptyState size="sm" icon={Database} title="暂无预设数据" description="请先拉取年份" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>

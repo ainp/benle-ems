@@ -11,7 +11,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Plus, CreditCard } from "lucide-react";
+import { Plus, CreditCard, Coins } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/money";
 import { toast } from "sonner";
@@ -193,7 +194,7 @@ export function StudentDepositsTab({ studentId, campusId }: StudentDepositsTabPr
               })}
             </div>
           ) : (
-            <p className="py-4 text-center text-muted-foreground">暂无定金记录</p>
+            <EmptyState size="sm" icon={Coins} title="暂无定金记录" />
           )}
         </CardContent>
       </Card>

@@ -1,4 +1,6 @@
 "use client";
+import { FolderTree } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -96,7 +98,7 @@ export function CoursesCategorySection() {
           </TableHeader>
           <TableBody>
             {flatCategoriesForTable.length === 0 ? (
-              <TableRow><TableCell colSpan={4} className="text-center py-6 text-muted-foreground">暂无分类</TableCell></TableRow>
+              <TableRow><TableCell colSpan={4} className="p-0"><EmptyState size="sm" icon={FolderTree} title="暂无分类" /></TableCell></TableRow>
             ) : flatCategoriesForTable.map(({ cat, parentName, isChild }) => (
               <TableRow key={cat.id}>
                 <TableCell className={isChild ? "pl-8 text-muted-foreground" : "font-medium"}>

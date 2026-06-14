@@ -9,7 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { Loader2, Undo2, CalendarPlus } from "lucide-react";
+import { Loader2, Undo2, CalendarPlus, ClipboardCheck } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "sonner";
 import type { ScheduleRow, AttendanceRow } from "./class-detail-types";
 import { ATTENDANCE_STATUS } from "./class-detail-types";
@@ -180,7 +181,7 @@ export function AttendanceViewDialog({ open, onOpenChange, schedule, classId, ca
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
             </div>
           ) : attendances.length === 0 ? (
-            <p className="py-8 text-center text-muted-foreground">暂无考勤记录</p>
+            <EmptyState size="sm" icon={ClipboardCheck} title="暂无考勤记录" />
           ) : (
             <>
               <p className="text-xs text-muted-foreground">点击状态可修改考勤，修改后点【保存修改】生效</p>

@@ -1,4 +1,6 @@
 "use client";
+import { List } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -68,7 +70,7 @@ function GeneralDictsSection() {
             </TableHeader>
             <TableBody>
               {dicts.length === 0 ? (
-                <TableRow><TableCell colSpan={5} className="text-center py-8 text-muted-foreground">暂无数据</TableCell></TableRow>
+                <TableRow><TableCell colSpan={5} className="p-0"><EmptyState size="sm" icon={List} title="暂无数据" /></TableCell></TableRow>
               ) : dicts.map((d) => (
                 <TableRow key={d.id}>
                   <TableCell className="font-mono text-xs">{d.dictType}</TableCell>

@@ -5,7 +5,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, Clock } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { formatMoney } from "@/lib/money";
 import { InfoRow } from "./info-row";
 import type { StudentDetail } from "./types";
@@ -59,7 +60,7 @@ export function TabClassHours({
   const [refundTarget, setRefundTarget] = useState<CourseSummary | null>(null);
 
   if (classHours.length === 0) {
-    return <p className="py-8 text-center text-muted-foreground">暂无课时记录</p>;
+    return <EmptyState size="sm" icon={Clock} title="暂无课时记录" />;
   }
 
   const summaries = summarizeByCourse(classHours);

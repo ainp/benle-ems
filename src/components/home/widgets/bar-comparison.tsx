@@ -1,7 +1,9 @@
 "use client";
 
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { BarChart3 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 
 export interface BarComparisonRow {
@@ -44,7 +46,7 @@ export function BarComparison({
       </CardHeader>
       <CardContent>
         {data.length === 0 ? (
-          <p className="py-12 text-center text-sm text-muted-foreground">暂无数据</p>
+          <EmptyState size="sm" icon={BarChart3} title="暂无数据" />
         ) : (
           <div style={scroll ? { maxHeight, overflowY: "auto" } : undefined}>
           <ResponsiveContainer width="100%" height={chartHeight}>

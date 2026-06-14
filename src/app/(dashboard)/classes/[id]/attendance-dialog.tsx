@@ -11,7 +11,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
-import { CheckCircle2, Loader2 } from "lucide-react";
+import { CheckCircle2, Loader2, Users } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { ScheduleRow, StudentRow } from "./class-detail-types";
 import { ATTENDANCE_STATUS } from "./class-detail-types";
 
@@ -202,7 +203,7 @@ export function AttendanceDialog({ open, onOpenChange, schedule, classId, course
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
         ) : students.length === 0 ? (
-          <p className="py-8 text-center text-muted-foreground">该班级暂无在读学生</p>
+          <EmptyState size="sm" icon={Users} title="该班级暂无在读学生" />
         ) : (
           <>
             <div className="flex items-center justify-between">

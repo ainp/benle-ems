@@ -1,4 +1,6 @@
 "use client";
+import { School } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -146,7 +148,7 @@ export function SchoolDictSection() {
             </TableHeader>
             <TableBody>
               {schools.length === 0 ? (
-                <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">暂无数据</TableCell></TableRow>
+                <TableRow><TableCell colSpan={6} className="p-0"><EmptyState size="sm" icon={School} title="暂无数据" /></TableCell></TableRow>
               ) : schools.map((s) => (
                 <TableRow key={s.id}>
                   <TableCell className="font-medium">{s.name}</TableCell>

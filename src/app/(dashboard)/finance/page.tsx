@@ -16,6 +16,7 @@ import {
   DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { CreditCard, ChevronDown } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
 import { formatMoney } from "@/lib/money";
@@ -193,10 +194,7 @@ export default function FinancePage() {
           {payLoading ? (
             <p className="text-center text-muted-foreground py-8">加载中...</p>
           ) : payments.length === 0 ? (
-            <div className="text-center py-16">
-              <CreditCard className="mx-auto h-12 w-12 text-muted-foreground/50" />
-              <p className="mt-4 text-muted-foreground">暂无支付记录</p>
-            </div>
+            <EmptyState icon={CreditCard} title="暂无支付记录" />
           ) : (
             <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
               <Table>

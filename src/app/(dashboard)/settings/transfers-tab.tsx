@@ -1,4 +1,6 @@
 "use client";
+import { ArrowLeftRight } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -84,7 +86,7 @@ export function TransfersTab() {
             </TableHeader>
             <TableBody>
               {data.length === 0 ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">暂无记录</TableCell></TableRow>
+                <TableRow><TableCell colSpan={7} className="p-0"><EmptyState size="sm" icon={ArrowLeftRight} title="暂无记录" /></TableCell></TableRow>
               ) : data.map((row) => (
                 <TableRow key={row.id}>
                   <TableCell className="text-xs whitespace-nowrap">

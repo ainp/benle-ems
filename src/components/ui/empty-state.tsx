@@ -13,6 +13,8 @@ import { cn } from "@/lib/utils";
  *     action={<Button onClick={...}>新建订单</Button>} />
  *
  * size: 'default' 整页空态（py-16）/ 'sm' 卡内或表格行内空态（py-10）。
+ * 入场动效：复用全局 `animate-fade-up`（opacity + translateY，GPU 友好，
+ * prefers-reduced-motion 自动禁用）；可经 `animated={false}` 关闭。
  */
 export interface EmptyStateProps extends React.HTMLAttributes<HTMLDivElement> {
   icon?: LucideIcon;
@@ -20,6 +22,8 @@ export interface EmptyStateProps extends React.HTMLAttributes<HTMLDivElement> {
   description?: React.ReactNode;
   action?: React.ReactNode;
   size?: "default" | "sm";
+  /** 关闭入场动效（默认开启）。 */
+  animated?: boolean;
 }
 
 export function EmptyState({
@@ -28,6 +32,7 @@ export function EmptyState({
   description,
   action,
   size = "default",
+  animated = true,
   className,
   ...props
 }: EmptyStateProps) {
@@ -37,6 +42,7 @@ export function EmptyState({
       className={cn(
         "flex flex-col items-center justify-center text-center",
         sm ? "py-10 px-4" : "py-16 px-6",
+        animated && "animate-fade-up",
         className
       )}
       {...props}

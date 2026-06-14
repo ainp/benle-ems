@@ -1,4 +1,6 @@
 "use client";
+import { Building2 } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 /**
  * 加盟商管理 — 列表页（M2.3 B 方案重构）
@@ -102,8 +104,8 @@ export default function FranchiseOrganizationsPage() {
             <TableBody>
               {orgs.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
-                    暂无加盟商，点击右上角「新增加盟商」开始
+                  <TableCell colSpan={9} className="p-0">
+                    <EmptyState size="sm" icon={Building2} title="暂无加盟商" description="点击右上角「新增加盟商」开始" />
                   </TableCell>
                 </TableRow>
               ) : orgs.map((o) => (

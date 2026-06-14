@@ -1,6 +1,8 @@
 "use client";
 
+import { CalendarRange } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import type { HeatmapChartProps } from "./types";
 
@@ -41,7 +43,7 @@ export function HeatmapChart({ title, data, loading }: HeatmapChartProps) {
       )}
       <CardContent className={cn(loading && "animate-pulse opacity-50")}>
         {sorted.length === 0 ? (
-          <p className="text-center text-sm text-muted-foreground py-4">暂无数据</p>
+          <EmptyState size="sm" icon={CalendarRange} title="暂无数据" />
         ) : (
           <div className="grid grid-flow-col grid-rows-7 gap-0.5">
             {sorted.map((cell) => (

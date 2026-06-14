@@ -28,6 +28,7 @@ import {
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { Building2, AlertCircle } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 interface CampusRow {
   id: string;
@@ -169,10 +170,13 @@ export function CampusesTab({ orgId, orgName, isHQ }: Props) {
             <TableBody>
               {campuses.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                    {isHQ
-                      ? "HQ 名下暂无校区"
-                      : "该加盟商名下暂无校区，点击「+ 划入 HQ 校区」开始"}
+                  <TableCell colSpan={6} className="p-0">
+                    <EmptyState
+                      size="sm"
+                      icon={Building2}
+                      title={isHQ ? "HQ 名下暂无校区" : "该加盟商名下暂无校区"}
+                      description={isHQ ? undefined : "点击「+ 划入 HQ 校区」开始"}
+                    />
                   </TableCell>
                 </TableRow>
               ) : campuses.map((c) => (
@@ -212,7 +216,7 @@ export function CampusesTab({ orgId, orgName, isHQ }: Props) {
             <DialogTitle>从 HQ 划入校区到「{orgName}」</DialogTitle>
           </DialogHeader>
           {hqCampuses.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-4">HQ 名下暂无可划出校区</p>
+            <EmptyState size="sm" icon={Building2} title="HQ 名下暂无可划出校区" />
           ) : (
             <div className="max-h-96 overflow-y-auto rounded-lg border">
               <Table>

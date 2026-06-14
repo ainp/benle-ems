@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Bell } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
@@ -84,7 +85,7 @@ export function NotificationBell() {
         </div>
         <div className="max-h-[420px] overflow-y-auto">
           {previews.length === 0 ? (
-            <div className="px-4 py-10 text-center text-sm text-muted-foreground">暂无消息</div>
+            <EmptyState size="sm" icon={Bell} title="暂无消息" />
           ) : (
             previews.map((n) => (
               <Link

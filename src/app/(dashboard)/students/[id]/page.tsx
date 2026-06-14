@@ -7,9 +7,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import {
-  ArrowLeft, User, BookOpen, ShoppingCart, Clock, CalendarCheck, Award, Banknote, QrCode, CheckCircle, Loader2, ArrowRightLeft,
-} from "lucide-react";
+import { ArrowLeft, User, BookOpen, ShoppingCart, Clock, CalendarCheck, Award, Banknote, QrCode, CheckCircle, Loader2, ArrowRightLeft, Target } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { format } from "date-fns";
 import { formatMoney } from "@/lib/money";
 import { getGradeDisplay } from "@/lib/grade-data";
@@ -345,7 +344,7 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
               </CardContent>
             </Card>
           ) : (
-            <p className="py-8 text-center text-muted-foreground">暂无关联线索</p>
+            <EmptyState size="sm" icon={Target} title="暂无关联线索" />
           )}
         </TabsContent>
 
@@ -389,7 +388,7 @@ export default function StudentDetailPage({ params }: { params: Promise<{ id: st
               ))}
             </div>
           ) : (
-            <p className="py-8 text-center text-muted-foreground">暂无勋章记录</p>
+            <EmptyState size="sm" icon={Award} title="暂无勋章记录" />
           )}
         </TabsContent>
       </Tabs>

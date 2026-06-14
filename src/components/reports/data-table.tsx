@@ -1,6 +1,7 @@
 "use client";
 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import type { ReportTableProps } from "./types";
 
@@ -13,6 +14,7 @@ export function ReportDataTable<T extends object>({
   columns,
   loading,
   emptyText = "暂无数据",
+  emptyIcon,
 }: ReportTableProps<T>) {
   return (
     <div className={cn("rounded-lg border overflow-y-auto", loading && "animate-pulse opacity-50")} style={{ maxHeight: "calc(100vh - 300px)" }}>
@@ -29,8 +31,8 @@ export function ReportDataTable<T extends object>({
         <TableBody>
           {rows.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={columns.length} className="text-center text-muted-foreground py-6">
-                {emptyText}
+              <TableCell colSpan={columns.length} className="p-0">
+                <EmptyState size="sm" icon={emptyIcon} title={emptyText} />
               </TableCell>
             </TableRow>
           ) : (

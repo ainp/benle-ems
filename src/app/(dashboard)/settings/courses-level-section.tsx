@@ -1,4 +1,6 @@
 "use client";
+import { Layers } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -114,7 +116,7 @@ export function CoursesLevelSection() {
           </TableHeader>
           <TableBody>
             {levels.length === 0 ? (
-              <TableRow><TableCell colSpan={5} className="text-center py-6 text-muted-foreground">暂无级别</TableCell></TableRow>
+              <TableRow><TableCell colSpan={5} className="p-0"><EmptyState size="sm" icon={Layers} title="暂无级别" /></TableCell></TableRow>
             ) : levels.map((lv) => (
               <TableRow key={lv.id}>
                 <TableCell>{lv.sort}</TableCell>

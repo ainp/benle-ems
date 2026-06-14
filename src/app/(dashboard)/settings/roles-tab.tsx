@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { Pencil } from "lucide-react";
+import { Pencil, ShieldCheck } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { useAuth } from "@/hooks/use-auth";
 import type { RoleRow } from "./settings-types";
 import { RoleEditDialog } from "./role-edit-dialog";
@@ -43,7 +44,7 @@ export function RolesTab() {
             </TableHeader>
             <TableBody>
               {roles.length === 0 ? (
-                <TableRow><TableCell colSpan={4} className="text-center py-8 text-muted-foreground">暂无角色</TableCell></TableRow>
+                <TableRow><TableCell colSpan={4} className="p-0"><EmptyState size="sm" icon={ShieldCheck} title="暂无角色" /></TableCell></TableRow>
               ) : roles.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-medium">{r.name}</TableCell>

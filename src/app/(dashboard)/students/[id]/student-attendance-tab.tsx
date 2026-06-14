@@ -1,4 +1,6 @@
 "use client";
+import { ClipboardCheck } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -11,7 +13,7 @@ interface Props {
 
 export function StudentAttendanceTab({ attendances }: Props) {
   if (attendances.length === 0) {
-    return <p className="py-8 text-center text-muted-foreground">暂无考勤记录</p>;
+    return <EmptyState size="sm" icon={ClipboardCheck} title="暂无考勤记录" />;
   }
 
   return (

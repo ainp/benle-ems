@@ -8,6 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArrowLeft, Plus, Calendar, XCircle, Pencil, CalendarPlus, ClipboardCheck, Eye, BookOpen, FileCheck } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { DepartedUserCell } from "@/components/departed-user-cell";
@@ -251,10 +252,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
           </div>
 
           {schedules.length === 0 ? (
-            <div className="text-center py-8">
-              <Calendar className="mx-auto h-10 w-10 text-muted-foreground/50" />
-              <p className="mt-2 text-muted-foreground">暂无排课记录</p>
-            </div>
+            <EmptyState size="sm" icon={Calendar} title="暂无排课记录" />
           ) : (
             <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
               <Table>
@@ -348,10 +346,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
 
         <TabsContent value="remedials" className="space-y-4">
           {remedials.length === 0 ? (
-            <div className="text-center py-8">
-              <CalendarPlus className="mx-auto h-10 w-10 text-muted-foreground/50" />
-              <p className="mt-2 text-muted-foreground">暂无补课记录</p>
-            </div>
+            <EmptyState size="sm" icon={CalendarPlus} title="暂无补课记录" />
           ) : (
             <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
               <Table>

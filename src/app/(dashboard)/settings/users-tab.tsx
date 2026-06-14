@@ -1,4 +1,6 @@
 "use client";
+import { Users, SearchX } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
@@ -193,7 +195,7 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
             </TableHeader>
             <TableBody>
               {users.length === 0 ? (
-                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">{hasActiveFilter ? "没有符合条件的用户" : "暂无用户"}</TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className="p-0"><EmptyState size="sm" icon={hasActiveFilter ? SearchX : Users} title={hasActiveFilter ? "没有符合条件的用户" : "暂无用户"} description={hasActiveFilter ? "试试调整筛选条件" : undefined} /></TableCell></TableRow>
               ) : users.map((u) => {
                 const isHighlight = highlightUserId === u.id;
                 return (

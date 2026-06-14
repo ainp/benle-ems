@@ -1,4 +1,6 @@
 "use client";
+import { Landmark } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 // 监管核对标签页组件
 
@@ -53,7 +55,7 @@ export function SuperviseTab({
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : supervises.length === 0 ? (
-        <p className="text-center text-muted-foreground py-8">暂无监管支付记录</p>
+        <EmptyState size="sm" icon={Landmark} title="暂无监管支付记录" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>

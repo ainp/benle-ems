@@ -1,4 +1,6 @@
 "use client";
+import { School } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -76,7 +78,7 @@ export function SchoolsTab() {
             </TableHeader>
             <TableBody>
               {schools.length === 0 ? (
-                <TableRow><TableCell colSpan={5} className="text-center py-8 text-muted-foreground">暂无已启用学校，点击「添加学校」从字典中启用</TableCell></TableRow>
+                <TableRow><TableCell colSpan={5} className="p-0"><EmptyState size="sm" icon={School} title="暂无已启用学校" description="点击「添加学校」从字典中启用" /></TableCell></TableRow>
               ) : schools.map((cs) => (
                 <TableRow key={cs.id}>
                   <TableCell className="font-medium">{cs.schoolDict.name}</TableCell>

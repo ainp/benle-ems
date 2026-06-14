@@ -8,6 +8,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { Calendar, XCircle } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { DepartedUserCell } from "@/components/departed-user-cell";
 import { ScheduleRow, SCHEDULE_STATUS } from "./types";
 
@@ -28,10 +29,7 @@ export function ScheduleTable({
 }: ScheduleTableProps) {
   if (schedules.length === 0) {
     return (
-      <div className="text-center py-8">
-        <Calendar className="mx-auto h-10 w-10 text-muted-foreground/50" />
-        <p className="mt-2 text-muted-foreground">暂无排课记录</p>
-      </div>
+      <EmptyState size="sm" icon={Calendar} title="暂无排课记录" />
     );
   }
 

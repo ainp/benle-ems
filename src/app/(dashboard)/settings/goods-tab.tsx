@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { Package } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -70,7 +72,7 @@ export function GoodsTab() {
             </TableHeader>
             <TableBody>
               {goods.length === 0 ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">暂无商品</TableCell></TableRow>
+                <TableRow><TableCell colSpan={7} className="p-0"><EmptyState size="sm" icon={Package} title="暂无商品" /></TableCell></TableRow>
               ) : goods.map((g) => (
                 <TableRow key={g.id}>
                   <TableCell className="font-medium">{g.name}</TableCell>

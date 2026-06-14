@@ -18,6 +18,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { Download, FileDown, RefreshCw } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "sonner";
 
 interface DataExportJobRow {
@@ -181,8 +182,8 @@ export function DataExportTab({ orgId, orgStatus, isHQ }: Props) {
             <TableBody>
               {rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-8 text-muted-foreground">
-                    暂无导出任务
+                  <TableCell colSpan={10} className="p-0">
+                    <EmptyState size="sm" icon={Download} title="暂无导出任务" />
                   </TableCell>
                 </TableRow>
               ) : rows.map((r) => {

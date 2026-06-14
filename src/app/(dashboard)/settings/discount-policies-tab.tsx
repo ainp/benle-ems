@@ -1,4 +1,6 @@
 "use client";
+import { BadgePercent } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
@@ -187,7 +189,7 @@ export function DiscountPoliciesTab() {
             </TableHeader>
             <TableBody>
               {filtered.length === 0 ? (
-                <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">暂无{businessTypeLabels[activeTab]}政策</TableCell></TableRow>
+                <TableRow><TableCell colSpan={9} className="p-0"><EmptyState size="sm" icon={BadgePercent} title={`暂无${businessTypeLabels[activeTab]}政策`} /></TableCell></TableRow>
               ) : filtered.map((p) => (
                 <TableRow key={p.id}>
                   <TableCell>{p.sort}</TableCell>

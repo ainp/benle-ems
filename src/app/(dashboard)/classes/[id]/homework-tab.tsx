@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Plus, BookOpen, Eye, Pencil, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "sonner";
 import { HomeworkCreateDialog, type HomeworkEditData } from "./homework-create-dialog";
 import { HomeworkDetailDialog, type HomeworkDetail } from "./homework-detail-dialog";
@@ -107,10 +108,7 @@ export function HomeworkTab({ classId, onCountChange }: HomeworkTabProps) {
       </div>
 
       {homeworks.length === 0 ? (
-        <div className="text-center py-8">
-          <BookOpen className="mx-auto h-10 w-10 text-muted-foreground/50" />
-          <p className="mt-2 text-muted-foreground">暂无作业</p>
-        </div>
+        <EmptyState size="sm" icon={BookOpen} title="暂无作业" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>

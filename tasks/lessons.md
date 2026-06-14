@@ -3216,3 +3216,13 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 - **CJK-aware 排版纪律（两 taste-skill 的字距建议都偏拉丁，照搬会坑中文）**：负字距（tracking-tight）是给**大号拉丁 display / 纯数字**的"分量感"，**绝不能套到中文标题**（汉字本就方正，负字距挤压可读性差）。落地：CardTitle/DialogTitle/SheetTitle 的 `tracking-tight` → `tracking-normal`；只在 KPI 纯数字（stat-card/donut）加 `tracking-tight`。行高反向：大号数字/标题收紧（leading-tight/none），**中文长描述放宽**（CardDescription/EmptyState/Callout 加 `leading-relaxed` ≈1.6，中文阅读更舒适）。
 - **批量改 className 别用 sed 裸替换**：`s/tabular-nums/tabular/g` 会误伤服务端 PDF 的 `font-variant-numeric: tabular-nums`（变非法 CSS）。用 node 按 class 令牌边界（前后引号/空格）精准替换且**只限 .tsx**，排除 .ts 服务端 CSS 字符串与注释。（本案 sed 因路径含括号侥幸失败，才没酿成 PDF 报表 CSS 损坏。）
 - **改字体资产前先源头证伪、再带正确选项回去重选**：用户初选"重建 Nunito 恢复特性"，实测证伪后**没硬着头皮糊**，而是带 JBMono/Plex/Geist 三候选实测对比（唯 JBMono 同时满足斜杠零+对齐）回去让用户重新拍板。关联 [[lessons #146]]（七牛直签）同属"动手前先实测真实产物而非信印象"。
+
+### #296 — 全站空态地毯式清扫（档2）：杠杆点 + 克制判断 + 复用既有动效，别给少数派发明新写法
+2026-06-14。用 taste-skill（redesign + minimalist）把全站 ~90 处各写各的裸 `<p>暂无xx</p>` 收敛到统一 `<EmptyState>`（采用 9→67 文件，61 源文件改动）。
+- **杠杆点优先（1 改惠及 N）**：动手前先找"已有统一入口"的共享组件——本案 `emptyText` prop 经 reports `data-table` + home `data-list/today-schedule` 惠及 20+ 调用方，`components/data-table/data-table.tsx` 的默认兜底惠及全部 CRUD 列表页。升级这几处组件的**渲染**（加 `emptyIcon` 可选 + 包成 EmptyState），调用方零改动受益。先做杠杆再做长尾，省一半工作量。
+- **"全量清扫"≠ 无脑 1:1 替换**：90 处里只有 ~56 是**真列表/表格/Tab 空态**该升级；其余是①正向状态（`✅ 暂无冲突`、`暂无待办` badge）②字段级内联（下拉 SelectItem、typeahead 结果、紧凑 picker、表单提示）③**0 引用死文件**（students/[id]/tab-* 被 student-*-tab 取代）。给这些套带图标圆底的大组件就是 v1"铺太满"翻车。**逐处判断该不该转**，并在 plan 里显式列"明确不做"。死文件遵 [[lessons #292]] 不删但也不浪费打磨。
+- **复用既有动效，别发明新 keyframe**：用户要"minimalist 入场动效"，全仓已有 `animate-fade-up`（globals.css，opacity+translateY 12px，cubic-bezier(0.16,1,0.3,1)，带 prefers-reduced-motion 兜底）——直接复用并加 `animated` 可关 prop，比新写一个 keyframe 更克制、更一致（match surrounding code）。
+- **skill 建议要按项目裁剪（再次印证 [[lessons #295]]）**：两 taste-skill 都明令"弃用 Lucide 图标库"，但 redesign 自身铁律是"不迁移库/不破坏功能/小步可审"，全仓 lucide-react——**坚决不换**，照搬即巨幅 scope creep。取其"empty state 是 finished 的关键 / 文案句子化无感叹号 / 真空 vs 筛选分流 / 克制配色"。
+- **批量机械替换用"显式逐文件精确全行 codemod"，不用 sed 裸替换（[[lessons #295]] 同款纪律）**：Node 脚本里每条都是完整全行 search/replace + 显式 icon 映射 + import 插入逻辑（ensureLucide 合并已有 import / ensureEmptyState 幂等），命中失败即报错退出。多行 div+icon 块用 Edit 工具精确替换（保留缩进）。比 sed 安全、可审、可复跑。
+- **空态验证陷阱：默认 tab/默认筛选决定看到哪个空态**。remedials 默认是「待安排」tab（`暂无待安排补课`），目标空态「暂无补课记录」在「已安排补课」tab——Playwright 直接搜索定位失败，要先 `getByRole("tab").click()` 切 tab。验证脚本断言要覆盖**新维度**：除标题+svg+muted圆底外，加 `rootClass.includes("animate-fade-up")` 证明动效真挂上（对照 [[lessons #295]]"验证要覆盖全部约束维度"）。
+- **块替换会净删行**：把 4 行 `<div className="text-center py-8"><Icon/><p/></div>` 换成 1 行 `<EmptyState/>`，61 文件净 +260/-133；删的是重复样板，正是收敛的价值。关联 [[lessons #138]]（maxHeight 滚动盒 + EmptyState size sm 在表格 colSpan 内用 p-0 让其完整呈现）。

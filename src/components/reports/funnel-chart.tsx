@@ -1,6 +1,8 @@
 "use client";
 
+import { Filter } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import type { FunnelChartProps } from "./types";
 
@@ -19,7 +21,7 @@ export function FunnelChart({ title, data, showRate, loading }: FunnelChartProps
         </CardHeader>
       )}
       <CardContent className={cn("space-y-2", loading && "animate-pulse opacity-50")}>
-        {data.length === 0 && <p className="text-center text-sm text-muted-foreground py-4">暂无数据</p>}
+        {data.length === 0 && <EmptyState size="sm" icon={Filter} title="暂无数据" />}
         {data.map((stage, i) => {
           const widthPct = (stage.value / max) * 100;
           const prev = i > 0 ? data[i - 1] : null;

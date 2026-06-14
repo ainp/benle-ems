@@ -11,6 +11,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { Search, CalendarClock, Pencil, CheckCircle, XCircle } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
@@ -205,10 +206,7 @@ export default function RemedialsPage() {
       {loading && remedials.length === 0 ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : !loading && remedials.length === 0 ? (
-        <div className="text-center py-16">
-          <CalendarClock className="mx-auto h-12 w-12 text-muted-foreground/50" />
-          <p className="mt-4 text-muted-foreground">暂无补课记录</p>
-        </div>
+        <EmptyState icon={CalendarClock} title="暂无补课记录" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>

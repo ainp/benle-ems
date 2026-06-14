@@ -12,6 +12,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { Search, CalendarClock, CalendarPlus } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { usePaginatedFetch } from "@/hooks/use-fetch";
 import { PENDING_REMEDIAL_DEFAULT_RECENT_DAYS } from "@/schemas/class";
 import { BatchRemedialDialog, type PendingItem } from "./batch-remedial-dialog";
@@ -154,11 +155,11 @@ export function PendingTab({ campusId, onChanged, onSwitchToScheduled }: Props) 
       {loading && rows.length === 0 ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : !loading && rows.length === 0 ? (
-        <div className="text-center py-16">
-          <CalendarClock className="mx-auto h-12 w-12 text-muted-foreground/50" />
-          <p className="mt-4 text-muted-foreground">暂无待安排补课</p>
-          {pendingClassCount > 0 && (
-            <div className="mt-3 space-y-2">
+        <EmptyState
+          icon={CalendarClock}
+          title="暂无待安排补课"
+          action={pendingClassCount > 0 ? (
+            <div className="space-y-2">
               <p className="text-sm text-muted-foreground">
                 所有缺课记录已安排补课，当前有 <strong className="text-foreground">{pendingClassCount}</strong> 条待上课
               </p>
@@ -168,8 +169,8 @@ export function PendingTab({ campusId, onChanged, onSwitchToScheduled }: Props) 
                 </Button>
               )}
             </div>
-          )}
-        </div>
+          ) : undefined}
+        />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>

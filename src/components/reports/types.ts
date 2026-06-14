@@ -4,6 +4,7 @@
  */
 
 import type * as React from "react";
+import type { LucideIcon } from "lucide-react";
 
 export interface StatCardProps {
   label: string;
@@ -83,6 +84,8 @@ export interface ReportTableProps<T> {
   columns: ReportTableColumn<T>[];
   loading?: boolean;
   emptyText?: string;
+  /** 空态图标（不传则仅文案，布局一致）。 */
+  emptyIcon?: LucideIcon;
 }
 
 export type ExportFormat = "csv" | "xlsx" | "pdf";

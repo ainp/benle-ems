@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
-import { Plus, Trash2, ToggleLeft, ToggleRight } from "lucide-react";
+import { Plus, Trash2, ToggleLeft, ToggleRight, QrCode } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { QrCodeFormDialog } from "./qr-code-form-dialog";
@@ -92,7 +93,7 @@ export function QrCodesTab() {
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : list.length === 0 ? (
-        <p className="text-center text-muted-foreground py-16">暂无应急码，请点击「新增应急码」添加</p>
+        <EmptyState size="sm" icon={QrCode} title="暂无应急码" description="点击右上角「新增应急码」添加" />
       ) : (
         <div className="space-y-6">
           {Object.entries(grouped).map(([campusId, group]) => (

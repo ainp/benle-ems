@@ -8,6 +8,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { Search, Clock, Plus, History } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { useCampusStore } from "@/hooks/use-campus";
 import { formatMoney } from "@/lib/money";
@@ -96,10 +97,7 @@ export default function ClassHoursPage() {
       {loading && classHours.length === 0 ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : !loading && classHours.length === 0 ? (
-        <div className="text-center py-16">
-          <Clock className="mx-auto h-12 w-12 text-muted-foreground/50" />
-          <p className="mt-4 text-muted-foreground">暂无课时记录</p>
-        </div>
+        <EmptyState icon={Clock} title="暂无课时记录" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 300px)" }}>
           <Table>

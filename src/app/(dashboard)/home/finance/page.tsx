@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { FileCheck, RotateCcw, Scale, ShieldAlert } from "lucide-react";
+import { FileCheck, RotateCcw, Scale, ShieldAlert, PieChart } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { HomeHeader } from "@/components/home/home-header";
 import { StatCard } from "@/components/reports";
 import { TodoCard, PieDistribution, DataList } from "@/components/home/widgets";
@@ -74,7 +75,11 @@ export default function FinanceHomePage() {
         ) : (
           <div className="rounded-md border bg-card p-6">
             <h3 className="text-sm font-medium text-muted-foreground">本月三方支付占比</h3>
-            <p className="mt-8 text-center text-sm text-muted-foreground">{loading ? "加载中..." : "本月暂无入账记录"}</p>
+            {loading ? (
+              <p className="mt-8 text-center text-sm text-muted-foreground">加载中...</p>
+            ) : (
+              <EmptyState size="sm" icon={PieChart} title="本月暂无入账记录" />
+            )}
           </div>
         )}
 

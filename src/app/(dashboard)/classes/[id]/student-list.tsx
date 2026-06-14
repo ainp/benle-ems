@@ -7,6 +7,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { Plus, Trash2, Users } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { toast } from "sonner";
 import { EnrollStudentDialog } from "./enroll-student-dialog";
 import type { StudentRow } from "./class-detail-types";
@@ -61,11 +62,7 @@ export function StudentList({ classId, campusId, maxStudent, deduct, courseId, c
       </div>
 
       {students.length === 0 ? (
-        <div className="text-center py-8">
-          <Users className="mx-auto h-10 w-10 text-muted-foreground/50" />
-          <p className="mt-2 text-muted-foreground">暂无学生</p>
-          <p className="text-xs text-muted-foreground mt-1">点击上方按钮将学生加入班级</p>
-        </div>
+        <EmptyState size="sm" icon={Users} title="暂无学生" description="点击上方按钮将学生加入班级" />
       ) : (
         <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "calc(100vh - 360px)" }}>
           <Table>

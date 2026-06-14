@@ -1,9 +1,10 @@
 "use client";
 
-import { Clock, MapPin, Users } from "lucide-react";
+import { CalendarOff, Clock, MapPin, Users } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 
 export interface ScheduleItem {
@@ -42,7 +43,7 @@ export function TodaySchedule({ title = "今日课表", items, emptyText = "今�
       </CardHeader>
       <CardContent className="pt-0">
         {items.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">{emptyText}</p>
+          <EmptyState size="sm" icon={CalendarOff} title={emptyText} />
         ) : (
           <ul className="space-y-2">
             {items.map((item) => {

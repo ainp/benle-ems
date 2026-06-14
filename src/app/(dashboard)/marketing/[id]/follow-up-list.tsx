@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Plus, Phone, MessageCircle, MapPin, Users } from "lucide-react";
+import { EmptyState } from "@/components/ui/empty-state";
 import { format } from "date-fns";
 import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { FollowUpFormDialog } from "./follow-up-form-dialog";
@@ -69,7 +70,7 @@ export function FollowUpList({ leadId, studentId, campusId }: FollowUpListProps)
       {loading ? (
         <p className="text-center text-muted-foreground py-8">加载中...</p>
       ) : data.length === 0 ? (
-        <p className="text-center text-muted-foreground py-8">暂无沟通记录</p>
+        <EmptyState size="sm" icon={MessageCircle} title="暂无沟通记录" />
       ) : (
         <div className="space-y-3">
           {data.map((item) => (
