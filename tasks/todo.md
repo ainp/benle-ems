@@ -3963,4 +3963,50 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ① 两页预填改编码转码：`gender===1→表单1(男), ===2→表单0(女), 0/null 不预填`
 - [x] ② 性别 SelectTrigger 加 `id="studentGender"` 便于验证预填
 - [x] ③ verify 加断言「DB gender=2(女)→预填女」→ **dev 10/10 全绿**
-- [ ] ④ commit+push → prod ssh-deploy → prod 端到端（梁熙悦 gender=2 预填女）+ lessons #293 更新
+- [x] ④ `5ec7ef6` commit+push → prod ssh-deploy（清 440MB）→ **prod 端到端 10/10 全绿**（梁熙悦 gender=2 → 预填「女」+ 全链路 toast/滚动/不卡）+ lessons #293 更新。Codex 二次复审闭环 ✅
+
+---
+
+## #294 字体排版细节打磨（leading / tracking / slashed-zero）—— Phase 1 规划中
+
+> 用户要求用 taste-skill 的 `redesign-existing-projects` + `minimalist-ui` 做三项微观打磨：行高 leading、标题字间距 tracking、数字场景 slashed-zero。两 skill 已加载，CJK-aware 是本次核心约束（两 skill 的字距/字号建议偏拉丁/编辑体，绝不可让中文渲染变差）。
+
+### 勘查结论（已取证）
+- 设计系统成熟：globals.css 单一令牌源，品牌色/WCAG/圆角/阴影齐备；body 已全局 `font-variant-numeric: tabular-nums`；`tabular-nums` 散布 73 处、`font-mono` 90 处、`tracking-` 仅 4 处、`leading-` 15 处、`slashed-zero` **0 处**。
+- **⚠️ 根因级发现（fontkit 实测）**：`src/app/fonts/` 的 Nunito 子集（每个 16KB，与 @fontsource 原始分发字节相同）GSUB 特性仅 `calt ccmp dnom frac liga numr kern mark mkmk`——**缺 `tnum` 且缺 `zero`**；Noto Sans SC 子集仅 CJK 特性（vert/palt/kern…）也无 tnum/zero。
+  - 后果①：全站 `tabular-nums`（73 处 + body）对 Nunito 数字是**空操作**——金额/报表"等宽对齐"是潜伏假象。
+  - 后果②：slashed-zero 在 sans 字体上**无法实现**。
+  - 注：编号/ID 走 `font-mono`（系统等宽栈 SF Mono 点心零 / Consolas 斜杠零）已天然区分 0/O，订单号场景实质已有 disambiguation。
+
+### 三轨方案
+- **Track 1 行高 leading（纯 CSS · 零风险 · CJK-aware）**：大号数字/标题收紧（home-header h1 / donut text-3xl / stat-card text-2xl → leading-tight/none）；中文长文本放宽（CardDescription / EmptyState.description / callout / hint → leading-relaxed ~1.6）。落点在共享组件层，一改全站。
+- **Track 2 标题字距 tracking（纯 CSS · 低风险 · CJK-vs-Latin 分治）**：大号纯拉丁数字 KPI → tracking-tight 给"分量感"；CardTitle 现 `tracking-tight` 对中文标题略挤，评估回退 normal；小号 uppercase 拉丁标签 → tracking-wide（本系统中文标签多，适用面窄，按需）。
+- **Track 3 slashed-zero（需先补字体地基 · gating 决策）**：
+  - A 治本·重建 Nunito 子集：恢复 `tnum` + 注入 `zero`（同字形零文字视觉变化，顺带修复 73 处 tabular-nums 真生效 + 解锁 slashed-zero）。需字体构建（pyftsubset 或改用保留特性的 variable woff2，机制执行时定）。
+  - B 数字场景走等宽栈：定义显式 `--font-mono`，需区分/对齐处加 `font-mono`（系统 mono 原生 tabular + 区分零）。零新资产；但数字视觉变 mono，不修复 sans 正文数字对齐。
+  - C 本轮跳过 slashed-zero，只交付 Track 1+2，字体地基单列后续项。
+
+### ⚠️ 关键修正（源头证伪 Option A）
+- fontkit 实测**上游完整 Nunito[wght].ttf**：特性 `aalt calt case ccmp dnom frac liga numr onum ordn salt sinf ss01 ss02 subs sups kern mark mkmk`——**本身就无 `tnum`、无 `zero`**（非 @fontsource 剥除，Nunito 设计上没有）。
+- 故 Option A（重建 Nunito 子集恢复特性）**物理不可行**；73 处 tabular-nums 用 Nunito 是**永久无解空操作**。
+- 候选实测：JetBrains Mono(zero✅, 等宽天然对齐) / IBM Plex Sans(zero✅, tnum❌) / Geist(tnum✅, zero❌)。唯 **JBMono 同时满足斜杠零+真对齐**。
+- 工具链已验证：`subset-font`(harfbuzzjs wasm，无 native 编译) 把上游 JBMono subset→woff2 **保留 `zero`**，ASCII+财务符号 28.3KB（可再 drop cv##/ss## 减重）。
+
+### ✅ 用户最终决策（2026-06-13）
+- 范围：**Track 1 + 2 + 3 全做**
+- Track 3 机制：**A′ 自托 JetBrains Mono**
+- 应用广度：**所有数字含 KPI 大号**（编号/ID + 金额/报表 + 首页 KPI/达成率/百分比 统一 mono+tabular+slashed-zero）
+
+### 执行清单
+- [x] ① 构建 JBMono 子集：`scripts/build-numeric-font.mjs`（pin JBMono v2.304 variable → subset-font instance wght 400/500/600/700 → subset ASCII+¥€£ → woff2，各 ~19KB，fontkit 复检全含 `zero`）
+- [x] ② `layout.tsx`：新增 JBMono `localFont`（`--font-jetbrains-mono`，display swap）；Nunito/NotoSC 不动
+- [x] ③ `globals.css`：`@theme` 加 `--font-mono: var(--font-jetbrains-mono), ui-monospace, …, "Noto Sans SC", monospace`（CJK 兜底）；`@utility tabular { font-family:var(--font-mono); font-variant-numeric:tabular-nums slashed-zero }`；base 加 `.font-mono{ font-variant-numeric:slashed-zero }`（90 处编号自动斜杠零）；body 全局 tabular-nums 保留作无害默认（注释已修正为 no-op 真相）
+- [x] ④ 数字场景接通：72 处 className `tabular-nums` → `tabular`（22 文件，精准 node 脚本排除 3 个 PDF service 的 CSS 属性 + layout 注释）；KPI 大号 stat-card/donut/home-header 补 leading/tracking
+- [x] ⑤ Track 1 leading：CardTitle/Dialog/SheetTitle `leading-none`→`leading-tight`（多行中文标题防挤）；CardDescription/Dialog/SheetDescription/EmptyState.desc/Callout 加 `leading-relaxed`；KPI 数字 `leading-tight/none`
+- [x] ⑥ Track 2 tracking：三个 Title `tracking-tight`→`tracking-normal`（CJK-aware 去负字距）；KPI 纯拉丁数字 stat-card/donut 加 `tracking-tight`
+- [x] ⑦ 验证全绿：tsc 0 错 + next build「Compiled successfully 15.7s」+ 容器重建 healthy + `verify-numeric-typography-dev.mjs` 全绿（font 链/4 face loaded/.tabular 计算样式/font-mono 斜杠零/**slashed-zero 像素铁证 off≠on**/KPI 字距 -0.6px）+ glyph 矢量证 default=点心零·zero=斜杠零 + 前后对比图(O/0 可区分·列对齐) + 真实 finance/home 页截图无破坏
+- [x] ⑧ `subset-font@^2.5.0` 登记 devDependencies（纯 JS/wasm，10 依赖，alpine 安全，仅手动 regen 用）；`.cache/` 入 gitignore；临时 spike 依赖(geist/@fontsource-variable) 仅在 node_modules 未入 package.json
+
+### 关键修正记录
+- ⚠️ 二次证伪：JBMono 默认零是**点心零**(3 轮廓·dot)，`zero` 特性才是**斜杠零**(slash)。CSS `slashed-zero`→触发 `zero`→斜杠，正确。首版小缩略图误判"无斜杠"，放大矢量轮廓 + 像素 diff 双重证实。
+- ⚠️ subset sweep 第一版 sed 因路径含括号失败（实为侥幸——否则会把 PDF service 的 `font-variant-numeric: tabular-nums` 误改成非法 CSS）；改 node 精准令牌替换 + 仅 .tsx。

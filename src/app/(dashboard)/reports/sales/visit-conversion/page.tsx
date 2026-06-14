@@ -77,9 +77,9 @@ export default function VisitConversionPage() {
           rows={data?.bySource ?? []}
           columns={[
             { key: "label", label: "来源" },
-            { key: "visitCount", label: "到访数", className: "text-right tabular-nums" },
-            { key: "convertedCount", label: "转化数", className: "text-right tabular-nums" },
-            { key: "conversionRate", label: "转化率", className: "text-right tabular-nums", render: (r) => `${r.conversionRate.toFixed(1)}%` },
+            { key: "visitCount", label: "到访数", className: "text-right tabular" },
+            { key: "convertedCount", label: "转化数", className: "text-right tabular" },
+            { key: "conversionRate", label: "转化率", className: "text-right tabular", render: (r) => `${r.conversionRate.toFixed(1)}%` },
           ]}
           loading={loading}
           emptyText="该时段无到访记录"
@@ -92,9 +92,9 @@ export default function VisitConversionPage() {
           rows={data?.bySales ?? []}
           columns={[
             { key: "label", label: "销售" },
-            { key: "visitCount", label: "到访数", className: "text-right tabular-nums" },
-            { key: "convertedCount", label: "转化数", className: "text-right tabular-nums" },
-            { key: "conversionRate", label: "转化率", className: "text-right tabular-nums", render: (r) => `${r.conversionRate.toFixed(1)}%` },
+            { key: "visitCount", label: "到访数", className: "text-right tabular" },
+            { key: "convertedCount", label: "转化数", className: "text-right tabular" },
+            { key: "conversionRate", label: "转化率", className: "text-right tabular", render: (r) => `${r.conversionRate.toFixed(1)}%` },
           ]}
           loading={loading}
           emptyText="该时段无到访记录"

@@ -53,7 +53,7 @@ export function EmptyState({
       )}
       <p className={cn("font-medium text-foreground", sm ? "text-sm" : "text-base")}>{title}</p>
       {description && (
-        <p className={cn("text-muted-foreground mt-1", sm ? "text-xs max-w-xs" : "text-sm max-w-sm")}>
+        <p className={cn("text-muted-foreground mt-1 leading-relaxed", sm ? "text-xs max-w-xs" : "text-sm max-w-sm")}>
           {description}
         </p>
       )}

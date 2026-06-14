@@ -71,12 +71,12 @@ export default function SalesDashboardPage() {
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-md border p-4 space-y-1">
             <p className="text-xs text-muted-foreground">招新业绩</p>
-            <p className="text-2xl font-semibold tabular-nums">{yuan(mr.newAmount)}</p>
+            <p className="text-2xl font-semibold tabular">{yuan(mr.newAmount)}</p>
             <p className="text-xs text-muted-foreground">{mr.newCount} 单 / 客单价 {mr.newCount > 0 ? yuan(Math.round(mr.newAmount / mr.newCount)) : "—"}</p>
           </div>
           <div className="rounded-md border p-4 space-y-1">
             <p className="text-xs text-muted-foreground">续费业绩</p>
-            <p className="text-2xl font-semibold tabular-nums">{yuan(mr.renewAmount)}</p>
+            <p className="text-2xl font-semibold tabular">{yuan(mr.renewAmount)}</p>
             <p className="text-xs text-muted-foreground">{mr.renewCount} 单 / 客单价 {mr.renewCount > 0 ? yuan(Math.round(mr.renewAmount / mr.renewCount)) : "—"}</p>
           </div>
         </div>

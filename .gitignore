@@ -76,3 +76,6 @@ tests/explore/
 # Claude Code
 .claude/
 scripts/migrate-legacy/_review/
+
+# 字体构建缓存（源 TTF，可由 scripts/build-numeric-font.mjs 重下）
+.cache/

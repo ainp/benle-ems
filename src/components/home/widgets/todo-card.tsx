@@ -48,7 +48,7 @@ export function TodoCard({ label, count, hint, icon: Icon, cta, onClick, tone = 
       <CardContent>
         <div className="flex items-end justify-between">
           <div>
-            <div className={cn("text-3xl font-semibold tabular-nums", showAlert && TONE_TEXT[tone])}>
+            <div className={cn("text-3xl font-semibold tabular", showAlert && TONE_TEXT[tone])}>
               {loading ? "—" : count}
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{hint ?? (count > 0 ? "请尽快处理" : "暂无待办")}</p>

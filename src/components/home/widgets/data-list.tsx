@@ -68,7 +68,7 @@ export function DataList({ title, items, emptyText = "暂无数据", loading, mo
                     {item.badge.label}
                   </Badge>
                 )}
-                {item.trailing && <span className="text-xs text-muted-foreground tabular-nums">{item.trailing}</span>}
+                {item.trailing && <span className="text-xs text-muted-foreground tabular">{item.trailing}</span>}
               </li>
             ))}
           </ul>

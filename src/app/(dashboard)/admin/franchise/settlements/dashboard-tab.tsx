@@ -262,7 +262,7 @@ export function DashboardTab() {
             </CardHeader>
             <CardContent>
               <div className="flex items-baseline gap-1">
-                <span className={cn("text-2xl font-semibold tabular-nums px-1.5 rounded", k.tone ? TONE_BADGE[k.tone] : undefined)}>
+                <span className={cn("text-2xl font-semibold tabular px-1.5 rounded", k.tone ? TONE_BADGE[k.tone] : undefined)}>
                   {k.value}
                 </span>
                 {k.unit && <span className="text-xs text-muted-foreground">{k.unit}</span>}
@@ -355,7 +355,7 @@ export function DashboardTab() {
             <ul className="divide-y divide-border">
               {data.anomalyTimeline.map((a) => (
                 <li key={a.notificationId} className="py-3 flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-3">
-                  <span className="text-xs text-muted-foreground tabular-nums shrink-0 sm:w-32">
+                  <span className="text-xs text-muted-foreground tabular shrink-0 sm:w-32">
                     {new Date(a.createdAt).toLocaleString("zh-CN", { hour12: false })}
                   </span>
                   <span className="text-sm font-medium">

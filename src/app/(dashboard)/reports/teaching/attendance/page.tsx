@@ -63,12 +63,12 @@ export default function AttendanceHeatmapPage() {
           rows={cells}
           columns={[
             { key: "date", label: "日期" },
-            { key: "presentCount", label: "到课", className: "text-right tabular-nums" },
-            { key: "lateCount", label: "迟到", className: "text-right tabular-nums" },
-            { key: "leaveCount", label: "请假", className: "text-right tabular-nums" },
-            { key: "absentCount", label: "缺课", className: "text-right tabular-nums" },
-            { key: "total", label: "总人次", className: "text-right tabular-nums" },
-            { key: "attendanceRate", label: "出勤率", className: "text-right tabular-nums", render: (r) => `${r.attendanceRate.toFixed(1)}%` },
+            { key: "presentCount", label: "到课", className: "text-right tabular" },
+            { key: "lateCount", label: "迟到", className: "text-right tabular" },
+            { key: "leaveCount", label: "请假", className: "text-right tabular" },
+            { key: "absentCount", label: "缺课", className: "text-right tabular" },
+            { key: "total", label: "总人次", className: "text-right tabular" },
+            { key: "attendanceRate", label: "出勤率", className: "text-right tabular", render: (r) => `${r.attendanceRate.toFixed(1)}%` },
           ]}
           loading={loading}
           emptyText="该时段无考勤记录"

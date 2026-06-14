@@ -34,6 +34,13 @@
   --font-sans: var(--font-nunito), "Noto Sans SC", ui-sans-serif, system-ui,
     -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
 
+  /* 数字/编号字体（font-mono 工具类 + .tabular 工具类由此驱动）：
+   * JetBrains Mono（next/font 注入 --font-jetbrains-mono，自托管子集）接管 ASCII 数字/字母——
+   * 等宽天然列对齐 + `zero` 特性斜杠零（区分 0/O）；Nunito 源头无 tnum/zero 故数字场景改走此栈。
+   * 末端含 Noto Sans SC 兜底：mono span 里偶发中文（如「（编号）」全角括号）回退中文字体不乱。*/
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, "SFMono-Regular", "Menlo",
+    "Consolas", "Noto Sans SC", monospace;
+
   --color-background: hsl(0 0% 100%);
   --color-foreground: hsl(222.2 84% 4.9%);
   --color-card: hsl(0 0% 100%);
@@ -113,14 +120,27 @@
   --color-chart-5: hsl(22 78% 62%);
 }
 
+/* .tabular —— 数字展示场景统一出口（金额/报表/表格数字列/KPI/百分比/达成率）。
+ * 切到等宽栈 + 真等宽对齐 + 斜杠零。替代旧的「body 全局 tabular-nums」——后者因 Nunito
+ * 源头无 tnum 实为空操作（#294 fontkit 实测证伪），数字对齐从未真正生效。*/
+@utility tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums slashed-zero;
+}
+
 @layer base {
   * {
     @apply border-border;
   }
   body {
     @apply bg-background text-foreground font-sans;
-    /* 等宽数字：全站金额/报表/表格数字列纵向对齐（Nunito tnum）。
-     * 中文正文偶发数字一并等宽，视觉整齐无副作用。*/
+    /* 无害默认：保留全局 tabular-nums。注意正文字体 Nunito 源头无 tnum，对中文/拉丁正文实为 no-op
+     * （#294 已证），真正的等宽对齐 + 斜杠零走 .tabular 工具类（JBMono）。此处保留仅作向后兼容默认。*/
     font-variant-numeric: tabular-nums;
+  }
+  /* 凡走等宽栈的编号/ID/code（font-mono 工具类）一律斜杠零，跨平台稳定区分 0/O。
+   * 只作用于数字字形，编号里的字母/中文不受影响。与 .tabular 工具类同源能力（JBMono `zero`）。*/
+  .font-mono {
+    font-variant-numeric: slashed-zero;
   }
 }

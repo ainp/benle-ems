@@ -323,7 +323,7 @@ function UploadProgressBar({
           <div className="flex-1 min-w-[80px]">
             <Progress value={task.percent} className="h-2" />
           </div>
-          <span className="shrink-0 text-muted-foreground tabular-nums w-[36px] text-right">
+          <span className="shrink-0 text-muted-foreground tabular w-[36px] text-right">
             {task.percent}%
           </span>
           {task.stage !== "compressing" && (

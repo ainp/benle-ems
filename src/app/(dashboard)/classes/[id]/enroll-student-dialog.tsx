@@ -332,7 +332,7 @@ export function EnrollStudentDialog({
                             >
                               {formatSeasonBadge(p.season, p.seasonYear)}
                             </Badge>
-                            <span className="ml-auto tabular-nums">{p.periodHours - p.consumedHours}/{p.periodHours} 节</span>
+                            <span className="ml-auto tabular">{p.periodHours - p.consumedHours}/{p.periodHours} 节</span>
                             <PeriodStatusBadges p={p} />
                           </div>
                         );
@@ -359,7 +359,7 @@ export function EnrollStudentDialog({
                             {multi && (
                               <Badge variant="secondary" className="text-[10px] px-1.5">{row.sources.length} 笔订单</Badge>
                             )}
-                            <span className="ml-auto tabular-nums">{row.totalRemain}/{row.totalHours} 节</span>
+                            <span className="ml-auto tabular">{row.totalRemain}/{row.totalHours} 节</span>
                             {row.isMatch && <Badge className="text-[10px] px-1.5 bg-emerald-600 hover:bg-emerald-600">匹配</Badge>}
                           </div>
                           {multi && isRollingExpanded && (
@@ -367,7 +367,7 @@ export function EnrollStudentDialog({
                               {row.sources.map((p) => (
                                 <div key={p.id} className="flex items-center gap-2 text-[11px] text-muted-foreground py-0.5 px-2">
                                   <span className="font-mono opacity-60">#{p.id.slice(-6)}</span>
-                                  <span className="ml-auto tabular-nums">{p.periodHours - p.consumedHours}/{p.periodHours} 节</span>
+                                  <span className="ml-auto tabular">{p.periodHours - p.consumedHours}/{p.periodHours} 节</span>
                                   <PeriodStatusBadges p={p} />
                                 </div>
                               ))}

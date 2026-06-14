@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
  *
  *   <Callout tone="info" className="space-y-2"> ...任意内容... </Callout>
  */
-const calloutVariants = cva("rounded-md border p-3 text-sm", {
+const calloutVariants = cva("rounded-md border p-3 text-sm leading-relaxed", {
   variants: {
     tone: {
       info: "border-info-foreground/20 bg-info text-info-foreground",

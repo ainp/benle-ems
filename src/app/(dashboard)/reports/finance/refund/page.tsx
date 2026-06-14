@@ -95,11 +95,11 @@ export default function RefundReportPage() {
           rows={data?.byType ?? []}
           columns={[
             { key: "label", label: "类型" },
-            { key: "appliedCount", label: "申请", className: "text-right tabular-nums" },
-            { key: "appliedAmount", label: "申请金额", className: "text-right tabular-nums", render: (r) => yuan(r.appliedAmount) },
-            { key: "approvedCount", label: "通过", className: "text-right tabular-nums" },
-            { key: "executedCount", label: "执行", className: "text-right tabular-nums" },
-            { key: "executedAmount", label: "执行金额", className: "text-right tabular-nums", render: (r) => yuan(r.executedAmount) },
+            { key: "appliedCount", label: "申请", className: "text-right tabular" },
+            { key: "appliedAmount", label: "申请金额", className: "text-right tabular", render: (r) => yuan(r.appliedAmount) },
+            { key: "approvedCount", label: "通过", className: "text-right tabular" },
+            { key: "executedCount", label: "执行", className: "text-right tabular" },
+            { key: "executedAmount", label: "执行金额", className: "text-right tabular", render: (r) => yuan(r.executedAmount) },
           ]}
           loading={loading}
           emptyText="该时段无退款记录"

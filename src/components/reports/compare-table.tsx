@@ -36,7 +36,7 @@ export function CompareTable({ rows, columns, loading }: CompareTableProps) {
                 {columns.map((c) => {
                   const v = row.metrics[c.key] ?? 0;
                   return (
-                    <TableCell key={c.key} className="text-right tabular-nums">
+                    <TableCell key={c.key} className="text-right tabular">
                       {c.fmt ? c.fmt(v) : v.toLocaleString()}
                     </TableCell>
                   );

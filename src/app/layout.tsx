@@ -22,6 +22,20 @@ const nunito = localFont({
   ],
 });
 
+// JetBrains Mono（数字/编号场景）：next/font/local 自托管子集（scripts/build-numeric-font.mjs 产出）。
+// 引入原因——Nunito 源头无 tnum/zero，无法做等宽对齐与斜杠零；JBMono 等宽天然列对齐 +
+// `zero` 特性跨平台保证斜杠零（区分 0/O）。经 --font-mono token 接管全站 font-mono 与 .tabular 工具类。
+const jetbrainsMono = localFont({
+  variable: "--font-jetbrains-mono",
+  display: "swap",
+  src: [
+    { path: "./fonts/jetbrains-mono-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/jetbrains-mono-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/jetbrains-mono-latin-600-normal.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/jetbrains-mono-latin-700-normal.woff2", weight: "700", style: "normal" },
+  ],
+});
+
 export const metadata: Metadata = {
   title: {
     default: "EMS - 教务管理系统",
@@ -43,7 +57,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-CN" className={nunito.variable}>
+    <html lang="zh-CN" className={`${nunito.variable} ${jetbrainsMono.variable}`}>
       <body className="min-h-screen antialiased">
         {children}
         <Toaster

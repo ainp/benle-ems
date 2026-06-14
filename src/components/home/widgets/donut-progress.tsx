@@ -58,19 +58,19 @@ export function DonutProgress({
             </PieChart>
           </ResponsiveContainer>
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-            <span className="text-3xl font-semibold tabular-nums">{pct.toFixed(0)}%</span>
+            <span className="text-3xl font-semibold tabular leading-none tracking-tight">{pct.toFixed(0)}%</span>
             <span className="text-xs text-muted-foreground">达成率</span>
           </div>
         </div>
         <div className="space-y-2 text-sm">
           <div>
             <span className="text-muted-foreground">已签：</span>
-            <span className="font-medium tabular-nums">{display}</span>
+            <span className="font-medium tabular">{display}</span>
             {unit && <span className="ml-1 text-muted-foreground">{unit}</span>}
           </div>
           <div>
             <span className="text-muted-foreground">目标：</span>
-            <span className="font-medium tabular-nums">{targetDisplay}</span>
+            <span className="font-medium tabular">{targetDisplay}</span>
             {unit && <span className="ml-1 text-muted-foreground">{unit}</span>}
           </div>
           {hint && <p className="text-xs text-muted-foreground">{hint}</p>}

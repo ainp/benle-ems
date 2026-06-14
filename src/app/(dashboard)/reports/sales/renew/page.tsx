@@ -97,11 +97,11 @@ export default function RenewRatePage() {
           rows={data?.byCategory ?? []}
           columns={[
             { key: "categoryName", label: "品类" },
-            { key: "newItemCount", label: "招新单数", className: "text-right tabular-nums" },
-            { key: "newItemAmount", label: "招新金额", className: "text-right tabular-nums", render: (r) => yuan(r.newItemAmount) },
-            { key: "renewItemCount", label: "续费单数", className: "text-right tabular-nums" },
-            { key: "renewItemAmount", label: "续费金额", className: "text-right tabular-nums", render: (r) => yuan(r.renewItemAmount) },
-            { key: "renewItemRate", label: "续费率", className: "text-right tabular-nums", render: (r) => `${r.renewItemRate.toFixed(1)}%` },
+            { key: "newItemCount", label: "招新单数", className: "text-right tabular" },
+            { key: "newItemAmount", label: "招新金额", className: "text-right tabular", render: (r) => yuan(r.newItemAmount) },
+            { key: "renewItemCount", label: "续费单数", className: "text-right tabular" },
+            { key: "renewItemAmount", label: "续费金额", className: "text-right tabular", render: (r) => yuan(r.renewItemAmount) },
+            { key: "renewItemRate", label: "续费率", className: "text-right tabular", render: (r) => `${r.renewItemRate.toFixed(1)}%` },
           ]}
           loading={loading}
           emptyText="该时段无品类成交"

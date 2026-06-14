@@ -27,7 +27,7 @@ export function StatCard({ label, value, unit, hint, trend, icon: Icon, loading,
         )}
         <div className="flex-1 min-w-0">
           <p className="text-xs text-muted-foreground">{label}</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">
+          <p className="mt-1 text-2xl font-semibold tabular leading-tight tracking-tight">
             {loading ? "—" : value}
             {unit && <span className="ml-1 text-base font-normal text-muted-foreground">{unit}</span>}
           </p>

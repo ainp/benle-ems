@@ -109,7 +109,7 @@ export default function InFlightPage() {
             { key: "orderNo", label: "订单号" },
             { key: "studentName", label: "学生", render: (r) => r.studentName ?? "-" },
             { key: "campusName", label: "校区" },
-            { key: "payPrice", label: "金额", render: (r) => yuan(r.payPrice), className: "text-right tabular-nums" },
+            { key: "payPrice", label: "金额", render: (r) => yuan(r.payPrice), className: "text-right tabular" },
             { key: "payMethod", label: "支付方式", render: (r) => METHOD_LABEL[r.payMethod ?? "unknown"] ?? r.payMethod },
             { key: "payTime", label: "支付时间", render: (r) => r.payTime?.replace("T", " ").slice(0, 16) ?? "-" },
             {

@@ -52,7 +52,7 @@ export function TodaySchedule({ title = "今日课表", items, emptyText = "今�
                   key={item.id}
                   className="flex items-center gap-3 rounded-md border p-3 hover:bg-muted/50"
                 >
-                  <div className="min-w-[80px] text-sm tabular-nums">
+                  <div className="min-w-[80px] text-sm tabular">
                     <div className="font-medium">{item.startTime}</div>
                     <div className="text-xs text-muted-foreground">{item.endTime}</div>
                   </div>

@@ -65,11 +65,11 @@ export default function BalanceSheetPage() {
         rows={rows}
         columns={[
           { key: "campusName", label: "校区" },
-          { key: "activeStudentCount", label: "在读学生", className: "text-right tabular-nums" },
-          { key: "deferredRevenue", label: "预收余额（负债）", className: "text-right tabular-nums", render: (r) => yuan(r.deferredRevenue) },
-          { key: "earnedRevenue", label: "累计真实收入", className: "text-right tabular-nums", render: (r) => yuan(r.earnedRevenue) },
-          { key: "refundedAmount", label: "累计退费", className: "text-right tabular-nums", render: (r) => yuan(r.refundedAmount) },
-          { key: "arpu", label: "ARPU", className: "text-right tabular-nums", render: (r) => yuan(r.arpu) },
+          { key: "activeStudentCount", label: "在读学生", className: "text-right tabular" },
+          { key: "deferredRevenue", label: "预收余额（负债）", className: "text-right tabular", render: (r) => yuan(r.deferredRevenue) },
+          { key: "earnedRevenue", label: "累计真实收入", className: "text-right tabular", render: (r) => yuan(r.earnedRevenue) },
+          { key: "refundedAmount", label: "累计退费", className: "text-right tabular", render: (r) => yuan(r.refundedAmount) },
+          { key: "arpu", label: "ARPU", className: "text-right tabular", render: (r) => yuan(r.arpu) },
         ]}
         loading={loading}
         emptyText="暂无数据"
@@ -77,10 +77,10 @@ export default function BalanceSheetPage() {
 
       {rows.length > 0 && (
         <div className="rounded-md border bg-muted/40 px-4 py-3 text-sm flex flex-wrap gap-x-8 gap-y-1">
-          <span><span className="text-muted-foreground">全公司在读：</span><span className="font-semibold tabular-nums">{totals.activeStudentCount}</span></span>
-          <span><span className="text-muted-foreground">总预收余额：</span><span className="font-semibold tabular-nums">{yuan(totals.deferredRevenue)}</span></span>
-          <span><span className="text-muted-foreground">总累计真实收入：</span><span className="font-semibold tabular-nums">{yuan(totals.earnedRevenue)}</span></span>
-          <span><span className="text-muted-foreground">总累计退费：</span><span className="font-semibold tabular-nums">{yuan(totals.refundedAmount)}</span></span>
+          <span><span className="text-muted-foreground">全公司在读：</span><span className="font-semibold tabular">{totals.activeStudentCount}</span></span>
+          <span><span className="text-muted-foreground">总预收余额：</span><span className="font-semibold tabular">{yuan(totals.deferredRevenue)}</span></span>
+          <span><span className="text-muted-foreground">总累计真实收入：</span><span className="font-semibold tabular">{yuan(totals.earnedRevenue)}</span></span>
+          <span><span className="text-muted-foreground">总累计退费：</span><span className="font-semibold tabular">{yuan(totals.refundedAmount)}</span></span>
         </div>
       )}
     </div>

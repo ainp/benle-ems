@@ -71,7 +71,7 @@ export default function CampusMatrixPage() {
         columns={[
           { key: "campusName", label: "校区" },
           {
-            key: "reconciledRevenue", label: "已对账营收", className: "text-right tabular-nums",
+            key: "reconciledRevenue", label: "已对账营收", className: "text-right tabular",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
                 <span>{yuan0(r.reconciledRevenue)}</span>
@@ -80,7 +80,7 @@ export default function CampusMatrixPage() {
             ),
           },
           {
-            key: "reconciledCount", label: "成单数", className: "text-right tabular-nums",
+            key: "reconciledCount", label: "成单数", className: "text-right tabular",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
                 <span>{r.reconciledCount}</span>
@@ -89,7 +89,7 @@ export default function CampusMatrixPage() {
             ),
           },
           {
-            key: "inFlightAmount", label: "在途资金", className: "text-right tabular-nums",
+            key: "inFlightAmount", label: "在途资金", className: "text-right tabular",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
                 <span>{yuan0(r.inFlightAmount)}</span>
@@ -98,7 +98,7 @@ export default function CampusMatrixPage() {
             ),
           },
           {
-            key: "activeStudentCount", label: "在读学生", className: "text-right tabular-nums",
+            key: "activeStudentCount", label: "在读学生", className: "text-right tabular",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
                 <span>{r.activeStudentCount}</span>
@@ -107,7 +107,7 @@ export default function CampusMatrixPage() {
             ),
           },
           {
-            key: "monthPeriodsConsumed", label: "课消", className: "text-right tabular-nums",
+            key: "monthPeriodsConsumed", label: "课消", className: "text-right tabular",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
                 <span>{r.monthPeriodsConsumed}</span>
@@ -116,7 +116,7 @@ export default function CampusMatrixPage() {
             ),
           },
           {
-            key: "renewOrderRate", label: "续费率(%)", className: "text-right tabular-nums",
+            key: "renewOrderRate", label: "续费率(%)", className: "text-right tabular",
             render: (r) => (
               <div className="flex flex-col items-end gap-0.5">
                 <span>{r.renewOrderRate.toFixed(1)}</span>

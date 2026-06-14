@@ -21,7 +21,7 @@ export function HomeHeader({ title, subtitle }: HomeHeaderProps) {
     <div className="flex items-center gap-4">
       <GraduationCap className="h-10 w-10 text-muted-foreground/40" />
       <div>
-        <h1 className="text-2xl font-semibold">{title ?? `你好，${userName}！`}</h1>
+        <h1 className="text-2xl font-semibold leading-tight">{title ?? `你好，${userName}！`}</h1>
         <p className="text-sm text-muted-foreground">
           {subtitle ?? (
             <>

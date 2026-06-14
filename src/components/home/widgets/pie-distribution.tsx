@@ -61,10 +61,10 @@ export function PieDistribution({ title, data, formatValue, height = 220, loadin
                     style={{ background: entry.color ?? DEFAULT_COLORS[idx % DEFAULT_COLORS.length] }}
                   />
                   <span className="text-muted-foreground">{entry.name}</span>
-                  <span className="ml-auto tabular-nums font-medium">
+                  <span className="ml-auto tabular font-medium">
                     {formatValue ? formatValue(entry.value) : entry.value.toLocaleString()}
                   </span>
-                  <span className="text-muted-foreground tabular-nums">{pct.toFixed(0)}%</span>
+                  <span className="text-muted-foreground tabular">{pct.toFixed(0)}%</span>
                 </li>
               );
             })}

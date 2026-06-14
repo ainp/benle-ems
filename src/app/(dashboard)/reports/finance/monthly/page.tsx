@@ -83,8 +83,8 @@ export default function MonthlyPage() {
           columns={[
             { key: "payMethod", label: "支付方式", render: (r) => PM_LABEL[r.payMethod] ?? r.payMethod },
             { key: "subChannel", label: "子渠道", render: (r) => r.subChannel ?? "-" },
-            { key: "count", label: "笔数", className: "text-right tabular-nums" },
-            { key: "amount", label: "金额", className: "text-right tabular-nums", render: (r) => yuan(r.amount) },
+            { key: "count", label: "笔数", className: "text-right tabular" },
+            { key: "amount", label: "金额", className: "text-right tabular", render: (r) => yuan(r.amount) },
           ]}
           loading={loading}
           emptyText="该时段无到账记录"

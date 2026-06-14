@@ -72,17 +72,17 @@ export default function TeacherEfficiencyPage() {
         rows={rows}
         columns={[
           { key: "teacherName", label: "教师" },
-          { key: "scheduleCount", label: "排课数", className: "text-right tabular-nums" },
-          { key: "totalDeduct", label: "上课课时", className: "text-right tabular-nums" },
-          { key: "attendanceCount", label: "已点名人次", className: "text-right tabular-nums" },
+          { key: "scheduleCount", label: "排课数", className: "text-right tabular" },
+          { key: "totalDeduct", label: "上课课时", className: "text-right tabular" },
+          { key: "attendanceCount", label: "已点名人次", className: "text-right tabular" },
           {
-            key: "presentCount", label: "到课率", className: "text-right tabular-nums",
+            key: "presentCount", label: "到课率", className: "text-right tabular",
             render: (r) => r.attendanceCount > 0
               ? `${(((r.presentCount + r.lateCount) / r.attendanceCount) * 100).toFixed(1)}%`
               : "—",
           },
-          { key: "uniqueStudentCount", label: "覆盖学生", className: "text-right tabular-nums" },
-          { key: "pendingHomework", label: "待批作业", className: "text-right tabular-nums" },
+          { key: "uniqueStudentCount", label: "覆盖学生", className: "text-right tabular" },
+          { key: "pendingHomework", label: "待批作业", className: "text-right tabular" },
         ]}
         loading={loading}
         emptyText="该时段无教师排课"

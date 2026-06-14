@@ -32,12 +32,12 @@ export function FunnelChart({ title, data, showRate, loading }: FunnelChartProps
                   className="absolute inset-y-0 left-0 bg-chart-1 transition-all"
                   style={{ width: `${widthPct}%` }}
                 />
-                <div className="absolute inset-0 flex items-center px-2 text-xs font-medium tabular-nums">
+                <div className="absolute inset-0 flex items-center px-2 text-xs font-medium tabular">
                   {stage.value.toLocaleString()}
                 </div>
               </div>
               {showRate && rate !== null && (
-                <div className="w-16 text-xs text-muted-foreground tabular-nums">
+                <div className="w-16 text-xs text-muted-foreground tabular">
                   {rate.toFixed(1)}%
                 </div>
               )}

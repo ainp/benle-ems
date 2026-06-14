@@ -72,12 +72,12 @@ export default function LeaderboardPage() {
         rows={data}
         columns={[
           { key: "sellerName", label: "销售" },
-          { key: "newCount", label: "招新单数", className: "text-right tabular-nums" },
-          { key: "newAmount", label: "招新金额", className: "text-right tabular-nums", render: (r) => yuan(r.newAmount) },
-          { key: "renewCount", label: "续费单数", className: "text-right tabular-nums" },
-          { key: "renewAmount", label: "续费金额", className: "text-right tabular-nums", render: (r) => yuan(r.renewAmount) },
-          { key: "totalAmount", label: "总金额", className: "text-right tabular-nums", render: (r) => yuan(r.totalAmount) },
-          { key: "arpu", label: "客单价", className: "text-right tabular-nums", render: (r) => yuan(r.arpu) },
+          { key: "newCount", label: "招新单数", className: "text-right tabular" },
+          { key: "newAmount", label: "招新金额", className: "text-right tabular", render: (r) => yuan(r.newAmount) },
+          { key: "renewCount", label: "续费单数", className: "text-right tabular" },
+          { key: "renewAmount", label: "续费金额", className: "text-right tabular", render: (r) => yuan(r.renewAmount) },
+          { key: "totalAmount", label: "总金额", className: "text-right tabular", render: (r) => yuan(r.totalAmount) },
+          { key: "arpu", label: "客单价", className: "text-right tabular", render: (r) => yuan(r.arpu) },
         ]}
         loading={loading}
         emptyText="该时段无销售业绩"
