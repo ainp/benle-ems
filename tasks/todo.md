@@ -3946,7 +3946,7 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ④ tsc 0 错 + `verify-sign-feedback-dev.mjs` **7/7 全绿**（待签署页渲染 / 空表单点确认弹 toast / 未误提交 / 签名绘制 / 漏选关系精确 toast / 自动滚动到字段 / 漏填未提交）
 - [x] ⑤ **工程坑**：compose `environment` 改动必须 `compose up -d` 重建容器（`docker restart` 只重启进程用旧配置，NEXT_PUBLIC build-time env 注入不进 client）→ `./deploy.sh dev up` 重建后容器内 env 已注入 + client chunk 命中 1
 - [x] ⑥ `85bad56` commit+push → `prod ssh-deploy`（清 440MB，6/6+健康门禁全过）→ prod 验证：onInvalid 修复 chunk 命中 2（独有文案「请完善必填项后再提交」已部署）。⚠️ **prod 当前 orderCount=0 / agreementCount=0**（迁移工程尚未迁入 order）无法真实订单端到端；问题2 纯前端逻辑已靠 dev 7/7 端到端 + prod 同 commit chunk 双证。
-- **⚠️ 待用户确认**：用户 prod 截图（07:36）显示梁熙悦完整签署页，但现查 prod order/agreement 全 0 → 截图时数据存在、现已不在（非本次部署清除，seed 幂等不删）。需用户核实 prod 订单数据状态。
+- **✅ 已澄清（RLS 误判纠正）**：「prod order=0」是裸 prisma 用 `ems_app` role 无 org context 被 RLS deny-by-default 过滤所致，**非真的没数据**；superuser(`ems_prod` rolbypassrls) 实查 **21524 单**，梁熙悦 order=`cmpxs1gdy1l1zxr00t2i0el8f` gender=2。教训：排查 prod 数据须用 superuser 绕 RLS，否则裸查询恒为 0 误导判断。
 
 ### 问题3（onInvalid 修复后浮现的真阻塞）：DB gender=2 卡 max(1) 校验，整单永远签不了
 > 用户 prod 实测：onInvalid 修复生效后弹出 toast，但内容是英文 `Number must be less than or equal to 1`（studentGender 越界）。
@@ -3954,4 +3954,5 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ① 两页预填守卫：`if (student.gender === 0 || student.gender === 1)` 才 setValue（gender=2 等无效值不灌入 → optional 跳过）
 - [x] ② `promotion.ts` studentGender min/max 加中文 message「性别取值无效」（防御英文 toast；举一反三：schema 唯一有数值范围的字段就此一处）
 - [x] ③ `verify-sign-feedback-dev.mjs` 加 C 段：填全(选关系)漏签名 → toast「请签名」而非性别英文错误 → **dev 9/9 全绿**（含「gender=2 不再卡」「无性别越界错误」）
-- [ ] ④ commit+push → prod ssh-deploy → prod 端到端（用户重新签署，gender 不卡 + 能提交生成合同）
+- [x] ④ `743ccf9` commit+push → `prod ssh-deploy`（清 440MB）→ **prod 端到端 9/9 全绿**（真实梁熙悦 gender=2 单 `cmpxs1gdy…`：空表单 toast / 漏选关系 toast+滚动 / 填全漏签名→「请签名」gender 不卡 / 无性别越界）+ gender 修复 chunk 命中 1。三问题全闭环 ✅
+- **剩余**：完整「签名→提交成功→生成合同 PDF」未自动跑（避免改 prod 21524 真实单之一）；校验链路已全通（含合同 PDF 字体修复 #292），请用户在 prod 重新签署走完最后一步确认生成合同。

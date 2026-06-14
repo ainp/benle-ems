@@ -3187,3 +3187,10 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 - **"瘦身"目标在依赖面前作废**：ttf 是合同 PDF 中文字体源，PDFKit 自动 subset embed（源文件 16MB 不影响输出 PDF 体积，实测 64KB），且必须全字符集保留以覆盖动态学生姓名生僻字（不能静态子集）。
 - **修复闭环**：恢复 ttf + 新增 `verify-pdf-font-smoke.cjs` 回归脚本（复现崩溃点：构造传 font + registerFont + 中文 text + end，断言 `%PDF-` 非空），dev/prod 容器内各 64KB %PDF 通过；前端 verify 的"ttf 404"误断言改为"前端零 ttf 请求"（前端走 woff2，ttf 仅留 PDF 源，监听正则加 ttf/otf）。
 - **教训**：① 删资产 ≠ grep import，要 grep **运行时 fs 读取路径 + 消费 API**；② "看似无引用"是删除决策里最危险的四个字，二进制资产尤甚；③ 删除类改动的验证脚本必须覆盖**该资产的真实消费方**（删字体要验 PDF 生成，不只验前端不加载它）；④ Codex stop-time gate 是删除/重构类改动的有效兜底，专抓"主程视角盲区"。关联 [[lessons #141]]（动手前全仓 grep）。
+
+### #293 — 签署链路三连环：onInvalid 缺失掩盖 gender=2 卡校验 + RLS 让裸查询误判"prod 无数据"
+2026-06-13。用户报"prod 扫码进签署页点『确认签署』无任何反应"。一个症状牵出三层问题：
+- **表层（看得见的"无反应"）**：两签署页 `form.handleSubmit(onSubmit)` 只传 onValid **缺 onInvalid** → 校验失败静默；且必填的「与学员关系」是 Radix Select、签名是 canvas（走 setValue 非 register），RHF 默认 `shouldFocusError` 对它们无效，错误红字又在页面上方而按钮在底部 → 用户点了完全无反馈。修：补 onInvalid(toast 首个错误 + scrollIntoView)，给 SelectTrigger/签名区加 id 锚点。
+- **里层（onInvalid 修好才浮现的真阻塞）**：补 onInvalid 后 toast 弹英文 `Number must be less than or equal to 1`——预填 `setValue("studentGender", student.gender)` 把 DB `gender=2`（未知/未填）灌入，但 schema `min(0).max(1)`(0女/1男) → 永远卡 max(1)，且性别下拉显示空、用户无从察觉与修改 → **整单永远签不了**，被表层"无反应"掩盖至今。修：预填加范围守卫 `gender∈{0,1}` 才 setValue。
+- **排查陷阱（RLS 让我误判"prod 无数据"）**：想 prod 端到端却用 `docker exec app-claude node -` 跑裸 prisma `order.count()` 得 0，差点下结论"prod 没数据、需用户确认"；实为容器 DATABASE_URL 用非 superuser `ems_app`，无 org context 时 RLS deny-by-default 把行全过滤 → 恒 0。superuser(`ems_prod` rolbypassrls) 实查 **21524 单**，梁熙悦 order gender=2 真实存在。
+- **教训**：① "点了没反应"先查 `handleSubmit` 是否缺 onInvalid——**非原生控件(Radix/canvas) 上 RHF 默认 focus 失效，必须显式 toast + 滚动**；② **预填 DB 值到受 schema 约束的表单字段必须做有效性守卫**——DB 存的是历史/脏值（gender=2），未必满足当前 schema 约束；③ 修一个"无反馈"bug 常会暴露被它掩盖的下游 bug，一路修到底别停在表层；④ **排查 RLS 库的数据用裸 prisma 会被 deny-by-default 误导为 0，必须 superuser 绕 RLS**（关联 [[migration-driven-dev]] M2.6 RLS）。复用 dev 验证脚本设 `BASE=`+`ORDER_ID=` 即可对真实 prod 单端到端（漏填点确认不写库、不改数据）。
