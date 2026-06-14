@@ -155,13 +155,85 @@
 - **列表选中态统一**（详见 `todo_ui_brand_v2.md`）：schoolin 学校/班级 + grade-cascader 弱 `bg-accent`（几乎看不出选中）→ `SELECTED_ITEM_CLASS`（浅青绿底 + 深青绿粗字 + 左缘品牌竖条）；`verify-schoolin-selection-dev.mjs` 全绿
 - **空状态打磨档1**（commit `d2554be`，详见 `todo_ui_empty_states.md`）：建 `EmptyState` 复用组件 + 共享 DataTable `emptyState` 插槽 + 6 高频首屏接 CTA 引导（orders/classes/students/marketing/schoolin/notifications）；`verify-empty-states-dev.mjs` 12/12 全绿
 - **状态终态色理顺**（`CLASS_STATUS`「已结课」红→灰）：① `badge.tsx` 新增 `muted` variant（`bg-muted text-muted-foreground`，与 `today-schedule` finished 归档态全站统一）② 两处 `CLASS_STATUS` 定义（`classes/types.ts` 列表 + `classes/[id]/class-detail-types.ts` 详情）status=3 由 `destructive`→`muted` 并补联合类型 `| "muted"`。语义：结课是正常终态，红 destructive 是「已取消」语义（见 SCHEDULE_STATUS/REMEDIAL_STATUS 的「已取消」）。③ **顺带修全站 muted 文字无障碍**：像素验证发现 `muted-foreground` 配 `muted` 底仅 4.34:1（<WCAG AA 4.5），`globals.css` 两处（裸变量 line19 + `@theme` 令牌 line46）`--muted-foreground` L 46.9%→43%（对比度→5.0:1，色相/饱和不变，全站 6 处 muted 用法统一受益）。tsc 0 错；`verify-class-status-color-dev.mjs` 列表+详情双页全绿（bg=rgb(241,245,249) 浅灰、脱离红、对比度达标）。
+- **导航 IA · 侧栏静态编辑式分组**（改动未提交）：14 项纯平铺 → 5 簇编辑式分组（首页 / 招生获客 / 交易财务 / 教务 / 系统）；段标 11px·tracking·muted·非交互·纯留白无盒子（minimalist-ui）。抽 `src/lib/nav-config.ts` 纯模块（`selectVisibleNavGroups` 退化规则：0 隐组 / 1 隐标 / ≥2 显标）供 `sidebar.tsx` 与验证脚本共用；附带 hover `duration-200` + `focus-visible:ring-1`。浓郁深色侧栏否决 + 折叠交互搁置，二者均未做。`verify-nav-ia-dev.mjs` 23/23 全绿（Part A 退化纯逻辑 14 + Part B admin DOM 9）+ tsc 0 错。详见下方 §导航 IA 实施规划。
 
 ### ⏳ 当前 backlog（v2 之后仍待推进 · 有效）
 - **字体**（Noto Sans SC + Nunito + tabular-nums）：v2 刻意未动，待后续单独小步推进
 - **暗色模式**：v1 做过随回退移除，目前无；若恢复需 light+dark 双套 token + ThemeProvider
-- **导航 IA**（侧栏分组/折叠）：浓郁版被否决后未做
 - **公共签约页**（sign/[id]、sign/order/[orderId]）：大量 gray/blue → token，customer 首屏观感
 - **空状态档2/档3**：全站 89 处地毯式（档2）、分步 tour / 首登 welcome（档3，倾向过度设计）
+
+---
+
+## 导航 IA 实施规划（Option B 静态编辑式分组）— 2026-06-13
+
+> 用户经 taste-skill（redesign-existing-projects + minimalist-ui）打磨决策（AskUserQuestion 拍板 = **B**）。
+> **明确约束**：浓郁深色侧栏「已否决」；折叠（accordion）交互「已搁置」——二者均**不做**。本方案 = 分组但全程可见、无折叠。
+> 状态：**✅ 已实施并验证（2026-06-13）**。零业务逻辑改动；改动未提交。
+> 实施结果：抽 `src/lib/nav-config.ts` 纯模块 + 重构 `sidebar.tsx` 分组渲染；`verify-nav-ia-dev.mjs` 23/23 全绿 + tsc 0 错 + 截图 `/tmp/nav-ia-admin.png`。
+> 验证脚本工程提示：`.mjs` **静态** import `.ts` 在 tsx 下报「no export named」，须用 **动态 `import()`**（已采用）；脚本经 `npx tsx` 运行。
+
+### 诊断（为什么做 / 做给谁）
+- 当前 `sidebar.tsx:29-44` = **14 项纯平铺单列**，零分层。
+- 角色可见项数：super_admin **14** / campus_admin ~10 / sales ~7 / teacher ~6 / finance ~5。
+- 结论：分组收益**只对重角色（super_admin / campus_admin）成立**；对稀疏角色硬塞段标 = 「1 项也顶个标题」的噪音 → **方案必须对稀疏角色自动退化**。
+- 附带问题：二级导航（`sub-nav-config.ts` 报表 4 大组）已结构化，一级却全平铺 → **一/二级 IA 语言不一致**，本方案一并统一。
+
+### 设计依据（双 skill 透镜）
+- **minimalist-ui**：分层靠「排版段标 + 宏观留白」而非色块/盒子；明确反对 accordion 与容器盒 → 「分组不折叠」正中其靶心，与「折叠搁置」天然对齐。
+- **redesign-existing-projects**：保留技术栈、零重写、小步可审。**主动否决其 Phosphor 图标建议**（全站 Lucide，单换侧栏割裂一致性、超范围）。
+
+### 分簇结构（与 AskUserQuestion 批准的预览一致）
+```
+（无段标，置顶）  首页
+招生获客          线索管理 · 学生管理 · 校英 SchoolIn
+交易财务          订单管理 · 财务管理
+教务              班级排课 · 补课管理 · 课时管理
+系统              数据报表 · 系统设置 · 加盟商管理 · 加盟分润 · 任务管理
+```
+> 实施备注：「数据报表」按批准预览置于「系统」簇；若后续觉得语义违和，可单列为无段标独立项（1 项组自动隐藏段标，天然成立）。
+
+### 数据结构改造（`sidebar.tsx`，纯前端）
+- `navItems: NavItem[]`（平铺）→ `navGroups: NavGroup[]`，`interface NavGroup { label?: string; items: NavItem[] }`。
+- `label` 省略 = 不渲染段标（首页置顶簇）。
+- 权限/角色过滤逻辑**完全复用现有** `visibleItems` 判定（superAdminOnly / franchiseAccess / permission / hideForRoles），仅把过滤下沉到每个 group 的 items。
+- 徽标（补课 pendingRemedialCount）逻辑原样保留。
+
+### 段标样式规范（minimalist-ui 编辑式，中文适配）
+- 中文无 uppercase/small-caps → 用 **小字号(~11px) + 字间距(tracking-wider) + `text-muted-foreground` 灰 + font-medium**。
+- **纯留白分层，不加盒子/背景/分隔线**（minimalist-ui 反盒子）；簇间 `mt-4`、首簇无上间距、段标与首项 `mb-1`。
+- 段标**不可点击、非交互**（与折叠 accordion 的 trigger 本质区别；不加 `role=button`/`onClick`）。
+- 复用现有 `--muted-foreground` token（已于状态色理顺时提到 5.0:1），**无需改 globals.css**。
+
+### 自动退化规则（关键边缘情况）
+1. 先按权限过滤每个 group 的 items。
+2. 过滤后 `items.length === 0` → **整组不渲染**（含段标）。
+3. 过滤后 `items.length === 1` → 渲染该项但**省略段标**（避免「1 项顶标题」噪音）。
+4. 仅 `items.length >= 2` 才显示段标。
+- 退化校验：sales → 「招生获客」(3 项,显标) + 订单(1 项,无标) + 「系统」(报表+设置, 显标)；teacher → 学生(1,无标) + 「教务」(3,显标) + 「系统」(2,显标)。噪音可控。
+
+### 附带微观精修（无论方向都做 · 低风险）
+- active 态：保留 v2 深青绿实色块（`bg-sidebar-primary`），确认 radius 走 `md` token。
+- hover：`transition-colors` 补 `duration-200`。
+- 图标：Lucide 统一 `size-4` + 默认 strokeWidth，`gap-3` 光学对齐。
+- 徽标：补课计数保留 destructive 小红点（notification count 惯例），统一规格 `h-4 min-w-4`。
+- 可达性：`<a>` 补 `focus-visible:ring`（当前无显式 focus ring）。
+- 语义：保持 `<nav>/<ul>/<li>`；段标用非交互容器。
+
+### 出范围（本轮不混入，均为独立 backlog 条目）
+- Phosphor 图标库替换、字体（Noto/Nunito/tabular-nums）、暗色模式。
+
+### 验证计划
+- 新增 `scripts/verify-nav-ia-dev.mjs`：
+  - super_admin：4 段标全在 + 14 项齐 + 顺序正确。
+  - sales/teacher：稀疏退化断言（应隐藏的段标不出现、1 项组无段标）。
+  - 段标样式断言（字号≈11px / muted 灰 / 非交互无 onClick）；active 态 + focus ring 属性断言。
+- 改码后 `docker restart app-claude` 重建（lessons #141：dev 容器 NODE_ENV=production 无 fast-refresh）；`tsc` 0 错；截图 `/tmp/nav-ia-*.png` 自验。
+
+### 改动面与风险
+- **主**：`src/components/layout/sidebar.tsx`（flat→grouped 数据结构 + 双层渲染循环 + 段标）。
+- **预期不动** `globals.css`（复用现有 muted token）。
+- 风险极低：零业务逻辑 / 零路由 / 零权限逻辑变更（复用现有 filter）；回滚 = 单文件 revert。
 
 ---
 ### ❌ 以下为 v1 存档（commit d4326da/d191411，已 git revert b63feab；仅留复盘，勿照搬）

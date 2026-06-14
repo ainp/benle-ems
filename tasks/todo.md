@@ -31,6 +31,13 @@
 ### backlog（v2 之后仍待推进，可选）
 - 字体（Noto Sans SC + Nunito + tabular-nums）/ 暗色模式 / 公共签约页观感 / 表格外框收敛到共享 DataTable 组件（消除两套写法）。
 
+### 导航 IA（Option B 静态编辑式分组）— 2026-06-13 ✅ 已实施并验证
+> 用户 AskUserQuestion 拍板 = **B**（浓郁深色侧栏否决 + 折叠交互搁置，二者均不做）。完整实施规划见 `tasks/plan_ui_ux_upgrade.md` §导航 IA 实施规划。
+- 现状：`sidebar.tsx` 14 项纯平铺；分组只对 super_admin(14)/campus_admin(~10) 有收益，须对稀疏角色自动退化（0 项不渲染 / 1 项隐段标 / ≥2 才显段标）。
+- 方案：flat→grouped 数据结构（5 簇：首页 / 招生获客 / 交易财务 / 教务 / 系统）+ 编辑式段标（11px·tracking·muted·非交互·纯留白无盒子）；复用现有权限过滤；附带 active/hover/focus/徽标微观精修。
+- 出范围：Phosphor 图标库 / 字体 / 暗色（各自独立条目）。验证：`scripts/verify-nav-ia-dev.mjs`（多角色退化断言）+ `docker restart app-claude` 重建 + tsc。
+- ✅ **已实施并验证**：抽 `src/lib/nav-config.ts` 纯模块（退化函数）+ 重构 `sidebar.tsx` 分组渲染 + 微观精修（hover duration-200 / focus ring）。`docker restart app-claude` 重建 + `npx tsx scripts/verify-nav-ia-dev.mjs` **23/23 全绿**（Part A 退化纯逻辑 14 + Part B admin DOM 9）+ tsc 0 错 + 截图 `/tmp/nav-ia-admin.png`。改动未提交。
+
 ---
 
 ## 2026-06-12：孤儿 ClassHour courseId 回填（方案 A，用户已拍板）

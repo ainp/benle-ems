@@ -2,10 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import {
-  Users, GraduationCap, ShoppingCart, Calendar, Clock,
-  BarChart3, Settings, Megaphone, CreditCard, Home, CalendarClock, Network, ListChecks, Wallet, Building2,
-} from "lucide-react";
+import { GraduationCap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CampusSwitcher } from "./campus-switcher";
 import { Separator } from "@/components/ui/separator";
@@ -14,34 +11,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useTabStore, getTabTitle } from "@/hooks/use-tab-store";
 import { useCampusStore } from "@/hooks/use-campus";
 import { PENDING_REMEDIAL_DEFAULT_RECENT_DAYS } from "@/schemas/class";
-
-interface NavItem {
-  title: string;
-  href: string;
-  icon: React.ComponentType<{ className?: string }>;
-  permission?: string;
-  hideForRoles?: string[];
-  superAdminOnly?: boolean;
-  /** M3-A：HQ（orgScopeAll）或 franchisee_owner/admin 可见 */
-  franchiseAccess?: boolean;
-}
-
-const navItems: NavItem[] = [
-  { title: "首页", href: "/", icon: Home },
-  { title: "线索管理", href: "/marketing", icon: Megaphone, permission: "marketing:read" },
-  { title: "学生管理", href: "/students", icon: Users, permission: "students:read" },
-  { title: "校英 SchoolIn", href: "/schoolin", icon: Network, permission: "schoolin:read" },
-  { title: "订单管理", href: "/orders", icon: ShoppingCart, permission: "orders:read", hideForRoles: ["teacher"] },
-  { title: "财务管理", href: "/finance", icon: CreditCard, permission: "finance:read" },
-  { title: "班级排课", href: "/classes", icon: Calendar, permission: "classes:read" },
-  { title: "补课管理", href: "/remedials", icon: CalendarClock, permission: "classes:read" },
-  { title: "课时管理", href: "/class-hours", icon: Clock, permission: "class-hours:read" },
-  { title: "数据报表", href: "/reports", icon: BarChart3, permission: "reports:read" },
-  { title: "系统设置", href: "/settings", icon: Settings },
-  { title: "加盟商管理", href: "/admin/franchise/organizations", icon: Building2, superAdminOnly: true },
-  { title: "加盟分润", href: "/admin/franchise/settlements", icon: Wallet, franchiseAccess: true },
-  { title: "任务管理", href: "/admin/jobs", icon: ListChecks, superAdminOnly: true },
-];
+import { NAV_GROUPS, selectVisibleNavGroups } from "@/lib/nav-config";
 
 export function Sidebar() {
   const pathname = usePathname();
@@ -78,12 +48,12 @@ export function Sidebar() {
   const hasFranchiseScope =
     orgScopeAll || scopeRoles.some((r) => r === "franchisee_owner" || r === "franchisee_admin");
 
-  const visibleItems = navItems.filter((item) => {
-    if (item.superAdminOnly && !isSuperAdmin) return false;
-    if (item.franchiseAccess && !hasFranchiseScope) return false;
-    if (item.permission && !can(item.permission)) return false;
-    if (item.hideForRoles?.some((r) => roles.includes(r as never))) return false;
-    return true;
+  // 分组 + 段标退化规则（0 隐组 / 1 隐标 / ≥2 显标）集中在 nav-config 纯函数，便于单测
+  const visibleGroups = selectVisibleNavGroups(NAV_GROUPS, {
+    can,
+    roles,
+    isSuperAdmin,
+    hasFranchiseScope,
   });
 
   const userName = session?.user?.name || "用户";
@@ -117,34 +87,45 @@ export function Sidebar() {
       <Separator />
 
       <nav className="flex-1 overflow-y-auto px-3 py-2">
-        <ul className="space-y-1">
-          {visibleItems.map((item) => {
-            const isActive = item.href === "/"
-              ? pathname === "/" || pathname.startsWith("/home/")
-              : pathname === item.href || pathname.startsWith(item.href + "/");
-            return (
-              <li key={item.href}>
-                <a href={item.href}
-                  onClick={(e) => handleNavClick(e, item.href)}
-                  onMouseEnter={() => handleHover(item.href)}
-                  className={cn(
-                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                    isActive
-                      ? "bg-sidebar-primary text-sidebar-primary-foreground"
-                      : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                  )}>
-                  <item.icon className="h-4 w-4" />
-                  <span className="flex-1">{item.title}</span>
-                  {item.href === "/remedials" && pendingRemedialCount > 0 && (
-                    <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px]">
-                      {pendingRemedialCount > 99 ? "99+" : pendingRemedialCount}
-                    </Badge>
-                  )}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
+        {visibleGroups.map((group, gi) => (
+          <div key={group.label ?? `g-${gi}`} className={cn(gi > 0 && "mt-4")}>
+            {group.label && (
+              // 编辑式段标：小字号 + 字间距 + muted 灰 + 非交互、纯留白无盒子（minimalist-ui）
+              <p className="select-none px-3 pb-1 text-[11px] font-medium tracking-wider text-muted-foreground">
+                {group.label}
+              </p>
+            )}
+            <ul className="space-y-1">
+              {group.items.map((item) => {
+                const isActive = item.href === "/"
+                  ? pathname === "/" || pathname.startsWith("/home/")
+                  : pathname === item.href || pathname.startsWith(item.href + "/");
+                return (
+                  <li key={item.href}>
+                    <a href={item.href}
+                      onClick={(e) => handleNavClick(e, item.href)}
+                      onMouseEnter={() => handleHover(item.href)}
+                      className={cn(
+                        "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors duration-200",
+                        "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                        isActive
+                          ? "bg-sidebar-primary text-sidebar-primary-foreground"
+                          : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                      )}>
+                      <item.icon className="h-4 w-4" />
+                      <span className="flex-1">{item.title}</span>
+                      {item.href === "/remedials" && pendingRemedialCount > 0 && (
+                        <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px]">
+                          {pendingRemedialCount > 99 ? "99+" : pendingRemedialCount}
+                        </Badge>
+                      )}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
       </nav>
 
       <Separator />
