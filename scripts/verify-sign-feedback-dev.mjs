@@ -21,6 +21,12 @@ const ORDER_ID = process.env.ORDER_ID ?? "cmpxs1gdy1l1zxr00t2i0el8f";
   if (!(await submitBtn.count())) { fail("签署表单未渲染（订单不存在/已失效？）"); await browser.close(); process.exit(1); }
   ok("待签署整单签署页渲染正常");
 
+  // ===== 0) gender 编码转码预填：梁熙悦 DB gender=2(女) → 表单应预填「女」（Codex 抓的女学员性别丢失）=====
+  // DB/全系统 1男2女 vs 签署表单 0女1男；预填若不转码，女(2)会越界卡 max(1) 或被丢弃 → 性别丢失。
+  const genderText = (await page.locator("#studentGender").textContent().catch(() => "")) || "";
+  if (/女/.test(genderText)) ok("DB gender=2(女) 正确转码预填为「女」（编码转换生效，女学员性别不丢失）");
+  else fail(`性别未预填为「女」（实际:"${genderText.trim()}"）→ 转码未生效或该学员非 gender=2`);
+
   // ===== A) 空表单点确认签署 → 必须有 toast 反馈（修复前 onInvalid 缺失=静默无反应）=====
   await submitBtn.click();
   const toastA = await page.getByText(/请填写监护人姓名|请完善必填项/).first().waitFor({ timeout: 4000 }).then(() => true).catch(() => false);

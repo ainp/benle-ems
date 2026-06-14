@@ -106,11 +106,13 @@ export default function SignOrderPage() {
         if (student?.mobile) form.setValue("parentMobile", student.mobile);
 
         // 预填学生信息
-        // 仅当性别为合法值（0女/1男）才预填；DB 中 gender=2（未知/未填）等无效值不灌入，
-        // 否则会卡 schema max(1) 校验，且性别下拉显示空、用户无从察觉与修改 → 整单永远无法签署。
-        if (student?.gender === 0 || student?.gender === 1) {
-          form.setValue("studentGender", student.gender);
-        }
+        // ⚠️ 两套性别编码：DB/全系统 student.gender = 1男/2女（见 schemas/student.ts、学生列表/详情）；
+        // 签署表单 studentGender = 0女/1男（与 Agreement 快照 + 合同 PDF 渲染一致，且只进快照不写回
+        // student.gender，故签署侧编码保持不动）。预填必须转码，否则 DB 女(2) 越界卡 max(1) 致整单签不了、
+        // 男(1) 仅因数值巧合而碰对。
+        if (student?.gender === 1) form.setValue("studentGender", 1);      // DB 男(1) → 表单 男(1)
+        else if (student?.gender === 2) form.setValue("studentGender", 0); // DB 女(2) → 表单 女(0)
+        // DB gender=0/null（未设）不预填，留空由家长自选
         if (student?.birthday) {
           form.setValue("studentBirthday", student.birthday.split("T")[0]);
         }
@@ -329,7 +331,7 @@ export default function SignOrderPage() {
                 value={form.watch("studentGender")?.toString() ?? ""}
                 onValueChange={(v) => form.setValue("studentGender", Number(v))}
               >
-                <SelectTrigger>
+                <SelectTrigger id="studentGender">
                   <SelectValue placeholder="请选择" />
                 </SelectTrigger>
                 <SelectContent>

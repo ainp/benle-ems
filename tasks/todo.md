@@ -3956,3 +3956,11 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] ③ `verify-sign-feedback-dev.mjs` 加 C 段：填全(选关系)漏签名 → toast「请签名」而非性别英文错误 → **dev 9/9 全绿**（含「gender=2 不再卡」「无性别越界错误」）
 - [x] ④ `743ccf9` commit+push → `prod ssh-deploy`（清 440MB）→ **prod 端到端 9/9 全绿**（真实梁熙悦 gender=2 单 `cmpxs1gdy…`：空表单 toast / 漏选关系 toast+滚动 / 填全漏签名→「请签名」gender 不卡 / 无性别越界）+ gender 修复 chunk 命中 1。三问题全闭环 ✅
 - **剩余**：完整「签名→提交成功→生成合同 PDF」未自动跑（避免改 prod 21524 真实单之一）；校验链路已全通（含合同 PDF 字体修复 #292），请用户在 prod 重新签署走完最后一步确认生成合同。
+
+### 问题4（Codex 二次复审）：gender 守卫丢失有效女学员性别 → 改编码转码
+> 上一轮「守卫 gender∈{0,1}」是错的：DB gender=2 不是脏值而是「女」（DB/全系统编码 1男2女），守卫把女学员性别丢了。
+**根因**：两套性别编码并存——DB/全系统 `1男2女`（schemas/student.ts、学生列表/详情/lead）vs 签署表单 `0女1男`（promotion.ts + Agreement 快照 + 合同 PDF agreement-pdf.service.ts:172 自洽）。预填 setValue 直接灌 DB 值 → 女(2)越界卡、男(1)仅数值巧合碰对。已确认签署侧 studentGender **只进 Agreement 快照不写回 student.gender**（agreement-generator.ts:219 仅写 mobile）→ 签署侧编码不动，仅修预填。
+- [x] ① 两页预填改编码转码：`gender===1→表单1(男), ===2→表单0(女), 0/null 不预填`
+- [x] ② 性别 SelectTrigger 加 `id="studentGender"` 便于验证预填
+- [x] ③ verify 加断言「DB gender=2(女)→预填女」→ **dev 10/10 全绿**
+- [ ] ④ commit+push → prod ssh-deploy → prod 端到端（梁熙悦 gender=2 预填女）+ lessons #293 更新
