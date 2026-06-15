@@ -16,7 +16,8 @@
 | `campus-config.ts` | ★ 校区配置单一源——换校区先在此加一条 |
 | `migrate-campus.ts` | ★ 编排器——一键全链，`--list` 预览 / `--apply` 执行 / `--from` 断点续跑 |
 | `p3_tenant_isolation.ts` | 加盟多租户跨租户隔离验证（恒回滚，零残留） |
-| `migrate-all.ts` | 顶层「一键全迁」——按 config 依赖序遍历多校区，spawn `migrate-campus`（自动含 08 教务层） |
+| `migrate-all.ts` | 顶层「一键全迁」——按 config 依赖序遍历多校区，spawn `migrate-campus`（自动含 08 教务层）+ 主链后收口总部 `02h_hq_staff` + 借读 sweep |
+| `02h_hq_staff.ts` | **总部(dept=100)员工收口**——org 根/非校区/零业务引用，不在 per-dept DAG；`migrate-all` 主链后自动跑（仅在职，挂全部 HQ 直营校区，幂等自愈）。取代一次性 `02e_emit_hq_admins_sql.ts`。 |
 | `01_org_campus.ts` … `06m_class_hours.ts` | 基础层 10 个写库阶段（组织/用户/学生/营销/订单/支付/课时，全部 `--dept=N` 参数化） |
 | `08a_classes.ts` … `08f_backfill_period_classid.ts` | **教务层 6 阶段（Phase 8）**：班级/班级学生/班级教师/排课/考勤 + 回填 `OrderItemPeriod.classId` |
 | `../verify-migrate-phase8.ts` | 教务层通用验证（`--dept=N [--prod]`，期望值用迁移自身 idmap 精确预测可迁集合） |
@@ -41,6 +42,10 @@
 ```
 > 教务层细节见 `tasks/plan_p8_teaching.md`。班级/排课/考勤受 RLS（须 organizationId + assertVisibleInTx）；
 > 班级学生/教师经 classId 间接隔离。`08f` 反向回填订单期↔班级并同步历史 `consumedHours`（防资损）。
+>
+> **总部 dept=100（org 根，非校区）**：员工零业务引用，不在上图 per-dept DAG —— 由 `migrate-all` 主链全部
+> 校区跑完后用 `02h_hq_staff` 统一收口（依赖全部 HQ 直营校区已建，挂全部直营校区）。单独跑：
+> `npx tsx scripts/migrate-legacy/02h_hq_staff.ts --apply [--prod]`。详见 lessons #301。
 
 ## 快速开始
 

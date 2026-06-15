@@ -137,7 +137,7 @@ async function recalcLeadAchievement(payload: Record<string, unknown>) {
 
 // === handler 3：取消后晚到的支付回调（异常事件，需要财务介入退款） ===
 async function alertPaymentCallbackAfterCancel(payload: Record<string, unknown>) {
-  // Sentry 接入前的兜底：写显眼日志（docker logs 可查）
+  // 告警兜底：写显眼日志（docker logs 可查）。项目已决定不接入 Sentry，告警永久停留日志级。
   // 该事件极罕见（取消后用户仍扫码成功），但一旦发生必须人工处理：
   //   - 微信/支付宝侧已扣款，但订单已 status=30
   //   - 需财务发起退款（payMethod 对应的渠道方平台）
@@ -148,9 +148,7 @@ async function alertPaymentCallbackAfterCancel(payload: Record<string, unknown>)
     channelOrderNo: payload.channelOrderNo,
     amount: payload.amount,
     occurredAt: payload.occurredAt,
-  });
-  // TODO(Sentry 接入后): Sentry.captureMessage(..., "warning")
-}
+  });}
 
 // === handler 4：微信/支付宝对账异常（财务标记后通知运营介入） ===
 async function alertReconcileAnomaly(payload: Record<string, unknown>) {
@@ -162,9 +160,7 @@ async function alertReconcileAnomaly(payload: Record<string, unknown>) {
     amount: payload.amount,
     reviewerUserId: payload.reviewerUserId,
     reviewComment: payload.reviewComment,
-  });
-  // TODO(Sentry 接入后): Sentry.captureMessage(..., "warning")
-}
+  });}
 
 // === handler 5：审批被拒但客户已扣款（需财务介入退款） ===
 async function alertApprovalRejectedAfterPaid(payload: Record<string, unknown>) {
@@ -176,9 +172,7 @@ async function alertApprovalRejectedAfterPaid(payload: Record<string, unknown>) 
     approverUserId: payload.approverUserId,
     comment: payload.comment,
     occurredAt: payload.occurredAt,
-  });
-  // TODO(Sentry 接入后): Sentry.captureMessage(..., "warning")
-}
+  });}
 
 // === 路由表 ===
 export const HANDLERS: Record<string, OutboxHandler[]> = {

@@ -4,9 +4,10 @@ import { success, error, serverError } from "@/lib/api-response";
 import {
   listUserOrganizations,
   createUserOrganization,
+  updateUserOrganization,
   deleteUserOrganization,
 } from "@/services/user-organization.service";
-import { createUserOrganizationSchema } from "@/schemas/user-organization";
+import { createUserOrganizationSchema, updateUserOrganizationSchema } from "@/schemas/user-organization";
 
 /**
  * /api/user-organizations — 用户授权管理（M2.3c）
@@ -43,6 +44,22 @@ async function handlePost(request: NextRequest, _ctx: AuthContext) {
   }
 }
 
+async function handlePut(request: NextRequest, _ctx: AuthContext) {
+  try {
+    const body = await request.json();
+    const parsed = updateUserOrganizationSchema.safeParse(body);
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      const code = first?.code === "unrecognized_keys" ? "FORBIDDEN_FIELD" : "VALIDATION_ERROR";
+      return error(code, first?.message ?? "参数不合法");
+    }
+    const row = await updateUserOrganization(parsed.data.id, parsed.data.scopeRole);
+    return success(row);
+  } catch (e) {
+    return serverError(e, "修改失败");
+  }
+}
+
 async function handleDelete(request: NextRequest, _ctx: AuthContext) {
   try {
     const id = request.nextUrl.searchParams.get("id");
@@ -56,4 +73,5 @@ async function handleDelete(request: NextRequest, _ctx: AuthContext) {
 
 export const GET = withAuth(handleGet, { permission: "franchise:write" });
 export const POST = withAuth(handlePost, { permission: "franchise:write" });
+export const PUT = withAuth(handlePut, { permission: "franchise:write" });
 export const DELETE = withAuth(handleDelete, { permission: "franchise:write" });

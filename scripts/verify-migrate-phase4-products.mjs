@@ -59,7 +59,8 @@ async function main() {
   check("斗门珠峰 priceTier=2（优惠档，与 priceB 配套）", campus?.priceTier === 2, `priceTier=${campus?.priceTier}`);
 
   // 聚合验证：笛卡尔展开已坍缩 + seasonality 修正
-  const yingwen = await prisma.course.findMany({ where: { id: { in: courseIds }, name: "英文戏剧课程" } });
+  // 【历史】前缀：catalog 双存改造（2026-06-02 / b0b0bdf）后迁移 catalog 课程名加「【历史】」前缀（06_products.ts:286，与 seed-* 活跃目录区分），用 endsWith 兼容
+  const yingwen = await prisma.course.findMany({ where: { id: { in: courseIds }, name: { endsWith: "英文戏剧课程" } } });
   check("英文戏剧课程坍缩为 1 门（去年季笛卡尔展开）", yingwen.length === 1, `${yingwen.length} 门`);
   const rollingN = skus.filter((s) => s.seasonality === "rolling").length;
   check("存在 rolling SKU（_Y 全年课判定修正生效）", rollingN > 0, `rolling=${rollingN}`);

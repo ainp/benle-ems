@@ -1,5 +1,160 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-15（运维）：prod 部署构建隔离 — 方案 B（独立 git worktree）
+
+> 触发：本次修复 prod 部署后 dev 前端整体白屏。根因 = `deploy.sh ssh-deploy` 本地 `next build` 写 host `.next`，而 dev 容器 `- .:/app` 共享该目录 → standalone static 被洗 + chunk hash 漂移（详见 lessons #306）。
+> 即时修复：`docker restart app-claude` 重建恢复（dev 9/9 冒烟通过 + 全量 chunk 200）。
+> 根治（用户选方案 B）：`cmd_ssh_deploy` 步骤1-2 改在独立 git worktree（repo 父目录 `.ems-deploy-build`）内 build + docker build：checkout HEAD + rsync 叠加未提交/untracked 改动（部署保真，无需先 commit）+ symlink 复用主仓 node_modules；产物 `.next` 落 worktree，主工作区零触碰；build 后清理 worktree。
+> 验证：隔离脚本全绿——worktree build 后主 `.next/BUILD_ID` 不变 + dev chunk 全 200 + untracked 新文件/未提交改动都进 worktree + 明文密钥未进；`bash -n deploy.sh` 语法 OK。**下次真实 `deploy.sh prod ssh-deploy` 会自然端到端验证。**
+
+## 2026-06-15（最新）：加盟商候选名单「总部成员泄漏」修复（orgMembershipWhere 分支②）
+
+> 触发：用户截图——总部运营总监吕金鉴出现在加盟商「武汉中南」新增成员候选名单，其他总部同事没有。
+> 诊断（查 dev 库）：14 名「总部」徽标用户中，**仅吕金鉴零校区**，其余 13 人都挂全部 9 个直营校区。
+>   「总部」徽标只看 HQ UserOrganization 绑定、用「总部」二字替换校区列（`users-tab.tsx:227`）→ 界面上 14 人看着一样，掩盖了校区差异。
+>   根因：`orgMembershipWhere` 分支②「游离用户」只判校区（none 归属 org 的校区），把「已绑 HQ 但零校区」误判成游离新账号 → 泄漏进每个加盟商候选 + 同理放过跨租户授权（加盟商 A 的零校区 owner 进加盟商 B 候选）。
+> 决策（用户拍板）：方案 1——分支② 叠加「无任何 UserOrganization 绑定」，只有真·空账号才算游离。
+
+### 实施清单
+- [x] 1. 核心：`user-organization.service.ts:orgMembershipWhere` 分支② 改为 `AND[ 无归属org校区, userOrganizations:{none:{}} ]`（前后端单一来源：候选过滤 GET /api/users?simple + POST /api/user-organizations 硬校验共用）。
+- [x] 2. 验证脚本 `verify-userorg-floating-fix-dev.mjs`：A=零校区+hq_admin（吕金鉴同构）/ B=零校区无UO（真游离，先挂校区合法建再 SQL 清空）；断言候选过滤 A 挡 B 留 + POST 授权 A 拒 B 放 + 端到端真实吕金鉴不在武汉中南候选。
+- [x] 3. tsc 0 错 + dev 重启 build + 验证 **9/9 全绿**。
+- [x] 4. prod 只读核对：5 加盟商 org（含武汉中南），但 **0 个零校区 HQ 成员** → prod 当前无泄漏现象，修复为防御性加固（对现有候选结果零变化）。
+- [x] 5. prod 部署（ssh-deploy，纯代码、无 migration/无回填，2026-06-15 完成）+ 端到端验证 `verify-userorg-floating-fix-prod.mjs` **8/8 全绿**（吕金鉴同构号被挡出候选 + POST 授权被拒 + 逃生口保留 + 测试号彻底清理）。
+
+## 2026-06-15（后续）：编辑用户弹窗补齐「隶属总部」（新增有、编辑没有）
+
+> 触发：用户截图反馈——新增用户弹窗在超管角色下有「隶属总部」勾选框，编辑用户弹窗没有（被 `!editingUser` 条件挡掉）。
+> 调研结论：上午专题只接通了 POST 链路（createUser 挂 HQ + POST 路由守卫），**PUT 链路是空的**——updateUser 不接受 hqScopeRole（仅角色降级时自动收回），PUT 路由也无校验。要让编辑态可增/删须前后端三处联动。
+> 决策（AskUserQuestion）：方案 A——编辑态完整支持增/删。
+> 关键：scopeRoles 每隔 DB_CHECK_INTERVAL 从 DB 自动刷新（auth.ts:101），改 HQ 归属不必强制重新登录。
+
+### 实施清单（✅ dev 全部完成，prod 待用户确认部署）
+- [x] 1. 前端 `user-form-dialog.tsx`：① 编辑态从 `editingUser.userOrganizations` 回显 `belongToHq`（HQ + scopeRole=hq_admin）；② 超管分支显示框的条件去掉 `!editingUser`；③ handleSubmit 的 PUT 分支发 `hqScopeRole = belongToHq ? "hq_admin" : null`（null=收回）。
+- [x] 2. PUT 路由 `api/users/route.ts` handlePut：镜像 POST 守卫——`"hqScopeRole" in data` 时仅 super_admin 可变更，非 null 时白名单校验。
+- [x] 3. service `updateUser`：解构出 `hqScopeRole`，在角色更新块后显式同步（undefined=不碰；字符串=校验白名单+主角色匹配后 upsert；null=收回受治理 HQ 提权身份）。排在自动收回之后让显式意图覆盖；主角色用 tx 内查 DB 最新值校验。与 createUser 守卫对称。
+- [x] 4. 验证：tsc 0 错 + `verify-hq-belonging-edit-dev.mjs` round-trip **13/13 全绿**（挂 hq_admin / 列表回显 / null 收回 / 不误伤主角色 / 幂等 / sales+hq_admin 被 service 拒+整体回滚 / 非法值被路由拒 / hq_finance 保全回归）+ 截图编辑弹窗：隶属总部框已显示且对总部超管杨乐盈预勾选。
+- [x] 5. **Codex stop-time 复审修复（误删 HQ 财务身份）**：`null`(取消勾选) 分支原用 `scopeRole IN (hq_admin,hq_finance)` 删除 → super_admin+hq_finance 用户编辑保存时（belongToHq 回显为 false，因只看 hq_admin）会连带误删 hq_finance。根因=勾选框语义仅治理 hq_admin，却越权删了由「组织成员管理」页治理的 hq_finance/hq_bd。改为 `null` **只删 hq_admin**。补回归断言 Step7（挂 hq_finance → 模拟无关保存发 null → 断言 hq_finance 完好）。
+- **prod 部署**：纯代码改动，无 migration/无数据回填，跟随下次 ssh-deploy 即可。
+
+## 2026-06-15：总部机构归属正名（总部员工隶属 HQ + 界面显示「总部」）
+
+> 触发：用户反馈——旧系统总部(dept=100)迁移来的 8 名员工，因无「总部」校区实体，被设成「管理全部直营校区」，不符合「有总部这个真实机构」的现实。
+> 调研结论：总部机构在 **Organization 层早已存在**（code=HQ「本乐戏剧教育总部」），缺的是把员工显式「挂」到总部 + 界面正名。`UserOrganization{scopeRole}` 这套机构归属建模已接入运行时（auth.ts/permissions.ts），但 `02h_hq_staff` 迁移时漏挂。
+> 决策（AskUserQuestion ×2）：方案 A（挂总部+界面显示）+ 入口形态 1（新增表单加开关）+ **3 个 campus_admin 提权为总部超管**。
+> 关键技术坑：现有 hq_admin/hq_finance/hq_bd 任一都会触发 orgScopeAll；且 getDataScope 只认主角色不认 scopeRole → 要真正「等同超管看全公司」，3 人主角色须升 super_admin（光挂 hq_admin 会半提权）。
+> 迁移规则定调：**总部在职员工一律 = 总部超管（super_admin + UserOrganization{HQ,hq_admin} + 全部直营 UserCampus）**，使按铁律重迁可复现本次决策。
+
+### 实施清单（✅ dev 全部完成，prod 待用户确认部署）
+- [x] 1. 迁移根因：改 `02h_hq_staff.ts` —— 角色统一 super_admin（删 campus_admin 分支+移除存量 campus_admin role）+ 挂 `UserOrganization{HQ,hq_admin}` + 门禁校验。编排器 migrate-all.ts 已自动调用 02h，改完即「未来重迁生效」。
+- [x] 2. 存量修复：dev 跑 `02h --apply` 自愈 **15 人**（旧库 dept=100 在职全量，非只截图 8 人；其中 5 个旧库普通岗升 super_admin）。只读断言：15 hq_admin / 0 残留 campus_admin。
+- [x] 3. 后端：`createUser` 支持 `hqScopeRole` 挂 UserOrganization；`queryUsers` include userOrganizations；POST /api/users 守卫「仅 super_admin 可设隶属总部」+ 白名单值。
+- [x] 4. 前端：`user-form-dialog` 选 super_admin 时显示「☑ 隶属总部」开关；`users-tab` 管理校区列检测隶属总部→显示「总部」徽标；`settings-types.UserRow` 加 userOrganizations。
+- [x] 5. 验证：`verify-hq-belonging-dev.mjs` round-trip **10/10** 全绿 + tsc 0 错 + 截图确认「总部」徽标。**prod 待用户确认后跑 `02h --prod --apply` + ssh-deploy。**
+- [x] 6. **Codex stop-time 修复 R1（提权防线）**：原守卫只查「操作者 super_admin」+ 值白名单，漏查被创建账号主角色 → 绕过前端 POST `{roleIds:[sales],hqScopeRole:hq_admin}` 造错位提权账号。补 createUser **角色匹配守卫** + updateUser **降级自动收回** UserOrg{HQ}（对称封堵）。
+- [x] 7. **Codex stop-time 修复 R2（值白名单下沉）**：service 只对已知值做角色匹配、值白名单只在路由层 → 绕过路由的调用方可写未白名单 scopeRole。抽 `HQ_SCOPE_ROLE_REQUIRED_ROLES` 单一常量(key=白名单/value=要求主角色)，createUser `!required→throw` + updateUser 收回 + route 早拦三处共用。验证升级 **11/11**（Step8/9 由 service 抛出精确文案证兜底可达）。lessons #304 补「写入守卫要对称 + 值白名单下沉」。
+- [x] 8. **机构成员角色「编辑」功能（用户新需求）**：成员管理页操作列加「编辑」→ 弹窗改 scopeRole（HQ + 加盟商；复用 form-dialog `editingMember` 模式，user/org 锁定）。后端新增 `updateUserOrganization` + `PUT /api/user-organizations`。**发现第三条写入路径**：createUserOrganization 之前无主角色守卫 → 新增成员能把 HQ 内 sales 挂 hq_admin（提权后门）。把约束常量抽到 `src/lib/hq-scope-roles.ts`，**新增成员 + 编辑成员**都校验主角色匹配（堵后门）；hq_bd/franchisee_* 正交自由改；HQ.hq_admin 最后一条保护。`verify-userorg-edit-dev.mjs` 7/7（新增守卫/新增正交/编辑守卫×2/编辑成功+DB+恢复）+ 截图确认编辑弹窗。**加盟商路径**：dev 仅 HQ org（org=1）无法 e2e，代码对 franchisee_* 通用（同 service/UI）。tsc 0 错。
+- [x] 9. **离职用户残留机构成员身份修复（用户报 bug）**：赖逸阳Nick 已离职(deletedAt)却仍显示为总部 hq_admin 成员（第四类清理点=「删账号的出口」）。根因=offboard 离职只设 deletedAt/解绑微信、**不清 UserOrganization**。三处修：① offboard 加 `deleteMany UserOrganization`（根因，离职=撤销机构成员+收回 hq_* 提权）② listUserOrganizations 加 `user.deletedAt=null` 过滤（兜底）③ 存量清理已离职用户残留 UserOrg（dev 删 Nick 1 条；prod 部署时同步执行 `DELETE FROM user_organizations WHERE userId IN (SELECT id FROM users WHERE deletedAt IS NOT NULL)`）。`verify-offboard-userorg-dev.mjs` 5/5 + 截图 Nick 出现 0 次。lessons #304 补「离职/软删要清 scopeRole」。
+
+> 关键发现（实施中）：旧库 dept=100 在职总部员工实为 **15 人**（截图仅分页显示 8 个），统一为总部超管符合「按 dept 全量」语义。
+> 技术坑沉淀：① campus_admin 挂任一 hq_*(hq_admin/hq_finance/hq_bd) 都会触发 orgScopeAll=true + getEffectiveRoles 投影提权；② getDataScope 只认主角色不认 scopeRole → 要真正「等同超管看全公司」必须升 user_role=super_admin（光挂 hq_admin 是半提权：能进页但数据被 campus 过滤锁死）；③ orgIds 同时来自 userOrganizations + userCampuses.campus.organizationId（auth.ts:58-62）。
+
+## 2026-06-14：从零重置 + 重新部署 Runbook（第二轮试迁移前）
+
+> 触发：用户要「从头开始部署（重置 DB + 七牛数据）+ 所有 .env 敏感数据重置（给生成方法/模版）」，独立文件夹交付。
+> 拍板（AskUserQuestion）：范围=**prod 为主，dev 随后镜像同步**；交付物=**Runbook + 自动密钥生成脚本 + 可填充模版**；第三方密钥=**沿用现有，仅轮换可自动生成的 6 个**。
+>
+> ✅ **完成（纯文档+脚本，零业务代码改动）**：新增独立文件夹 `docs/fresh-start-reset/`：
+> - `README.md` 主 Runbook（2-phase：销毁数据卷轮换 POSTGRES_PASSWORD → `ssh-deploy --skip-seed` → db-reset）
+> - `gen-secrets.sh`（--merge/--template/--print 三模式，URL-safe 强随机，规避连接串裸插 base64 的 `/+=` bug）
+> - `env.production.local.template`（结构对齐 .env.production，auto 键标 [AUTO]，第三方留占位）
+> - `CHECKLIST.md`（逐项打勾）
+>
+> 关键技术发现：① compose 把 PG/Redis 密码裸插进 URL → 必须 URL-safe（现有模板写 base64 是潜在 bug）；② POSTGRES_PASSWORD 只在空卷初始化生效 → 真轮换须销毁 `postgres_data_prod` 卷，但保留 `caddy_data`（LE 证书）；③ `ems_app` role 由迁移 20260520210100 建、空卷 migrate deploy 可重建；④ seed-prod 空库建 admin 须传 ADMIN_INITIAL_PASSWORD（db-reset 第 7 步交互无回显）。
+> 验证：gen-secrets.sh 实测 bash -n + print/template/merge 三模式全绿（URL-safe 校验 / 仅动 6 键 / 第三方保留 / 输出被 gitignore 命中 / 模版脚本本身可提交）。
+> ⚠️ **本 Runbook 仅产出，未实际执行重置**——待用户启动第二轮试迁移时按 README §0 速览照做。
+
+### 🚀 执行清单（2026-06-14 启动第二轮试迁移 · 照 CHECKLIST 逐项打勾）
+
+> 拍板：**A 硬重置 prod 确认** / **B 分工**：Claude 驱动可脚本化+验证（每个销毁/改 VPS 步骤前停下等确认）；用户负责 `db-reset` 交互三连 + Google 密码管理器存档。
+> ⚙️ 执行环境坑（本轮发现）：本机 `ssh` 被包成 `_kaku_wrapped_ssh`（仅交互式终端加载）→ Claude 的 Bash 工具里裸 `ssh`/`scp` 失效，须 `command /usr/bin/ssh`；`deploy.sh` 自带 bash shebang、内部裸 `ssh -p`（deploy.sh:334）不受影响，可由 Claude 代跑。
+> ⚠️ 安全关口（本轮发现）：本地明文/.enc=Jun12 03:05，但 VPS 现行 .env=Jun12 15:03（晚 12h）→ **merge 基准必须是 VPS 现行版**，不能直接 decrypt 本地 .enc（防 lessons #168 丢密钥）。
+
+**前置（§4）**
+- [x] 本地工具 openssl/docker/node/sops/age 就绪（3.6.1 / 29 / v22.16 / 3.13.1 / 1.3.1）
+- [x] ssh 可达 + 六容器 healthy
+- [x] age 私钥在位
+- [x] 双保险备份 prod DB → `ems-pre-fresh-20260614-165050.sql.gz`（23M，705594 行）
+- [x] 备份本地现有明文（`.bak.20260614-045239`）+ diff「VPS 现行」vs「本地 .enc」：KEY 集合一致，仅 AUTH_SECRET/MEILI_MASTER_KEY/POSTGRES_PASSWORD 滞后 → 定 **base=VPS 现行版**（已补进 README §5.2 / CHECKLIST）
+
+**Phase 1：轮换密钥 + 销毁卷（§5–§7.2）**
+- [x] 以 VPS 现行版为 base `gen-secrets --merge` 轮换 6 个密钥（恰 6 行变化 / 全 URL-safe / 第三方未动）
+- [x] `diff` 核对仅 6 行变化
+- [x] `mv .new → .env.production.local`（43 KEY）
+- [x] 🔐 6 个新密钥存 Google 密码管理器（用户已存）
+- [x] scp 新 `.env` 到 VPS + chmod 600 + stat 验 600（md5 本地==VPS `e35fae9…`）
+- [x] ⚠️ `docker compose down`（不带 `-v`）—— 6 容器全停 + network 移除
+- [x] ⚠️ `docker volume rm` 销毁 3 数据卷成功；仅剩 `ems_caddy_config` / `ems_caddy_data` ✅
+- [x] `npx tsc --noEmit`（PASS）+ `ssh-deploy --skip-seed`：镜像 480MB 传 VPS + migrate 重建 ems_app + 门禁 1/2 prisma 查 DB ✅ + 门禁 2/2 30s 窗口 0 条 Authentication failed ✅ + 跳过 seed ✅ 🎉
+
+**Phase 2：重置数据 + 七牛 + 种子（§7.3–§7.4）**
+- [~] `db-reset` 首跑：前 6 步全过（备份/七牛 wipe=0/migrate reset/meili/redis/seed 同步），**步骤7 seed 失败** — 根因 `deploy.sh:703` 裸 `${admin_pw}` 经「本地双引号→ssh→远端 shell」两层解析，被含空格/特殊字符的密码破坏（`980519: command not found`）。prod 当时状态：85 表 + 七牛0 + Meili/Redis 清 + 容器内 seed 就绪 + **无 admin/基础数据**
+- [x] 🐛 修复 `deploy.sh:703` → base64 中转传密码（bash -n ✅ + 恶意密码 round-trip ✅ + b64 字符集安全 ✅）
+- [x] **重跑** `db-reset` ✅：seed 干净跑完；独立验证 users=1(admin/bcrypt60/status=1/must_change=f) roles=6 policies=11 orgs=1 courses=2 skus=18 syscfg=3
+- [ ] 🔐 admin 密码存 Google 密码管理器（用户）
+- [x] `encrypt` ✅（.enc 解密 KEY md5 == 本地 .env，含修复 3 个滞后密钥）
+- [ ] commit `.enc`（+ deploy.sh 修复 + 本次文档）← 待用户定 commit 策略
+
+**验收 + 迁移（§8）**
+- [x] smoke 登录：admin 新密码登录 https://ems.ben-le.cn 成功 ✅（完整业务 smoke 并入迁移流程）
+- [x] `status` 六容器 Healthy ✅
+- [ ] commit `.enc` + deploy.sh 修复 + 文档 ← 用户暂缓（密钥已在 .enc + 密码管理器）
+- [ ] 第二轮试迁移 + `verify-migrate-*` 逐 phase 全绿 ← **当前推进**
+
+**收尾（§9–§11）**
+- [ ] dev 从 prod 镜像同步（如需）
+- [ ] 本地明文 `.env.production.local` 处理（保留 / shred）
+- [ ] 完成判据 README §11 逐项确认
+
+---
+
+## 2026-06-14：第二轮试迁移（dev 彩排 → prod · 迭代找方法 + 驱动开发）
+
+> 数据源：`LEGACY_DB_*`（阿里云 MySQL 只读镜像 = 最新切片，用户确认）。流程拍板：**dev 单校区114 → dev 全量 → prod 全量**。
+> 基线：prod=空业务+基础数据+字典9671+admin；dev=第一轮旧数据需先回干净态。字典 UI 单源（prod 已导入 9671）。
+
+**Phase A：dev 回到 prod 干净镜像**（fresh-start §9）✅
+- [x] pg_dump 干净 prod（388K/16140行/含字典）→ /tmp/prod-mirror.sql.gz
+- [x] dev DROP SCHEMA（87 对象）+ import
+- [x] dev set-ems-app-password + 补 ems_app GRANT（--no-acl 丢失，migration 原语句幂等补回）+ restart
+- [x] 验证 dev = orgs1/campuses0/字典9671/orders0/users1/roles6 + ems_app SET ROLE 见 roles=6
+
+**Phase B：dev 单校区 114（珠峰模板）试迁移**
+- [x] `migrate-campus --dept=114 --list`：连旧库正常，15 阶段计划，06_products 安全跳过
+- [~] `migrate-campus --dept=114 --apply` 调试中，迭代发现 2 个「从头迁移」前置（正是用户要的"找方法"）：
+  - **发现①**：`_idmap` 第一轮残留 → campusId 指向重置前旧 id，`tx.campus.update` 找不到记录 → **从头迁移 = 库重置 + idmap 重置配套**。已 /tmp 备份并清空 _idmap
+  - **发现②**：清 idmap 后 06_products（平台 catalog）idmap 也没了 → 05_orders/08a/08f 阻断。**catalog 双存架构**（`seed-*` 固定 id 给 UI / 迁移 cuid catalog 承载旧订单，见 course-catalog.cjs:14-16）→ 从头迁移第一个校区须加 `--include-products` 重建迁移 cuid catalog + idmap
+  - 重跑命令：`--apply --include-products`
+- [x] `migrate-campus --dept=114 --apply --include-products`：**16 阶段全绿**（含 05_orders 11.7s / 08e 考勤 34209），编排器内置对账门禁全过
+- [x] `verify-migrate-phase1~8` 逐个核对：**113/0 全绿**（p1=13 p2=10 p3=9 p3b=12 p3c=5 p4=15 p5=14 p5b=16 p8=19）
+- [x] **发现③ + 修复**：verify-phase4 断言 `name==="英文戏剧课程"` 过时（catalog 双存 2026-06-02 给迁移课程加了「【历史】」前缀，verify 2026-05-31 早于改造没跟上）→ 改 `endsWith` 兼容。迁移数据本身正确
+- [x] ✅ **Phase B 完成**：16 迁移阶段 + 113 verify 全绿。lessons #300 沉淀 3 个「从头迁移」前置
+
+**Phase C：dev 全量 15 校区**（114 通过后）
+- [x] `migrate-all --list`：catalog 已建复用（不重建）；114 首迁(已完成) + 14 校区续迁（9 直营 HQ + 5 加盟）
+- [~] `migrate-all` dev 全量（分段续跑应对偶发瞬断）：
+  - 114 ✅（Phase B）+ 113 ✅（01-08a 主跑 + 08b 旧库 `Connection lost` 瞬断 → `--from=08b` 续跑一次即过，08e 考勤 119317 → **确认偶发瞬态非系统性**，lessons #264 同类）
+  - `--from-dept=115 --apply` 续 115-127（13 校区）+ sweep：**15 校区全迁入** + sweep（15 dept×3 阶段借读补迁）全绿。**115-127 + 45 次 sweep spawn 零瞬断** → 确认 113 那次孤立偶发，不需根治连接重试（数据驱动，避免过度工程）
+- [x] 加盟 6 dept `p3_tenant_isolation` 验隔离：**全 6 通过**（双向不可见，探针回滚零残留，HQ 21433 可见）。**修复④**：p3 探针用真实 orgCode 建 org，第二轮加盟 org 已迁入 → unique(code) 冲突 → 探针改临时 code 前缀 `__P3_PROBE_`
+- [x] verify 全量 + 数据量核对：**全绿**。verify-phase1-5b 8/8（**修复③** phase4 endsWith + **修复⑤** phase2 共享员工豁免）+ phase8 抽样 5 校区 19/0 + 全局量合理（6 org / 15 校区 / 23507 生 / 21469 单 / 1873 班 / 378217 考勤）
+- [x] ✅ **Phase C 完成**：dev 全量 15 校区迁移 + 全验证通过。5 个迭代发现（①idmap 重置 ②catalog --include-products ③phase4 前缀 ④p3 探针 code ⑤phase2 共享员工），全是「为单校区/单轮写的工具，全量后假设失效」
+
+**Phase D：prod 全量**（dev 全绿后）
+- [ ] 开隧道 + `PROD_DIRECT_URL`（凭证不入 history）
+- [ ] `migrate-campus --dept=N --prod --apply`（首阶段自动 pg_dump）
+- [ ] verify prod + 加盟隔离
+
+
 ## 2026-06-14：公共签约页打磨（C 端电子签约）— taste-skill（重度）
 
 > 触发：用户用 taste-skill（redesign-existing-projects + minimalist-ui）打磨「公共签约页」。
@@ -1499,8 +1654,8 @@ M2.6 阶段 6 deny-by-default 已上线但留下软兜底（lessons #209）：�
 
 ### 阶段 5：生产就绪
 - [ ] Logto 认证集成（替换 Auth.js Credentials → Logto OIDC，生产微信登录）
-- [ ] Sentry 错误追踪（SDK 集成 + 源码映射 + Tunnel 代理）
-- [ ] Umami 网站统计（嵌入脚本 + 自定义事件埋点）
+- [x] ~~Sentry 错误追踪（SDK 集成 + 源码映射 + Tunnel 代理）~~（已取消：2026-06-14 决定不接入）
+- [x] ~~Umami 网站统计（嵌入脚本 + 自定义事件埋点）~~（已取消：2026-06-14 决定不接入）
 - [x] Playwright E2E 测试 ✅
   - playwright.config.ts: Chromium, webServer 自动启动, storageState 认证复用
   - auth.setup.ts: 登录并持久化认证状态
@@ -1975,7 +2130,7 @@ Phase 1 范围：**仅修复上述三点**，不引入 Outbox/状态机重构/�
 #### 5 项预防措施（预防 > 回滚）
 1. **灰度策略**：先在测试校区"印象城"开启 → 跑 3 天 → 全量
 2. **双写影子验证**：上线第一天，新 cancelOrder 跑完后再 dry-run 老逻辑对比结果（不实际写库），diff 写日志
-3. **取消量监控**：每日取消数 > 历史均值 3σ → Sentry 告警（Sentry 接入 Phase 2 才做，本期手动看）
+3. **取消量监控**：每日取消数 > 历史均值 3σ → 日志告警（不接入 Sentry，靠人工/SQL 看）
 4. **审计写失败 = 事务回滚**：见 §3，保证不会"取消成功但日志丢失"
 5. **审计表 append-only**：service 层只暴露 create + findMany，禁止 UPDATE/DELETE（DB 层 trigger 后续加）
 
@@ -2059,7 +2214,7 @@ Phase 1 范围：**仅修复上述三点**，不引入 Outbox/状态机重构/�
 2. ✅ cron 框架用 **node-cron**（项目单实例够用，未来分布式再迁 BullMQ）
 3. ✅ 撤销窗口 **15 分钟**
 4. ✅ 撤销窗口内 Payment 不允许"继续支付"（status=30 立即生效）
-5. ✅ Outbox handler 一期做：**微信通知 + Lead achievementStatus 重算**两个；Sentry/Umami 后做
+5. ✅ Outbox handler 一期做：**微信通知 + Lead achievementStatus 重算**两个；告警走日志级（不接入 Sentry/Umami）
 6. ✅ 一次做完（不分批）
 
 ### 总工时 ≈ 6 天，5 阶段执行
@@ -2126,7 +2281,7 @@ Phase 1 范围：**仅修复上述三点**，不引入 Outbox/状态机重构/�
 **监控**：
 - [ ] schema：`MetricsDaily` 模型（metric/date/value/campusId/metadata）
 - [ ] cron 每天凌晨 1:00 写入昨日各校区取消量
-- [ ] 异常检测：今日 > 30 天均值 + 3σ → 写 audit 表（Sentry 接入后改发 Sentry）
+- [ ] 异常检测：今日 > 30 天均值 + 3σ → 写 audit 表（告警停留日志级，不接入 Sentry）
 
 ### 验证矩阵（E2E 全覆盖）
 - [ ] B：手动改 expireTime 为过去 → cron 跑 → payment.status=30 ✓
@@ -2195,7 +2350,7 @@ WHERE status = 0
 
 #### 3.1.3 影响范围统计（先 dry-run）
 - [ ] 跑统计：当前 `status=0 + Payment.reviewStatus=1` 的订单数量（影响行数）
-- [ ] 影响行数 < 100：直接迁移；> 100：分批 + Sentry 监控
+- [ ] 影响行数 < 100：直接迁移；> 100：分批 + 日志监控
 
 ### 阶段 3.2 ── 核心服务层改造（1.5 天）
 
@@ -2338,7 +2493,7 @@ for (const p of aliPayments) try { await closeAlipayOrder(p.no); } catch (e) { c
 - [ ] 注意：feature flag 关闭时，offline 路径也维持旧行为（status=0 + reviewStatus=1）以确保完整回滚
 
 #### 3.4.2 监控指标
-- [ ] Sentry tag `order_status_5_count`（应该有合理停留时间，正常 < 24 小时）
+- [x] ~~Sentry tag `order_status_5_count`~~（已取消：2026-06-14 决定不接入；order.status=5 停留时间靠人工/SQL 看）
 - [ ] Outbox `payment.callback_after_cancel` 监控告警（异常事件）
 - [ ] 财务对账 SLA：status=5 停留 > 72 小时 → 自动 Outbox 通知运维
 
@@ -3387,7 +3542,7 @@ DB 操作（事务内）：
 |---|---|
 | BullMQ Asia/Shanghai 时区历史 bug | 锁定 BullMQ ≥5.x + dev 跨日验证 + prod Playwright 验证一次次日凌晨触发 |
 | 一次性迁移失败影响多个任务 | 保留 git revert 一键回滚；prod 部署前 dev 验证 ≥48h 跑通若干个周期 |
-| Redis 容器挂导致全部 cron 停 | AOF + restart:unless-stopped + healthcheck；本期暂不告警，后续接 Sentry |
+| Redis 容器挂导致全部 cron 停 | AOF + restart:unless-stopped + healthcheck；告警停留日志级（不接入 Sentry） |
 | outbox 切换期事件重复消费 | 旧 setInterval 容器一次性切换到新 worker（一次性迁移决策），单容器无并发；BullMQ 内置 jobId 去重 |
 
 ### Done Criteria（验收标准）
@@ -4060,3 +4215,40 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 ### 关键修正记录
 - ⚠️ 二次证伪：JBMono 默认零是**点心零**(3 轮廓·dot)，`zero` 特性才是**斜杠零**(slash)。CSS `slashed-zero`→触发 `zero`→斜杠，正确。首版小缩略图误判"无斜杠"，放大矢量轮廓 + 像素 diff 双重证实。
 - ⚠️ subset sweep 第一版 sed 因路径含括号失败（实为侥幸——否则会把 PDF service 的 `font-variant-numeric: tabular-nums` 误改成非法 CSS）；改 node 精准令牌替换 + 仅 .tsx。
+
+## 总部(dept=100)员工纳入迁移编排器 — 02e 一次性工具 ETL 化为 02h_hq_staff (2026-06-14)
+**根因**：总部 dept=100 是 org 根(非校区)，装不进 migrate-campus 的 `--dept=N` 校区模型；总部岗位**零业务引用**，不会被任何校区主链的业务并集捞入（`02_users` 的 superAdminIds 仅反推角色、不加 idSet）；补迁靠**游离在编排器外**的一次性 `02e_emit_hq_admins_sql.ts` → 第二轮从头重迁没人记得跑 → dev Phase C 全量后**总部 8 个在职员工漏迁**（探查实证）。
+**决策（用户 2026-06-14）**：仅迁在职 15 人；离职 4 人不迁（含 `newobject`/`admin123` 垃圾号 + 2 个零业务引用离职号——总部岗位无历史归属引用，与 `02_users` 离职口径不同）。
+**落地**：
+- [x] 新建 `02h_hq_staff.ts`：02e 逻辑 ETL 化（Prisma + dry-run/apply/prod/pg_dump/runInTx/idmap 全套门禁）；固定 `deptId=100` 覆盖（不调 getCampusConfig、禁传 --dept）；角色 super_admin/campus_admin 按旧库原值；主校区斗门珠峰；挂全部 HQ 直营校区；密码 `$2a$` 原样
+- [x] **幂等自愈优于一次性**：已存在账号也补挂当前全部直营校区(upsert) → 支持 `--depts` 子集/增量迁校区后再跑自愈
+- [x] `migrate-all.ts` 主链后收口段：`!sweepOnly && apply` 时自动 spawn 02h（prod 透传 --skip-backup 复用主链快照）+ 计划预览加收口说明 + 失败给单独补跑命令
+- [x] `02e` 注释标注已被 02h 取代（保留作应急 SQL 生成）
+- [x] `migrate-legacy/README.md` 目录表 + DAG 加总部收口说明
+- [x] **dev 验证**：dry-run 15 候选/9 直营校区门禁绿 → apply 新建 8+复用 7 → 幂等重跑 新建 0/复用 15 → 漏迁清零(7→15) → tsc 0 错
+- [x] lessons #301 沉淀（编排器外一次性工具=重迁漏数据高发区 + 零业务引用/非校区归属盲区 + 幂等自愈）
+- [x] **Codex stop-time 二修（同名离职账号误映射）**：首版 `findFirst({username})` 不限 deletedAt → 在职员工可能被复用到同名离职号上（补 super_admin/校区但仍软删态）。修：username 兜底只查 `deletedAt:null` + idmap 命中也 findUnique 确认在职。dev 核查未踩中（0 例），prod 前已修。lessons #301 补记
+**prod**：无需单独补——已重置成 seed 态，Phase D 全量迁移会自动含 02h 收口。
+✅ 工具加固 + dev 验证完成（含 Codex 二修）
+
+## Phase D — prod 外科式重置 + 新镜像全量重迁 (2026-06-15)
+**背景**：Phase D 首跑（旧镜像）迁到 dept=117 时 `06c_classrooms` 抛「未查到教室」中止；盘查发现**旧库阿里云 RDS 只读镜像正在被生产实时同步刷新**（教室表清空→重灌的中间窗口）。已迁 114/113/115/116 是旧镜像，继续迁 117+ 用新镜像 = 半库两套快照混迁 → 必须整库重置、用同一稳定快照从头迁。详见 lessons #303。
+**镜像稳定性确认**：连读两次 `00e_legacy_snapshot` 数值完全一致（教室 132 / 学生 23686 / 订单 22306 / 班级 1917 / 考勤 427120 / 员工 376）= 同步完成；`00d` 15 校区教室数全 >0（与 dev 历史逐一吻合，合计 126）→ 镜像已冻结，可开迁。
+**外科式重置（保 9671 学校字典，不用 db-reset 因其清字典+wipe 七牛）**：
+- [x] ① pg_dump 全库安全备份 → `/opt/ems/backups/ems-before-remigrate-newmirror-20260615-094843.sql.gz`（14M）
+- [x] ② `pg_dump --data-only -t school_dicts` 导出活字典 9671 行 → VPS `/tmp/dicts_live.sql`
+- [x] ③ `prisma migrate reset --force --skip-seed`（删全表 + 重跑全部 migration）
+- [x] ④ `ALTER ROLE ems_app PASSWORD`（reset 后 role 重建，幂等同步）
+- [x] ⑤ `seed-prod.cjs` 重建基线（HQ org + 6 角色 + admin + 12 课程级别 + 11 优惠政策 + 课程目录 4 分类/2 课程/18 SKU/48 期模板 + 3 系统配置）；admin 密码用 `.env.test.local` 的 `ADMIN_PASS` base64 非交互注入（不擅改密码逻辑）
+- [x] ⑥ `psql < dicts dump` 灌回 9671 字典（COPY 9671 / count 9671）；七牛/Meili/Redis 不碰
+- [x] ⑦ 清本地 prod idmap：`rm _idmap/*.prod*.json`（54 个，含 catalog `06_products.prod.json`）；dev 182 个保留 → 重置三件套齐
+- [x] ⑧ 核对干净态：00c 经隧道 students=0 / campuses=0 / orgs=1 / users=1 / **school_dicts=9671** ✅
+**重迁**：
+- [x] `--list --apply --prod` 前置守卫预演：15 校区 minSchoolHits / 别名表 / SchoolDict 就绪全过，零写入
+- [x] 后台启动 `migrate-all --apply --prod`（任务 bbx7opy2v）：114 建 catalog（--include-products）+ 整库 pg_dump → 15 校区主链 → 02h 总部收口 → 借读 sweep
+- [x] ✅ **迁移完成**（任务 bbx7opy2v exit 0）：15/15 校区 ok（113 最大 4629s/77min）+ 02h 总部收口（新建 8+复用 7=15 在职，UserCampus 135）+ 借读 sweep（15 dept×3 阶段）
+- [x] **verify phase1~8 全绿（8/0）** + `p3_tenant_isolation --dept=122` RLS 加盟隔离 PASS（双向不可见，探针回滚）
+- [x] **最终快照**：org 6（HQ 直营+5 加盟）/ campus 15（直营 9+加盟 6）/ users 361 / students 23552 / orders 21497 / payments 21497 / classes 1874 / classrooms 123 / attendances 378421 / **school_dicts 9671 保留** ✅
+- [x] lessons #302（隧道单事务超时→30min + 量大分批）+ #303（镜像迁移期变动 + 外科式重置保字典）沉淀
+**隧道**：本地 `ssh -L 15432:127.0.0.1:21432`（后台 bm29b6nb0）；`PROD_DIRECT_URL` 存 gitignored `.prod-tunnel.env` 不入库不入历史
+✅ **Phase D 完成**：prod 已用稳定新镜像从头干净重迁 + 全验证通过；累积代码改动（02h/migrate-all/etl/02e/README/lessons/todo）**待用户确认后提交**

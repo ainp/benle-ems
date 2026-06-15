@@ -35,7 +35,7 @@ const TOKEN = /['"]([A-Za-z0-9._\-!@#$%^&*+=/]{6,})['"]/g;
 // 占位/非密码字面量豁免（带 /i：TEST/Admin 等需大小写不敏感）。豁免【刻意收窄】，避免漏真密码：
 //   • DOM 属性值（type="password" 等选择器里的 password）不靠值豁免，而靠【位置】跳过（见下方 token 循环），
 //     这样把弱口令直接赋给 secret 变量这类真硬编码不会被放行。
-const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*)$/i;
+const PLACEHOLDER = /^(x{3,}|<.*>|\$\{.*|your[_-].*|change[_-]?me|replace[_-]?me|placeholder.*|example.*|redacted|\.{3,}|test|dummy|fake|null|undefined|true|false|admin|sales_\d+|test_\w+|input\b.*|base64url|base64|utf-?8|hex|ascii|binary|latin1)$/i;
 // CLI 长选项 kebab 名如 --password / --no-smoke。【大小写敏感】（独立于 PLACEHOLDER 的 /i）：必须双破折号 +
 // 纯【小写】字母/连字符。带数字/大写/符号者（真实强密码特征，如 --Ab3xy / --SecretPass）不豁免，仍会被拦。
 // 仅形状还不够——纯小写 --supersecret 形如 flag 却可能是硬编码密钥（Codex stop-gate）。故再加【位置】条件：
@@ -74,6 +74,9 @@ for (const line of diff.split("\n")) {
       // 位置豁免②：纯小写 kebab【且】紧跟显式 flag getter（getOpt( 等）→ CLI flag 名。
       // 纯小写 --串在赋值/sink/通用方法/argv 成员等其它位置不豁免，仍拦。
       if (CLI_FLAG.test(val) && FLAG_GETTER_BEFORE.test(before)) continue;
+      // 值豁免：纯 shell/JS 变量引用（$VAR / ${VAR}）是运行时从环境取值，非硬编码字面量 → 豁免。
+      // 收窄到「整个 token 即一个变量引用」；混合串（如 pass$VAR）不匹配，仍按密钥拦截。
+      if (/^\$\{?\w+\}?$/.test(val)) continue;
       // 须含 ≥1 字母数字（排除 "------" / "======" 等纯符号分隔线/装饰）
       if (val && /[A-Za-z0-9]/.test(val) && !PLACEHOLDER.test(val)) {
         fail.push(`【疑似硬编码密钥】${curFile}: ${added.trim().slice(0, 100)}`);

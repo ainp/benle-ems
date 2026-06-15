@@ -404,29 +404,47 @@ cmd_ssh_deploy() {
   fi
   check_env
 
-  # 1a. 本地 native build（Mac 原生速度，~30s）
-  # build-effectivity 兜底：Next.js 每次 build 应生成新 BUILD_ID，对比变化确认 build 真跑了
-  # （历史 bug：deploy 在 background bash 跑 + grep 过滤 stdout 时 build 步骤的异常被遮蔽，docker 打包旧产物上线）
-  log "[ssh-deploy] 步骤 1/6: 本地 native build..."
-  load_env_for_local_build  # M2.6 阶段 7：给 prisma generate / next build 注入 DIRECT_URL 等 env
-  local before_build_id
-  before_build_id=$(cat .next/BUILD_ID 2>/dev/null || echo "none")
-  npx prisma generate
-  npm run build
+  # 1a. 本地 native build —— 在独立 git worktree 内进行（lessons #306 方案 B）
+  # 为何隔离：dev 容器用 `- .:/app` 挂载整个工作区，host 的 .next 即 dev 容器的 .next。
+  #   若直接在主工作区 `npm run build`，会清空重建 .next（standalone static 被洗掉）→
+  #   正在跑的 dev server 静态 chunk 全 404 → dev 前端整体白屏。改在隔离 worktree build，
+  #   产物 .next 落在 worktree，主工作区 .next 全程不被触碰。
+  # 语义不变：worktree checkout HEAD 后 rsync 叠加当前工作区未提交改动 + untracked 新文件，
+  #   故部署内容仍 = 当前工作区状态（无需先 commit）。
+  log "[ssh-deploy] 步骤 1/6: 隔离 worktree 本地 build（不污染 dev 工作区 .next）..."
+  load_env_for_local_build  # M2.6 阶段 7：给 prisma generate / next build 注入 DIRECT_URL 等 env（导出到环境，worktree 子 shell 继承）
+  local repo_root wt
+  repo_root="$(pwd)"
+  wt="$(cd "$repo_root/.." && pwd)/.ems-deploy-build"
+  # 预清理上一次残留（构建失败退出时可能留下；worktree remove 失败再 rm 兜底）
+  git worktree remove --force "$wt" 2>/dev/null || true
+  rm -rf "$wt"
+  git worktree add --detach --force "$wt" HEAD >/dev/null
+  # 叠加当前工作区状态（含未提交 tracked 改动 + untracked 新文件，如 src/lib/* 新文件）；
+  # 排除 .git（worktree 的 .git 指针文件不可覆盖）、重型/产物目录、明文密钥与证书
+  rsync -a --delete \
+    --exclude='.git' --exclude='node_modules' --exclude='.next' \
+    --exclude='.env*.local' --exclude='certs' \
+    "$repo_root/" "$wt/"
+  # 复用主仓 node_modules（symlink）：避免在 worktree 重装；dev 容器用独立 named volume(app_node_modules)，
+  # 不受 host node_modules / prisma generate 影响
+  ln -sfn "$repo_root/node_modules" "$wt/node_modules"
+  ( cd "$wt" && npx prisma generate && npm run build )
   local after_build_id
-  after_build_id=$(cat .next/BUILD_ID 2>/dev/null || echo "none")
+  after_build_id=$(cat "$wt/.next/BUILD_ID" 2>/dev/null || echo "none")
   if [ "$after_build_id" = "none" ]; then
+    git worktree remove --force "$wt" 2>/dev/null || true; rm -rf "$wt"
     err "build 未产出 .next/BUILD_ID → npm run build 失败"
   fi
-  if [ "$before_build_id" = "$after_build_id" ]; then
-    err "build 跳过：BUILD_ID 未变化（${after_build_id}）→ Next.js 可能复用了旧产物。修复：rm -rf .next 后重跑"
-  fi
-  log "本地 build 完成（BUILD_ID: ${after_build_id}）"
+  log "本地 build 完成（BUILD_ID: ${after_build_id}，隔离目录 ${wt}）"
 
-  # 1b. Docker 只做打包（安装 linux/amd64 runtime 依赖 + COPY 产物，~1min）
+  # 1b. Docker 只做打包（context = worktree，COPY worktree 的 .next/standalone|static；主工作区零影响）
   log "[ssh-deploy] 步骤 2/6: 打包 Docker 镜像 (linux/amd64)..."
-  docker build --platform linux/amd64 -t "$IMAGE_NAME" .
+  docker build --platform linux/amd64 -t "$IMAGE_NAME" "$wt"
   log "镜像打包完成"
+  # 产物已进镜像，清理隔离 worktree（dev 工作区 .next 全程未被触碰）
+  git worktree remove --force "$wt" 2>/dev/null || true
+  rm -rf "$wt"
 
   # 3. 导出镜像为 tar（不压缩，让 rsync 块级 delta 工作；上一版 tar 保留在 VPS 作 basis）
   log "[ssh-deploy] 步骤 3/6: 导出镜像..."
@@ -700,7 +718,13 @@ cmd_db_reset() {
     if [ "$admin_pw" != "$admin_pw2" ]; then
       err "两次输入不一致"
     fi
-    remote_compose "exec -e ADMIN_INITIAL_PASSWORD=${admin_pw} app-claude node /app/prisma/seed-prod.cjs"
+    # base64 中转传密码：规避「本地双引号 → ssh → 远端 shell」两层解析对空格/shell 元字符的破坏。
+    #   历史 bug（2026-06-14）：裸 ${admin_pw} 含空格/分号时被远端 shell 分词，密码碎片被当成命令
+    #   （`980519: command not found`）→ docker compose exec 参数错位 → seed 静默失败、admin 没建成。
+    #   base64 只含 [A-Za-z0-9+/=]，两层 shell 都安全；容器内 node -e 解码回原密码注入 env 再 seed。
+    local admin_pw_b64
+    admin_pw_b64=$(printf '%s' "$admin_pw" | base64 | tr -d '\n')
+    remote_compose "exec -e ADMIN_INITIAL_PASSWORD_B64=${admin_pw_b64} app-claude node -e 'process.env.ADMIN_INITIAL_PASSWORD=Buffer.from(process.env.ADMIN_INITIAL_PASSWORD_B64||\"\",\"base64\").toString(\"utf8\");require(\"/app/prisma/seed-prod.cjs\")'"
     log "种子数据已写入（6 角色 + admin + 12 课程级别 + 7 优惠政策）"
 
     echo ""

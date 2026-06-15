@@ -1,9 +1,12 @@
 /**
- * 02e_emit_hq_admins_sql —— ONE-SHOT 补迁工具：总部(dept 100)缺失员工 → 生成「dev/prod 通用幂等 SQL」
+ * 02e_emit_hq_admins_sql —— 总部(dept 100)缺失员工补迁：生成「dev/prod 通用幂等 SQL」
  *
- * ⚠️ 定位：这是【一次性补迁】，不是 campus 流水线的阶段——总部 dept 100 是 org 根(非校区)，
- *    装不进 campus-config / migrate-campus 的 `--dept=N` 模型。与 repair-deleted-sellers.ts /
- *    07b_link_shared_staff_campus.ts 同类。已于 2026-06-08 执行(dev+prod 各 7 人)。不在 README 阶段 DAG。
+ * ⚠️⚠️ 已被 02h_hq_staff.ts 取代（2026-06-14，lessons #301）：02h 把本工具逻辑 ETL 化为编排器一等阶段，
+ *    由 migrate-all 主链后【自动收口】——第二轮从头重迁不再漏总部员工。**新迁移一律走 02h_hq_staff**。
+ *    本文件保留作【应急 SQL 生成】兜底（脱离 Node/Prisma、纯 psql 灌库场景）；与 02h 口径一致（仅在职）。
+ *
+ * ⚠️ 定位：总部 dept 100 是 org 根(非校区)，装不进 campus-config / migrate-campus 的 `--dept=N` 模型。
+ *    与 repair-deleted-sellers.ts / 07b_link_shared_staff_campus.ts 同类。曾于 2026-06-08 执行(dev+prod 各 7 人)。
  *
  * 背景：02_users 按校区(dept)增量迁移，dept 100「本乐戏剧」总部从不在范围；这些人又零业务引用
  *   (订单/班级/线索) → 没被任何已迁校区的业务并集捞进去 → 漏迁(如 李建芬Fun id=193)。

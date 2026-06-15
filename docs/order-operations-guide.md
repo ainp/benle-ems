@@ -1119,7 +1119,7 @@ SELECT * FROM coupons
   - 不"复活"订单（Order.status 维持 30）
   - Payment.status 标 20（已退款待财务介入）
   - 写 OrderStatusLog `reasonCode="delayed_callback_after_cancel"`
-  - Outbox 触发 `payment.callback_after_cancel` → 控制台 ALERT 日志（Sentry 接入后会发告警）
+  - Outbox 触发 `payment.callback_after_cancel` → 控制台 ALERT 日志（告警停留日志级，docker logs 可查）
 
 **财务必须做**：
 - 收到工单后到对应渠道方商户后台**主动发起退款**（钱已被渠道方收走）
@@ -1265,7 +1265,7 @@ ORDER BY 日期 DESC, 取消数 DESC;
 ```
 - 如果某操作人取消量异常 → 可能误操作
 - 如果某原因码异常增多 → 业务侧问题（如新课程定价不合理）
-- Phase 2 接入 Sentry 后会自动告警
+- 告警停留日志级（docker logs / console.warn）；项目已决定不接入 Sentry
 
 ---
 
@@ -1752,7 +1752,7 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 - 系统已写 `OrderStatusLog reasonCode="delayed_callback_after_cancel"` + Outbox 事件
 
 **财务必须做**：
-1. 收到 console.warn 日志（Sentry 接入后会发告警）
+1. 收到 console.warn 日志（告警停留日志级，docker logs 可查）
 2. 查 §6 SQL #7 拿到该 Payment 的 channelOrderNo
 3. 到对应渠道方商户后台**主动发起退款**（钱已被收走）
 4. 退款完成后系统记录 Refund 单 status=10
@@ -1788,7 +1788,7 @@ ssh deploy@ems.ben-le.cn 'docker restart app-claude'
 - Payment.reviewStatus: 1→3（对账异常）
 - 生成 `Refund(refundType=5, approvalStatus=0, refundPrice=payment.price)`，plan.mode="approval_rejected"
 - OrderStatusLog reasonCode="approval_rejected_after_paid"
-- Outbox topic="approval.rejected_after_paid"（handler `alertApprovalRejectedAfterPaid` 打 docker logs warn；接 Sentry 后转 captureMessage）
+- Outbox topic="approval.rejected_after_paid"（handler `alertApprovalRejectedAfterPaid` 打 docker logs warn；告警停留日志级，不接入 Sentry）
 
 **财务必须做**（详见 Q11）：
 1. 收到 console.warn 日志（或订单详情页死锁红 banner）

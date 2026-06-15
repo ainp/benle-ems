@@ -494,6 +494,11 @@ export async function executeTransfer(
           wechatMiniOpenId: null,
         },
       });
+      // 撤销机构成员身份：离职者不再是任何 Organization 的成员。否则残留在总部/加盟商成员列表，
+      // 且离职账号仍带 hq_* scopeRole 经 getEffectiveRoles 投影授予权限（安全隐患）。
+      // 与「解绑微信」同属离职清理；hq_admin「最后一条」守卫不适用（离职清理优先，
+      // super_admin 仍经 roles.includes 兜底 orgScopeAll，不依赖 hq_admin scopeRole）。
+      await tx.userOrganization.deleteMany({ where: { userId: fromUserId } });
     } else {
       // 转岗：仅刷新权限缓存（强制重新登录拿新角色），保留 status/deletedAt/微信绑定
       await tx.user.update({

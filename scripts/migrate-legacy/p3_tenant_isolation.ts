@@ -53,7 +53,9 @@ async function main() {
       // ---- 2. superuser：建加盟探针（WHZN org + 探针 student）----
       const whznOrg = await tx.organization.create({
         data: {
-          code: cfg.orgCode, name: cfg.orgName, shortName: cfg.orgShortName,
+          // 探针用临时唯一 code/name（前缀 __P3_PROBE_）：第二轮「全量迁移后验隔离」场景真实加盟 org 已迁入，
+          // 直接用 cfg.orgCode 会撞 unique(code)。p3 本就是建探针验 RLS 机制（回滚零残留），临时 code 等价且不冲突。
+          code: `__P3_PROBE_${cfg.orgCode}__`, name: `__P3_PROBE_${cfg.orgName}__`, shortName: cfg.orgShortName,
           type: cfg.orgType, status: 1, dataOwnership: cfg.dataOwnership,
         },
         select: { id: true, type: true, dataOwnership: true },

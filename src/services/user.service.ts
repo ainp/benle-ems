@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { runScopedTx } from "@/lib/prisma-rls-context";
 import { hash } from "bcryptjs";
 import { upsertUserDoc, deleteUserDoc, fireSearchSync } from "./search.service";
+import { HQ_SCOPE_ROLE_REQUIRED_ROLES } from "@/lib/hq-scope-roles";
 
 // ========== 用户管理 ==========
 
@@ -76,6 +77,7 @@ export async function queryUsers(params: {
         campus: { select: { id: true, name: true } },
         userRoles: { include: { role: { select: { id: true, name: true, code: true } } } },
         userCampuses: { include: { campus: { select: { id: true, name: true } } } },
+        userOrganizations: { select: { scopeRole: true, organization: { select: { code: true, name: true, shortName: true } } } },
         successor: { select: { id: true, nickname: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -97,8 +99,10 @@ export async function createUser(data: {
   campusId?: string;
   roleIds?: string[];
   campusIds?: string[];
+  /** 隶属总部：传则挂 UserOrganization{HQ, hqScopeRole}（hq_admin / hq_finance）。上层须守卫仅 super_admin 可设。 */
+  hqScopeRole?: string;
 }) {
-  const { roleIds, campusId, campusIds, password, ...userData } = data;
+  const { roleIds, campusId, campusIds, password, hqScopeRole, ...userData } = data;
   // 自动生成用户名（如果未提供）
   const username = userData.username || `user_${Date.now()}`;
   // 密码：必须提供，不允许默认弱密码
@@ -116,6 +120,18 @@ export async function createUser(data: {
   const isSuperAdminRole = roleRows.some((r) => r.code === "super_admin");
   if (!isSuperAdminRole && (!campusIds || campusIds.length === 0)) {
     throw new Error("请至少选择一个管理校区");
+  }
+  // 隶属总部守卫（service 层兜底所有调用方，防绕过 API / 未白名单值）：
+  // ① hqScopeRole 必须在白名单内（防写入任意/未授权 scopeRole 直接挂 UserOrganization）；
+  // ② 且必须与被创建用户【主角色】匹配，否则造出「非超管主角色 + hq_admin 经 getEffectiveRoles
+  //    投影成 super_admin 权限 + orgScopeAll 看全公司」的错位提权账号（lessons #304）。
+  if (hqScopeRole) {
+    const required = HQ_SCOPE_ROLE_REQUIRED_ROLES[hqScopeRole];
+    if (!required) throw new Error(`「隶属总部」角色非法：${hqScopeRole}`);
+    const codes = new Set(roleRows.map((r) => r.code));
+    if (!required.some((rc) => codes.has(rc))) {
+      throw new Error(`「隶属总部·${hqScopeRole}」仅可配角色：${required.join(" / ")}`);
+    }
   }
   const passwordHash = await hash(password, 12);
 
@@ -142,6 +158,16 @@ export async function createUser(data: {
         data: campusIds.map((cId) => ({ userId: created.id, campusId: cId })),
       });
     }
+    // 隶属总部：挂 UserOrganization{HQ, hqScopeRole}（与迁移脚本 02h_hq_staff 同一归属模型）
+    if (hqScopeRole) {
+      const hqOrg = await tx.organization.findUnique({ where: { code: "HQ" }, select: { id: true } });
+      if (!hqOrg) throw new Error("未找到总部(HQ)机构，无法设置「隶属总部」");
+      await tx.userOrganization.upsert({
+        where: { userId_organizationId: { userId: created.id, organizationId: hqOrg.id } },
+        update: { scopeRole: hqScopeRole },
+        create: { userId: created.id, organizationId: hqOrg.id, scopeRole: hqScopeRole },
+      });
+    }
     return created;
   });
 
@@ -159,8 +185,17 @@ export async function updateUser(id: string, data: {
   roleIds?: string[];
   campusIds?: string[];
   password?: string;
+  /**
+   * 隶属总部显式同步（来自系统设置「编辑用户·隶属总部」勾选；该勾选框语义 = hq_admin 总部超级管理员）：
+   *   undefined = 不触碰 HQ 归属（保持旧行为，仅角色降级时由下方一致性逻辑自动收回）；
+   *   字符串    = 校验白名单 + 主角色匹配后 upsert UserOrganization{HQ, hqScopeRole}；
+   *   null      = 仅收回 hq_admin（取消勾选语义）。**不动 hq_finance / hq_bd**——它们由
+   *               「组织成员管理」页治理，否则一次无关的用户编辑保存会误删总部财务/BD 身份。
+   * 上层须守卫仅 super_admin 可设（与 createUser 守卫对称）。
+   */
+  hqScopeRole?: string | null;
 }, operatorId?: string) {
-  const { roleIds, campusId, campusIds, password, username, ...userData } = data;
+  const { roleIds, campusId, campusIds, password, username, hqScopeRole, ...userData } = data;
 
   const user = await runScopedTx(async (tx) => {
     const updateData: Record<string, unknown> = { ...userData };
@@ -215,6 +250,25 @@ export async function updateUser(id: string, data: {
           data: roleIds.map((roleId) => ({ userId: id, roleId })),
         });
       }
+      // 隶属总部一致性：角色降级后若不再匹配现有总部归属，收回 UserOrganization{HQ, hq_admin/hq_finance}，
+      // 防「主角色降级但 hq_admin 残留 → getEffectiveRoles 投影越权看全公司」错位账号（lessons #304；与 createUser 守卫对称）。
+      const newCodes = new Set(
+        roleIds.length
+          ? (await tx.role.findMany({ where: { id: { in: roleIds } }, select: { code: true } })).map((r) => r.code)
+          : [],
+      );
+      const hqOrgs = await tx.userOrganization.findMany({
+        where: { userId: id, organization: { code: "HQ" } },
+        select: { id: true, scopeRole: true },
+      });
+      for (const uo of hqOrgs) {
+        // 仅约束受治理的 HQ 提权身份（hq_admin/hq_finance）；hq_bd / franchisee_* 与主角色正交，不收回
+        const required = HQ_SCOPE_ROLE_REQUIRED_ROLES[uo.scopeRole];
+        if (!required) continue;
+        if (!required.some((rc) => newCodes.has(rc))) {
+          await tx.userOrganization.delete({ where: { id: uo.id } });
+        }
+      }
     }
 
     // 更新校区关联（先删后建）
@@ -223,6 +277,38 @@ export async function updateUser(id: string, data: {
       if (campusIds.length > 0) {
         await tx.userCampus.createMany({
           data: campusIds.map((cId) => ({ userId: id, campusId: cId })),
+        });
+      }
+    }
+
+    // 隶属总部显式同步（与 createUser 守卫对称；必须排在角色更新之后，让显式意图覆盖上方的自动收回）：
+    //   - 字符串：校验白名单 + 主角色匹配 → upsert UserOrganization{HQ, scopeRole}；
+    //   - null：仅收回 hq_admin（取消勾选语义）。
+    // undefined 时不进入本块，保持「仅角色降级自动收回」的旧行为不变。
+    if (hqScopeRole !== undefined) {
+      const hqOrg = await tx.organization.findUnique({ where: { code: "HQ" }, select: { id: true } });
+      if (!hqOrg) throw new Error("未找到总部(HQ)机构，无法变更「隶属总部」");
+      if (hqScopeRole === null) {
+        // 只删 hq_admin（勾选框只治理它）；hq_finance / hq_bd 由「组织成员管理」页治理，不能在此误删。
+        await tx.userOrganization.deleteMany({
+          where: { userId: id, organizationId: hqOrg.id, scopeRole: "hq_admin" },
+        });
+      } else {
+        const required = HQ_SCOPE_ROLE_REQUIRED_ROLES[hqScopeRole];
+        if (!required) throw new Error(`「隶属总部」角色非法：${hqScopeRole}`);
+        // 用更新后的最新主角色校验匹配：roleIds 可能未随本次提交变更，故直接查 DB 取真值，
+        // 防「主角色低于该档 + hq_admin 经 getEffectiveRoles 投影越权看全公司」的错位提权（lessons #304）。
+        const codes = new Set(
+          (await tx.userRole.findMany({ where: { userId: id }, include: { role: { select: { code: true } } } }))
+            .map((ur) => ur.role.code),
+        );
+        if (!required.some((rc) => codes.has(rc))) {
+          throw new Error(`「隶属总部·${hqScopeRole}」仅可配角色：${required.join(" / ")}`);
+        }
+        await tx.userOrganization.upsert({
+          where: { userId_organizationId: { userId: id, organizationId: hqOrg.id } },
+          update: { scopeRole: hqScopeRole },
+          create: { userId: id, organizationId: hqOrg.id, scopeRole: hqScopeRole },
         });
       }
     }

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { queryUsers, createUser, updateUser, deleteUser } from "@/services/settings.service";
+import { HQ_SCOPE_ROLE_REQUIRED_ROLES } from "@/lib/hq-scope-roles";
 import { success, paginated, error, forbidden } from "@/lib/api-response";
 import { withAuth, type AuthContext } from "@/lib/with-auth";
 import { prisma } from "@/lib/prisma";
@@ -148,6 +149,16 @@ async function handlePost(request: NextRequest, ctx: AuthContext) {
       }
     }
 
+    // 隶属总部（hqScopeRole）是机构级提权，仅 super_admin 可设；并限定白名单值
+    if (body.hqScopeRole) {
+      if (!isSuperAdmin(ctx.roles)) {
+        return error("FORBIDDEN", "仅超级管理员可设置「隶属总部」", 403);
+      }
+      if (!Object.keys(HQ_SCOPE_ROLE_REQUIRED_ROLES).includes(body.hqScopeRole)) {
+        return error("VALIDATION_ERROR", "隶属总部角色非法");
+      }
+    }
+
     const user = await createUser(body);
     return success(user);
   } catch (e) {
@@ -198,6 +209,17 @@ async function handlePut(request: NextRequest, ctx: AuthContext) {
       const allRoles = await prisma.role.findMany({ select: { id: true, code: true } });
       const err = validateCampusAdminRoles(data.roleIds, CAMPUS_ADMIN_ALLOWED_ROLES, allRoles);
       if (err) return error("FORBIDDEN", err, 403);
+    }
+
+    // 隶属总部（hqScopeRole）是机构级提权，仅 super_admin 可设/收回（镜像 POST 守卫）。
+    // null = 显式收回，同样受 super_admin 限定；非 null 时校验白名单值。service 层再兜底主角色匹配。
+    if ("hqScopeRole" in data) {
+      if (!isSuperAdmin(ctx.roles)) {
+        return error("FORBIDDEN", "仅超级管理员可变更「隶属总部」", 403);
+      }
+      if (data.hqScopeRole !== null && !Object.keys(HQ_SCOPE_ROLE_REQUIRED_ROLES).includes(data.hqScopeRole)) {
+        return error("VALIDATION_ERROR", "隶属总部角色非法");
+      }
     }
 
     const user = await updateUser(id, data, ctx.userId);

@@ -31,3 +31,13 @@ export const createUserOrganizationSchema = z
   .strict();
 
 export type CreateUserOrganizationInput = z.infer<typeof createUserOrganizationSchema>;
+
+/** 编辑成员角色：仅改 scopeRole（user/org 不变） */
+export const updateUserOrganizationSchema = z
+  .object({
+    id: z.string().min(1, "缺少授权 ID"),
+    scopeRole: z.enum(SCOPE_ROLES),
+  })
+  .strict();
+
+export type UpdateUserOrganizationInput = z.infer<typeof updateUserOrganizationSchema>;

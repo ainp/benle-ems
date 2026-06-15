@@ -12,7 +12,7 @@
 | 启动入口 | `src/instrumentation.ts` → `src/lib/jobs/scheduler.ts` |
 | 可视化 | Bull Board，路径 `/admin/jobs`，仅 `super_admin` 可见 |
 | 多实例安全 | BullMQ 内置 jobId 去重 + 各 job DB 层幂等键双保险 |
-| 失败处理 | 指数退避重试 → dead-letter（保留 7 天）→ Sentry 告警（后续） |
+| 失败处理 | 指数退避重试 → dead-letter（保留 7 天）→ 日志告警（docker logs；项目不接入 Sentry） |
 | dev 默认 | 启用（lessons #166 周报 link bug 是典型 prod-only 漏检的反例） |
 | prod 默认 | 启用 |
 

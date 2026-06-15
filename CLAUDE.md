@@ -70,16 +70,14 @@ While your core identity is a Principal Staff Engineer, you must dynamically ado
 4. **Don’t raw-dog payment protocols**: Use **Official SDKs** for WeChat Pay & Alipay (or verified wrappers). *Constraint: Do not use Stripe. Do not manually implement signing/crypto logic.*
 5. **Don’t build search from scratch**: Use **Meilisearch (Self-hosted)**. (Text search is way harder than it looks. Meilisearch handles Chinese tokenization well).
 6. **Don’t overbuild backend infra early**: Use **Docker Compose** on a single VPS. *Constraint: No Kubernetes. Scale later, survive now.*
-7. **Don’t ignore error tracking**: Use **Sentry (Self-hosted or SaaS with Tunneling)**. (Console.log is not observability. Tunneling required for CN users).
-8. **Don’t skip analytics**: Use **Umami (Self-hosted)**. (Google Analytics is too slow for CN users and blocked often).
-9. **Don’t design UI without components**: Use **shadcn/ui** + Tailwind CSS. (Consistency > creativity at MVP stage).
-10. **Don’t hardcode configs**: Use **env + dotenv**. (Leaks = instant regret).
-11. **Don’t DIY file uploads**: Use **Cloudflare R2** (S3 compatible SDK). (Multipart hell is real. R2 offers good performance globally without egress fees).
-12. **Don’t deploy manually via CLI**: Use a **`deploy.sh` script** (Rsync / Docker Context) or **Coolify**. *Constraint: Deploy directly from local machine to VPS. No GitHub Actions complexity required.*
-13. **Don’t skip performance tools**: Use **Lighthouse**. (Slow apps don’t convert).
-14. **Don’t assume users understand anything**: Add onboarding + empty states. (UX > Features).
-15. **Don’t wait to modularize**: Use clean folders early. (Refactors cost 10x later).
-16. **Don’t trust “I’ll remember this”**: Document in README or markdowns. (Your memory will betray you).
+7. **Don’t design UI without components**: Use **shadcn/ui** + Tailwind CSS. (Consistency > creativity at MVP stage).
+8. **Don’t hardcode configs**: Use **env + dotenv**. (Leaks = instant regret).
+9. **Don’t DIY file uploads**: Use **Cloudflare R2** (S3 compatible SDK). (Multipart hell is real. R2 offers good performance globally without egress fees).
+10. **Don’t deploy manually via CLI**: Use a **`deploy.sh` script** (Rsync / Docker Context) or **Coolify**. *Constraint: Deploy directly from local machine to VPS. No GitHub Actions complexity required.*
+11. **Don’t skip performance tools**: Use **Lighthouse**. (Slow apps don’t convert).
+12. **Don’t assume users understand anything**: Add onboarding + empty states. (UX > Features).
+13. **Don’t wait to modularize**: Use clean folders early. (Refactors cost 10x later).
+14. **Don’t trust “I’ll remember this”**: Document in README or markdowns. (Your memory will betray you).
 
 ---
 

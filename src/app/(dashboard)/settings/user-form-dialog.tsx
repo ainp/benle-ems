@@ -32,6 +32,8 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
   const [formMobile, setFormMobile] = useState("");
   const [formRoleIds, setFormRoleIds] = useState<string[]>([]);
   const [formCampusIds, setFormCampusIds] = useState<string[]>([]);
+  // 隶属总部（仅新增 + 选超管时可勾）：勾上则挂 UserOrganization{HQ, hq_admin}，列表显示「总部」
+  const [belongToHq, setBelongToHq] = useState(false);
   const [allRoles, setAllRoles] = useState<RoleRow[]>([]);
   const [allCampuses, setAllCampuses] = useState<CampusRow[]>([]);
   const [qrcodeUrl, setQrcodeUrl] = useState<string | null>(null);
@@ -69,6 +71,12 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
       setFormPassword(""); setFormMobile(editingUser.mobile || "");
       setFormRoleIds(editingUser.userRoles.map((ur) => ur.role.id));
       setFormCampusIds(editingUser.userCampuses.map((uc) => uc.campus.id));
+      // 隶属总部回显：检测是否挂了 UserOrganization{HQ, hq_admin}（与列表「总部」徽标同源）
+      setBelongToHq(
+        editingUser.userOrganizations?.some(
+          (uo) => uo.organization.code === "HQ" && uo.scopeRole === "hq_admin",
+        ) ?? false,
+      );
       setWechatBound(!!editingUser.wechatMpOpenId);
       setQrcodeUrl(null);
     } else if (open) {
@@ -76,6 +84,7 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
       setFormMobile(""); setFormRoleIds([]);
       // 非超管只有一个校区时，自动勾选该校区；其他情况留空让用户选择
       setFormCampusIds(!isSuper && campusIds.length === 1 ? [campusIds[0]] : []);
+      setBelongToHq(false);
       setWechatBound(false); setQrcodeUrl(null); setCreatedUserId(null);
     }
   }, [open, editingUser, isSuper, campusIds]);
@@ -139,6 +148,7 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
       password: formPassword.trim(),
     };
     if (!isSuperAdminRole && formCampusIds.length > 0) body.campusId = formCampusIds[0];
+    if (belongToHq && isSuperAdminRole) body.hqScopeRole = "hq_admin";
     const result = await mutate("/api/users", "POST", body) as { id?: string } | null;
     if (result?.id) {
       setCreatedUserId(result.id);
@@ -148,7 +158,7 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
     }
     toast.error("创建用户失败");
     return null;
-  }, [bindableUserId, formNickname, formUsername, formPassword, formMobile, formRoleIds, formCampusIds, mutate, onSuccess]);
+  }, [bindableUserId, formNickname, formUsername, formPassword, formMobile, formRoleIds, formCampusIds, belongToHq, isSuperAdminRole, mutate, onSuccess]);
 
   // 生成绑定二维码并启动轮询
   const handleGenerateQrcode = useCallback(async () => {
@@ -224,10 +234,14 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
     if (!isSuperAdminRole && formCampusIds.length > 0) body.campusId = formCampusIds[0];
     if (editingUser || createdUserId) {
       const id = editingUser?.id || createdUserId;
+      // 隶属总部显式同步：操作者为超管 + 目标为超管角色时，勾上挂 hq_admin、取消发 null 收回。
+      // 非超管角色不发 hqScopeRole（undefined），交由 service 的「角色降级自动收回」兜底。
+      if (isSuper && isSuperAdminRole) body.hqScopeRole = belongToHq ? "hq_admin" : null;
       const result = await mutate("/api/users", "PUT", { id, ...body });
       if (result) { toast.success("用户更新成功"); onOpenChange(false); onSuccess(); }
       else toast.error(lastErrorRef.current ?? "更新失败");
     } else {
+      if (belongToHq && isSuperAdminRole) body.hqScopeRole = "hq_admin";
       const result = await mutate("/api/users", "POST", body) as { id?: string } | null;
       if (result?.id) {
         toast.success("用户创建成功");
@@ -286,6 +300,19 @@ export function UserFormDialog({ open, onOpenChange, editingUser, onSuccess }: P
               <div className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground">
                 超级管理员自动管理所有校区，无需单独选择
               </div>
+              {/* 隶属总部：新增 + 编辑都可设（机构级提权，仅当前操作者为超管时可见，后端再次守卫仅 super_admin）。
+                  编辑态勾上=挂 hq_admin，取消=收回，与新增对称。 */}
+              {isSuper && (
+                <label className="flex items-start gap-2 text-sm cursor-pointer rounded-md border border-dashed p-3">
+                  <Checkbox checked={belongToHq} onCheckedChange={(v) => setBelongToHq(!!v)} className="mt-0.5" />
+                  <span>
+                    隶属总部
+                    <span className="block text-xs text-muted-foreground mt-0.5">
+                      作为总部超级管理员，用户列表「管理校区」列显示「总部」
+                    </span>
+                  </span>
+                </label>
+              )}
             </div>
           ) : (
             <div className="space-y-2">

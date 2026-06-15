@@ -416,6 +416,12 @@ export async function assertVisibleInTx(
 /**
  * dry-run：执行 fn 但最后回滚（看真实写入条数又不留痕）。
  * apply：执行 fn 并提交。任一异常整体回滚。
+ *
+ * timeout=30min（1_800_000）：单事务阶段（如 03_students 逐个 upsert + 命中率门禁/RLS 回滚保护，
+ *   设计上无法分批）在 prod 走 SSH 隧道时每 query 多 ~38ms 往返，大校区（井岸 113 = 5319 学生）单事务
+ *   曾撞 10min 默认超时（`Transaction not found ... old closed transaction`，lessons #302）。dev 直连远快、
+ *   远不到上限、零影响；30min 给隧道延迟 + 最大校区 ~3× 余量。量大阶段（08e 考勤 / 05_orders）已各自
+ *   分批 createMany 逐批 commit，不依赖此 timeout。maxWait 不变（连接池获取快）。
  */
 export async function runInTx<T>(
   prisma: PrismaClient,
@@ -423,7 +429,7 @@ export async function runInTx<T>(
   fn: (tx: Prisma.TransactionClient) => Promise<T>
 ): Promise<T> {
   if (opts.apply) {
-    return prisma.$transaction(fn, { timeout: 600_000, maxWait: 30_000 });
+    return prisma.$transaction(fn, { timeout: 1_800_000, maxWait: 30_000 });
   }
   // dry-run：在事务里跑完后强制回滚，验证逻辑可执行又不落库
   let result!: T;
@@ -431,7 +437,7 @@ export async function runInTx<T>(
     await prisma.$transaction(async (tx) => {
       result = await fn(tx);
       throw new DryRunRollback();
-    }, { timeout: 600_000, maxWait: 30_000 });
+    }, { timeout: 1_800_000, maxWait: 30_000 });
   } catch (e) {
     if (!(e instanceof DryRunRollback)) throw e;
   }

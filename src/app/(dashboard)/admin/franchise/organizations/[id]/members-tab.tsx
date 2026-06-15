@@ -46,6 +46,7 @@ export function MembersTab({ orgId, orgType }: Props) {
   const [orgCode, setOrgCode] = useState<string>("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UserOrganizationRow | null>(null);
+  const [editTarget, setEditTarget] = useState<UserOrganizationRow | null>(null);
   const { mutate } = useMutation();
 
   const load = useCallback(() => {
@@ -127,9 +128,14 @@ export function MembersTab({ orgId, orgType }: Props) {
                     {new Date(m.createdAt).toISOString().slice(0, 10)}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button size="sm" variant="outline" onClick={() => setDeleteTarget(m)}>
-                      撤销
-                    </Button>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" onClick={() => setEditTarget(m)}>
+                        编辑
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setDeleteTarget(m)}>
+                        撤销
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -148,6 +154,20 @@ export function MembersTab({ orgId, orgType }: Props) {
             code: orgCode,
             type: orgType as "direct" | "franchisee",
           }}
+        />
+      )}
+
+      {orgCode && editTarget && (
+        <UserOrganizationFormDialog
+          open={!!editTarget}
+          onOpenChange={(open) => { if (!open) setEditTarget(null); }}
+          onSuccess={() => { setEditTarget(null); load(); }}
+          lockedOrg={{
+            id: orgId,
+            code: orgCode,
+            type: orgType as "direct" | "franchisee",
+          }}
+          editingMember={editTarget}
         />
       )}
 

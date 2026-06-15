@@ -178,6 +178,7 @@ if (sweepOnly) {
     );
     firstDept = false;
   }
+  console.log(`\n  🏛  收口  总部 dept=100 员工（org 根/非校区）：主链后自动跑 02h_hq_staff —— apply 时建漏迁总部员工 + 挂全部 HQ 直营校区（幂等自愈）`);
 }
 
 // ========== prod 批量前置守卫 + 逐 dept spawn（async：④ SchoolDict 就绪检查需查目标库）==========
@@ -301,6 +302,29 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
       results.push({ dept, status: "ok", ms });
       firstDept = false;
     }
+  }
+
+  // ========== 总部(dept=100)员工收口 02h_hq_staff（org 根/非校区，独立于校区主链）==========
+  // 总部员工 dept_id=100 是 org 根(非校区)、零业务引用 → 装不进 per-dept 校区模型，也不会被任何校区
+  // 主链的业务并集捞入 → 必须独立收口（lessons #301）。依赖「全部 HQ 直营校区已建」（主链跑完即满足），
+  // 故置于主链之后。仅【正常全迁 apply】执行：sweep-only 是借读专用入口(跳过)；dry-run 无真实校区/账号(跳过)。
+  // 幂等自愈：已存在账号复用不重建、补挂当前全部直营校区 → --depts 子集/增量迁校区后再跑都安全。
+  if (!sweepOnly && apply) {
+    console.log(`\n${"█".repeat(76)}`);
+    console.log(`  🏛  总部(dept=100)员工收口 02h_hq_staff（org 根/非校区；挂全部 HQ 直营校区）`);
+    console.log(`${"█".repeat(76)}`);
+    const hqArgs = ["tsx", "scripts/migrate-legacy/02h_hq_staff.ts", "--apply"];
+    if (prod) hqArgs.push("--prod");
+    if (prod && apply) hqArgs.push("--skip-backup"); // 复用主链整库快照（首 dept 已 pg_dump）
+    const hr = spawnSync("npx", hqArgs, { stdio: "inherit", encoding: "utf8" });
+    if (hr.status !== 0) {
+      console.error(`\n❌ 总部员工收口 02h_hq_staff 失败（退出码 ${hr.status}），一键全迁中止。`);
+      console.error(`   修复后单独补跑（幂等，不影响已迁校区）：`);
+      console.error(`      npx tsx scripts/migrate-legacy/02h_hq_staff.ts --apply${prod ? " --prod" : ""}`);
+      printSummary(results);
+      process.exit(1);
+    }
+    console.log(`\n✅ 总部员工收口完成（02h_hq_staff）。`);
   }
 
   // ========== 跨校区借读「全局兜底」补迁 sweep（lessons #267，Codex stop-time 二修）==========

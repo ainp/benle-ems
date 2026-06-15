@@ -12,6 +12,7 @@ import {
 import { useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { MemberUserSelect } from "./member-user-select";
+import { SCOPE_ROLE_LABELS } from "@/lib/hq-scope-roles";
 
 export interface UserOrganizationRow {
   id: string;
@@ -36,16 +37,12 @@ interface Props {
    * 若传入，将隐藏主体 picker 并自动按 org.type 过滤合法 scopeRole 选项。
    */
   lockedOrg?: { id: string; code: string; type: "direct" | "franchisee" };
+  /** 编辑模式：传入则锁定 user + org，仅改 scopeRole，提交走 PUT */
+  editingMember?: UserOrganizationRow | null;
 }
 
-// 组织域角色（UserOrganization.scopeRole）中文名 — HQ 与加盟商两端共用此单一来源
-export const SCOPE_ROLE_LABELS: Record<string, string> = {
-  hq_admin: "总部运营总监",
-  hq_finance: "总部财务总监",
-  hq_bd: "总部加盟 BD 经理",
-  franchisee_owner: "加盟商所有者",
-  franchisee_admin: "加盟商管理员",
-};
+// 组织域角色中文名单一来源已迁至 @/lib/hq-scope-roles；此处 re-export 保持既有 import 兼容
+export { SCOPE_ROLE_LABELS };
 
 const SCOPE_ROLES = [
   { value: "hq_admin", label: SCOPE_ROLE_LABELS.hq_admin, orgType: "direct" as const },
@@ -55,7 +52,7 @@ const SCOPE_ROLES = [
   { value: "franchisee_admin", label: SCOPE_ROLE_LABELS.franchisee_admin, orgType: "franchisee" as const },
 ];
 
-export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lockedOrg }: Props) {
+export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lockedOrg, editingMember }: Props) {
   const [orgs, setOrgs] = useState<OrgOption[]>([]);
   const [userId, setUserId] = useState("");
   const [organizationId, setOrganizationId] = useState("");
@@ -64,6 +61,13 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
 
   useEffect(() => {
     if (!open) return;
+    // 编辑模式：锁定 user + org，预填 scopeRole（不拉 org 列表 / 不显示用户选择器）
+    if (editingMember) {
+      setUserId(editingMember.userId);
+      setScopeRole(editingMember.scopeRole);
+      setOrganizationId(editingMember.organizationId);
+      return;
+    }
     setUserId(""); setScopeRole("");
     // lockedOrg 模式：组织 id 锁死，无需拉 org 列表
     setOrganizationId(lockedOrg?.id ?? "");
@@ -77,7 +81,7 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
         })
         .catch(() => {});
     }
-  }, [open, lockedOrg]);
+  }, [open, lockedOrg, editingMember]);
 
   // scopeRole 决定可选 org 列表
   //   hq_*         → 仅 code='HQ' 的主体（type=direct 不充分，见 service 锁死注释）
@@ -110,6 +114,16 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
     lockedOrg?.type ?? orgs.find((o) => o.id === organizationId)?.type ?? "franchisee";
 
   async function handleSubmit() {
+    // 编辑模式：只改 scopeRole，走 PUT
+    if (editingMember) {
+      if (!scopeRole) { toast.error("请选择成员角色"); return; }
+      const result = await mutate("/api/user-organizations", "PUT", { id: editingMember.id, scopeRole });
+      if (result) {
+        toast.success("成员角色已更新");
+        onOpenChange(false); onSuccess();
+      }
+      return;
+    }
     if (!userId) { toast.error("请选择用户"); return; }
     if (!scopeRole) { toast.error("请选择成员角色"); return; }
     if (!organizationId) { toast.error("请选择主体"); return; }
@@ -125,11 +139,16 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
-        <DialogHeader><DialogTitle>新增授权</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{editingMember ? "编辑成员角色" : "新增授权"}</DialogTitle></DialogHeader>
         <div className="space-y-4">
           <div>
             <Label>用户 <span className="text-red-500">*</span></Label>
-            {organizationId ? (
+            {editingMember ? (
+              <p className="text-sm py-2 font-medium">
+                {editingMember.user?.nickname ?? "—"}
+                <span className="ml-2 text-xs text-muted-foreground font-mono">{editingMember.user?.username ?? ""}</span>
+              </p>
+            ) : organizationId ? (
               <MemberUserSelect
                 organizationId={organizationId}
                 orgType={selectorOrgType}
@@ -151,7 +170,7 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
               </SelectContent>
             </Select>
           </div>
-          {!lockedOrg && (
+          {!lockedOrg && !editingMember && (
             <div>
               <Label>主体 <span className="text-red-500">*</span></Label>
               <Select value={organizationId} onValueChange={setOrganizationId} disabled={!scopeRole}>
@@ -174,7 +193,7 @@ export function UserOrganizationFormDialog({ open, onOpenChange, onSuccess, lock
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button onClick={handleSubmit}>创建</Button>
+          <Button onClick={handleSubmit}>{editingMember ? "保存" : "创建"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

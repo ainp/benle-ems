@@ -40,8 +40,12 @@ async function main() {
   });
   check("迁入用户全部存在", users.length === newIds.length, `查到 ${users.length}/${newIds.length}`);
 
-  check("全部主校区=斗门珠峰", users.every((u) => u.campusId === campus?.id),
-    `异常 ${users.filter((u) => u.campusId !== campus?.id).length} 人`);
+  // 共享员工（关联多校区，07b_link_shared_staff_campus）主校区按旧库主属归到其他校区，全量迁移后合理——
+  // 仅校验「单校区员工」主校区=斗门珠峰；共享员工经下方 UserCampus(斗门珠峰) 关联校验覆盖。
+  // Phase B 单校区时所有迁入用户都只关联斗门珠峰 → soloUsers=全部 → 等价原断言。
+  const soloUsers = users.filter((u) => u.userCampuses.length <= 1);
+  check("单校区员工主校区=斗门珠峰（共享员工跨校区豁免）", soloUsers.every((u) => u.campusId === campus?.id),
+    `异常 ${soloUsers.filter((u) => u.campusId !== campus?.id).length} 人`);
 
   const allBcrypt = users.every((u) => /^\$2[aby]\$/.test(u.passwordHash));
   check("密码全部 $2a/$2b BCrypt（原样迁移）", allBcrypt,

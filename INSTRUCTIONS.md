@@ -63,9 +63,8 @@
 4. **支付协议**: 严禁手写加密签名，必须规划使用微信/支付宝官方 SDK（或验证过的 Wrapper）。绝对不要使用 Stripe。
 5. **搜索引擎**: 采用自建 `Meilisearch`（处理中文分词）。
 6. **部署架构**: 使用 `Docker Compose` 单机部署至 VPS。禁止过度设计（不要 Kubernetes）。
-7. **监控与数据**: 规划自建或 Tunneling 的 `Sentry`（错误追踪）和 `Umami`（访问统计）。
-8. **UI/UX**: 强制使用 `shadcn/ui` + `Tailwind CSS`。
-9. **文件存储**: 采用 `七牛云 Kodo`（客户端直传，私有 Bucket `ems-prod`），服务端生成 Token + `/api/file/[...key]` 内容代理签名访问。三前缀分类：`system/`（永久标准存储）、`vouchers/`（凭证，60天→归档直读，禁止删除）、`homework/`（作业，30天→低频→90天归档直读）。
+7. **UI/UX**: 强制使用 `shadcn/ui` + `Tailwind CSS`。
+8. **文件存储**: 采用 `七牛云 Kodo`（客户端直传，私有 Bucket `ems-prod`），服务端生成 Token + `/api/file/[...key]` 内容代理签名访问。三前缀分类：`system/`（永久标准存储）、`vouchers/`（凭证，60天→归档直读，禁止删除）、`homework/`（作业，30天→低频→90天归档直读）。
 
 ### 5.2 规划产出规范 (Output Requirement)
 针对系统重构，你必须生成一份详尽的 `architecture_plan.md`，内容必须包含：
@@ -301,8 +300,6 @@ cp .env.production .env.production.local
 | `QINIU_SECRET_KEY` | 同上 | dev + prod |
 | `QINIU_BUCKET` | 七牛云控制台 → ���象存储 → 新建空间 | dev + prod |
 | `QINIU_CDN_URL` | 七牛云控制台 → CDN → 绑定域名（如 https://cdn.ems.ben-le.cn） | dev + prod |
-| `SENTRY_DSN` | Sentry 项目设置 | prod（可选） |
-| `UMAMI_WEBSITE_ID` | Umami 管理面板 | prod（可选） |
 
 **铁律**: 所有密钥只存在 `.env.*.local` 文件中，这些文件已被 `.gitignore` 排除。
 

@@ -222,11 +222,23 @@ export function UsersTab({ highlightUserId, initialKeyword }: { highlightUserId?
                     />
                   </TableCell>
                   <TableCell>
-                    <BadgeGroup
-                      items={u.userCampuses.map((uc) => ({ id: uc.campus.id, name: uc.campus.name }))}
-                      variant="secondary"
-                      emptyText="-"
-                    />
+                    {/* 隶属总部（UserOrganization 含 HQ）→ 显示「总部」徽标，替代一长串直营校区名；
+                        hover 仍可看到覆盖的校区。非总部用户照常展示其管理校区。 */}
+                    {u.userOrganizations?.some((uo) => uo.organization.code === "HQ") ? (
+                      <Badge
+                        variant="default"
+                        className="text-xs whitespace-nowrap"
+                        title={u.userCampuses.map((uc) => uc.campus.name).join("、") || undefined}
+                      >
+                        总部
+                      </Badge>
+                    ) : (
+                      <BadgeGroup
+                        items={u.userCampuses.map((uc) => ({ id: uc.campus.id, name: uc.campus.name }))}
+                        variant="secondary"
+                        emptyText="-"
+                      />
+                    )}
                   </TableCell>
                   <TableCell>
                     <Badge variant={u.wechatMpOpenId ? "default" : "secondary"} className="text-xs">

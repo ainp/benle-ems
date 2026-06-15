@@ -54,6 +54,7 @@ export interface UserRow {
   campus: { id: string; name: string } | null;
   userRoles: Array<{ role: { id: string; name: string; code: string } }>;
   userCampuses: Array<{ campus: { id: string; name: string } }>;
+  userOrganizations: Array<{ scopeRole: string; organization: { code: string; name: string; shortName: string | null } }>;
   wechatMpOpenId: string | null;
   wechatMiniOpenId: string | null;
 }

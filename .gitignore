@@ -60,6 +60,8 @@ meilisearch_data/
 # ⚠️ 禁止用全局 *.sql —— 会静默忽略 prisma/migrations/**/migration.sql（迁移命脉，lessons #139/#140）
 scripts/migrate-legacy/_data/
 scripts/migrate-legacy/_idmap/
+# prod 迁移隧道凭证（含 prod superuser 连接串，一次性用完即删，绝不提交）
+scripts/migrate-legacy/.prod-tunnel.env
 scripts/migrate-legacy/**/*.sql
 # .sql.gz / .dump 是 dump 专用后缀（prisma 迁移不产生），可全局忽略
 *.sql.gz
