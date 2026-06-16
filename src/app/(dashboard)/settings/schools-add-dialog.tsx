@@ -12,7 +12,6 @@ import {
 import { useMutation } from "@/hooks/use-fetch";
 import { useDictSearch } from "@/hooks/use-dict-search";
 import { toast } from "sonner";
-import type { SchoolDictRow } from "./settings-types";
 
 interface Props {
   open: boolean;
@@ -29,6 +28,10 @@ export function SchoolsAddDialog({ open, onOpenChange, campusId, campusName, cam
   const { mutate } = useMutation();
 
   const dict = useDictSearch({ campusCity, active: open });
+
+  // 城市下拉选项：确保当前城市（默认校区城市）始终可选
+  const cityOptions = dict.city && !dict.cities.includes(dict.city)
+    ? [dict.city, ...dict.cities] : dict.cities;
 
   function resetDialog() {
     dict.reset(); setAddDictMode(false);
@@ -48,7 +51,7 @@ export function SchoolsAddDialog({ open, onOpenChange, campusId, campusName, cam
     }
     const result = await mutate("/api/campus-schools", "POST", {
       _action: "addToDict", campusId, name: newSchool.name.trim(), level: newSchool.level,
-      city: campusCity || "未知", district: newSchool.district.trim(),
+      city: dict.city || campusCity || "未知", district: newSchool.district.trim(),
       address: newSchool.address.trim() || undefined,
     });
     if (result) {
@@ -66,8 +69,16 @@ export function SchoolsAddDialog({ open, onOpenChange, campusId, campusName, cam
         ) : (
           <div className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm font-medium">从学校字典搜索{campusCity ? `（${campusCity}）` : ""}</label>
-              <div className="flex gap-2">
+              <label className="text-sm font-medium">从学校字典搜索{dict.city ? `（${dict.city}）` : ""}</label>
+              <div className="flex flex-wrap gap-2">
+                {cityOptions.length > 0 && (
+                  <Select value={dict.city} onValueChange={(v) => dict.setCity(v)}>
+                    <SelectTrigger className="w-24"><SelectValue placeholder="城市" /></SelectTrigger>
+                    <SelectContent>
+                      {cityOptions.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                )}
                 <Select value={dict.filterLevel || "__all__"} onValueChange={(v) => dict.setFilterLevel(v === "__all__" ? "" : v)}>
                   <SelectTrigger className="w-24"><SelectValue placeholder="类型" /></SelectTrigger>
                   <SelectContent>

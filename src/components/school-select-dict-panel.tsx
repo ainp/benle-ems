@@ -22,6 +22,10 @@ export function SchoolSelectDictPanel({ campusId, campusCity, onSchoolCreated }:
 
   const dict = useDictSearch({ campusCity, active: dictMode });
 
+  // 城市下拉选项：确保当前城市（默认校区城市）始终可选，即便尚未在字典城市列表中
+  const cityOptions = dict.city && !dict.cities.includes(dict.city)
+    ? [dict.city, ...dict.cities] : dict.cities;
+
   function resetAll() {
     setAddDictMode(false); setDictMode(false);
     setNewSchool({ name: "", level: "", district: "", address: "" });
@@ -52,7 +56,7 @@ export function SchoolSelectDictPanel({ campusId, campusCity, onSchoolCreated }:
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           _action: "addToDict", campusId, name: newSchool.name.trim(),
-          level: newSchool.level, city: campusCity || "未知",
+          level: newSchool.level, city: dict.city || campusCity || "未知",
           district: newSchool.district.trim(), address: newSchool.address.trim() || undefined,
         }),
       });
@@ -98,7 +102,12 @@ export function SchoolSelectDictPanel({ campusId, campusCity, onSchoolCreated }:
   if (dictMode) {
     return (
       <div className="border-t p-2 space-y-2">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <select value={dict.city} onChange={(e) => dict.setCity(e.target.value)}
+            className="h-8 text-xs rounded-md border px-1.5 w-24 shrink-0">
+            {cityOptions.length === 0 && <option value="">全部城市</option>}
+            {cityOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
           <select value={dict.filterLevel} onChange={(e) => dict.setFilterLevel(e.target.value)}
             className="h-8 text-xs rounded-md border px-1.5 w-20 shrink-0">
             <option value="">全部类型</option>
@@ -116,7 +125,7 @@ export function SchoolSelectDictPanel({ campusId, campusCity, onSchoolCreated }:
         </div>
         <div className="flex gap-2">
           <Input value={dict.keyword} onChange={(e) => dict.setKeyword(e.target.value)}
-            placeholder={campusCity ? `在${campusCity}搜索学校...` : "搜索学校字典..."}
+            placeholder={dict.city ? `在${dict.city}搜索学校...` : "搜索学校字典..."}
             className="h-8 text-sm" autoFocus
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); dict.search(); } }} />
           <Button type="button" size="sm" className="h-8 shrink-0" onClick={dict.search} disabled={dict.searching}>

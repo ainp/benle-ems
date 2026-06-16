@@ -1,5 +1,40 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-16：学校选择支持跨城市（默认校区城市，可切邻市）
+
+> 触发：珠海印象城旗舰校区地处珠海/中山交界，有中山坦洲学校学生来读；当前学校字典搜索城市锁死为校区城市，无法跨城找校。
+
+### 关键发现（动手前核查）
+- 后端早已支持 `city` 入参 + `?cities=true` 城市列表 + `?districts=城市`（`school-dict.service.ts`）
+- dev 库实测：`campuses.city` 与 `school_dicts.city` 格式一致（均去「市」后缀：珠海/中山/东莞…）
+- CampusSchool 无城市约束，跨城启用合法，`student.schoolId`→CampusSchool，无 RLS/迁移问题
+- **纯前端改动**，3 文件，零后端/零数据库
+
+### 范围（用户拍板）
+- [x] 两处都加城市下拉（学生编辑弹窗 + 设置「添加学校」弹窗，同根问题共用 `useDictSearch`）
+- [x] 城市下拉列出全部字典城市，默认选校区城市
+
+### 任务清单
+- [x] 1. `use-dict-search.ts`：城市状态下沉（city/setCity/cities），默认跟随校区城市，切换重置区划+结果
+- [x] 2. `school-select-dict-panel.tsx`：dictMode 加城市下拉 + addToDict 用所选城市
+- [x] 3. `schools-add-dialog.tsx`：搜索区加城市下拉 + addToDict 用所选城市
+- [x] 4. tsc 0 错 + dev 端到端验证（默认珠海/可切中山/区划随城市刷新/跨城启用）
+- [x] 5. 部署 prod（ssh-deploy exit 0，健康门禁通过，无新 migration）+ prod 验证 10/10 全绿
+  - `scripts/verify-school-city-select-prod.mjs`：印象城旗舰校区(珠海) 动态解析；A1-A5 只读+安全清理；B1-B4 UI 城市下拉默认珠海可切中山检索坦洲。全绿。
+- [x] 6. 沉淀 lessons #308（半成品后端 UI 接线 / 异步 option 验证竞态 / 数据格式实测）
+- [x] 7. 清掉 `schools-add-dialog.tsx:15` 历史死导入 `SchoolDictRow`（tsc 0 错；类型擦除 runtime no-op，随下次功能部署带上线）
+
+### 验证结果（dev 10/10 全绿）
+- tsc 0 错
+- `scripts/verify-school-city-select-dev.mjs`：
+  - A1 城市列表含珠海+中山（7 城市）｜A2 跨城检索中山坦洲 56 条｜A3 城市隔离（珠海检索坦洲 0 条）
+  - A4 区划随城市（中山 27 区划含坦洲镇）｜A5 跨城启用 round-trip（中山校→珠海校区→列表→清理）
+  - B1 默认城市=珠海（placeholder 佐证）｜B2 城市下拉 7 选项默认珠海含中山
+  - B3 切城市生效｜B4 中山下检索坦洲出结果
+- 备注：B2 首跑因城市列表异步加载竞态误报，已在脚本加 option 挂载等待（纯测试修正，非功能 bug）
+
+---
+
 ## 2026-06-16：总部角色正名 — 按岗位人工清单分角色（取代 06-15「一律 super_admin」）
 
 > 触发：用户要求把总部员工从「06-15 一律 super_admin」改为按真实岗位分角色。

@@ -7,12 +7,13 @@ interface DictItem {
 }
 
 interface UseDictSearchOptions {
+  /** 校区城市：作为城市筛选的默认值（用户未手动切换前一直跟随它） */
   campusCity: string;
-  /** 是否激活（用于延迟加载区划列表） */
+  /** 是否激活（用于延迟加载城市/区划列表） */
   active: boolean;
 }
 
-/** 学校字典搜索 hook：支持筛选 + 滚动分页加载 */
+/** 学校字典搜索 hook：支持城市/类型/区划筛选 + 滚动分页加载 */
 export function useDictSearch({ campusCity, active }: UseDictSearchOptions) {
   const [keyword, setKeyword] = useState("");
   const [results, setResults] = useState<DictItem[]>([]);
@@ -20,6 +21,10 @@ export function useDictSearch({ campusCity, active }: UseDictSearchOptions) {
   const [filterLevel, setFilterLevel] = useState("");
   const [filterDistrict, setFilterDistrict] = useState("");
   const [districts, setDistricts] = useState<string[]>([]);
+  const [cities, setCities] = useState<string[]>([]);
+  // 城市筛选：默认跟随校区城市，用户手动切换后固定
+  const [city, setCityState] = useState(campusCity);
+  const [cityTouched, setCityTouched] = useState(false);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -27,26 +32,49 @@ export function useDictSearch({ campusCity, active }: UseDictSearchOptions) {
 
   const hasMore = results.length < total;
 
-  // 加载区划列表
+  // 用户未手动切城市时，城市跟随校区城市（campusCity 异步到达后同步）
   useEffect(() => {
-    if (active && campusCity) {
-      fetch(`/api/school-dicts?districts=${encodeURIComponent(campusCity)}`)
+    if (!cityTouched) setCityState(campusCity);
+  }, [campusCity, cityTouched]);
+
+  // 激活时懒加载全部字典城市列表（只取一次）
+  useEffect(() => {
+    if (active && cities.length === 0) {
+      fetch("/api/school-dicts?cities=true")
         .then((r) => r.json())
-        .then((j) => { if (j.success) setDistricts(j.data); })
+        .then((j) => { if (j.success) setCities(j.data); })
         .catch(() => {});
     }
-  }, [active, campusCity]);
+  }, [active, cities.length]);
+
+  // 切换城市：重置区划筛选 + 清空旧城市的搜索结果
+  const setCity = useCallback((c: string) => {
+    setCityTouched(true);
+    setCityState(c);
+    setFilterDistrict("");
+    setResults([]); setTotal(0); setPage(1);
+  }, []);
+
+  // 按当前城市加载区划列表
+  useEffect(() => {
+    if (!active) return;
+    if (!city) { setDistricts([]); return; }
+    fetch(`/api/school-dicts?districts=${encodeURIComponent(city)}`)
+      .then((r) => r.json())
+      .then((j) => { if (j.success) setDistricts(j.data); })
+      .catch(() => {});
+  }, [active, city]);
 
   // 构建查询参数
   const buildParams = useCallback((pageNum: number) => {
     const params = new URLSearchParams({ pageSize: String(PAGE_SIZE), page: String(pageNum) });
     const kw = keyword.trim();
     if (kw) params.set("keyword", kw);
-    if (campusCity) params.set("city", campusCity);
+    if (city) params.set("city", city);
     if (filterLevel) params.set("level", filterLevel);
     if (filterDistrict) params.set("district", filterDistrict);
     return params;
-  }, [keyword, campusCity, filterLevel, filterDistrict]);
+  }, [keyword, city, filterLevel, filterDistrict]);
 
   // 首次搜索
   const search = useCallback(async () => {
@@ -96,11 +124,13 @@ export function useDictSearch({ campusCity, active }: UseDictSearchOptions) {
     setKeyword(""); setResults([]);
     setFilterLevel(""); setFilterDistrict("");
     setPage(1); setTotal(0);
+    setCityTouched(false); setCityState(campusCity);
   }
 
   return {
     keyword, setKeyword, results, searching, total, hasMore, loadingMore,
     filterLevel, setFilterLevel, filterDistrict, setFilterDistrict, districts,
+    city, setCity, cities,
     listRef, search, reset,
   };
 }
