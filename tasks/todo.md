@@ -1,5 +1,20 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-16：总部角色正名 — 按岗位人工清单分角色（取代 06-15「一律 super_admin」）
+
+> 触发：用户要求把总部员工从「06-15 一律 super_admin」改为按真实岗位分角色。
+> 调研关键发现：① 旧库岗位字典(system_post)仅 4 类(董事长/项目经理/校长/普通员工)、且总部员工 post_ids 多为空 → **无法据字段推导运营/财务**，git diff 里那条 `su.post_ids` 改动无用已 revert；岗位映射只能按用户人工盘点的 **username=手机号显式清单**。② 新库无 `operations` role。③ 用户照搬的「总部运营总监/总部财务总监」正是系统现有 `hq_admin/hq_finance` 这两个 scopeRole 的官方中文名(SCOPE_ROLE_LABELS)。
+> 决策（用户拍板，路线 X）：**运营总监 = super_admin + hq_admin**（投影超管 + orgScopeAll 看全公司，org_count=1 风险极小；与超管能力一致，差异仅界面徽标）；**财务总监 = finance + hq_finance**（投影 finance 不提权，orgScopeAll 看全盘含加盟财务，用户确认接受）；**林晓萍 = teacher + 不挂 HQ scopeRole + 仅主校区斗门珠峰**。无需新建 operations 角色。
+> 最终映射（14 人，剔除已离职赖逸阳）：super_admin/hq_admin ×10（王丽英董事长/孙玮聪Bob + 8 运营总监含孙玮聪 6051 第二号）+ finance/hq_finance ×3（梁佩树/姚嘉莉/李建芬）+ teacher ×1（林晓萍）。
+
+- [x] 1. 调研：旧库 post_ids / system_post 字典 / 新库 roles / auth.ts orgScopeAll / permissions.ts 投影 / hq-scope-roles.ts 守卫常量。
+- [x] 2. 重写 `02h_hq_staff.ts`：`resolveHqAssignment(username)` 三档映射 + `HQ_FINANCE/TEACHER_USERNAMES` 显式清单 + `OFFBOARDED_USERNAMES`（赖逸阳，旧库 status 陈旧必须显式剔除，不能靠检测新库离职账号——db-reset 重迁后该账号不存在会复活）+ 自愈（`MANAGED_ROLE_CODES` 每人只留目标角色 deleteMany 其余 / scopeRole upsert-or-delete / UserCampus 全直营 vs 仅主校区）+ 分类门禁（6 类）。
+- [x] 3. dev 验证：tsc 0 错 + dry-run 14 人分类正确 + apply（新建0/复用14/UserRole +14/-9）+ SQL 核对（财务/teacher 单一角色无 super_admin 残留 / 林晓萍仅斗门珠峰 + 不隶属总部）+ **幂等二次重跑增删全 0**（收敛=从头重迁可复现）。
+- [x] 4. **prod 已上线（2026-06-16，用户授权）**：开 SSH 隧道(15432→VPS 21432) + 从 VPS .env.production.local 读 ems_prod 凭证构造 PROD_DIRECT_URL → dry-run 核对候选 14 人(与 dev 一致) → `--prod --apply`(pg_dump 备份 premig_02h_hq_staff_d100_2026-06-16_150208.sql.gz 23M)。新建0/复用14/UserRole +14/-14(prod 比 dev 脏)/UserCampus +118/-8/UserOrg +13/-0。
+- [x] 5. prod 验证（psql.sh prod）：14 人逐行与 dev 一致——10×super_admin/hq_admin + 3×finance/hq_finance + 林晓萍 teacher/none/仅斗门珠峰；财务/teacher 单一角色无 super_admin 残留。lessons #307 沉淀。
+- [踩坑] prod 连接陷阱：① zsh `_kaku_wrapped_ssh` 包装拦截 ssh → 用 `command ssh` 绕过；② prod .env POSTGRES_PASSWORD **带双引号**，VPS `source` 自动去引号(容器内连成功)但本地文本提取保留引号 → Plen=42≠40 认证失败 → clean() 去首尾引号修复。
+- [x] 6. **Codex stop-time 二修**：teacher「仅主校区」收敛/门禁只在 HQ 直营范围内 → 残留非直营校区(加盟)会漏。改：收敛 `deleteMany {campusId:{not:mainCampusId}}`(删所有非主校区) + 门禁「total==人数且全主校区」。dev 构造武汉中南残留验证新版删除(UserCampus -1) + prod 重跑新版闭环(-0 无残留, total=1)。lessons #307 补「收窄到子集的收敛/门禁作用域必须是实体全集」。
+
 ## 2026-06-15（运维）：prod 部署构建隔离 — 方案 B（独立 git worktree）
 
 > 触发：本次修复 prod 部署后 dev 前端整体白屏。根因 = `deploy.sh ssh-deploy` 本地 `next build` 写 host `.next`，而 dev 容器 `- .:/app` 共享该目录 → standalone static 被洗 + chunk hash 漂移（详见 lessons #306）。

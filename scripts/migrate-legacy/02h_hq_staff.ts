@@ -12,21 +12,26 @@
  *   （与 02_users「离职也迁+标记归属」语义不同：校区销售/老师的离职账号要承接历史订单/班级归属，
  *    总部岗位无此引用，故此处仅在职。）
  *
- * 规则（2026-06-15 用户拍板「总部机构归属正名」：总部员工一律 = 总部超管）：
- *   · 角色：总部在职员工【一律 super_admin】（旧库非 super 的 3 人也提权——见下「为何取消 campus_admin 分支」）。
- *   · 机构归属：挂 UserOrganization{org=HQ, scopeRole=hq_admin} —— 让员工【显式隶属总部】
- *       （界面「管理校区」列据此显示「总部」徽标；orgScopeAll=true bypass RLS，配合 super_admin 主角色看全公司）。
+ * 规则（2026-06-16 用户拍板「总部角色正名」：按岗位人工清单分角色，取代 06-15「一律 super_admin」）：
+ *   旧库岗位字典(system_post)仅 4 类(董事长/项目经理/校长/普通员工)、且总部员工 post_ids 多为空，
+ *   无法据字段推导「运营/财务」→ 角色映射只能按【username=手机号显式清单】（见 HQ_*_USERNAMES）。
+ *   · 总部运营总监 / 超管 / 董事长（默认档）：super_admin + UserOrganization{HQ, hq_admin} + 全部直营 UserCampus。
+ *       路线 X（用户拍板）：hq_admin 经 getEffectiveRoles 投影 super_admin + orgScopeAll 看全公司——运营总监
+ *       与超管系统能力一致，差异仅界面徽标；org_count=1 基本单租户，风险极小。
+ *   · 总部财务总监（HQ_FINANCE_USERNAMES）：finance + UserOrganization{HQ, hq_finance} + 全部直营 UserCampus。
+ *       hq_finance 投影 finance 不提权；orgScopeAll 让财务看全盘（含加盟商财务，用户已确认接受）。
+ *   · 林晓萍（HQ_TEACHER_USERNAMES）：teacher + 【不挂】HQ UserOrganization（避免误提权）+ 仅主校区斗门珠峰 UserCampus。
  *   · 主校区 campusId = 斗门珠峰校区(可空字段，仅 UI 默认；缺失兜底取首个直营校区)。
- *   · UserCampus：仍挂【全部 HQ 直营校区】(super_admin scope=all 本无视 campusIds，保留兼容/可读性)。
  *   · 密码：旧库 bcrypt $2a$ 原样。
  *
- *   为何取消 campus_admin 分支：旧版把旧库非 super 的总部员工迁成 campus_admin + 挂全直营，
- *   造成「管理一堆校区却不隶属总部」的语义错位（用户反馈）。现统一为 super_admin，并对存量
- *   误挂的 campus_admin role 做移除（deleteMany），使【增量自愈】与【从头重迁】结果一致。
+ *   自愈（增量重跑 / 从头重迁结果一致）：每人只保留目标主角色，deleteMany 删除受治理范围内的其它角色
+ *   （MANAGED_ROLE_CODES：super_admin/finance/teacher/campus_admin/sales/receptionist）——把存量被 06-15
+ *   误迁成 super_admin 的财务/teacher 收敛到正确角色；scopeRole / UserCampus 同样按目标态 upsert + deleteMany 自愈。
  *
  * 幂等 + 自愈（比 02e 更完善）：
- *   · 只复用同名【在职】账号(deletedAt=null)——绝不并入同名【离职】软删账号(否则在职员工被激活到离职号上+补super_admin/校区、真员工无可用账号；对齐 02_users 在职分支)；无在职账号则新建。绝不碰已存在账号字段/密码。
- *   · 已存在账号也【补挂当前全部 HQ 直营校区】UserCampus(幂等 upsert) → 支持「增量迁校区后再跑自动补挂新校区」。
+ *   · 只复用同名【在职】账号(deletedAt=null)——绝不并入同名【离职】软删账号(否则在职员工被激活到离职号上、
+ *     真员工无可用账号；对齐 02_users 在职分支)；无在职账号则新建。绝不碰已存在账号字段/密码。
+ *   · 已存在账号也按目标态【治理】角色 / scopeRole / UserCampus（幂等 upsert + 自愈 deleteMany）。
  *   · SEED_PROTECTED(admin) 一律保护跳过，并清除历史 idmap 污染。
  *
  *   npx tsx scripts/migrate-legacy/02h_hq_staff.ts                 # dry-run + dev
@@ -41,6 +46,37 @@ import {
 const HQ_DEPT = 100;
 const MAIN_CAMPUS_NAME = "斗门珠峰校区"; // 主校区（可空字段，仅 UI 默认值）
 const EXCLUDE_USERNAMES = new Set(["00000000000", "66666666666"]); // 测试/占位号（与 02e 一致）
+// 旧库 status=0(在职)但实际已离职的总部员工——旧系统未同步 status，必须显式剔除（用户 2026-06-16 确认）。
+//   不能靠「新库已有离职账号」来检测排除：db-reset 从头重迁后无任何阶段会建总部离职账号 → 检测失效会复活离职号。
+const OFFBOARDED_USERNAMES = new Set([
+  "13750035270", // 赖逸阳Nick（已离职，旧库 status 陈旧；排除以防被新建成在职 super_admin）
+]);
+
+// ── 总部岗位 → 角色映射（用户人工盘点 2026-06-16；旧库无岗位字段可推导，故按 username=手机号显式清单）──
+const HQ_FINANCE_USERNAMES = new Set([ // 总部财务总监 → finance + hq_finance
+  "13676043433", // 梁佩树Shure
+  "18583742725", // 姚嘉莉Carrie
+  "13727853302", // 李建芬Fun
+]);
+const HQ_TEACHER_USERNAMES = new Set([ // teacher（不隶属总部、仅主校区）
+  "15989759331", // 林晓萍Lena
+]);
+// 其余在职总部员工（王丽英董事长 / 孙玮聪Bob 超管 / 8 名运营总监含孙玮聪 6051 第二号）→ 默认 super_admin + hq_admin
+
+// 本脚本「治理」的总部岗位主角色全集：每人只保留其 targetRole，其余一律 deleteMany 自愈
+//（把存量被 06-15 误迁成 super_admin 的财务/teacher、或残留杂角色 sales 等收敛掉）
+const MANAGED_ROLE_CODES = ["super_admin", "finance", "teacher", "campus_admin", "sales", "receptionist"] as const;
+
+type HqAssignment = {
+  role: "super_admin" | "finance" | "teacher";   // 主角色（UserRole）
+  scopeRole: "hq_admin" | "hq_finance" | null;    // 机构归属（UserOrganization.scopeRole）；null=不挂 HQ
+  allCampuses: boolean;                            // true=挂全部 HQ 直营校区；false=仅主校区
+};
+function resolveHqAssignment(username: string): HqAssignment {
+  if (HQ_FINANCE_USERNAMES.has(username)) return { role: "finance", scopeRole: "hq_finance", allCampuses: true };
+  if (HQ_TEACHER_USERNAMES.has(username)) return { role: "teacher", scopeRole: null, allCampuses: false };
+  return { role: "super_admin", scopeRole: "hq_admin", allCampuses: true };
+}
 
 async function main() {
   // 总部恒 dept=100（org 根，非校区，不走 campus-config）；禁止传 --dept 防误用
@@ -67,23 +103,28 @@ async function main() {
     ORDER BY su.id`);
   await legacy.end();
 
-  const candidates = rows.filter((r) => !EXCLUDE_USERNAMES.has(String(r.username)));
+  const candidates = rows.filter((r) => !EXCLUDE_USERNAMES.has(String(r.username)) && !OFFBOARDED_USERNAMES.has(String(r.username)));
   console.log(`\n总部在职(剔除测试号)候选 ${candidates.length} 人：`);
   for (const r of candidates) {
     if (!r.password) throw new Error(`旧库缺密码哈希：${r.username}`);
-    console.log(`  - ${r.nickname}(${r.username})  旧库${Number(r.is_super) === 1 ? "super_admin" : "普通"} → super_admin + 隶属总部(hq_admin)`);
+    const asg = resolveHqAssignment(String(r.username));
+    const scopeLabel = asg.scopeRole ? `隶属总部(${asg.scopeRole})` : "不隶属总部";
+    const campusLabel = asg.allCampuses ? "全部直营" : "仅主校区";
+    console.log(`  - ${r.nickname}(${r.username})  旧库${Number(r.is_super) === 1 ? "super_admin" : "普通"} → ${asg.role} + ${scopeLabel} + ${campusLabel}`);
   }
 
   const idmap = new IdMapStore(opts.phase, opts.target, HQ_DEPT).load();
   const prisma = getPrisma(opts);
-  const stats = { created: 0, reused: 0, protectedSkip: 0, userRoles: 0, userCampuses: 0, userOrgs: 0, campusAdminRemoved: 0 };
-  const touchedUserIds: string[] = [];
+  const stats = { created: 0, reused: 0, protectedSkip: 0, userRoles: 0, rolesRemoved: 0, userCampuses: 0, userCampusesRemoved: 0, userOrgs: 0, userOrgsRemoved: 0 };
+  const touched: { userId: string; asg: HqAssignment }[] = [];
   try {
-    // 角色 code→id（super_admin / campus_admin 必须已 seed）
+    // 角色 code→id：目标主角色(super_admin/finance/teacher)必须已 seed；治理集其余缺失不阻断（仅用于 deleteMany 自愈）
     const roleRows = await prisma.role.findMany({ select: { id: true, code: true } });
     const roleByCode = new Map(roleRows.map((r) => [r.code, r.id]));
-    if (!roleByCode.has("super_admin")) throw new Error(`新系统 Role 缺 code=super_admin（请先 seed 角色）`);
-    // campus_admin role 仅用于「移除存量误挂」（见循环内 deleteMany），缺失不阻断
+    for (const c of ["super_admin", "finance", "teacher"]) {
+      if (!roleByCode.has(c)) throw new Error(`新系统 Role 缺 code=${c}（请先 seed 角色）`);
+    }
+    const managedRoleIds = MANAGED_ROLE_CODES.map((c) => roleByCode.get(c)).filter((id): id is string => !!id);
 
     // HQ 直营校区（UserCampus 挂载范围）：先取 HQ org，再按 organizationId 查直营校区（不依赖 Prisma 关系名）
     const hqOrg = await prisma.organization.findUnique({ where: { code: "HQ" }, select: { id: true, type: true } });
@@ -116,10 +157,11 @@ async function main() {
           stats.protectedSkip++;
           continue;
         }
-        const roleCode = "super_admin"; // 总部员工一律「总部超管」（取消 campus_admin 分支，旧库非 super 的也提权）
+        const asg = resolveHqAssignment(username);
+        const targetRoleId = roleByCode.get(asg.role)!;
 
         // 解析现有账号——02h 只迁【在职】总部员工，故只复用同名【在职】账号（deletedAt=null）：
-        //   绝不并入同名【离职】软删账号，否则会把在职员工「激活」到离职号上 + 补 super_admin/校区，而真在职员工
+        //   绝不并入同名【离职】软删账号，否则会把在职员工「激活」到离职号上 + 补角色/校区，而真在职员工
         //   反而无可用在职账号（对齐 02_users 在职分支；赖逸阳同名离职+在职已踩过，Codex stop-time 二修）。
         //   无在职账号则下方新建在职——同名离职账号代表此人过往离职记录、与在职并存合法（username partial-unique 仅约束 deletedAt=null）。
         let userId: string | undefined = idmap.get("user", oldId);
@@ -140,7 +182,7 @@ async function main() {
         }
 
         if (userId) {
-          stats.reused++; // 已存在：不碰账号字段/密码，仅下方补角色 + UserCampus（自愈补挂）
+          stats.reused++; // 已存在：不碰账号字段/密码，仅下方按目标态治理角色 + scopeRole + UserCampus（自愈）
         } else {
           const created = await tx.user.create({
             data: {
@@ -158,72 +200,134 @@ async function main() {
           stats.created++;
         }
         idmap.set("user", oldId, userId);
-        touchedUserIds.push(userId);
+        touched.push({ userId, asg });
 
-        // 角色：确保 super_admin（union upsert）
+        // 主角色：upsert 目标角色（union upsert）
         await tx.userRole.upsert({
-          where: { userId_roleId: { userId, roleId: roleByCode.get(roleCode)! } },
-          update: {}, create: { userId, roleId: roleByCode.get(roleCode)! },
+          where: { userId_roleId: { userId, roleId: targetRoleId } },
+          update: {}, create: { userId, roleId: targetRoleId },
         });
         stats.userRoles++;
-
-        // 移除存量 campus_admin 角色：旧库迁来的非 super 总部员工原被迁成 campus_admin，本次统一
-        // 提权超管；删后只剩 super_admin → 让「增量自愈」与「从头重迁」结果一致（避免双角色并存）。
-        const campusAdminRoleId = roleByCode.get("campus_admin");
-        if (campusAdminRoleId) {
-          const del = await tx.userRole.deleteMany({ where: { userId, roleId: campusAdminRoleId } });
-          stats.campusAdminRemoved += del.count;
+        // 自愈：删除治理范围内、非目标的其它角色（财务/teacher 不得残留 super_admin；杂角色 sales 等清掉）
+        const removableRoleIds = managedRoleIds.filter((id) => id !== targetRoleId);
+        if (removableRoleIds.length) {
+          const del = await tx.userRole.deleteMany({ where: { userId, roleId: { in: removableRoleIds } } });
+          stats.rolesRemoved += del.count;
         }
 
-        // 机构归属：显式隶属总部 UserOrganization{HQ, hq_admin}（幂等 upsert）。
-        // 修旧版漏挂根因——总部员工此前只挂校区不挂机构，界面无法显示「总部」、数据上不隶属总部。
-        await tx.userOrganization.upsert({
-          where: { userId_organizationId: { userId, organizationId: hqOrg.id } },
-          update: { scopeRole: "hq_admin" },
-          create: { userId, organizationId: hqOrg.id, scopeRole: "hq_admin" },
-        });
-        stats.userOrgs++;
+        // 机构归属 UserOrganization{HQ, scopeRole}：
+        if (asg.scopeRole) {
+          await tx.userOrganization.upsert({
+            where: { userId_organizationId: { userId, organizationId: hqOrg.id } },
+            update: { scopeRole: asg.scopeRole },
+            create: { userId, organizationId: hqOrg.id, scopeRole: asg.scopeRole },
+          });
+          stats.userOrgs++;
+        } else {
+          // teacher：不隶属总部机构（挂 hq_* 即提权）；自愈清除存量误挂的 HQ UserOrganization
+          const del = await tx.userOrganization.deleteMany({ where: { userId, organizationId: hqOrg.id } });
+          stats.userOrgsRemoved += del.count;
+        }
 
-        // UserCampus：挂全部 HQ 直营校区（幂等 upsert，已存在账号也补挂 → 增量迁校区后自愈）
-        for (const c of hqCampuses) {
+        // UserCampus：
+        if (asg.allCampuses) {
+          // 挂全部 HQ 直营校区（幂等 upsert，已存在账号也补挂 → 增量迁校区后自愈）
+          for (const c of hqCampuses) {
+            await tx.userCampus.upsert({
+              where: { userId_campusId: { userId, campusId: c.id } },
+              update: {}, create: { userId, campusId: c.id },
+            });
+            stats.userCampuses++;
+          }
+        } else {
+          // teacher：仅主校区斗门珠峰；自愈删除该用户【所有非主校区】UserCampus（campusId≠主校区，不限 HQ 直营——
+          // 彻底收敛到 1 条，防残留加盟/非直营校区导致「仅主校区」破功）
           await tx.userCampus.upsert({
-            where: { userId_campusId: { userId, campusId: c.id } },
-            update: {}, create: { userId, campusId: c.id },
+            where: { userId_campusId: { userId, campusId: mainCampusId } },
+            update: {}, create: { userId, campusId: mainCampusId },
           });
           stats.userCampuses++;
+          const del = await tx.userCampus.deleteMany({ where: { userId, campusId: { not: mainCampusId } } });
+          stats.userCampusesRemoved += del.count;
         }
       }
 
-      // ---- 安全门禁：commit 前校验 ----
-      if (touchedUserIds.length) {
-        // 关联：每个处理过的用户必须挂满【全部 HQ 直营校区】
-        const expect = touchedUserIds.length * hqCampuses.length;
-        const linked = await tx.userCampus.count({
-          where: { userId: { in: touchedUserIds }, campusId: { in: hqCampuses.map((c) => c.id) } },
-        });
-        if (linked < expect) {
-          throw new Error(`UserCampus 门禁失败：期望 ${expect}（${touchedUserIds.length}人 × ${hqCampuses.length}直营校区），实际 ${linked}（事务回滚）`);
+      // ---- 安全门禁：commit 前校验（按 assignment 分类） ----
+      if (touched.length) {
+        const allCampusIds = touched.filter((t) => t.asg.allCampuses).map((t) => t.userId);
+        const mainOnlyIds = touched.filter((t) => !t.asg.allCampuses).map((t) => t.userId);
+        const hqOrgUsers = touched.filter((t) => t.asg.scopeRole);
+        const noHqOrgIds = touched.filter((t) => !t.asg.scopeRole).map((t) => t.userId);
+
+        // 1. allCampuses 用户必须挂满【全部 HQ 直营校区】
+        if (allCampusIds.length) {
+          const expect = allCampusIds.length * hqCampuses.length;
+          const linked = await tx.userCampus.count({
+            where: { userId: { in: allCampusIds }, campusId: { in: hqCampuses.map((c) => c.id) } },
+          });
+          if (linked < expect) {
+            throw new Error(`UserCampus 门禁失败：期望 ${expect}（${allCampusIds.length}人 × ${hqCampuses.length}直营校区），实际 ${linked}（事务回滚）`);
+          }
         }
-        // 关联：每个处理过的用户必须挂总部 UserOrganization（显式隶属总部）
-        const orgLinked = await tx.userOrganization.count({
-          where: { userId: { in: touchedUserIds }, organizationId: hqOrg.id },
-        });
-        if (orgLinked < touchedUserIds.length) {
-          throw new Error(`UserOrganization 门禁失败：期望 ${touchedUserIds.length} 人挂总部(HQ)，实际 ${orgLinked}（事务回滚）`);
+        // 2. 仅主校区用户（teacher）必须【恰好】只挂主校区一条——总 UserCampus 数==人数(无任何多余,不限直营) 且全是主校区
+        if (mainOnlyIds.length) {
+          const totalLinked = await tx.userCampus.count({ where: { userId: { in: mainOnlyIds } } });
+          const mainLinked = await tx.userCampus.count({ where: { userId: { in: mainOnlyIds }, campusId: mainCampusId } });
+          if (mainLinked !== mainOnlyIds.length || totalLinked !== mainOnlyIds.length) {
+            throw new Error(`UserCampus 门禁失败：${mainOnlyIds.length} 个 teacher 应人均恰好挂主校区 1 条，实际总 ${totalLinked} 条(其中主校区 ${mainLinked})（事务回滚）`);
+          }
         }
-        // 唯一性：在职 username 无重复
+        // 3. scopeRole≠null 用户必须挂对应 HQ UserOrganization（scopeRole 精确匹配）
+        if (hqOrgUsers.length) {
+          const orgs = await tx.userOrganization.findMany({
+            where: { userId: { in: hqOrgUsers.map((t) => t.userId) }, organizationId: hqOrg.id },
+            select: { userId: true, scopeRole: true },
+          });
+          const orgScopeByUser = new Map(orgs.map((o) => [o.userId, o.scopeRole]));
+          for (const t of hqOrgUsers) {
+            const actual = orgScopeByUser.get(t.userId);
+            if (actual !== t.asg.scopeRole) {
+              throw new Error(`UserOrganization 门禁失败：${t.userId} scopeRole 期望 ${t.asg.scopeRole} 实际 ${actual ?? "无"}（事务回滚）`);
+            }
+          }
+        }
+        // 4. teacher（scopeRole=null）不得挂任何 HQ UserOrganization（防提权）
+        if (noHqOrgIds.length) {
+          const leak = await tx.userOrganization.count({ where: { userId: { in: noHqOrgIds }, organizationId: hqOrg.id } });
+          if (leak > 0) throw new Error(`UserOrganization 门禁失败：${leak} 个不应隶属总部的用户(teacher)仍挂 HQ UserOrg（事务回滚）`);
+        }
+        // 5. 主角色门禁：每人持有目标角色 + 不残留治理范围内的其它角色（财务/teacher 不得带 super_admin）
+        const allTouchedIds = touched.map((t) => t.userId);
+        const heldRoles = await tx.userRole.findMany({
+          where: { userId: { in: allTouchedIds }, roleId: { in: managedRoleIds } },
+          select: { userId: true, roleId: true },
+        });
+        const heldByUser = new Map<string, Set<string>>();
+        for (const hr of heldRoles) {
+          let set = heldByUser.get(hr.userId);
+          if (!set) { set = new Set(); heldByUser.set(hr.userId, set); }
+          set.add(hr.roleId);
+        }
+        for (const t of touched) {
+          const held = heldByUser.get(t.userId) ?? new Set<string>();
+          const targetId = roleByCode.get(t.asg.role)!;
+          if (!held.has(targetId)) throw new Error(`主角色门禁失败：${t.userId} 缺目标角色 ${t.asg.role}（事务回滚）`);
+          const extra = [...held].filter((id) => id !== targetId);
+          if (extra.length) throw new Error(`主角色门禁失败：${t.userId} 残留 ${extra.length} 个非目标受治理角色（期望仅 ${t.asg.role}，事务回滚）`);
+        }
+        // 6. 唯一性：在职 username 无重复
         const dup = await tx.$queryRawUnsafe<{ n: number }[]>(
           `SELECT COUNT(*)::int n FROM (
              SELECT username FROM users WHERE id = ANY($1) AND "deletedAt" IS NULL
              GROUP BY username HAVING COUNT(*) > 1
-           ) t`, touchedUserIds);
+           ) t`, allTouchedIds);
         if (dup[0].n > 0) throw new Error(`唯一性门禁失败：迁入用户存在 ${dup[0].n} 个重复 username（事务回滚）`);
-        console.log(`   ✅ 关联门禁：${touchedUserIds.length} 人全部挂满 ${hqCampuses.length} 个 HQ 直营校区 + 隶属总部(HQ)`);
-        console.log(`   ✅ 唯一性门禁：迁入用户 username 无重复`);
+
+        console.log(`   ✅ 门禁：运营/超管/财务 ${allCampusIds.length} 人挂满 ${hqCampuses.length} 直营 + scopeRole 匹配；teacher ${mainOnlyIds.length} 人仅主校区且不隶属总部；username 无重复`);
       }
     });
 
-    console.log(`\n统计: 新建 ${stats.created} / 复用已存在 ${stats.reused} / 系统账号保护跳过 ${stats.protectedSkip} | UserRole ${stats.userRoles}(移除 campus_admin ${stats.campusAdminRemoved}) / UserCampus ${stats.userCampuses} / UserOrg(HQ) ${stats.userOrgs}`);
+    console.log(`\n统计: 新建 ${stats.created} / 复用 ${stats.reused} / 保护跳过 ${stats.protectedSkip} | UserRole +${stats.userRoles}/-${stats.rolesRemoved} / UserCampus +${stats.userCampuses}/-${stats.userCampusesRemoved} / UserOrg(HQ) +${stats.userOrgs}/-${stats.userOrgsRemoved}`);
     if (opts.apply) {
       idmap.save();
       console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`);
