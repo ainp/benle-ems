@@ -70,6 +70,8 @@ interface ClassDialogProps {
   onClassSeasonChange: (v: string | null) => void;
   classSeasonYear: number | null;
   onClassSeasonYearChange: (v: number | null) => void;
+  classAccountType: string | null;
+  onClassAccountTypeChange: (v: string | null) => void;
   classDeduct: string;
   onClassDeductChange: (v: string) => void;
   classTeacherDeduct: string;
@@ -97,6 +99,7 @@ export function ClassDialog({
   classCourseId, onClassCourseIdChange,
   classSeason, onClassSeasonChange,
   classSeasonYear, onClassSeasonYearChange,
+  classAccountType, onClassAccountTypeChange,
   classDeduct, onClassDeductChange,
   classTeacherDeduct, onClassTeacherDeductChange,
   classLevel, onClassLevelChange,
@@ -132,7 +135,10 @@ export function ClassDialog({
     const seasonYearCandidates = getSeasonYearCandidates();
     const opts: { value: string; label: string; courseId: string; season: string | null; seasonYear: number | null }[] = [];
     for (const c of courses) {
-      if (getCourseDeliveryMode(c) === SEASONALITY.ROLLING) {
+      if (c.isDualAccount) {
+        // 现行体系：课程下拉只 1 项,账户类型在单独选择器选(不展开季节笛卡尔积)
+        opts.push({ value: encodeCourseValue(c.id, null, null), label: c.name, courseId: c.id, season: null, seasonYear: null });
+      } else if (getCourseDeliveryMode(c) === SEASONALITY.ROLLING) {
         opts.push({
           value: encodeCourseValue(c.id, null, null),
           label: c.name,
@@ -217,6 +223,25 @@ export function ClassDialog({
               </Select>
             </div>
           </div>
+
+          {/* 课时账户类型(仅现行体系课程显示,替代季节学年) */}
+          {(() => {
+            const selectedCourse = courses.find((c) => c.id === classCourseId);
+            if (!selectedCourse?.isDualAccount) return null;
+            return (
+              <div className="space-y-2">
+                <label className="text-sm font-medium">课时账户类型 *</label>
+                <Select value={classAccountType ?? ""} onValueChange={onClassAccountTypeChange} disabled={!!editClass}>
+                  <SelectTrigger><SelectValue placeholder="选择正规课 / 假期课" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="regular">正规课账户（春/秋/不分季节）</SelectItem>
+                    <SelectItem value="holiday">假期课账户（暑/寒）</SelectItem>
+                  </SelectContent>
+                </Select>
+                {editClass && <p className="text-xs text-muted-foreground">账户类型建班时已定，不可修改</p>}
+              </div>
+            );
+          })()}
 
           {/* 教室 + 级别 */}
           <div className="grid grid-cols-2 gap-4">

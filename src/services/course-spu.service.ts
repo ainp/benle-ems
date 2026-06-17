@@ -9,6 +9,7 @@ import {
   upsertCourseSkuDoc, deleteCourseSkuDoc,
   fireSearchSync,
 } from "./search.service";
+import { getDualAccountRootCategoryIds } from "@/lib/account-type";
 
 // ========== 课程 SPU ==========
 
@@ -206,14 +207,21 @@ export async function deleteSku(id: string) {
 
 /** 获取全部课程简要（下拉框用） */
 export async function getAllCoursesSimple() {
-  return prisma.course.findMany({
+  const courses = await prisma.course.findMany({
     where: { deletedAt: null, status: 1 },
     select: {
       id: true, name: true, categoryId: true,
-      category: { select: { id: true, name: true } },
+      category: { select: { id: true, name: true, parentId: true } },
       // 下单/排课选课入口：仅带出上架 SKU（status=1），下架/回收规格不可被选下单
       skus: { where: { status: 1 }, select: SKU_WITH_TEMPLATES_SELECT, orderBy: SKU_ORDER_BY },
     },
     orderBy: { sort: "asc" },
   });
+  // 现行体系标记:顶级品类(category.parentId ?? categoryId)命中双账户白名单 → isDualAccount=true
+  // 供班级表单前端分流(现行=正规/假期账户选择;历史=季节笛卡尔积)
+  const whitelist = new Set(await getDualAccountRootCategoryIds());
+  return courses.map((c) => ({
+    ...c,
+    isDualAccount: whitelist.has(c.category?.parentId ?? c.categoryId),
+  }));
 }

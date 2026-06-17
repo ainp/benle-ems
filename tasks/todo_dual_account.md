@@ -40,7 +40,7 @@
 
 ## P6 余额展示 + UI(进行中)
 - [x] P6(1) 订单详情课时账户按「正规课/假期课」分组(page.tsx 接入 ClassHourAccountGroups + getOrderById/order-detail-types 加 accountType);端到端 8/8(Codex stop-review:已确认真接入,非死代码)
-- [ ] P6(2) 班级表单:现行体系季节笛卡尔积下拉 → 正规/假期账户二选一(需课程列表 API 加 isDualAccount + 账户选择器)
+- [x] P6(2) 班级表单:现行体系课程 → 课程下拉 1 项 + 「正规课/假期课」账户选择器(getAllCoursesSimple 加 isDualAccount;编辑态 disabled);端到端 9/9
 - [ ] P6(3) 学生课时页(students/[id] tab-class-hours):学生维度聚合正规/假期两账户余额
 - [ ] (可选) getBalanceByDeliveryMode → accountType 分桶 + wechat-notification 余额通知
 

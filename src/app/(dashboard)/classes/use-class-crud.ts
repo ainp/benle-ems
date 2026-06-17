@@ -48,6 +48,8 @@ export function useClassCrud() {
   // 旧体系班级专用：归属季节 + 学年（rolling 体系下保持 null）
   const [classSeason, setClassSeason] = useState<string | null>(null);
   const [classSeasonYear, setClassSeasonYear] = useState<number | null>(null);
+  // 现行体系账户类型(regular/holiday);仅建班时设,编辑不改(updateClass 不支持改 accountType)
+  const [classAccountType, setClassAccountType] = useState<string | null>(null);
   const [classDeduct, setClassDeduct] = useState("2");
   const [classTeacherDeduct, setClassTeacherDeduct] = useState("1");
   // 新增字段
@@ -145,6 +147,7 @@ export function useClassCrud() {
     setClassCourseId("");
     setClassSeason(null);
     setClassSeasonYear(null);
+    setClassAccountType(null);
     setClassDeduct("2");
     setClassTeacherDeduct("1");
     setClassLevel("");
@@ -168,6 +171,7 @@ export function useClassCrud() {
     setClassCourseId(cls.course?.id || "");
     setClassSeason(cls.season ?? null);
     setClassSeasonYear(cls.seasonYear ?? null);
+    setClassAccountType(null); // 编辑不改账户类型(updateClass 不支持);UI 账户选择器编辑态 disabled
     setClassDeduct(String(cls.deduct));
     setClassTeacherDeduct(String(cls.teacherDeduct ?? 1));
     setClassLevel(cls.level || "");
@@ -192,7 +196,13 @@ export function useClassCrud() {
     if (!classStartTime) { toast.error("请选择开课日期"); return; }
     if (classTeachers.length === 0 || classTeachers.some((t) => !t.userId)) { toast.error("请至少添加一名教师"); return; }
     const selectedCourse = courses.find((c) => c.id === classCourseId);
-    const isSeasonalCourse = !!selectedCourse && isCourseSeasonal(selectedCourse);
+    const isDual = !!selectedCourse?.isDualAccount;
+    const isSeasonalCourse = !isDual && !!selectedCourse && isCourseSeasonal(selectedCourse);
+    // 现行体系建班必须选账户类型(编辑态不校验:updateClass 不支持改 accountType)
+    if (isDual && !editClass && !classAccountType) {
+      toast.error("现行体系课程必须选择账户类型（正规课 / 假期课）");
+      return;
+    }
     if (isSeasonalCourse && (!classSeason || classSeasonYear == null)) {
       toast.error("旧课程体系必须选择季节和学年");
       return;
@@ -203,6 +213,8 @@ export function useClassCrud() {
       name: className,
       campusId: classCampusId,
       courseId: classCourseId,
+      // 现行体系建班传 accountType(编辑不传,updateClass 忽略);历史传 season/seasonYear
+      ...(isDual && !editClass ? { accountType: classAccountType } : {}),
       season: isSeasonalCourse ? classSeason : null,
       seasonYear: isSeasonalCourse ? classSeasonYear : null,
       deduct: Number(classDeduct),
@@ -287,6 +299,7 @@ export function useClassCrud() {
     classCourseId, setClassCourseId,
     classSeason, setClassSeason,
     classSeasonYear, setClassSeasonYear,
+    classAccountType, setClassAccountType,
     classDeduct, setClassDeduct,
     classTeacherDeduct, setClassTeacherDeduct,
     classLevel, setClassLevel,

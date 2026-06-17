@@ -19,6 +19,7 @@ import { batchAttendance } from "@/services/schedule-attendance";
 import { createPeriodRefundRequest, approvePeriodRefund } from "@/services/finance-refund.service";
 import { previewTransfer } from "@/services/period-transfer.service";
 import { getOrderById } from "@/services/order-query.service";
+import { getAllCoursesSimple } from "@/services/course-spu.service";
 import { ACCOUNT_TYPE } from "@/lib/account-type";
 
 const inBypass = <T>(fn: () => Promise<T>): Promise<T> => runWithRlsBypass(fn);
@@ -262,6 +263,18 @@ describe("P5 转期禁用：现行体系不支持转期", () => {
       await expect(previewTransfer({
         fromPeriodId: period!.id, toSeason: "autumn", toSeasonYear: YEAR, operatorId: userId,
       })).rejects.toThrow(/现行体系/);
+    });
+  }, 30000);
+});
+
+describe("P6(2) 课程列表 isDualAccount 标记(班级表单分流数据源)", () => {
+  it("现行体系课程(英文戏剧)标 isDualAccount=true", async () => {
+    await inBypass(async () => {
+      const all = await getAllCoursesSimple();
+      const seasonal = all.find((c) => c.id === "seed-course-seasonal");
+      const rolling = all.find((c) => c.id === "seed-course-rolling");
+      expect(seasonal?.isDualAccount).toBe(true);
+      expect(rolling?.isDualAccount).toBe(true);
     });
   }, 30000);
 });
