@@ -18,6 +18,7 @@ import { createClass, enrollStudents } from "@/services/class.service";
 import { batchAttendance } from "@/services/schedule-attendance";
 import { createPeriodRefundRequest, approvePeriodRefund } from "@/services/finance-refund.service";
 import { previewTransfer } from "@/services/period-transfer.service";
+import { listPendingAttendances } from "@/services/remedial.service";
 import { getOrderById } from "@/services/order-query.service";
 import { getAllCoursesSimple } from "@/services/course-spu.service";
 import { ACCOUNT_TYPE } from "@/lib/account-type";
@@ -267,6 +268,29 @@ describe("P5 转期禁用：现行体系不支持转期", () => {
       await expect(previewTransfer({
         fromPeriodId: period!.id, toSeason: "autumn", toSeasonYear: YEAR, operatorId: userId,
       })).rejects.toThrow(/现行体系/);
+    });
+  }, 30000);
+});
+
+describe("P7.6 补课列表余额：现行班级 courseId=null 按账户键查(不阻断批量补课)", () => {
+  it("正规班缺课考勤 → listPendingAttendances 返回正规账户余额(非0,反映账户池)", async () => {
+    await inBypass(async () => {
+      // 正规班造一条「缺课」考勤(status=4),不扣课时 → 进待补课列表
+      const sch = await prisma.schedule.create({
+        data: {
+          no: `${TAG}_sch_remedial`, classId: regularClassId, campusId, organizationId: orgId,
+          scheduleDate: new Date(`${YEAR}-04-20`), startTime: "10:00", endTime: "11:00", deduct: 2, status: 1,
+        },
+      });
+      await prisma.attendance.create({
+        data: { no: `${TAG}_att_absent`, scheduleId: sch.id, studentId, status: 4, deduct: 0, organizationId: orgId },
+      });
+
+      const res = await listPendingAttendances({ classId: regularClassId, page: 1, pageSize: 20 }, SYS);
+      const row = res.data.find((r) => r.studentId === studentId);
+      expect(row).toBeTruthy();
+      // 关键:现行班级 courseId=null,旧逻辑会返回 0(阻断补课);新逻辑按正规账户池返回 58
+      expect(row!.remainPeriods).toBe(58);
     });
   }, 30000);
 });

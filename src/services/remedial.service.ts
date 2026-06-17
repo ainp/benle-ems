@@ -359,7 +359,7 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
           endTime: true,
           deduct: true,
           class: {
-            select: { id: true, name: true, courseId: true },
+            select: { id: true, name: true, courseId: true, accountType: true, categoryId: true },
           },
         },
       },
@@ -373,24 +373,43 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
   const byId = new Map(pageData.map((a) => [a.id, a]));
   const paged = pageIds.map((id) => byId.get(id)).filter((a) => a !== undefined);
 
-  // 附带每个学生该课程当前总剩余课时（用于前端校验是否够扣）
-  const balanceKeys = new Map<string, { studentId: string; courseId: string }>();
+  // 现行体系班级 courseId=null,按账户键(品类+账户)查余额;历史按 courseId。
+  // 预解析每个班级的 rootCategoryId(现行体系一次),避免循环内重复查 category
+  const classAccountCache = new Map<string, { accountType: ReturnType<typeof toAccountType>; rootCategoryId: string | null }>();
   for (const a of paged) {
-    const courseId = a.schedule.class.courseId;
-    if (!courseId) continue;
-    const key = `${a.studentId}|${courseId}`;
-    if (!balanceKeys.has(key)) {
-      balanceKeys.set(key, { studentId: a.studentId, courseId });
-    }
+    const cls = a.schedule.class;
+    if (classAccountCache.has(cls.id)) continue;
+    const at = toAccountType(cls.accountType);
+    classAccountCache.set(cls.id, {
+      accountType: at,
+      rootCategoryId: at ? await resolveRootCategoryId(cls.categoryId, prisma) : null,
+    });
+  }
+
+  // 附带每个学生当前余额(账户键唯一化:现行=studentId|rootCat|account;历史=studentId|courseId)
+  const balanceKeys = new Map<string, { studentId: string; courseId: string | null; accountType: ReturnType<typeof toAccountType>; rootCategoryId: string | null }>();
+  for (const a of paged) {
+    const cls = a.schedule.class;
+    const acct = classAccountCache.get(cls.id)!;
+    const key = acct.accountType
+      ? `${a.studentId}|${acct.rootCategoryId}|${acct.accountType}`
+      : (cls.courseId ? `${a.studentId}|${cls.courseId}` : null);
+    if (!key || balanceKeys.has(key)) continue;
+    balanceKeys.set(key, { studentId: a.studentId, courseId: cls.courseId, accountType: acct.accountType, rootCategoryId: acct.rootCategoryId });
   }
   const balances = new Map<string, number>();
-  for (const [key, { studentId, courseId }] of balanceKeys) {
-    const b = await Balance.getBalance(prisma, studentId, courseId, orgScope);
+  for (const [key, k] of balanceKeys) {
+    const b = await Balance.getBalance(prisma, k.studentId, k.courseId, orgScope,
+      k.accountType ? { rootCategoryId: k.rootCategoryId, accountType: k.accountType } : undefined);
     balances.set(key, b.totalRemains);
   }
 
   const enriched = paged.map((a) => {
-    const courseId = a.schedule.class.courseId;
+    const cls = a.schedule.class;
+    const acct = classAccountCache.get(cls.id)!;
+    const balKey = acct.accountType
+      ? `${a.studentId}|${acct.rootCategoryId}|${acct.accountType}`
+      : (cls.courseId ? `${a.studentId}|${cls.courseId}` : null);
     const origDeduct = a.schedule.deduct;
     const sumRemedied = a.remedials.reduce(
       (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
@@ -402,7 +421,7 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
       status: a.status,
       createdAt: a.createdAt,
       schedule: a.schedule,
-      remainPeriods: courseId ? (balances.get(`${a.studentId}|${courseId}`) ?? 0) : 0,
+      remainPeriods: balKey ? (balances.get(balKey) ?? 0) : 0,
       origDeduct,
       sumRemedied,
     };
