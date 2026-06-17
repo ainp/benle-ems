@@ -11,30 +11,38 @@
 - [x] `SystemConfig` seed 白名单 `dual_account_root_category_ids` + instrumentation 启动期校验
 - [x] 单测 `tests/unit/account-type.test.ts` 10/10 + tsc 0 错
 
-## P1 下单生成课时(class-hour-generator)
-- [ ] 现行体系:按期 season 分组 → per-(item×accountType) 建 ClassHour;回填 rootCategoryId/accountType
-- [ ] 命中现行品类但写不出 accountType → 抛错(fail-closed),不回退老逻辑
-- [ ] 历史课程路径:一行不改
+## P1 下单生成课时(class-hour-generator)✅ 完成
+- [x] 现行体系:按期 season 分组 → per-(item×accountType) 建 ClassHour;回填 rootCategoryId/accountType
+- [x] 命中现行品类但写不出 accountType → 抛错(fail-closed),不回退老逻辑
+- [x] 历史课程路径:一行不改
 
-## P2 扣课时(balance.service + attendance)
-- [ ] `deduct/credit/calculateRefund/executeRefund`:账户键按 ClassHour.accountType 分流(现行 (rootCat,accountType) / 历史 courseId)
-- [ ] `batchAttendance/modifyAttendance`:按班级 accountType 决定账户键
-- [ ] `checkAndDetachIfPeriodLow`:按账户余额判定自动退班
+## P2 扣课时(balance.service + attendance)✅ 核心完成
+- [x] `deduct`:加 rootCategoryId/accountType 账户键 + buildAccountWhere 分流(现行 (rootCat,accountType) / 历史 courseId)
+- [x] `batchAttendance/modifyAttendance`:按班级 accountType 决定账户键
+- [x] `checkAndDetachIfPeriodLow`:现行按账户余额、历史按 OrderItemPeriod
+- [ ] `calculateRefund/executeRefund`:账户键(退费用)→ 并入 P4
 
-## P3 选班/建班(class.service + schemas + UI)
-- [ ] `enrollStudents`:现行按 (rootCat,accountType) 匹配账户余额 ≥ deduct;历史不变
-- [ ] `createClass/updateClass` + `schemas/class.ts`:加 accountType;命中现行品类必须写
-- [ ] 班级表单 UI:现行课程季节下拉 → 正规/假期二选一
+## P3 选班/建班(class.service + schemas)✅ 后端完成
+- [x] `enrollStudents`:现行按 (rootCat,accountType) 账户余额 ≥ deduct;历史 OrderItemPeriod(不变)
+- [x] `createClass/updateClass` + `schemas/class.ts`:加 accountType;命中现行品类必填、historical 跳过
+- [ ] 班级表单 UI:现行课程季节下拉 → 正规/假期二选一(前端,待 P6 一并)
 
-## P4 退费(finance-refund)
-- [ ] 按期退(refundType=2)/整单退(3):扣减对应账户 ClassHour;理论值算法不变
+## P4 退费(finance-refund)✅ 完成
+- [x] 按期退 approvePeriodRefund:归集 (orderItemId,accountType) + 扣对应账户;整单退 findMany 清所有账户
+- [x] 端到端 P4 case:退暑期→假期清零/正规不动(不扣错账户)
+- 注:refundType=1 按课时 FIFO 现行体系不走,保留历史口径
 
-## P5 转期禁用(period-transfer)
-- [ ] 现行体系禁用转期入口(同账户换班替代);历史保留
+## P5 转期禁用(period-transfer)✅ 完成
+- [x] previewTransfer 加 isDualAccountByCourseId 守卫(现行 rolling+seasonal 都拒);历史不变
+- [x] 端到端 P5 case:现行体系期 previewTransfer 被拒
 
-## P6 余额展示 + UI
-- [ ] `getBalanceByDeliveryMode` → 按 accountType 分桶 + `wechat-notification`
-- [ ] 订单详情 `order-items-card` / 选班 `period-class-picker-dialog`:现行按账户展示
+## 端到端 integration ✅ 7/7(P1 拆账户 / P3 建班+选班 / P2 点名隔离 / P4 退费 / P5 转期拒)
+
+## P6 余额展示 + UI(进行中)
+- [x] P6(1) 订单详情课时账户按「正规课/假期课」分组(page.tsx 接入 ClassHourAccountGroups + getOrderById/order-detail-types 加 accountType);端到端 8/8(Codex stop-review:已确认真接入,非死代码)
+- [ ] P6(2) 班级表单:现行体系季节笛卡尔积下拉 → 正规/假期账户二选一(需课程列表 API 加 isDualAccount + 账户选择器)
+- [ ] P6(3) 学生课时页(students/[id] tab-class-hours):学生维度聚合正规/假期两账户余额
+- [ ] (可选) getBalanceByDeliveryMode → accountType 分桶 + wechat-notification 余额通知
 
 ## P7 测试
 - [ ] Vitest:纯函数 / 下单拆账户 / 扣课时隔离 / 退费 / fail-closed

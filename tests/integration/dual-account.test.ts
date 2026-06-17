@@ -18,6 +18,7 @@ import { createClass, enrollStudents } from "@/services/class.service";
 import { batchAttendance } from "@/services/schedule-attendance";
 import { createPeriodRefundRequest, approvePeriodRefund } from "@/services/finance-refund.service";
 import { previewTransfer } from "@/services/period-transfer.service";
+import { getOrderById } from "@/services/order-query.service";
 import { ACCOUNT_TYPE } from "@/lib/account-type";
 
 const inBypass = <T>(fn: () => Promise<T>): Promise<T> => runWithRlsBypass(fn);
@@ -148,6 +149,15 @@ describe("P1 下单生成课时：现行体系按 season 拆双账户", () => {
       expect(holiday.periodRemains).toBe(30);
       expect(holiday.tuition).toBe(199900);
       expect(holiday.rootCategoryId).toBe(DRAMA_CAT);
+    });
+  }, 30000);
+
+  it("P6(1) getOrderById 返回 classHours 含 accountType(订单详情页分组渲染数据源)", async () => {
+    await inBypass(async () => {
+      const detail = await getOrderById(orderIds[0], SYS);
+      const accts = (detail?.classHours ?? []).map((c) => c.accountType);
+      expect(accts).toContain(ACCOUNT_TYPE.REGULAR);
+      expect(accts).toContain(ACCOUNT_TYPE.HOLIDAY);
     });
   }, 30000);
 });

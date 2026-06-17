@@ -10,6 +10,7 @@ import { ArrowLeft, CheckCircle, XCircle, RefreshCw, Hourglass, Wallet } from "l
 import { formatMoney } from "@/lib/money";
 import { type OrderDetail, STATUS_MAP, APPROVAL_STATUS_MAP, REVIEW_STATUS_MAP, PAY_METHOD_MAP, SUB_CHANNEL_MAP } from "./order-detail-types";
 import { OrderItemsCard } from "./order-items-card";
+import { ClassHourAccountGroups } from "./OrderClassHours";
 import { AgreementListCard } from "./agreement-list-card";
 import { ResubmitDialog } from "./resubmit-dialog";
 import { PaymentDialog } from "@/components/payment-dialog";
@@ -402,18 +403,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                 <>
                   <Separator className="my-1" />
                   <p className="text-xs font-medium text-muted-foreground">课时账户</p>
-                  {order.classHours.map((ch) => (
-                    <div key={ch.id} className="rounded-md bg-muted/50 px-3 py-2">
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">课时</span>
-                        <span>{ch.periodRemains} / {ch.period}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">学费</span>
-                        <span>{formatMoney(ch.tuitionRemains)} / {formatMoney(ch.tuition)}</span>
-                      </div>
-                    </div>
-                  ))}
+                  <ClassHourAccountGroups classHours={order.classHours} />
                 </>
               )}
             </CardContent>
@@ -427,20 +417,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                   无课时记录
                 </p>
               ) : (
-                <div className="space-y-2">
-                  {order.classHours.map((ch) => (
-                    <div key={ch.id} className="rounded-md bg-muted/50 px-3 py-2 text-sm">
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">课时</span>
-                        <span>{ch.periodRemains} / {ch.period}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">学费</span>
-                        <span>{formatMoney(ch.tuitionRemains)} / {formatMoney(ch.tuition)}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                <ClassHourAccountGroups classHours={order.classHours} />
               )}
             </CardContent>
           </Card>
