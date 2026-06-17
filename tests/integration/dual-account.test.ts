@@ -16,6 +16,7 @@ import { createOrder } from "@/services/order-crud.service";
 import { generateClassHoursForOrder } from "@/services/class-hour-generator";
 import { createClass, enrollStudents } from "@/services/class.service";
 import { batchAttendance } from "@/services/schedule-attendance";
+import { createPeriodRefundRequest, approvePeriodRefund } from "@/services/finance-refund.service";
 import { ACCOUNT_TYPE } from "@/lib/account-type";
 
 const inBypass = <T>(fn: () => Promise<T>): Promise<T> => runWithRlsBypass(fn);
@@ -26,6 +27,7 @@ const YEAR = 2026;
 
 let campusId: string;
 let orgId: string | null;
+let userId: string;
 let studentId: string;
 let courseId: string;
 let skuId: string;
@@ -43,6 +45,10 @@ beforeAll(async () => {
     if (!camp) throw new Error("缺有 organizationId 的 campus");
     campusId = camp.id;
     orgId = camp.organizationId;
+
+    const user = await prisma.user.findFirst({ select: { id: true } });
+    if (!user) throw new Error("缺 user(退费 operator/approver 需真实 User)");
+    userId = user.id;
 
     const stu = await prisma.student.create({
       data: { name: `[${TAG}] s`, gender: 1, mobile: `13${Date.now().toString().slice(-9)}`, campusId, organizationId: orgId },
@@ -210,6 +216,28 @@ describe("P2 点名：扣对应账户，跨账户隔离", () => {
       const holiday = chs.find((c) => c.accountType === ACCOUNT_TYPE.HOLIDAY)!;
       expect(regular.periodRemains).toBe(58); // 正规账户被扣
       expect(holiday.periodRemains).toBe(30); // 假期账户纹丝不动(跨账户隔离)
+    });
+  }, 30000);
+});
+
+describe("P4 退费：现行体系按期退扣对应账户", () => {
+  it("退暑期(假期) → 假期账户清零，正规账户不动(不扣错账户)", async () => {
+    await inBypass(async () => {
+      // 订单推到已对账(status=10)才允许退费
+      await prisma.order.update({ where: { id: orderIds[0] }, data: { status: 10 } });
+      const item = await prisma.orderItem.findFirst({ where: { orderId: orderIds[0], courseId } });
+      // 退暑期(seqNo=2);理论值=暑期 tuition 199900(全退未消耗、无教材)
+      const refund = await createPeriodRefundRequest(
+        { orderItemId: item!.id, seqNos: [2], actualAmount: 199900 },
+        { userId, isSuperAdmin: true, roles: [], orgScope: SYS },
+      );
+      await approvePeriodRefund(refund.id, userId, "test", SYS);
+
+      const chs = await prisma.classHour.findMany({ where: { orderId: orderIds[0] } });
+      const regular = chs.find((c) => c.accountType === ACCOUNT_TYPE.REGULAR)!;
+      const holiday = chs.find((c) => c.accountType === ACCOUNT_TYPE.HOLIDAY)!;
+      expect(holiday.periodRemains).toBe(0);  // 暑30 全退 → 假期账户清零
+      expect(regular.periodRemains).toBe(58); // 正规账户纹丝不动(P2 点名后 58,退暑期不碰它)
     });
   }, 30000);
 });
