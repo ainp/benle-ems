@@ -3,12 +3,13 @@
 > 分支 `refactor/dual-account`(主目录,非 worktree)· 方案见 `plan_dual_account.md`
 > 铁律:每阶段 dev 验证 → 阶段性 commit;全程 dev 全绿 + 用户确认后才 prod。
 
-## P0 地基(schema + 配置 + 纯函数)
-- [ ] schema 加 `ClassHour.accountType` + 复合索引 `(studentId, rootCategoryId, accountType)`
-- [ ] schema 加 `Class.accountType` + 索引 `(categoryId, accountType)`
-- [ ] `prisma migrate dev` 生成 migration(db:check-drift 通过)
-- [ ] `lib/account-type.ts`:`seasonToAccountType()` + `isDualAccountCourse()` + 白名单读取(解析失败 fail-closed)
-- [ ] `SystemConfig` seed 白名单 `dual_account_root_category_ids`(默认英文/中文戏剧)+ 启动期校验
+## P0 地基(schema + 配置 + 纯函数)✅ 完成
+- [x] schema 加 `ClassHour.accountType` + 复合索引 `(studentId, rootCategoryId, accountType)`
+- [x] schema 加 `Class.accountType` + 索引 `(categoryId, accountType)`
+- [x] migration `20260617022349_add_dual_account_type`(create-only review → deploy → db:check-drift 无漂移)
+- [x] `lib/account-type.ts`:`seasonToAccountType()` + `isDualAccountRootCategory()` + `resolveRootCategoryId()` + 白名单读取(解析失败 fail-closed)
+- [x] `SystemConfig` seed 白名单 `dual_account_root_category_ids` + instrumentation 启动期校验
+- [x] 单测 `tests/unit/account-type.test.ts` 10/10 + tsc 0 错
 
 ## P1 下单生成课时(class-hour-generator)
 - [ ] 现行体系:按期 season 分组 → per-(item×accountType) 建 ClassHour;回填 rootCategoryId/accountType
