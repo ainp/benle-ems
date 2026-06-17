@@ -4302,3 +4302,68 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - [x] lessons #302（隧道单事务超时→30min + 量大分批）+ #303（镜像迁移期变动 + 外科式重置保字典）沉淀
 **隧道**：本地 `ssh -L 15432:127.0.0.1:21432`（后台 bm29b6nb0）；`PROD_DIRECT_URL` 存 gitignored `.prod-tunnel.env` 不入库不入历史
 ✅ **Phase D 完成**：prod 已用稳定新镜像从头干净重迁 + 全验证通过；累积代码改动（02h/migrate-all/etl/02e/README/lessons/todo）**待用户确认后提交**
+
+---
+
+## 【规划中·待批准】迁移：欠费在读学员清理（剩余课时<扣课时）2026-06-16
+
+### 根因
+- 运行时两条规则：① 入班守卫 `enrollStudents`：匹配期 `periodHours-consumedHours ≥ class.deduct` 才能入班；② 点名扣课时后 `periodHours-consumedHours < deduct` 自动退班（status 1→2）。
+- 迁移链 08b 无条件建 `ClassStudent(status=1)`；08f 回填 `consumedHours`。两者都未施加上述守卫 → 产生「在读但剩余课时<扣课时」的脏成员。
+- **附带发现（运行时 bug）**：点名路径 `schedule-attendance.ts:34` 调 detach helper 未传 `excludePeriodId`，触发期被自己数进 otherActive → 自动退班**休眠失效**（退费/转期路径正确传了，无此问题）。
+
+### dev 量化（prod 镜像）
+- 在读班级成员 19778；有关联期 13191；无关联期 6587（spu637 占位/rolling 未匹配，**不在范围**）。
+- 违反不变量（有期且 max 剩余<扣课时）10166，全为 `剩余≤0`：
+  - 已结课班 status=3：**10052**（上完课正常耗尽，无「下次上课」）
+  - 开课中班 status=1/2：**114**（真正「不够下次点名却仍在班」）
+
+### 方案（推荐）
+- 新增阶段 `08g_detach_underfunded_class_students.ts`，挂在 08f 之后。
+- 范围：本校区**未结课**班级（status≠3）的 `ClassStudent(status=1)`，其全部关联 active 期（classId=本班/未退/订单5,10）max 剩余<class.deduct 且 deduct>0 → 置 status=2。
+- 不动 `OrderItemPeriod.classId`/`consumedHours`（与运行时 detach 一致，保留历史）；无关联期成员不碰（与运行时一致）。
+- 幂等 + 单事务 + 零静默（worklist 列出每条退课）；编排器 migrate-campus/migrate-all/sweep 挂载 + verify 脚本。
+- prod 存量一次性修复（约 114 条 active 违规）。
+
+### 待用户决策
+- [ ] Q1 退课范围：仅未结课班(114) / 含已结课(10166)
+- [ ] Q2 是否同时修运行时点名自动退班 bug（否则日常点名会复发）
+
+### ✅ dev 落地完成（2026-06-16）— 待用户批准 prod
+**决策**：Q1=仅未结课班(114) · Q2=迁移+运行时一并修。
+**5 处改动**：
+1. `src/services/schedule-attendance.ts`：重写 checkAndDetachIfPeriodLow——按「所有在班期 max 剩余 < 扣课时」判退班（修漏传 excludePeriodId 的休眠 bug），与入班守卫同一不变量；去掉对 detach helper 的复用（其语义只适退费/转期）。
+2. 新增 `scripts/migrate-legacy/08g_detach_underfunded_class_students.ts`：未结课班在读成员全部在班期 max 剩余<扣课时 → status 1→2；不动期 classId/consumedHours；幂等+单事务+worklist 留档。
+3. `migrate-campus.ts`：PHASES 末尾挂 08g（deps=[08a]，数组序保证在 08f 后）。
+4. `migrate-all.ts`：sweep 段后加 08g 全量幂等收尾（兜跨校区借读补入成员）。
+5. 新增 `scripts/verify-migrate-phase8g.ts`：断言未结课班零欠费在读成员 + 正向样本。
+
+**dev 验证全绿**：
+- tsc 0 错。
+- 08g 逐校区 dry-run 合计 **114**，与独立 SQL 量化(active=100+14)逐字吻合；apply 后全局未结课班违规 **归零**（仅剩 status=3 已结课 10052，按决策保留）。
+- verify-migrate-phase8g 15 校区全过；幂等重跑=0。
+- 运行时集成测试 verify-runtime-detach-dev **5/5**（场景A耗尽退班+consumedHours同步 / 场景B充足不误退），测试数据已清理。
+- 回归：phase8 verify 113=19/0、121/122 全过（08g 改 status 零计数影响）。114 的 3 项偏差是 dev 既有漂移（早前删过 2 已结课班，与本次无关，那些表本次不写）。
+
+**待办 prod（需用户批准）**：① deploy.sh 部署运行时修复（app 重建）② 逐校区 `08g --prod --apply`（隧道+pg_dump）清理 prod 存量约 114 active 违规。
+
+### 🔴 Codex stop-time 修复（口径假绿，2026-06-16）
+**问题**：08g/verify/运行时 detape 初版用 `status IN (5,10)`，但 08f 回填用 `IN (5,10,20)`（含已对账 20）→ status=20 已对账耗尽期漏判，verify 同口径 → 假绿。dev 全是 10 没暴露，prod 经财务对账有 20 会复发。
+**修复**：08g + verify-8g + `schedule-attendance.ts` 运行时 detach 三处对齐 `[5,10,20]`（= 已收钱课时可用集，与全站 paidOrderCount 一致）。
+**证据**：tsc 0 错；运行时集成测试加场景 C(status=20 耗尽→退)+D(status=10 耗尽+status=20 有课时→不误退) → **9/9 全绿**；08g/verify dev 抽查无回归。
+**遗留待审批**：enrollStudents / 候选学生查询 / 退费转期 detach helper 仍用窄 [5,10]（触及入班资格+money 流），建议同口径统一，待用户批。lessons #309 沉淀。
+
+### ✅ 遗留口径统一完成（用户批准，2026-06-16）
+抽 `src/lib/order-status.ts` 常量 `ACTIVE_PAID_ORDER_STATUSES=[5,10,20]`，统一 class-membership 家族 4 处：
+- `class.service.ts` enrollStudents
+- `student.service.ts` 候选学生查询
+- `lib/class-student-helpers.ts` 退费/转期 detach helper
+- `schedule-attendance.ts` 运行时 detach（内联 [5,10,20] 改用常量）
+保留 [5,10]：`finance-payment`(payment.status 不同域) + `report-finance-revenue:171`(未对账收入，财务有意区分)。
+**证据**：tsc 0 错；集成测试扩到 6 场景 A-F **12/12**（E 证入班接受 status=20、F 证 helper 对 status=20 期保留不误退）；08g/phase8 verify 122 无回归；零残留。lessons #309 已更新。
+
+### ✅ prod 上线完成（2026-06-16）
+- **Part 1 运行时修复**：`deploy.sh prod ssh-deploy` 部署成功，5 重健康门禁全过（HTTP 200 + prisma 真实查询 + 30s 日志窗口清白），无 pending migration，种子幂等无变更。
+- **Part 2 数据清理**：08g 逐校区 prod apply（dept113 触发整库 pg_dump 快照 `premig_08g_..._d113_2026-06-17`，其余 --skip-backup 复用），**共退课 115 名**（与 dry-run 预览一致；已结课耗尽学员按决策保留）。
+- **prod verify**：verify-migrate-phase8g 15 校区**全绿 0 失败**，未结课班零欠费在读成员。
+- commit e9f0173 → push。

@@ -402,6 +402,27 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
       }
     }
     console.log(`\n✅ 借读补迁 sweep 完成：${sweepDepts.length} 个 dept × 3 阶段（08b/08e/08f）${apply ? "--orphans-only" : "--orphans-only（dry-run 预览）"}。`);
+
+    // ===== 08g 欠费在读学员退课收尾（守卫）=====
+    // sweep 在主链之后补入「跨校区借读」在读成员 + 回填其期 consumedHours，这批可能欠费（剩余<扣课时），
+    //   主链阶段的 08g 跑在 sweep 之前看不到它们 → 此处对全部已迁 dept 再跑一次 08g（全量幂等扫描，非 orphans）。
+    //   只 apply 执行（dry-run sweep 未写库无意义）；幂等：仅命中「在读且所有在班期剩余<扣课时」者，重跑安全。
+    if (apply) {
+      console.log(`\n${"█".repeat(76)}\n  🛡 08g 欠费在读学员退课收尾：对 ${sweepDepts.length} 个 dept 全量幂等扫描\n${"█".repeat(76)}`);
+      for (const dept of sweepDepts) {
+        const cfg = getCampusConfig(dept);
+        const gargs = ["tsx", "scripts/migrate-legacy/08g_detach_underfunded_class_students.ts", `--dept=${dept}`, "--apply"];
+        if (prod) gargs.push("--prod", "--skip-backup"); // 主链/sweep 首 spawn 已整库快照
+        const gr = spawnSync("npx", gargs, { stdio: "inherit", encoding: "utf8" });
+        if (gr.status !== 0) {
+          console.error(`\n❌ 08g 退课收尾失败：dept=${dept}（${cfg.campusName}）（退出码 ${gr.status}），中止。`);
+          console.error(`   ✅ 安全续跑（幂等、不碰其它）：npx tsx scripts/migrate-legacy/08g_detach_underfunded_class_students.ts --dept=${dept} --apply${prod ? " --prod" : ""}`);
+          if (!sweepOnly) printSummary(results);
+          process.exit(1);
+        }
+      }
+      console.log(`\n✅ 08g 退课收尾完成：${sweepDepts.length} 个 dept。`);
+    }
   }
 
   if (sweepOnly) {

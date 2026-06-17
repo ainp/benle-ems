@@ -61,6 +61,10 @@ const PHASES: PhaseDef[] = [
   { id: "08d_schedules",               desc: "排课",            deps: ["08a_classes", "01_org_campus", "02_users", "06c_classrooms"] },
   { id: "08e_attendances",             desc: "考勤",            deps: ["08d_schedules", "03_students", "01_org_campus"] },
   { id: "08f_backfill_period_classid", desc: "回填订单期↔班级", deps: ["08a_classes", "03_students", "06_products", "05_orders"] },
+  // 收尾守卫：08b 无条件建在读成员 + 08f 回填 consumedHours 后，按运行时不变量（入班/点名扣课时守卫）
+  //   把「在读但所有在班期剩余<扣课时」的脏成员退课(status 1→2)。仅未结课班；不动期 classId/consumedHours。
+  //   deps 只列 08a（08b/08f 不写 idmap 无从 idmapExists 校验）；数组顺序已保证排在 08f 之后执行。
+  { id: "08g_detach_underfunded_class_students", desc: "欠费在读学员退课（守卫收尾）", deps: ["08a_classes"] },
 ];
 
 // ========== 参数 ==========

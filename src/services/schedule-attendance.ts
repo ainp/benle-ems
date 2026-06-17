@@ -7,34 +7,53 @@ import { generateAttendanceNo } from "./schedule.helpers";
 import { checkAndNotifySalesLowBalance, checkAndNotifyParentLowBalance, sendRemedialCompleteNotification } from "./wechat-notification.service";
 import * as Balance from "./class-hour-balance.service";
 import { computeClassActiveStatus } from "./class.service";
-import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-helpers";
+import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
 
 /**
  * 扣课时后按当期判定自动退班 — 共用守卫
- * 当前班对应那期 `periodHours - consumedHours < class.deduct` → 触发 detach helper（跨期保护）
+ *
+ * 不变量（与入班守卫 enrollStudents 完全一致）：学生是班级 C 的有效在读成员
+ *   ⟺ 至少有一条关联 active 期 `periodHours - consumedHours ≥ C.deduct`（够下次点名）。
+ * 点名扣课时后若该学生在本班的【全部】active 期都 < 扣课时 → 退出班级（status 1→2）。
+ *
+ * ⚠️ 历史 bug（2026-06-16 修）：本函数原先调 detachStudentFromClassIfNoActivePeriod 且未传 excludePeriodId，
+ *   而触发它的当期此刻仍是「classId=本班 / 未退费 / 订单已支付」→ 必被该 helper 自己数进 otherActive(≥1)
+ *   → 永不退班（休眠失效）。退费/转期路径正确传了 excludePeriodId 故无此问题。
+ *   这里改为直接按「所有在班期最高剩余」判定，不再复用该 helper（其「有任一未退期即保留」语义只适用退费/转期）。
  */
 async function checkAndDetachIfPeriodLow(
   tx: Prisma.TransactionClient,
   args: { classId: string; studentId: string; classDeduct: number; className: string; reasonHint: string },
 ): Promise<void> {
-  const currentPeriod = await tx.orderItemPeriod.findFirst({
+  if (args.classDeduct <= 0) return; // 不扣课时的班级无「余额不足」概念
+  // 「已支付订单」口径 = ACTIVE_PAID_ORDER_STATUSES（5/10/20），与入班守卫 / 退费转期 detach helper /
+  // 迁移回填 08f 统一。⚠️ 必须含 20（已对账）：订单上课消耗后由财务对账推进到 20，漏掉则对账后该期不可见
+  // → ① 耗尽学员漏退（复发用户问题）② 误把另有已对账期(有课时)的学员当无期错退（lessons #309）。
+  const linkedPeriods = await tx.orderItemPeriod.findMany({
     where: {
       classId: args.classId,
       refundedAt: null,
       orderItem: {
-        order: { studentId: args.studentId, deletedAt: null, status: { in: [5, 10] } },
+        order: { studentId: args.studentId, deletedAt: null, status: { in: [...ACTIVE_PAID_ORDER_STATUSES] } },
       },
     },
-    orderBy: { seqNo: "asc" },
     select: { periodHours: true, consumedHours: true },
   });
-  if (!currentPeriod) return;
-  const remaining = currentPeriod.periodHours - currentPeriod.consumedHours;
-  if (remaining >= args.classDeduct) return;
-  const detached = await detachStudentFromClassIfNoActivePeriod(tx, args.classId, args.studentId);
-  if (detached.detached) {
-    console.log(`[自动退课] 学生 ${args.studentId} ${args.reasonHint}当期余额 ${remaining} < 扣课时 ${args.classDeduct}，已从班级 ${args.className} 移除`);
-  }
+  if (linkedPeriods.length === 0) return; // 无关联期：不由本规则管（历史/占位数据），与既有行为一致
+  const maxRemaining = Math.max(...linkedPeriods.map((p) => p.periodHours - p.consumedHours));
+  if (maxRemaining >= args.classDeduct) return; // 仍有期够下次点名 → 保留在班
+
+  // 全部在班期都不足以支付下次扣课时 → 退出班级（status 1→2，幂等：仅当前在读才改）
+  const cs = await tx.classStudent.findUnique({
+    where: { classId_studentId: { classId: args.classId, studentId: args.studentId } },
+    select: { status: true },
+  });
+  if (cs?.status !== 1) return;
+  await tx.classStudent.update({
+    where: { classId_studentId: { classId: args.classId, studentId: args.studentId } },
+    data: { status: 2 },
+  });
+  console.log(`[自动退课] 学生 ${args.studentId} ${args.reasonHint}所有在班期最高余额 ${maxRemaining} < 扣课时 ${args.classDeduct}，已从班级 ${args.className} 移除`);
 }
 
 /** 批量考勤点名（事务：考勤记录 + FIFO 跨多记录扣课时 + Ledger）— 入口加 org 守卫 */

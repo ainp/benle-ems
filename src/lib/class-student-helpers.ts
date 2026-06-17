@@ -12,10 +12,11 @@
  * "active 期"判定：
  *   - OrderItemPeriod.refundedAt 为 null（未退费）
  *   - OrderItemPeriod.periodHours - OrderItemPeriod.consumedHours > 0（仍有未消耗课时）
- *   - 所属订单 deletedAt 为 null + status ∈ {5, 10}（凭证已交 + 对账通过，与 enrollStudents 一致）
+ *   - 所属订单 deletedAt 为 null + status ∈ ACTIVE_PAID_ORDER_STATUSES（5/10/20，已收钱课时可用，与 enrollStudents 一致）
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
 
 type Tx = Prisma.TransactionClient | PrismaClient;
 
@@ -54,7 +55,7 @@ export async function detachStudentFromClassIfNoActivePeriod(
         order: {
           studentId,
           deletedAt: null,
-          status: { in: [5, 10] },
+          status: { in: [...ACTIVE_PAID_ORDER_STATUSES] },
         },
       },
     },

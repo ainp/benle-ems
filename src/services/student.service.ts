@@ -8,6 +8,7 @@ import type {
   StudentFormInput,
 } from "@/schemas/student";
 import { normalizeSchoolClass } from "@/lib/school-class-normalize";
+import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import {
   upsertStudentDoc,
@@ -395,7 +396,7 @@ export async function queryStudentsSimple(opts: {
     courseId
       ? prisma.orderItemPeriod.findMany({
           where: {
-            orderItem: { courseId, order: { studentId: { in: studentIds }, deletedAt: null, status: { in: [5, 10] } } },
+            orderItem: { courseId, order: { studentId: { in: studentIds }, deletedAt: null, status: { in: [...ACTIVE_PAID_ORDER_STATUSES] } } },
           },
           select: {
             id: true,

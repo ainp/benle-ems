@@ -7,6 +7,7 @@ import type {
   ClassQueryInput,
 } from "@/schemas/class";
 import { isCourseSeasonal } from "@/lib/course-mode";
+import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
 import { withOrgScope, assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import {
   upsertClassDoc,
@@ -460,7 +461,7 @@ export async function enrollStudents(
               {
                 studentId: { in: candidateIds },
                 deletedAt: null,
-                status: { in: [5, 10] },
+                status: { in: [...ACTIVE_PAID_ORDER_STATUSES] },
               },
               orgScope,
             ),
