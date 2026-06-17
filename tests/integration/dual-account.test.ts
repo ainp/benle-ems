@@ -1,0 +1,215 @@
+/**
+ * 双账户模型端到端：现行体系(英文戏剧课程 seed-cat-en-drama)完整链路
+ *  - 下单(春+暑+秋 SKU) → generateClassHoursForOrder → 按 season 拆 正规(春+秋=60h)/假期(暑=30h) 两条 ClassHour
+ *  - 建正规班 / 假期班(accountType)
+ *  - 选班按账户余额匹配(正规班只认正规账户)
+ *  - 点名扣账户(正规账户扣减,假期账户不动 — 跨账户隔离)
+ *
+ * 测试数据全部以 [TAG] 标记,afterAll 清理,不污染 prod 镜像。
+ * RLS：dev 已启用,测试体用 runWithRlsBypass(脚本/cron 同款)绕过 RLS WITH CHECK,
+ *      service 内部 runScopedTx 读 ALS bypass 同样直通。
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { prisma } from "@/lib/prisma";
+import { runScopedTx, runWithRlsBypass } from "@/lib/prisma-rls-context";
+import { createOrder } from "@/services/order-crud.service";
+import { generateClassHoursForOrder } from "@/services/class-hour-generator";
+import { createClass, enrollStudents } from "@/services/class.service";
+import { batchAttendance } from "@/services/schedule-attendance";
+import { ACCOUNT_TYPE } from "@/lib/account-type";
+
+const inBypass = <T>(fn: () => Promise<T>): Promise<T> => runWithRlsBypass(fn);
+const SYS = { orgIds: [] as string[], orgScopeAll: true };
+const TAG = `int_dual_${Date.now().toString(36)}`;
+const DRAMA_CAT = "seed-cat-en-drama"; // 现行品类(白名单)
+const YEAR = 2026;
+
+let campusId: string;
+let orgId: string | null;
+let studentId: string;
+let courseId: string;
+let skuId: string;
+let regularClassId: string;
+let holidayClassId: string;
+const orderIds: string[] = [];
+const classIds: string[] = [];
+
+beforeAll(async () => {
+  await inBypass(async () => {
+    const cat = await prisma.courseCategory.findUnique({ where: { id: DRAMA_CAT } });
+    if (!cat) throw new Error(`缺现行品类 ${DRAMA_CAT}(seed 未就绪)`);
+
+    const camp = await prisma.campus.findFirst({ where: { organizationId: { not: null } } });
+    if (!camp) throw new Error("缺有 organizationId 的 campus");
+    campusId = camp.id;
+    orgId = camp.organizationId;
+
+    const stu = await prisma.student.create({
+      data: { name: `[${TAG}] s`, gender: 1, mobile: `13${Date.now().toString().slice(-9)}`, campusId, organizationId: orgId },
+    });
+    studentId = stu.id;
+
+    const course = await prisma.course.create({ data: { name: `[${TAG}] c`, categoryId: DRAMA_CAT, status: 1 } });
+    courseId = course.id;
+
+    const sku = await prisma.courseSku.create({
+      data: {
+        courseId,
+        name: `[${TAG}] 90课时春暑秋`,
+        price: 899700,
+        priceB: 899700,
+        period: 90,
+        kind: "normal",
+        seasonality: "seasonal",
+        periodTemplates: {
+          create: [
+            { seqNo: 1, allowedSeasons: "spring", periodHours: 30, tuition: 349900, tuitionB: 349900, textbookPrice: 0 },
+            { seqNo: 2, allowedSeasons: "summer", periodHours: 30, tuition: 199900, tuitionB: 199900, textbookPrice: 0 },
+            { seqNo: 3, allowedSeasons: "autumn", periodHours: 30, tuition: 349900, tuitionB: 349900, textbookPrice: 0 },
+          ],
+        },
+      },
+    });
+    skuId = sku.id;
+  });
+});
+
+afterAll(async () => {
+  await inBypass(async () => {
+    for (const cid of classIds) {
+      await prisma.attendance.deleteMany({ where: { schedule: { classId: cid } } });
+      await prisma.schedule.deleteMany({ where: { classId: cid } });
+      await prisma.classStudent.deleteMany({ where: { classId: cid } });
+      await prisma.classTeacher.deleteMany({ where: { classId: cid } });
+      await prisma.class.delete({ where: { id: cid } }).catch(() => {});
+    }
+    for (const id of orderIds) {
+      const chs = await prisma.classHour.findMany({ where: { orderId: id }, select: { id: true } });
+      const chIds = chs.map((c) => c.id);
+      if (chIds.length > 0) await prisma.classHourLedger.deleteMany({ where: { classHourId: { in: chIds } } });
+      await prisma.classHour.deleteMany({ where: { orderId: id } });
+      await prisma.orderItemPeriod.deleteMany({ where: { orderItem: { orderId: id } } });
+      await prisma.orderItem.deleteMany({ where: { orderId: id } });
+      await prisma.order.delete({ where: { id } }).catch(() => {});
+    }
+    // ⚠️ 守卫:beforeAll 失败时 skuId/courseId/studentId 可能 undefined,
+    //    deleteMany({ where: { skuId: undefined } }) 会被当空 where 删全表 — 必须先判存在
+    if (skuId) {
+      await prisma.courseSkuPeriodTemplate.deleteMany({ where: { skuId } });
+      await prisma.courseSku.delete({ where: { id: skuId } }).catch(() => {});
+    }
+    if (courseId) await prisma.course.delete({ where: { id: courseId } }).catch(() => {});
+    if (studentId) await prisma.student.delete({ where: { id: studentId } }).catch(() => {});
+  });
+});
+
+describe("P1 下单生成课时：现行体系按 season 拆双账户", () => {
+  it("一笔春+暑+秋订单 → 正规(60h)+假期(30h) 两条 ClassHour", async () => {
+    await inBypass(async () => {
+      const order = await createOrder({
+        studentId, campusId,
+        items: [{
+          skuId, quantity: 1,
+          periods: [
+            { seqNo: 1, season: "spring", seasonYear: YEAR },
+            { seqNo: 2, season: "summer", seasonYear: YEAR },
+            { seqNo: 3, season: "autumn", seasonYear: YEAR },
+          ],
+        }],
+        goodsItems: [], discountPolicyIds: [], discountPolicyAmounts: {}, adjustPrice: 0, depositIds: [], transferIds: [],
+      }, { orgScope: SYS });
+      orderIds.push(order.id);
+
+      await runScopedTx(async (tx) => {
+        await generateClassHoursForOrder(tx, order.id, "order", order.id);
+      });
+
+      const chs = await prisma.classHour.findMany({ where: { orderId: order.id } });
+      expect(chs).toHaveLength(2);
+
+      const regular = chs.find((c) => c.accountType === ACCOUNT_TYPE.REGULAR)!;
+      const holiday = chs.find((c) => c.accountType === ACCOUNT_TYPE.HOLIDAY)!;
+      expect(regular).toBeTruthy();
+      expect(holiday).toBeTruthy();
+
+      expect(regular.period).toBe(60);
+      expect(regular.periodRemains).toBe(60);
+      expect(regular.tuition).toBe(699800);
+      expect(regular.rootCategoryId).toBe(DRAMA_CAT);
+
+      expect(holiday.period).toBe(30);
+      expect(holiday.periodRemains).toBe(30);
+      expect(holiday.tuition).toBe(199900);
+      expect(holiday.rootCategoryId).toBe(DRAMA_CAT);
+    });
+  }, 30000);
+});
+
+describe("P3 建班：现行体系班级带 accountType", () => {
+  it("建正规课班 + 假期课班", async () => {
+    await inBypass(async () => {
+      const reg = await createClass(
+        { name: `[${TAG}] 正规班`, campusId, courseId, categoryId: DRAMA_CAT, accountType: "regular", deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
+        { orgScope: SYS },
+      );
+      regularClassId = reg.id; classIds.push(reg.id);
+      expect(reg.accountType).toBe("regular");
+      expect(reg.season).toBeNull();
+
+      const hol = await createClass(
+        { name: `[${TAG}] 假期班`, campusId, courseId, categoryId: DRAMA_CAT, accountType: "holiday", deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
+        { orgScope: SYS },
+      );
+      holidayClassId = hol.id; classIds.push(hol.id);
+      expect(hol.accountType).toBe("holiday");
+    });
+  }, 30000);
+
+  it("现行体系建班缺 accountType → 抛错(fail-closed)", async () => {
+    await inBypass(async () => {
+      await expect(createClass(
+        { name: `[${TAG}] 无账户班`, campusId, courseId, categoryId: DRAMA_CAT, deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
+        { orgScope: SYS },
+      )).rejects.toThrow(/账户类型/);
+    });
+  }, 30000);
+});
+
+describe("P3 选班：按账户余额池化匹配", () => {
+  it("正规班入班(正规账户 60≥2) + 假期班入班(假期账户 30≥2)", async () => {
+    await inBypass(async () => {
+      // 诊断:确认账户余额可被 groupBy 命中
+      const regBal = await prisma.classHour.aggregate({
+        where: { studentId, rootCategoryId: DRAMA_CAT, accountType: "regular", deprecated: false },
+        _sum: { periodRemains: true },
+      });
+      expect(regBal._sum.periodRemains).toBe(60);
+
+      const r1 = await enrollStudents(regularClassId, [studentId], SYS);
+      expect(r1).toMatchObject({ enrolled: 1, skippedDetail: [] });
+      const r2 = await enrollStudents(holidayClassId, [studentId], SYS);
+      expect(r2).toMatchObject({ enrolled: 1, skippedDetail: [] });
+    });
+  }, 30000);
+});
+
+describe("P2 点名：扣对应账户，跨账户隔离", () => {
+  it("正规班点名扣 2 节 → 正规账户 60→58，假期账户 30 不变", async () => {
+    await inBypass(async () => {
+      const sch = await prisma.schedule.create({
+        data: {
+          no: `${TAG}_sch1`, classId: regularClassId, campusId, organizationId: orgId,
+          scheduleDate: new Date(`${YEAR}-04-10`), startTime: "10:00", endTime: "11:00", deduct: 2, status: 0,
+        },
+      });
+
+      await batchAttendance({ scheduleId: sch.id, records: [{ studentId, status: 1, deduct: 2 }] }, SYS);
+
+      const chs = await prisma.classHour.findMany({ where: { orderId: orderIds[0] } });
+      const regular = chs.find((c) => c.accountType === ACCOUNT_TYPE.REGULAR)!;
+      const holiday = chs.find((c) => c.accountType === ACCOUNT_TYPE.HOLIDAY)!;
+      expect(regular.periodRemains).toBe(58); // 正规账户被扣
+      expect(holiday.periodRemains).toBe(30); // 假期账户纹丝不动(跨账户隔离)
+    });
+  }, 30000);
+});
