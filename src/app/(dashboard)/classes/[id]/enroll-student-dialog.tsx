@@ -58,11 +58,15 @@ interface EnrollStudentDialogProps {
   courseName: string;
   season: string | null;
   seasonYear: number | null;
+  // 现行体系班级（双账户）：绑品类 + 账户类型，按账户余额筛选学生
+  categoryId?: string | null;
+  accountType?: string | null;
+  accountLabel?: string | null;
   onSuccess: () => void;
 }
 
 export function EnrollStudentDialog({
-  open, onOpenChange, classId, campusId, existingStudentIds, maxStudent, enrolledCount, deduct, courseId, courseName, season, seasonYear, onSuccess,
+  open, onOpenChange, classId, campusId, existingStudentIds, maxStudent, enrolledCount, deduct, courseId, courseName, season, seasonYear, categoryId, accountType, accountLabel, onSuccess,
 }: EnrollStudentDialogProps) {
   const [keyword, setKeyword] = useState("");
   const [allStudents, setAllStudents] = useState<StudentOption[]>([]);
@@ -73,8 +77,10 @@ export function EnrollStudentDialog({
   const [submitting, setSubmitting] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(null);
 
-  const isSeasonal = !!season && seasonYear != null;
-  const isFiltered = !!courseId;
+  // 现行体系账户分支：绑品类 + 账户类型（正规课/假期课），按账户余额筛选
+  const isAccountClass = !!accountType && !!categoryId;
+  const isSeasonal = !isAccountClass && !!season && seasonYear != null;
+  const isFiltered = !!courseId || isAccountClass;
 
   // 加载学生列表（无关键词时加载全部，有关键词时搜索）
   const fetchStudents = useCallback(async (q?: string) => {
@@ -82,9 +88,16 @@ export function EnrollStudentDialog({
     setLoading(true);
     try {
       const params = new URLSearchParams({ simple: "true", campusId });
-      if (courseId) params.set("courseId", courseId);
-      if (season) params.set("season", season);
-      if (seasonYear != null) params.set("seasonYear", String(seasonYear));
+      if (accountType && categoryId) {
+        // 现行体系：账户键 = categoryId + accountType
+        params.set("categoryId", categoryId);
+        params.set("accountType", accountType);
+      } else {
+        // 历史课程：courseId + 季节学年
+        if (courseId) params.set("courseId", courseId);
+        if (season) params.set("season", season);
+        if (seasonYear != null) params.set("seasonYear", String(seasonYear));
+      }
       if (deduct > 0) params.set("deduct", String(deduct));
       if (q?.trim()) params.set("keyword", q);
       const res = await fetch(`/api/students?${params}`);
@@ -93,7 +106,7 @@ export function EnrollStudentDialog({
     } finally {
       setLoading(false);
     }
-  }, [campusId, courseId, season, seasonYear, deduct]);
+  }, [campusId, courseId, season, seasonYear, deduct, categoryId, accountType]);
 
   // 弹窗打开时加载该校区的全部学生
   useEffect(() => {
@@ -233,6 +246,13 @@ export function EnrollStudentDialog({
 
   const courseLabel = courseName ? `「${courseName}」` : "";
   const seasonLabel = isSeasonal ? ` ${formatSeasonBadge(season, seasonYear)}` : "";
+  // 筛选提示文案：现行体系=账户余额口径，历史=可用期口径
+  const filterTip = isAccountClass
+    ? `仅显示「${accountLabel ?? "本账户"}」余额 ≥ ${deduct} 课时的学生`
+    : `仅显示有 ${courseLabel}${seasonLabel} 可用期的学生`;
+  const filterEmptyTitle = isAccountClass
+    ? `该校区暂无「${accountLabel ?? "本账户"}」余额 ≥ ${deduct} 课时的学生`
+    : `该校区暂无有${courseLabel}${seasonLabel}可用期的学生`;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -245,7 +265,7 @@ export function EnrollStudentDialog({
               <span className="ml-2 inline-flex items-center gap-1">
                 <span>·</span>
                 <Badge variant="outline" className="text-[10px] px-1.5">
-                  {`仅显示有 ${courseLabel}${seasonLabel} 可用期的学生`}
+                  {filterTip}
                 </Badge>
               </span>
             )}
@@ -275,7 +295,7 @@ export function EnrollStudentDialog({
               size="sm"
               icon={isFiltered || keyword ? SearchX : Users}
               title={isFiltered
-                ? `该校区暂无有${courseLabel}${seasonLabel}可用期的学生`
+                ? filterEmptyTitle
                 : (keyword ? "未找到匹配的学生" : "该校区暂无可添加的学生")}
             />
           )}

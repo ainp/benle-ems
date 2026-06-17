@@ -29,6 +29,9 @@ async function handleGet(request: NextRequest, ctx: AuthContext) {
         season: sp.get("season") || undefined,
         seasonYear: Number.isFinite(seasonYear) ? seasonYear : undefined,
         deduct: Number.isFinite(deduct) ? deduct : undefined,
+        // 现行体系班级（双账户）：按 categoryId + accountType 聚合账户余额
+        categoryId: sp.get("categoryId") || undefined,
+        accountType: sp.get("accountType") || undefined,
       }, { orgIds: ctx.orgIds, orgScopeAll: ctx.orgScopeAll });
       return success(data);
     }

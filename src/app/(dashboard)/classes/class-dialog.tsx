@@ -218,7 +218,7 @@ export function ClassDialog({
             <div className="space-y-2">
               <label className="text-sm font-medium">课程 *</label>
               <Select value={currentValue} onValueChange={handleCourseChange}>
-                <SelectTrigger><SelectValue placeholder="选择课程（旧体系含季节学年）" /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder="选择课程 / 品类" /></SelectTrigger>
                 <SelectContent>
                   {courseOptions.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>

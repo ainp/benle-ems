@@ -21,9 +21,13 @@ interface StudentListProps {
   courseName: string;
   season: string | null;
   seasonYear: number | null;
+  // 现行体系班级（双账户）：绑品类 + 账户类型
+  categoryId?: string | null;
+  accountType?: string | null;
+  accountLabel?: string | null;
 }
 
-export function StudentList({ classId, campusId, maxStudent, deduct, courseId, courseName, season, seasonYear }: StudentListProps) {
+export function StudentList({ classId, campusId, maxStudent, deduct, courseId, courseName, season, seasonYear, categoryId, accountType, accountLabel }: StudentListProps) {
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [enrollDialogOpen, setEnrollDialogOpen] = useState(false);
@@ -114,6 +118,9 @@ export function StudentList({ classId, campusId, maxStudent, deduct, courseId, c
         courseName={courseName}
         season={season}
         seasonYear={seasonYear}
+        categoryId={categoryId}
+        accountType={accountType}
+        accountLabel={accountLabel}
         onSuccess={loadStudents}
       />
     </div>
