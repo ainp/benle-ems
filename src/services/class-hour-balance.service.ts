@@ -10,10 +10,30 @@
 
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { SEASONALITY, type DeliveryMode } from "@/lib/course-mode";
+import type { AccountType } from "@/lib/account-type";
 import type { OrgScopeInput } from "@/lib/org-scope";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 type Client = TxClient | PrismaClient;
+
+/**
+ * 账户键 where 片段(双账户模型):
+ * - 现行体系(accountType 非空)→ 按 (rootCategoryId, accountType) 聚合,跨 courseId 池化(正规/假期各一池)
+ * - 历史(accountType 空)→ 按 courseId(原逻辑,一行不变)
+ */
+export function buildAccountWhere(p: {
+  courseId?: string | null;
+  rootCategoryId?: string | null;
+  accountType?: AccountType | null;
+}): Record<string, unknown> {
+  if (p.accountType) {
+    if (!p.rootCategoryId) {
+      throw new Error("[dual-account] 现行体系账户键缺少 rootCategoryId（accountType 非空时必填，防跨品类误扣）");
+    }
+    return { rootCategoryId: p.rootCategoryId, accountType: p.accountType };
+  }
+  return { courseId: p.courseId ?? undefined };
+}
 
 /**
  * 纵深防御：给 ClassHour where 注入 organizationId 过滤。
@@ -163,11 +183,14 @@ export async function deduct(
     description?: string;
     operatorId?: string;
     allowPartial?: boolean;
+    /** 现行体系账户键:传 accountType(+rootCategoryId)则按账户池 FIFO;不传则按 courseId(历史) */
+    rootCategoryId?: string | null;
+    accountType?: AccountType | null;
     /** 纵深防御：传入则强制只扣可见 org 的 ClassHour（fail-closed）；不传=系统级 */
     orgScope?: OrgScopeInput;
   },
 ): Promise<DeductResult> {
-  const { studentId, courseId, periods, entryType, sourceType, sourceId, description, operatorId, allowPartial, orgScope } = params;
+  const { studentId, courseId, periods, entryType, sourceType, sourceId, description, operatorId, allowPartial, rootCategoryId, accountType, orgScope } = params;
 
   if (periods <= 0) {
     return {
@@ -182,7 +205,7 @@ export async function deduct(
   const records = await tx.classHour.findMany({
     where: applyOrgScope({
       studentId,
-      courseId: courseId ?? undefined,
+      ...buildAccountWhere({ courseId, rootCategoryId, accountType }),
       deprecated: false,
       periodRemains: { gt: 0 },
     }, orgScope),

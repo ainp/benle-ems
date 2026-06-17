@@ -8,6 +8,7 @@ import { checkAndNotifySalesLowBalance, checkAndNotifyParentLowBalance, sendReme
 import * as Balance from "./class-hour-balance.service";
 import { computeClassActiveStatus } from "./class.service";
 import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
+import { resolveRootCategoryId, toAccountType, type AccountType } from "@/lib/account-type";
 
 /**
  * 扣课时后按当期判定自动退班 — 共用守卫
@@ -21,29 +22,76 @@ import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
  *   → 永不退班（休眠失效）。退费/转期路径正确传了 excludePeriodId 故无此问题。
  *   这里改为直接按「所有在班期最高剩余」判定，不再复用该 helper（其「有任一未退期即保留」语义只适用退费/转期）。
  */
+/**
+ * 解析班级的账户键(现行体系)。
+ * accountType 空 → 历史班级(返回 {null, null},走 OrderItemPeriod 老逻辑);
+ * accountType 非空但品类无法解析 → 抛错 fail-closed(防跨品类误扣)。
+ */
+async function resolveClassAccountKey(cls: {
+  accountType: string | null;
+  categoryId: string | null;
+  name: string;
+}): Promise<{ accountType: AccountType | null; rootCategoryId: string | null }> {
+  const at = toAccountType(cls.accountType);
+  if (!at) return { accountType: null, rootCategoryId: null };
+  const rootCategoryId = await resolveRootCategoryId(cls.categoryId, prisma);
+  if (!rootCategoryId) {
+    throw new Error(`班级 ${cls.name} 标记为现行体系（${at}）但无法解析课程品类（categoryId 缺失）`);
+  }
+  return { accountType: at, rootCategoryId };
+}
+
 async function checkAndDetachIfPeriodLow(
   tx: Prisma.TransactionClient,
-  args: { classId: string; studentId: string; classDeduct: number; className: string; reasonHint: string },
+  args: {
+    classId: string;
+    studentId: string;
+    classDeduct: number;
+    className: string;
+    reasonHint: string;
+    /** 现行体系账户键(由 resolveClassAccountKey 得出);空=历史班级走 OrderItemPeriod 逻辑 */
+    accountType?: AccountType | null;
+    rootCategoryId?: string | null;
+  },
 ): Promise<void> {
   if (args.classDeduct <= 0) return; // 不扣课时的班级无「余额不足」概念
-  // 「已支付订单」口径 = ACTIVE_PAID_ORDER_STATUSES（5/10/20），与入班守卫 / 退费转期 detach helper /
-  // 迁移回填 08f 统一。⚠️ 必须含 20（已对账）：订单上课消耗后由财务对账推进到 20，漏掉则对账后该期不可见
-  // → ① 耗尽学员漏退（复发用户问题）② 误把另有已对账期(有课时)的学员当无期错退（lessons #309）。
-  const linkedPeriods = await tx.orderItemPeriod.findMany({
-    where: {
-      classId: args.classId,
-      refundedAt: null,
-      orderItem: {
-        order: { studentId: args.studentId, deletedAt: null, status: { in: [...ACTIVE_PAID_ORDER_STATUSES] } },
-      },
-    },
-    select: { periodHours: true, consumedHours: true },
-  });
-  if (linkedPeriods.length === 0) return; // 无关联期：不由本规则管（历史/占位数据），与既有行为一致
-  const maxRemaining = Math.max(...linkedPeriods.map((p) => p.periodHours - p.consumedHours));
-  if (maxRemaining >= args.classDeduct) return; // 仍有期够下次点名 → 保留在班
 
-  // 全部在班期都不足以支付下次扣课时 → 退出班级（status 1→2，幂等：仅当前在读才改）
+  let maxRemaining: number;
+  if (args.accountType) {
+    // ===== 现行体系：按账户余额(ClassHour 池)判定,而非 OrderItemPeriod =====
+    // 账户池化后「够不够下次点名」= 该学生该品类该账户的总剩余课时。
+    const agg = await tx.classHour.aggregate({
+      where: {
+        studentId: args.studentId,
+        rootCategoryId: args.rootCategoryId ?? undefined,
+        accountType: args.accountType,
+        deprecated: false,
+      },
+      _sum: { periodRemains: true },
+    });
+    maxRemaining = agg._sum.periodRemains ?? 0;
+  } else {
+    // ===== 历史：原 OrderItemPeriod 逻辑(一行不变) =====
+    // 「已支付订单」口径 = ACTIVE_PAID_ORDER_STATUSES（5/10/20），与入班守卫 / 退费转期 detach helper /
+    // 迁移回填 08f 统一。⚠️ 必须含 20（已对账）：订单上课消耗后由财务对账推进到 20，漏掉则对账后该期不可见
+    // → ① 耗尽学员漏退（复发用户问题）② 误把另有已对账期(有课时)的学员当无期错退（lessons #309）。
+    const linkedPeriods = await tx.orderItemPeriod.findMany({
+      where: {
+        classId: args.classId,
+        refundedAt: null,
+        orderItem: {
+          order: { studentId: args.studentId, deletedAt: null, status: { in: [...ACTIVE_PAID_ORDER_STATUSES] } },
+        },
+      },
+      select: { periodHours: true, consumedHours: true },
+    });
+    if (linkedPeriods.length === 0) return; // 无关联期：不由本规则管（历史/占位数据），与既有行为一致
+    maxRemaining = Math.max(...linkedPeriods.map((p) => p.periodHours - p.consumedHours));
+  }
+
+  if (maxRemaining >= args.classDeduct) return; // 仍够下次点名 → 保留在班
+
+  // 余额不足以支付下次扣课时 → 退出班级（status 1→2，幂等：仅当前在读才改）
   const cs = await tx.classStudent.findUnique({
     where: { classId_studentId: { classId: args.classId, studentId: args.studentId } },
     select: { status: true },
@@ -53,7 +101,7 @@ async function checkAndDetachIfPeriodLow(
     where: { classId_studentId: { classId: args.classId, studentId: args.studentId } },
     data: { status: 2 },
   });
-  console.log(`[自动退课] 学生 ${args.studentId} ${args.reasonHint}所有在班期最高余额 ${maxRemaining} < 扣课时 ${args.classDeduct}，已从班级 ${args.className} 移除`);
+  console.log(`[自动退课] 学生 ${args.studentId} ${args.reasonHint}余额 ${maxRemaining} < 扣课时 ${args.classDeduct}，已从班级 ${args.className} 移除`);
 }
 
 /** 批量考勤点名（事务：考勤记录 + FIFO 跨多记录扣课时 + Ledger）— 入口加 org 守卫 */
@@ -63,6 +111,9 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
     include: { class: true },
   });
   if (!schedule) throw new Error("排课不存在");
+
+  // 现行体系账户键(班级级别,算一次):决定扣课时/自动退班走账户池(rootCat+accountType)还是 courseId(历史)
+  const classAccountKey = await resolveClassAccountKey(schedule.class);
 
   const recordStudentIds = input.records.map((r) => r.studentId);
 
@@ -152,6 +203,8 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
         const result = await Balance.deduct(tx, {
           studentId: record.studentId,
           courseId: schedule.class.courseId,
+          rootCategoryId: classAccountKey.rootCategoryId,
+          accountType: classAccountKey.accountType,
           periods: requested,
           entryType: "ATTENDANCE",
           sourceType: "attendance",
@@ -189,6 +242,8 @@ export async function batchAttendance(input: BatchAttendanceInput, orgScope: Org
           classDeduct: schedule.class.deduct,
           className: schedule.class.name,
           reasonHint: "",
+          accountType: classAccountKey.accountType,
+          rootCategoryId: classAccountKey.rootCategoryId,
         });
       }
     }
@@ -238,6 +293,7 @@ export async function modifyAttendance(
   if (attendance.status === newStatus) throw new Error("状态未变化");
 
   const schedule = attendance.schedule;
+  const classAccountKey = await resolveClassAccountKey(schedule.class);
   const oldDeducted = attendance.status === 1 || attendance.status === 2;
   const newDeducted = newStatus === 1 || newStatus === 2;
 
@@ -261,6 +317,8 @@ export async function modifyAttendance(
       const result = await Balance.deduct(tx, {
         studentId: attendance.studentId,
         courseId: schedule.class.courseId,
+        rootCategoryId: classAccountKey.rootCategoryId,
+        accountType: classAccountKey.accountType,
         periods: schedule.deduct,
         entryType: "CORRECTION",
         sourceType: "attendance",
@@ -285,6 +343,8 @@ export async function modifyAttendance(
         classDeduct: schedule.class.deduct,
         className: schedule.class.name,
         reasonHint: "考勤修改后",
+        accountType: classAccountKey.accountType,
+        rootCategoryId: classAccountKey.rootCategoryId,
       });
     }
 
