@@ -43,6 +43,7 @@ export interface OrderDetail {
     periodRemains: number;
     tuition: number;
     tuitionRemains: number;
+    accountType: string | null;
   }[];
 }
 
