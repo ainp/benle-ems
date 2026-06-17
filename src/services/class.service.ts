@@ -7,6 +7,13 @@ import type {
   ClassQueryInput,
 } from "@/schemas/class";
 import { isCourseSeasonal } from "@/lib/course-mode";
+import {
+  isDualAccountByCourseId,
+  resolveRootCategoryId,
+  toAccountType,
+  ACCOUNT_TYPE_LABELS,
+  type AccountType,
+} from "@/lib/account-type";
 import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
 import { withOrgScope, assertCampusOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
 import {
@@ -149,19 +156,33 @@ export async function createClass(
     if (!room) throw new Error("教室不存在或不属于该校区");
   }
 
-  const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
+  const { teacherIds, startTime, endTime, season, seasonYear, accountType: rawAccountType, ...rest } = input;
   const no = generateClassNo();
 
   const cls = await runScopedTx(async (tx) => {
-    const resolved = rest.courseId
-      ? await resolveCourseSeasonality(tx, rest.courseId, season, seasonYear)
-      : { season: season ?? null, seasonYear: seasonYear ?? null };
+    // 双账户判定：现行体系课程 → accountType 必填、season/seasonYear 强制 null；历史 → 反之
+    const isDual = rest.courseId ? await isDualAccountByCourseId(rest.courseId, tx) : false;
+    let accountType: AccountType | null = null;
+    let resolvedSeason: string | null = null;
+    let resolvedSeasonYear: number | null = null;
+    if (isDual) {
+      const at = toAccountType(rawAccountType ?? null);
+      if (!at) throw new Error("现行体系课程班级必须指定账户类型（正规课 / 假期课）");
+      accountType = at;
+    } else {
+      const resolved = rest.courseId
+        ? await resolveCourseSeasonality(tx, rest.courseId, season, seasonYear)
+        : { season: season ?? null, seasonYear: seasonYear ?? null };
+      resolvedSeason = resolved.season;
+      resolvedSeasonYear = resolved.seasonYear;
+    }
 
     const created = await tx.class.create({
       data: {
         ...rest,
-        season: resolved.season,
-        seasonYear: resolved.seasonYear,
+        accountType,
+        season: resolvedSeason,
+        seasonYear: resolvedSeasonYear,
         no,
         startTime: startTime ? new Date(startTime) : undefined,
         endTime: endTime ? new Date(endTime) : undefined,
@@ -188,7 +209,9 @@ export async function createClass(
 
 /** 更新班级（入口加 org 守卫 + 原子化 updateMany） */
 export async function updateClass(id: string, input: UpdateClassInput, orgScope: OrgScopeInput) {
-  const { teacherIds, startTime, endTime, season, seasonYear, ...rest } = input;
+  // accountType 不在 updateClass 改（已入班学生账户匹配会错乱；账户类型一经设定不可改，类比 season）
+  const { teacherIds, startTime, endTime, season, seasonYear, accountType: _ignoredAccountType, ...rest } = input;
+  void _ignoredAccountType;
   const seasonalFieldsTouched = rest.courseId !== undefined || season !== undefined || seasonYear !== undefined;
 
   const cls = await runScopedTx(async (tx) => {
@@ -216,11 +239,17 @@ export async function updateClass(id: string, input: UpdateClassInput, orgScope:
         : null;
       const effectiveCourseId = rest.courseId !== undefined ? rest.courseId : existing?.courseId;
       if (effectiveCourseId) {
-        const effectiveSeason = season !== undefined ? season : existing?.season;
-        const effectiveYear = seasonYear !== undefined ? seasonYear : existing?.seasonYear;
-        const resolved = await resolveCourseSeasonality(tx, effectiveCourseId, effectiveSeason, effectiveYear);
-        resolvedSeason = resolved.season;
-        resolvedSeasonYear = resolved.seasonYear;
+        // 现行体系班级无季节归属（强制 null）；不走 resolveCourseSeasonality(否则现行 seasonal 课程会误抛"必须选季节")
+        if (await isDualAccountByCourseId(effectiveCourseId, tx)) {
+          resolvedSeason = null;
+          resolvedSeasonYear = null;
+        } else {
+          const effectiveSeason = season !== undefined ? season : existing?.season;
+          const effectiveYear = seasonYear !== undefined ? seasonYear : existing?.seasonYear;
+          const resolved = await resolveCourseSeasonality(tx, effectiveCourseId, effectiveSeason, effectiveYear);
+          resolvedSeason = resolved.season;
+          resolvedSeasonYear = resolved.seasonYear;
+        }
       }
     }
 
@@ -426,7 +455,7 @@ export async function enrollStudents(
   const result = await runScopedTx(async (tx) => {
     const cls = await tx.class.findFirst({
       where: withOrgScope({ id: classId }, orgScope),
-      select: { id: true, maxStudent: true, courseId: true, season: true, seasonYear: true, deduct: true },
+      select: { id: true, maxStudent: true, courseId: true, categoryId: true, accountType: true, season: true, seasonYear: true, deduct: true, name: true },
     });
     if (!cls) throw new Error("班级不存在");
 
@@ -443,63 +472,93 @@ export async function enrollStudents(
       return { enrolled: 0, skipped: studentIds.length, skippedDetail, periodsLinked: 0, qualifiedIds: [] as string[] };
     }
 
-    const pickedByStudent = new Map<string, { periodId: string; createdAt: Date; seqNo: number; remain: number }>();
-    if (cls.courseId) {
-      const isSeasonal = !!cls.season && cls.seasonYear != null;
-      const candidates = await tx.orderItemPeriod.findMany({
-        where: {
-          classId: null,
-          refundedAt: null,
-          consumedHours: 0,
-          season: isSeasonal ? cls.season : null,
-          seasonYear: isSeasonal ? cls.seasonYear : null,
-          orderItem: {
-            courseId: cls.courseId,
-            // org 守卫：仅链接攻击者可见 org 内订单的期，防止把他人 org 学生的 OrderItemPeriod
-            // 链接到本班（跨组织写入 + 把外部学生纳入己方班级名册）
-            order: withOrgScope(
-              {
-                studentId: { in: candidateIds },
-                deletedAt: null,
-                status: { in: [...ACTIVE_PAID_ORDER_STATUSES] },
-              },
-              orgScope,
-            ),
-          },
-        },
-        select: {
-          id: true,
-          seqNo: true,
-          periodHours: true,
-          consumedHours: true,
-          orderItem: { select: { order: { select: { studentId: true, createdAt: true } } } },
-        },
-      });
+    const accountType = toAccountType(cls.accountType);
+    const qualifiedIds: string[] = [];
+    // 仅历史体系入班绑定期 classId；现行体系账户池化，不绑期（入班真相源=ClassStudent）
+    const periodIdByStudent = new Map<string, string>();
 
-      for (const p of candidates) {
-        const studentId = p.orderItem.order.studentId;
-        const createdAt = p.orderItem.order.createdAt;
-        const remain = p.periodHours - p.consumedHours;
-        const prev = pickedByStudent.get(studentId);
-        if (!prev || createdAt < prev.createdAt || (createdAt.getTime() === prev.createdAt.getTime() && p.seqNo < prev.seqNo)) {
-          pickedByStudent.set(studentId, { periodId: p.id, createdAt, seqNo: p.seqNo, remain });
+    if (accountType) {
+      // ===== 现行体系：按账户余额(ClassHour 池)判定，跨 courseId/季节 =====
+      const rootCategoryId = await resolveRootCategoryId(cls.categoryId, tx);
+      if (!rootCategoryId) throw new Error(`班级 ${cls.name} 标记为现行体系但无法解析课程品类`);
+      const balances = await tx.classHour.groupBy({
+        by: ["studentId"],
+        where: withOrgScope({
+          studentId: { in: candidateIds },
+          rootCategoryId,
+          accountType,
+          deprecated: false,
+        }, orgScope),
+        _sum: { periodRemains: true },
+      });
+      const balMap = new Map(balances.map((b) => [b.studentId, b._sum.periodRemains ?? 0]));
+      for (const sid of candidateIds) {
+        const bal = balMap.get(sid) ?? 0;
+        if (cls.deduct > 0 && bal < cls.deduct) {
+          skippedDetail.push({ studentId: sid, reason: `${ACCOUNT_TYPE_LABELS[accountType]}账户余额 ${bal} 节，不足扣课时 ${cls.deduct} 节` });
+          continue;
+        }
+        qualifiedIds.push(sid);
+      }
+    } else {
+      // ===== 历史体系：原 OrderItemPeriod 匹配逻辑（行为不变）=====
+      const pickedByStudent = new Map<string, { periodId: string; createdAt: Date; seqNo: number; remain: number }>();
+      if (cls.courseId) {
+        const isSeasonal = !!cls.season && cls.seasonYear != null;
+        const candidates = await tx.orderItemPeriod.findMany({
+          where: {
+            classId: null,
+            refundedAt: null,
+            consumedHours: 0,
+            season: isSeasonal ? cls.season : null,
+            seasonYear: isSeasonal ? cls.seasonYear : null,
+            orderItem: {
+              courseId: cls.courseId,
+              // org 守卫：仅链接攻击者可见 org 内订单的期，防止把他人 org 学生的 OrderItemPeriod
+              // 链接到本班（跨组织写入 + 把外部学生纳入己方班级名册）
+              order: withOrgScope(
+                {
+                  studentId: { in: candidateIds },
+                  deletedAt: null,
+                  status: { in: [...ACTIVE_PAID_ORDER_STATUSES] },
+                },
+                orgScope,
+              ),
+            },
+          },
+          select: {
+            id: true,
+            seqNo: true,
+            periodHours: true,
+            consumedHours: true,
+            orderItem: { select: { order: { select: { studentId: true, createdAt: true } } } },
+          },
+        });
+
+        for (const p of candidates) {
+          const studentId = p.orderItem.order.studentId;
+          const createdAt = p.orderItem.order.createdAt;
+          const remain = p.periodHours - p.consumedHours;
+          const prev = pickedByStudent.get(studentId);
+          if (!prev || createdAt < prev.createdAt || (createdAt.getTime() === prev.createdAt.getTime() && p.seqNo < prev.seqNo)) {
+            pickedByStudent.set(studentId, { periodId: p.id, createdAt, seqNo: p.seqNo, remain });
+          }
         }
       }
-    }
 
-    // 过滤达标候选：必须有匹配期 且 剩余 >= cls.deduct
-    const qualifiedIds: string[] = [];
-    for (const sid of candidateIds) {
-      const picked = pickedByStudent.get(sid);
-      if (!picked) {
-        skippedDetail.push({ studentId: sid, reason: "该学生在本课程下无可用未排班期（订单未支付/已退费/已排班）" });
-        continue;
+      for (const sid of candidateIds) {
+        const picked = pickedByStudent.get(sid);
+        if (!picked) {
+          skippedDetail.push({ studentId: sid, reason: "该学生在本课程下无可用未排班期（订单未支付/已退费/已排班）" });
+          continue;
+        }
+        if (cls.deduct > 0 && picked.remain < cls.deduct) {
+          skippedDetail.push({ studentId: sid, reason: `匹配期剩余课时 ${picked.remain} 节，不足扣课时 ${cls.deduct} 节` });
+          continue;
+        }
+        periodIdByStudent.set(sid, picked.periodId);
+        qualifiedIds.push(sid);
       }
-      if (cls.deduct > 0 && picked.remain < cls.deduct) {
-        skippedDetail.push({ studentId: sid, reason: `匹配期剩余课时 ${picked.remain} 节，不足扣课时 ${cls.deduct} 节` });
-        continue;
-      }
-      qualifiedIds.push(sid);
     }
 
     if (qualifiedIds.length === 0) {
@@ -538,7 +597,10 @@ export async function enrollStudents(
         })
       : { count: 0 };
 
-    const periodIds = qualifiedIds.map((sid) => pickedByStudent.get(sid)!.periodId);
+    // 现行体系账户池化不绑期（periodIdByStudent 为空）；历史体系绑定匹配到的期
+    const periodIds = qualifiedIds
+      .map((sid) => periodIdByStudent.get(sid))
+      .filter((x): x is string => !!x);
     const linkRes = periodIds.length > 0
       ? await tx.orderItemPeriod.updateMany({
           where: { id: { in: periodIds } },

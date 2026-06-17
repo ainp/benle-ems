@@ -129,6 +129,19 @@ export async function isDualAccountByCategoryId(
   return isDualAccountRootCategory(rootId, db);
 }
 
+/** 课程(经 courseId → categoryId → 顶级品类)是否属于现行体系 */
+export async function isDualAccountByCourseId(
+  courseId: string | null | undefined,
+  db: Db = prisma,
+): Promise<boolean> {
+  if (!courseId) return false;
+  const course = await db.course.findUnique({
+    where: { id: courseId },
+    select: { categoryId: true },
+  });
+  return isDualAccountByCategoryId(course?.categoryId, db);
+}
+
 /**
  * 启动期 / 迁移期校验:配置存在则必须合法(否则抛错 fail-closed);缺失则用默认值。
  * 由 instrumentation 启动钩子 + seed 脚本调用。

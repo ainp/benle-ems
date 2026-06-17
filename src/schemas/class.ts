@@ -29,6 +29,9 @@ export const createClassSchema = z.object({
   categoryId: z.string().optional(),
   classroomId: z.string().optional(),
   seasonTag: z.string().max(50).optional(),
+  // 双账户模型(现行体系)班级：regular=正规课 holiday=假期课
+  // 命中现行品类的课程必填；历史课程为 null（service 层强制校验）
+  accountType: z.enum(["regular", "holiday"]).nullable().optional(),
   // 旧课程体系（seasonal）班级专用：归属季节 + 学年
   // rolling 课程必须为 null；seasonal 课程必填（service 层 + UI 层双重校验）
   season: z.enum(["spring", "summer", "autumn", "winter"]).nullable().optional(),
