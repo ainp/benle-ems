@@ -9,6 +9,7 @@ import type {
 import { isCourseSeasonal } from "@/lib/course-mode";
 import {
   isDualAccountByCourseId,
+  isDualAccountByCategoryId,
   resolveRootCategoryId,
   toAccountType,
   ACCOUNT_TYPE_LABELS,
@@ -160,8 +161,8 @@ export async function createClass(
   const no = generateClassNo();
 
   const cls = await runScopedTx(async (tx) => {
-    // 双账户判定：现行体系课程 → accountType 必填、season/seasonYear 强制 null；历史 → 反之
-    const isDual = rest.courseId ? await isDualAccountByCourseId(rest.courseId, tx) : false;
+    // 双账户判定：现行体系=选品类(categoryId 命中白名单) → accountType 必填、courseId/season 留空；历史 → courseId + season
+    const isDual = rest.categoryId ? await isDualAccountByCategoryId(rest.categoryId, tx) : false;
     let accountType: AccountType | null = null;
     let resolvedSeason: string | null = null;
     let resolvedSeasonYear: number | null = null;
@@ -180,6 +181,7 @@ export async function createClass(
     const created = await tx.class.create({
       data: {
         ...rest,
+        courseId: isDual ? null : rest.courseId, // 现行体系班级不绑具体子课程,只绑品类 categoryId
         accountType,
         season: resolvedSeason,
         seasonYear: resolvedSeasonYear,

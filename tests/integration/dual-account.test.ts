@@ -166,27 +166,31 @@ describe("P1 下单生成课时：现行体系按 season 拆双账户", () => {
 describe("P3 建班：现行体系班级带 accountType", () => {
   it("建正规课班 + 假期课班", async () => {
     await inBypass(async () => {
+      // 现行体系建班:只传品类 categoryId + accountType(不传 courseId,模拟真实表单)
       const reg = await createClass(
-        { name: `[${TAG}] 正规班`, campusId, courseId, categoryId: DRAMA_CAT, accountType: "regular", deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
+        { name: `[${TAG}] 正规班`, campusId, categoryId: DRAMA_CAT, accountType: "regular", deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
         { orgScope: SYS },
       );
       regularClassId = reg.id; classIds.push(reg.id);
       expect(reg.accountType).toBe("regular");
       expect(reg.season).toBeNull();
+      expect(reg.courseId).toBeNull();      // 现行体系不绑具体子课程
+      expect(reg.categoryId).toBe(DRAMA_CAT); // 绑品类
 
       const hol = await createClass(
-        { name: `[${TAG}] 假期班`, campusId, courseId, categoryId: DRAMA_CAT, accountType: "holiday", deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
+        { name: `[${TAG}] 假期班`, campusId, categoryId: DRAMA_CAT, accountType: "holiday", deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
         { orgScope: SYS },
       );
       holidayClassId = hol.id; classIds.push(hol.id);
       expect(hol.accountType).toBe("holiday");
+      expect(hol.courseId).toBeNull();
     });
   }, 30000);
 
   it("现行体系建班缺 accountType → 抛错(fail-closed)", async () => {
     await inBypass(async () => {
       await expect(createClass(
-        { name: `[${TAG}] 无账户班`, campusId, courseId, categoryId: DRAMA_CAT, deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
+        { name: `[${TAG}] 无账户班`, campusId, categoryId: DRAMA_CAT, deduct: 2, teacherDeduct: 1, totalPeriod: 0, maxStudent: 10 },
         { orgScope: SYS },
       )).rejects.toThrow(/账户类型/);
     });

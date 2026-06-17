@@ -51,5 +51,8 @@ export interface CourseOption {
   skus?: { seasonality?: string | null }[];
   // 现行体系(双账户)标记：true=选「正规课/假期课」账户;false/缺=历史走季节笛卡尔积
   isDualAccount?: boolean;
+  // 现行体系折叠品类用(getAllCoursesSimple 返回)
+  categoryId?: string;
+  category?: { id: string; name: string; parentId: string | null } | null;
 }
 export interface CampusOption { id: string; name: string }

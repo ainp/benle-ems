@@ -36,7 +36,17 @@
 - [x] previewTransfer 加 isDualAccountByCourseId 守卫(现行 rolling+seasonal 都拒);历史不变
 - [x] 端到端 P5 case:现行体系期 previewTransfer 被拒
 
-## 端到端 integration ✅ 7/7(P1 拆账户 / P3 建班+选班 / P2 点名隔离 / P4 退费 / P5 转期拒)
+## 端到端 integration ✅ 9/9(P1 拆账户 / P3 建班+选班 / P2 点名隔离 / P4 退费 / P5 转期拒 / P6 接入)
+
+## P7 班级绑品类返工(用户纠正:现行班级=品类+账户,不绑子课程;courseId 留空)
+- [x] P7.1 CourseOption 加 categoryId/category;班级表单课程下拉现行折叠为「品类」项,选品类→categoryId
+- [x] P7.2 use-class-crud:classCategoryId state + open/save;现行按 categoryId 判定、courseId 留空
+- [x] P7.3 createClass:isDualAccountByCategoryId 判定;categoryId+accountType,courseId=null,season=null
+- [x] P7.4 班级列表课程列:现行显示 cls.category 品类名+账户徽标
+- [x] P7.6 补课适配:batchCreateRemedial 现行班级不抛错 + getBalance(accountKey) 校验余额;getBalance/check 加 accountKey
+- [x] P7.7 端到端 9/9(现行建班只传 categoryId、courseId=null 验证)
+- [ ] P7.5 通知收尾(非阻塞 fire-and-forget):wechat-notification 现行余额口径改账户池(当前按单 course 偏小,不挂)
+       — 涉及 getBalanceByDeliveryMode 分桶语义 + 通知模板 deliveryMode,独立小项
 
 ## P6 余额展示 + UI(进行中)
 - [x] P6(1) 订单详情课时账户按「正规课/假期课」分组(page.tsx 接入 ClassHourAccountGroups + getOrderById/order-detail-types 加 accountType);端到端 8/8(Codex stop-review:已确认真接入,非死代码)

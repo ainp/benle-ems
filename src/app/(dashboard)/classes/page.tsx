@@ -29,6 +29,7 @@ export default function ClassesPage() {
     classSeason, setClassSeason,
     classSeasonYear, setClassSeasonYear,
     classAccountType, setClassAccountType,
+    classCategoryId, setClassCategoryId,
     classDeduct, setClassDeduct,
     classTeacherDeduct, setClassTeacherDeduct,
     classLevel, setClassLevel,
@@ -119,6 +120,7 @@ export default function ClassesPage() {
         classSeason={classSeason} onClassSeasonChange={setClassSeason}
         classSeasonYear={classSeasonYear} onClassSeasonYearChange={setClassSeasonYear}
         classAccountType={classAccountType} onClassAccountTypeChange={setClassAccountType}
+        classCategoryId={classCategoryId} onClassCategoryIdChange={setClassCategoryId}
         classDeduct={classDeduct} onClassDeductChange={setClassDeduct}
         classTeacherDeduct={classTeacherDeduct} onClassTeacherDeductChange={setClassTeacherDeduct}
         classLevel={classLevel} onClassLevelChange={setClassLevel}

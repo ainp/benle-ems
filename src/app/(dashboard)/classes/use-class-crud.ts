@@ -50,6 +50,8 @@ export function useClassCrud() {
   const [classSeasonYear, setClassSeasonYear] = useState<number | null>(null);
   // 现行体系账户类型(regular/holiday);仅建班时设,编辑不改(updateClass 不支持改 accountType)
   const [classAccountType, setClassAccountType] = useState<string | null>(null);
+  // 现行体系品类 id(选品类=现行体系,班级绑品类+账户不绑子课程;空=历史走 courseId)
+  const [classCategoryId, setClassCategoryId] = useState("");
   const [classDeduct, setClassDeduct] = useState("2");
   const [classTeacherDeduct, setClassTeacherDeduct] = useState("1");
   // 新增字段
@@ -148,6 +150,7 @@ export function useClassCrud() {
     setClassSeason(null);
     setClassSeasonYear(null);
     setClassAccountType(null);
+    setClassCategoryId("");
     setClassDeduct("2");
     setClassTeacherDeduct("1");
     setClassLevel("");
@@ -172,6 +175,7 @@ export function useClassCrud() {
     setClassSeason(cls.season ?? null);
     setClassSeasonYear(cls.seasonYear ?? null);
     setClassAccountType(cls.accountType ?? null); // 回填账户类型供显示(编辑态 disabled;updateClass 不改)
+    setClassCategoryId(cls.accountType ? (cls.category?.id ?? "") : ""); // 现行班级回填品类(编辑态课程下拉显示品类)
     setClassDeduct(String(cls.deduct));
     setClassTeacherDeduct(String(cls.teacherDeduct ?? 1));
     setClassLevel(cls.level || "");
@@ -187,7 +191,7 @@ export function useClassCrud() {
 
   async function handleSaveClass() {
     if (!className || !classCampusId) { toast.error("请填写班级名称和校区"); return; }
-    if (!classCourseId) { toast.error("请选择课程"); return; }
+    if (!classCategoryId && !classCourseId) { toast.error("请选择课程"); return; }
     if (!classClassroomId) { toast.error("请选择教室"); return; }
     if (!classLevel) { toast.error("请选择级别"); return; }
     if (!classDeduct) { toast.error("请选择扣课时数"); return; }
@@ -195,9 +199,10 @@ export function useClassCrud() {
     if (!classTotalPeriod || Number(classTotalPeriod) <= 0) { toast.error("请填写总课时数"); return; }
     if (!classStartTime) { toast.error("请选择开课日期"); return; }
     if (classTeachers.length === 0 || classTeachers.some((t) => !t.userId)) { toast.error("请至少添加一名教师"); return; }
-    const selectedCourse = courses.find((c) => c.id === classCourseId);
-    const isDual = !!selectedCourse?.isDualAccount;
-    const isSeasonalCourse = !isDual && !!selectedCourse && isCourseSeasonal(selectedCourse);
+    // 现行体系:选了品类(classCategoryId);历史:选了 course(classCourseId)
+    const isDual = !!classCategoryId;
+    const selectedCourse = isDual ? null : courses.find((c) => c.id === classCourseId);
+    const isSeasonalCourse = !!selectedCourse && isCourseSeasonal(selectedCourse);
     // 现行体系建班必须选账户类型(编辑态不校验:updateClass 不支持改 accountType)
     if (isDual && !editClass && !classAccountType) {
       toast.error("现行体系课程必须选择账户类型（正规课 / 假期课）");
@@ -212,11 +217,10 @@ export function useClassCrud() {
     const result = await mutate(url, method, {
       name: className,
       campusId: classCampusId,
-      courseId: classCourseId,
-      // 现行体系建班传 accountType(编辑不传,updateClass 忽略);历史传 season/seasonYear
-      ...(isDual && !editClass ? { accountType: classAccountType } : {}),
-      season: isSeasonalCourse ? classSeason : null,
-      seasonYear: isSeasonalCourse ? classSeasonYear : null,
+      // 现行体系:绑品类 categoryId + accountType(建班);历史:绑 courseId + season(现行 courseId 留空)
+      ...(isDual
+        ? { categoryId: classCategoryId, ...(!editClass ? { accountType: classAccountType } : {}) }
+        : { courseId: classCourseId, season: isSeasonalCourse ? classSeason : null, seasonYear: isSeasonalCourse ? classSeasonYear : null }),
       deduct: Number(classDeduct),
       teacherDeduct: Number(classTeacherDeduct),
       totalPeriod: Number(classTotalPeriod),
@@ -300,6 +304,7 @@ export function useClassCrud() {
     classSeason, setClassSeason,
     classSeasonYear, setClassSeasonYear,
     classAccountType, setClassAccountType,
+    classCategoryId, setClassCategoryId,
     classDeduct, setClassDeduct,
     classTeacherDeduct, setClassTeacherDeduct,
     classLevel, setClassLevel,

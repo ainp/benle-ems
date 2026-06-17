@@ -123,10 +123,13 @@ export async function getBalance(
   studentId: string,
   courseId: string | null,
   orgScope?: OrgScopeInput,
+  accountKey?: { rootCategoryId?: string | null; accountType?: AccountType | null },
 ): Promise<BalanceSummary> {
   const where: Prisma.ClassHourWhereInput = applyOrgScope({
     studentId,
-    courseId: courseId ?? undefined,
+    ...(accountKey?.accountType
+      ? buildAccountWhere({ rootCategoryId: accountKey.rootCategoryId, accountType: accountKey.accountType })
+      : { courseId: courseId ?? undefined }),
     deprecated: false,
   }, orgScope);
   const records = await client.classHour.findMany({
@@ -158,8 +161,9 @@ export async function check(
   courseId: string | null,
   requiredPeriods: number,
   orgScope?: OrgScopeInput,
+  accountKey?: { rootCategoryId?: string | null; accountType?: AccountType | null },
 ): Promise<boolean> {
-  const { totalRemains } = await getBalance(client, studentId, courseId, orgScope);
+  const { totalRemains } = await getBalance(client, studentId, courseId, orgScope, accountKey);
   return totalRemains >= requiredPeriods;
 }
 

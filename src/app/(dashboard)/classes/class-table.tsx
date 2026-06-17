@@ -83,7 +83,7 @@ export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, 
                   {cls.accountType ? (
                     // 现行体系:显示品类(英文戏剧课程)+ 正规课/假期课账户徽标
                     <>
-                      <span>{cls.course?.category?.name || cls.course?.name || "-"}</span>
+                      <span>{cls.category?.name || cls.course?.category?.name || "-"}</span>
                       <Badge variant={cls.accountType === "regular" ? "default" : "secondary"} className="text-[10px] px-1.5">
                         {cls.accountType === "regular" ? "正规课" : "假期课"}
                       </Badge>

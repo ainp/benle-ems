@@ -10,6 +10,7 @@ import type {
 } from "@/schemas/class";
 import { Prisma } from "@prisma/client";
 import * as Balance from "./class-hour-balance.service";
+import { resolveRootCategoryId, toAccountType } from "@/lib/account-type";
 import { sendRemedialCompleteNotification } from "./wechat-notification.service";
 
 const ERR_SAME_CLASS = "插班补课不可选学生原班的排课";
@@ -438,12 +439,16 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput, orgSc
     // 入口守卫：目标排课必须在可见 org（Schedule 有直列）
     const targetSchedule = await tx.schedule.findFirst({
       where: withOrgScope({ id: input.scheduleId }, orgScope),
-      select: { id: true, status: true, campusId: true, deduct: true, classId: true, class: { select: { courseId: true } } },
+      select: { id: true, status: true, campusId: true, deduct: true, classId: true, class: { select: { courseId: true, accountType: true, categoryId: true } } },
     });
     if (!targetSchedule) throw new Error("目标排课不存在");
     if (targetSchedule.status !== 0) throw new Error("目标排课不在未开始状态");
     const targetCourseId = targetSchedule.class.courseId;
-    if (!targetCourseId) throw new Error("目标排课所属班级未绑定课程");
+    // 现行体系班级:绑品类+账户(courseId 留空),按账户键校验余额;历史:按 courseId
+    const targetAccountType = toAccountType(targetSchedule.class.accountType);
+    if (!targetAccountType && !targetCourseId) throw new Error("目标排课所属班级未绑定课程");
+    const targetRootCat = targetAccountType ? await resolveRootCategoryId(targetSchedule.class.categoryId, tx) : null;
+    const targetAccountKey = targetAccountType ? { rootCategoryId: targetRootCat, accountType: targetAccountType } : undefined;
 
     // 入口守卫：考勤记录 withOrgScope 过滤——跨 org 考勤被排除后 count 不匹配直接抛错
     const attendances = await tx.attendance.findMany({
@@ -488,7 +493,7 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput, orgSc
     const insufficient: string[] = [];
     for (const a of attendances) {
       const remedialDeduct = recordDeducts.get(a.id)!;
-      const b = await Balance.getBalance(tx, a.studentId, targetCourseId, orgScope);
+      const b = await Balance.getBalance(tx, a.studentId, targetCourseId, orgScope, targetAccountKey);
       if (b.totalRemains < remedialDeduct) {
         const stu = await tx.student.findUnique({ where: { id: a.studentId }, select: { name: true } });
         insufficient.push(`${stu?.name ?? a.studentId}（剩 ${b.totalRemains} / 需 ${remedialDeduct}）`);
