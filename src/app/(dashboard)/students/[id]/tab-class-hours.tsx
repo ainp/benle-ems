@@ -14,9 +14,12 @@ import { ClassHourRefundDialog } from "./class-hour-refund-dialog";
 
 type ClassHour = StudentDetail["classHours"][number];
 
+const ACCOUNT_LABEL: Record<string, string> = { regular: "正规课", holiday: "假期课" };
+
 type CourseSummary = {
   courseId: string | null;
   courseName: string;
+  accountType: string | null;
   totalPeriod: number;
   totalRemains: number;
   totalTuition: number;
@@ -24,14 +27,22 @@ type CourseSummary = {
   recordCount: number;
 };
 
-function summarizeByCourse(classHours: ClassHour[]): CourseSummary[] {
+// 现行体系按「品类 × 账户类型」聚合(正规课/假期课);历史课程按 course 聚合(原逻辑)
+function summarize(classHours: ClassHour[]): CourseSummary[] {
   const map = new Map<string, CourseSummary>();
   for (const ch of classHours) {
-    const key = ch.course?.id || ch.rootCategory?.id || "unknown";
-    const name = ch.course?.name || ch.rootCategory?.name || "未知课程";
+    const isDual = !!ch.accountType;
+    const key = isDual
+      ? `${ch.rootCategory?.id ?? "cat"}|${ch.accountType}`
+      : ch.course?.id || ch.rootCategory?.id || "unknown";
+    const name = isDual
+      ? `${ch.rootCategory?.name ?? "戏剧课程"} · ${ACCOUNT_LABEL[ch.accountType!] ?? ch.accountType}`
+      : ch.course?.name || ch.rootCategory?.name || "未知课程";
     const cur = map.get(key) ?? {
-      courseId: ch.course?.id ?? null,
+      // 现行账户跨 course 池化,退课走订单按期退(不给 courseId → 不显示 FIFO 退课按钮)
+      courseId: isDual ? null : ch.course?.id ?? null,
       courseName: name,
+      accountType: ch.accountType ?? null,
       totalPeriod: 0,
       totalRemains: 0,
       totalTuition: 0,
@@ -63,14 +74,14 @@ export function TabClassHours({
     return <EmptyState size="sm" icon={Clock} title="暂无课时记录" />;
   }
 
-  const summaries = summarizeByCourse(classHours);
+  const summaries = summarize(classHours);
 
   return (
     <div className="space-y-4">
-      {/* 课程总余额汇总卡 */}
+      {/* 账户/课程总余额汇总卡 */}
       <Card className="border-primary/30 bg-primary/5">
         <CardContent className="p-4 space-y-2">
-          <div className="text-sm font-medium text-primary">课程总余额汇总</div>
+          <div className="text-sm font-medium text-primary">课时账户余额汇总</div>
           <Separator />
           <div className="grid gap-3 md:grid-cols-2">
             {summaries.map((s) => (
@@ -78,8 +89,15 @@ export function TabClassHours({
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{s.courseName}</span>
                   <div className="flex items-center gap-1.5">
-                    <Badge variant="outline">{s.recordCount} 笔订单</Badge>
-                    {s.courseId && s.totalRemains > 0 && (
+                    {s.accountType ? (
+                      <Badge variant={s.accountType === "regular" ? "default" : "secondary"}>
+                        {ACCOUNT_LABEL[s.accountType] ?? s.accountType}账户
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline">{s.recordCount} 笔订单</Badge>
+                    )}
+                    {/* 退课按钮仅历史课程(按 course FIFO);现行体系账户走订单按期退,不在此退 */}
+                    {!s.accountType && s.courseId && s.totalRemains > 0 && (
                       <Button
                         size="sm"
                         variant="outline"
@@ -111,7 +129,13 @@ export function TabClassHours({
             <CardContent className="p-4 space-y-2 text-sm">
               <div className="flex items-center justify-between">
                 <span className="font-medium">{ch.course?.name || ch.rootCategory?.name || "未知课程"}</span>
-                <Badge variant="secondary">{ch.seasonTag || "-"}</Badge>
+                {ch.accountType ? (
+                  <Badge variant={ch.accountType === "regular" ? "default" : "secondary"}>
+                    {ACCOUNT_LABEL[ch.accountType] ?? ch.accountType}
+                  </Badge>
+                ) : (
+                  <Badge variant="secondary">{ch.seasonTag || "-"}</Badge>
+                )}
               </div>
               <Separator />
               <InfoRow label="总课时" value={`${ch.period} 节`} />
