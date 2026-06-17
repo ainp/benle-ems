@@ -117,6 +117,47 @@ export async function getBalanceByDeliveryMode(
   return result;
 }
 
+/** 余额桶（低课时通知分桶用）：现行体系按账户(regular/holiday)、历史按形态(rolling/seasonal） */
+export type BalanceBucket = { key: string; label: string; totalRemains: number };
+
+const BALANCE_BUCKET_LABEL: Record<string, string> = {
+  [SEASONALITY.ROLLING]: "滚动班",
+  [SEASONALITY.SEASONAL]: "春秋寒暑班",
+  regular: "正规课",
+  holiday: "假期课",
+};
+
+/**
+ * 统一余额分桶（低课时提醒用）：
+ * - 现行体系(source.accountType 非空)→ 按 (studentId, rootCategoryId, accountType) 账户池聚合,返回单桶
+ *   （现行班级 courseId=null，必须按账户键查；按 courseId 查会漏掉同账户其他子课程的课时 → 口径偏小）
+ * - 历史(accountType 空)→ 按 courseId + sku.seasonality 分 rolling/seasonal 双桶（原逻辑）
+ */
+export async function getBalanceBuckets(
+  client: Client,
+  studentId: string,
+  source: { courseId: string | null; accountType?: AccountType | null; rootCategoryId?: string | null },
+  orgScope?: OrgScopeInput,
+): Promise<BalanceBucket[]> {
+  if (source.accountType) {
+    const agg = await client.classHour.aggregate({
+      where: applyOrgScope({
+        studentId,
+        rootCategoryId: source.rootCategoryId ?? undefined,
+        accountType: source.accountType,
+        deprecated: false,
+      }, orgScope),
+      _sum: { periodRemains: true },
+    });
+    return [{ key: source.accountType, label: BALANCE_BUCKET_LABEL[source.accountType] ?? source.accountType, totalRemains: agg._sum.periodRemains ?? 0 }];
+  }
+  const dm = await getBalanceByDeliveryMode(client, studentId, source.courseId, orgScope);
+  return [
+    { key: SEASONALITY.ROLLING, label: BALANCE_BUCKET_LABEL[SEASONALITY.ROLLING], totalRemains: dm[SEASONALITY.ROLLING].totalRemains },
+    { key: SEASONALITY.SEASONAL, label: BALANCE_BUCKET_LABEL[SEASONALITY.SEASONAL], totalRemains: dm[SEASONALITY.SEASONAL].totalRemains },
+  ];
+}
+
 /** 查询学生某课程的总余额 + 各记录明细（FIFO 排序） */
 export async function getBalance(
   client: Client,

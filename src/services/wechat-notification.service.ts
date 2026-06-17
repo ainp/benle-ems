@@ -6,16 +6,9 @@
 import { prisma } from "@/lib/prisma";
 import { sendTemplateMessage, sendSubscribeMessage } from "@/lib/wechat";
 import type { Prisma } from "@prisma/client";
-import { getBalanceByDeliveryMode } from "./class-hour-balance.service";
-import { SEASONALITY, type DeliveryMode } from "@/lib/course-mode";
+import { getBalanceBuckets, type BalanceBucket } from "./class-hour-balance.service";
+import { resolveRootCategoryId, toAccountType } from "@/lib/account-type";
 import { startOfTodayShanghai } from "@/lib/date-utils";
-
-const DELIVERY_MODE_LABEL: Record<DeliveryMode, string> = {
-  rolling: "滚动班",
-  seasonal: "春秋寒暑班",
-};
-
-const DELIVERY_MODES: readonly DeliveryMode[] = [SEASONALITY.ROLLING, SEASONALITY.SEASONAL];
 
 // 考勤状态文本映射
 const ATTENDANCE_LABEL: Record<number, string> = {
@@ -249,6 +242,10 @@ export async function sendAttendanceNotifications(
     });
     if (!schedule) return;
 
+    // 现行体系班级 courseId=null,按账户键(品类+账户)查余额;历史按 courseId。
+    const clsAccountType = toAccountType(schedule.class.accountType);
+    const clsRootCat = clsAccountType ? await resolveRootCategoryId(schedule.class.categoryId, prisma) : null;
+
     const courseName = schedule.class.course?.name || schedule.class.name;
     // 微信 time 类型要求格式如 "2026-04-07 09:00"，不支持时间范围
     const d = new Date(schedule.scheduleDate);
@@ -269,27 +266,18 @@ export async function sendAttendanceNotifications(
 
     const studentMap = new Map(students.map((s) => [s.id, s]));
 
-    // 查每个学生的课时余额：总余额（用于消息中显示）+ 按形态分桶（用于低课时触发判定）
-    const classHours = await prisma.classHour.findMany({
-      where: {
-        studentId: { in: studentIds },
-        courseId: schedule.class.courseId,
-        deprecated: false,
-      },
-      select: {
-        studentId: true,
-        periodRemains: true,
-        orderItem: { select: { sku: { select: { seasonality: true } } } },
-      },
-    });
+    // 查每个学生的课时余额：总余额（消息显示）+ 分桶（低课时触发判定）
+    // 现行体系按 (rootCategoryId, accountType) 账户池；历史按 (courseId, sku.seasonality)。
+    const bucketMap = new Map<string, BalanceBucket[]>();
     const balanceMap = new Map<string, number>();
-    const modeBalanceMap = new Map<string, Record<DeliveryMode, number>>();
-    for (const ch of classHours) {
-      balanceMap.set(ch.studentId, (balanceMap.get(ch.studentId) || 0) + ch.periodRemains);
-      const bucket = modeBalanceMap.get(ch.studentId) ?? { [SEASONALITY.ROLLING]: 0, [SEASONALITY.SEASONAL]: 0 };
-      const mode: DeliveryMode = ch.orderItem?.sku?.seasonality === SEASONALITY.ROLLING ? SEASONALITY.ROLLING : SEASONALITY.SEASONAL;
-      bucket[mode] += ch.periodRemains;
-      modeBalanceMap.set(ch.studentId, bucket);
+    for (const sid of studentIds) {
+      const buckets = await getBalanceBuckets(prisma, sid, {
+        courseId: schedule.class.courseId,
+        accountType: clsAccountType,
+        rootCategoryId: clsRootCat,
+      });
+      bucketMap.set(sid, buckets);
+      balanceMap.set(sid, buckets.reduce((s, b) => s + b.totalRemains, 0));
     }
 
     const threshold = parseInt(process.env.CLASS_HOUR_LOW_THRESHOLD || "4", 10);
@@ -339,21 +327,20 @@ export async function sendAttendanceNotifications(
           },
         });
 
-        // 课时余额不足提醒（家长）—— 按形态分桶判定，任一桶 ≤ 阈值都触发对应形态的提醒
+        // 课时余额不足提醒（家长）—— 分桶判定，任一桶 ≤ 阈值都触发对应桶提醒
         if (result.deducted > 0) {
-          const modeBalance = modeBalanceMap.get(result.studentId) ?? { rolling: 0, seasonal: 0 };
-          for (const mode of DELIVERY_MODES) {
-            const bucketRemains = modeBalance[mode];
-            if (bucketRemains <= 0) continue;
-            if (bucketRemains > threshold) continue;
+          for (const bucket of bucketMap.get(result.studentId) ?? []) {
+            if (bucket.totalRemains <= 0) continue;
+            if (bucket.totalRemains > threshold) continue;
             void sendLowBalanceNotification({
               studentId: result.studentId,
               studentName: student.name,
               courseName,
-              remainingHours: bucketRemains,
+              remainingHours: bucket.totalRemains,
               memberUserId: memberId,
               openId,
-              deliveryMode: mode,
+              bucketKey: bucket.key,
+              bucketLabel: bucket.label,
             });
           }
         }
@@ -377,24 +364,24 @@ export async function sendAttendanceNotifications(
     for (const result of results) {
       try {
         if (result.deducted <= 0) continue;
-        const modeBalance = modeBalanceMap.get(result.studentId);
-        if (!modeBalance) continue;
+        const buckets = bucketMap.get(result.studentId);
+        if (!buckets) continue;
         const student = studentMap.get(result.studentId);
         if (!student) continue;
         const lead = leadByStudent.get(result.studentId);
         if (!lead?.salesUser) continue;
 
-        for (const mode of DELIVERY_MODES) {
-          const bucketRemains = modeBalance[mode];
-          if (bucketRemains <= 0) continue;
-          if (bucketRemains > salesThreshold) continue;
+        for (const bucket of buckets) {
+          if (bucket.totalRemains <= 0) continue;
+          if (bucket.totalRemains > salesThreshold) continue;
           void sendSalesLowBalanceNotification({
             studentId: result.studentId,
             studentName: student.name,
             studentMobile: student.mobile,
             courseName,
-            remainingHours: bucketRemains,
-            deliveryMode: mode,
+            remainingHours: bucket.totalRemains,
+            bucketKey: bucket.key,
+            bucketLabel: bucket.label,
             preloadedLead: lead,
           });
         }
@@ -640,14 +627,20 @@ export async function checkAndNotifyParentLowBalance(classHourId: string): Promi
         course: { select: { name: true } },
       },
     });
-    if (!classHour || classHour.deprecated || !classHour.courseId) return;
+    if (!classHour || classHour.deprecated) return;
+    // 现行体系 classHour 有 accountType(courseId 也有但跨账户池化,按 courseId 查口径偏小)→ 按账户键查
+    const chAccountType = toAccountType(classHour.accountType);
+    if (!classHour.courseId && !chAccountType) return;
     if (!classHour.student.memberUser?.wechatMpOpenId) return; // 站内消息也需要 memberUserId
 
-    const balance = await getBalanceByDeliveryMode(prisma, classHour.studentId, classHour.courseId);
+    const buckets = await getBalanceBuckets(prisma, classHour.studentId, {
+      courseId: classHour.courseId,
+      accountType: chAccountType,
+      rootCategoryId: classHour.rootCategoryId,
+    });
     const courseName = classHour.course?.name || "未知课程";
 
-    for (const mode of DELIVERY_MODES) {
-      const bucket = balance[mode];
+    for (const bucket of buckets) {
       if (bucket.totalRemains <= 0) continue;
       if (bucket.totalRemains > threshold) continue;
       await sendLowBalanceNotification({
@@ -657,7 +650,8 @@ export async function checkAndNotifyParentLowBalance(classHourId: string): Promi
         remainingHours: bucket.totalRemains,
         memberUserId: classHour.student.memberUser.id,
         openId: classHour.student.memberUser.wechatMpOpenId,
-        deliveryMode: mode,
+        bucketKey: bucket.key,
+        bucketLabel: bucket.label,
       });
     }
   } catch (err) {
@@ -676,14 +670,19 @@ export async function checkAndNotifySalesLowBalance(classHourId: string): Promis
         course: { select: { name: true } },
       },
     });
-    if (!classHour || classHour.deprecated || !classHour.courseId) return;
+    if (!classHour || classHour.deprecated) return;
+    const chAccountType = toAccountType(classHour.accountType);
+    if (!classHour.courseId && !chAccountType) return;
 
-    // 按形态分桶聚合（rolling / seasonal 各算），任一桶 ≤ 阈值触发
-    const balance = await getBalanceByDeliveryMode(prisma, classHour.studentId, classHour.courseId);
+    // 分桶聚合（现行 regular/holiday；历史 rolling/seasonal），任一桶 ≤ 阈值触发
+    const buckets = await getBalanceBuckets(prisma, classHour.studentId, {
+      courseId: classHour.courseId,
+      accountType: chAccountType,
+      rootCategoryId: classHour.rootCategoryId,
+    });
     const courseName = classHour.course?.name || "未知课程";
 
-    for (const mode of DELIVERY_MODES) {
-      const bucket = balance[mode];
+    for (const bucket of buckets) {
       if (bucket.totalRemains <= 0) continue;
       if (bucket.totalRemains > threshold) continue;
       await sendSalesLowBalanceNotification({
@@ -692,7 +691,8 @@ export async function checkAndNotifySalesLowBalance(classHourId: string): Promis
         studentMobile: classHour.student.mobile,
         courseName,
         remainingHours: bucket.totalRemains,
-        deliveryMode: mode,
+        bucketKey: bucket.key,
+        bucketLabel: bucket.label,
       });
     }
   } catch (err) {
@@ -712,7 +712,8 @@ async function sendSalesLowBalanceNotification(params: {
   studentMobile: string | null;
   courseName: string;
   remainingHours: number;
-  deliveryMode: DeliveryMode;
+  bucketKey: string;
+  bucketLabel: string;
   /** 预拉的 Lead（含 salesUser），调用方批量场景避免 N+1 */
   preloadedLead?: { salesUser: { id: string; wechatMpOpenId: string | null } | null } | null;
 }): Promise<void> {
@@ -732,8 +733,8 @@ async function sendSalesLowBalanceNotification(params: {
     }
     const salesUserId = lead.salesUser.id;
     const salesOpenId = lead.salesUser.wechatMpOpenId;
-    const modeLabel = DELIVERY_MODE_LABEL[params.deliveryMode];
-    const dedupeRelatedId = `${params.studentId}:${params.deliveryMode}`;
+    const modeLabel = params.bucketLabel;
+    const dedupeRelatedId = `${params.studentId}:${params.bucketKey}`;
     const todayStart = startOfTodayShanghai();
 
     // 站内 + 微信查重并行（独立索引）
@@ -770,7 +771,7 @@ async function sendSalesLowBalanceNotification(params: {
             studentName: params.studentName,
             studentMobile: params.studentMobile,
             courseName: params.courseName,
-            deliveryMode: params.deliveryMode,
+            deliveryMode: params.bucketKey,
             deliveryModeLabel: modeLabel,
             remainingHours: params.remainingHours,
             actionHint: "请尽快联系家长续费",
@@ -826,13 +827,14 @@ async function sendLowBalanceNotification(params: {
   remainingHours: number;
   memberUserId: string;
   openId: string;
-  deliveryMode: DeliveryMode;
+  bucketKey: string;
+  bucketLabel: string;
 }): Promise<void> {
-  const { studentId, studentName, courseName, remainingHours, memberUserId, openId, deliveryMode } = params;
+  const { studentId, studentName, courseName, remainingHours, memberUserId, openId, bucketKey, bucketLabel } = params;
   try {
     const templateId = process.env.WECHAT_LOW_BALANCE_TEMPLATE_ID;
-    const modeLabel = DELIVERY_MODE_LABEL[deliveryMode];
-    const dedupeRelatedId = `${studentId}:${deliveryMode}`;
+    const modeLabel = bucketLabel;
+    const dedupeRelatedId = `${studentId}:${bucketKey}`;
     const todayStart = startOfTodayShanghai();
 
     // 站内 + 微信查重并行（独立索引）
@@ -868,7 +870,7 @@ async function sendLowBalanceNotification(params: {
             studentId,
             studentName,
             courseName,
-            deliveryMode,
+            deliveryMode: bucketKey,
             deliveryModeLabel: modeLabel,
             remainingHours,
             actionHint: "课时即将耗尽，请尽快续费以免影响上课",

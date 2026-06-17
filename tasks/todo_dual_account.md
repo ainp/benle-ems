@@ -45,8 +45,9 @@
 - [x] P7.4 班级列表课程列:现行显示 cls.category 品类名+账户徽标
 - [x] P7.6 补课适配:batchCreateRemedial 现行班级不抛错 + getBalance(accountKey) 校验余额;getBalance/check 加 accountKey
 - [x] P7.7 端到端 9/9(现行建班只传 categoryId、courseId=null 验证)
-- [ ] P7.5 通知收尾(非阻塞 fire-and-forget):wechat-notification 现行余额口径改账户池(当前按单 course 偏小,不挂)
-       — 涉及 getBalanceByDeliveryMode 分桶语义 + 通知模板 deliveryMode,独立小项
+- [x] P7.5 通知适配:getBalanceBuckets 统一分桶(现行 regular/holiday 账户池 / 历史 rolling/seasonal);
+       修真 bug(batchAttendance 通知 courseId=null 匹配历史孤儿)+ 口径(check 函数账户池跨子课程);
+       send 函数 deliveryMode→bucketKey/bucketLabel;端到端 12/12
 
 ## P6 余额展示 + UI(进行中)
 - [x] P6(1) 订单详情课时账户按「正规课/假期课」分组(page.tsx 接入 ClassHourAccountGroups + getOrderById/order-detail-types 加 accountType);端到端 8/8(Codex stop-review:已确认真接入,非死代码)

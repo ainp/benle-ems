@@ -19,6 +19,7 @@ import { batchAttendance } from "@/services/schedule-attendance";
 import { createPeriodRefundRequest, approvePeriodRefund } from "@/services/finance-refund.service";
 import { previewTransfer } from "@/services/period-transfer.service";
 import { listPendingAttendances } from "@/services/remedial.service";
+import { getBalanceBuckets } from "@/services/class-hour-balance.service";
 import { getOrderById } from "@/services/order-query.service";
 import { getAllCoursesSimple } from "@/services/course-spu.service";
 import { ACCOUNT_TYPE } from "@/lib/account-type";
@@ -291,6 +292,28 @@ describe("P7.6 补课列表余额：现行班级 courseId=null 按账户键查(�
       expect(row).toBeTruthy();
       // 关键:现行班级 courseId=null,旧逻辑会返回 0(阻断补课);新逻辑按正规账户池返回 58
       expect(row!.remainPeriods).toBe(58);
+    });
+  }, 30000);
+});
+
+describe("P7.5 通知分桶 getBalanceBuckets：现行按账户、口径用账户池", () => {
+  it("现行体系账户键 → 返回单账户桶(正规课),余额=账户池(跨子课程)", async () => {
+    await inBypass(async () => {
+      // 正规账户 = rolling 课时(若有) + 春秋;此单只有 seasonal 春秋60(P2 扣2 → 58)
+      const buckets = await getBalanceBuckets(prisma, studentId, {
+        courseId: null, accountType: "regular", rootCategoryId: DRAMA_CAT,
+      });
+      expect(buckets).toHaveLength(1);
+      expect(buckets[0].key).toBe("regular");
+      expect(buckets[0].label).toBe("正规课");
+      expect(buckets[0].totalRemains).toBe(58); // 账户池余额(P2 点名扣2后)
+    });
+  }, 30000);
+
+  it("历史体系(courseId)→ 返回 rolling/seasonal 双桶", async () => {
+    await inBypass(async () => {
+      const buckets = await getBalanceBuckets(prisma, studentId, { courseId: "seed-course-rolling" });
+      expect(buckets.map((b) => b.key).sort()).toEqual(["rolling", "seasonal"]);
     });
   }, 30000);
 });
