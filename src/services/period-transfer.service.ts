@@ -13,6 +13,7 @@ import { prisma } from "@/lib/prisma";
 import { runScopedTx } from "@/lib/prisma-rls-context";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { SeasonCode } from "@/lib/season";
+import { isDualAccountByCourseId } from "@/lib/account-type";
 import {
   classifyTransfer,
   calcTransferDelta,
@@ -61,6 +62,10 @@ export async function previewTransfer(req: TransferRequest) {
   });
   if (!period) throw new Error("期不存在");
   if (period.refundedAt) throw new Error("已退费的期不可转");
+  // 现行体系(双账户)不支持转期:同账户内(正规/假期)直接换班即可;跨账户互转留待下一期
+  if (await isDualAccountByCourseId(period.orderItem.courseId, prisma)) {
+    throw new Error("现行体系课程不支持转期，请在同账户内直接换班（跨正规/假期账户互转功能待上线）");
+  }
   if (period.season == null || period.seasonYear == null) {
     throw new Error("不分季节（rolling）的期次不支持换季转期，仅可手动改班");
   }

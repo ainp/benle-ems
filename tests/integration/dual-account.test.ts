@@ -17,6 +17,7 @@ import { generateClassHoursForOrder } from "@/services/class-hour-generator";
 import { createClass, enrollStudents } from "@/services/class.service";
 import { batchAttendance } from "@/services/schedule-attendance";
 import { createPeriodRefundRequest, approvePeriodRefund } from "@/services/finance-refund.service";
+import { previewTransfer } from "@/services/period-transfer.service";
 import { ACCOUNT_TYPE } from "@/lib/account-type";
 
 const inBypass = <T>(fn: () => Promise<T>): Promise<T> => runWithRlsBypass(fn);
@@ -238,6 +239,19 @@ describe("P4 退费：现行体系按期退扣对应账户", () => {
       const holiday = chs.find((c) => c.accountType === ACCOUNT_TYPE.HOLIDAY)!;
       expect(holiday.periodRemains).toBe(0);  // 暑30 全退 → 假期账户清零
       expect(regular.periodRemains).toBe(58); // 正规账户纹丝不动(P2 点名后 58,退暑期不碰它)
+    });
+  }, 30000);
+});
+
+describe("P5 转期禁用：现行体系不支持转期", () => {
+  it("现行体系期调 previewTransfer 被拒(应同账户换班)", async () => {
+    await inBypass(async () => {
+      const period = await prisma.orderItemPeriod.findFirst({
+        where: { orderItem: { orderId: orderIds[0] }, seqNo: 1 }, // 春期(未退)
+      });
+      await expect(previewTransfer({
+        fromPeriodId: period!.id, toSeason: "autumn", toSeasonYear: YEAR, operatorId: userId,
+      })).rejects.toThrow(/现行体系/);
     });
   }, 30000);
 });
