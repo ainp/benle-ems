@@ -80,11 +80,24 @@ export function ClassTable({ classes, loading, onEdit, onDelete, isTeacherOnly, 
               </TableCell>
               <TableCell className="text-sm">
                 <div className="flex items-center gap-1.5">
-                  <span>{cls.course?.name || "-"}</span>
-                  {cls.course && hasSeason && (
-                    <Badge variant="outline" className="text-[10px] px-1.5">
-                      {formatSeasonBadge(cls.season, cls.seasonYear)}
-                    </Badge>
+                  {cls.accountType ? (
+                    // 现行体系:显示品类(英文戏剧课程)+ 正规课/假期课账户徽标
+                    <>
+                      <span>{cls.course?.category?.name || cls.course?.name || "-"}</span>
+                      <Badge variant={cls.accountType === "regular" ? "default" : "secondary"} className="text-[10px] px-1.5">
+                        {cls.accountType === "regular" ? "正规课" : "假期课"}
+                      </Badge>
+                    </>
+                  ) : (
+                    // 历史:课程名 + 季节徽标
+                    <>
+                      <span>{cls.course?.name || "-"}</span>
+                      {cls.course && hasSeason && (
+                        <Badge variant="outline" className="text-[10px] px-1.5">
+                          {formatSeasonBadge(cls.season, cls.seasonYear)}
+                        </Badge>
+                      )}
+                    </>
                   )}
                 </div>
               </TableCell>

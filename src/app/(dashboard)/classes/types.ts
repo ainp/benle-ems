@@ -26,7 +26,8 @@ export interface ClassRow {
   endTime: string | null;
   createdBy: string | null;
   campus: { id: string; name: string };
-  course: { id: string; name: string } | null;
+  accountType: string | null;
+  course: { id: string; name: string; category?: { name: string } | null } | null;
   category: { id: string; name: string } | null;
   classroom: { id: string; name: string } | null;
   teachers: { id: string; type: number; user: { id: string; nickname: string } }[];

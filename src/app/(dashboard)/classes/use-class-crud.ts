@@ -171,7 +171,7 @@ export function useClassCrud() {
     setClassCourseId(cls.course?.id || "");
     setClassSeason(cls.season ?? null);
     setClassSeasonYear(cls.seasonYear ?? null);
-    setClassAccountType(null); // 编辑不改账户类型(updateClass 不支持);UI 账户选择器编辑态 disabled
+    setClassAccountType(cls.accountType ?? null); // 回填账户类型供显示(编辑态 disabled;updateClass 不改)
     setClassDeduct(String(cls.deduct));
     setClassTeacherDeduct(String(cls.teacherDeduct ?? 1));
     setClassLevel(cls.level || "");

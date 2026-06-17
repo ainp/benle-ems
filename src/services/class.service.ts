@@ -93,7 +93,7 @@ export async function queryClasses(input: ClassQueryInput, orgScope: OrgScopeInp
       orderBy: { createdAt: "desc" },
       include: {
         campus: { select: { id: true, name: true } },
-        course: { select: { id: true, name: true } },
+        course: { select: { id: true, name: true, category: { select: { name: true } } } },
         category: { select: { id: true, name: true } },
         classroom: { select: { id: true, name: true } },
         teachers: {
@@ -117,7 +117,7 @@ export async function getClassById(id: string, orgScope: OrgScopeInput) {
       where: withOrgScope({ id, deletedAt: null }, orgScope),
       include: {
         campus: { select: { id: true, name: true } },
-        course: { select: { id: true, name: true } },
+        course: { select: { id: true, name: true, category: { select: { name: true } } } },
         category: { select: { id: true, name: true } },
         classroom: { select: { id: true, name: true } },
         teachers: {
