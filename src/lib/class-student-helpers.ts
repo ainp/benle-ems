@@ -7,12 +7,13 @@
  *     学生在原班的位置应让出来给其他同学。
  *
  * 但学生在同一个班可能还有别的 OrderItemPeriod 是"在途"的（比如多个订单/期都派到同一班），
- * 这种情况下不应误退班。本 helper 负责判断"该班还有没有这学生的其他 active 期"。
+ * 这种情况下不应误退班。本 helper 负责判断"该班还有没有这学生其他【够下次点名】的期"。
  *
- * "active 期"判定：
+ * "可用 active 期"判定（与入班守卫 enrollStudents / 点名自动退班 / 迁移 08g 统一不变量）：
  *   - OrderItemPeriod.refundedAt 为 null（未退费）
- *   - OrderItemPeriod.periodHours - OrderItemPeriod.consumedHours > 0（仍有未消耗课时）
- *   - 所属订单 deletedAt 为 null + status ∈ ACTIVE_PAID_ORDER_STATUSES（5/10/20，已收钱课时可用，与 enrollStudents 一致）
+ *   - 所属订单 deletedAt 为 null + status ∈ ACTIVE_PAID_ORDER_STATUSES（5/10/20，已收钱课时可用）
+ *   - **periodHours - consumedHours ≥ 班级.deduct（够下次点名）** —— 关键：仅"未退费/已支付"不够，
+ *     已耗尽（剩余 < 扣课时）的期不能让学生留在班里，否则退费/转期后留下"在读却不够下次点名"的欠费成员。
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
@@ -26,7 +27,7 @@ export interface DetachResult {
 }
 
 /**
- * 仅当学生在该班已无其他 active OrderItemPeriod 时，把 ClassStudent.status 1→2。
+ * 仅当学生在该班已无其他【够下次点名】的 OrderItemPeriod 时，把 ClassStudent.status 1→2。
  * 若学生从未入班（classStudent 不存在）或已是 2，返回 detached=false + 对应原因。
  */
 export async function detachStudentFromClassIfNoActivePeriod(
@@ -46,7 +47,12 @@ export async function detachStudentFromClassIfNoActivePeriod(
     return { detached: false, reason: "学生在该班已是非在读状态" };
   }
 
-  const otherActive = await tx.orderItemPeriod.count({
+  // 班级扣课时（判定"够不够下次点名"）；Prisma count 无法做列间比较(periodHours-consumedHours)，
+  // 故 findMany 取出在内存里按 deduct 阈值判定可用性。
+  const cls = await tx.class.findUnique({ where: { id: classId }, select: { deduct: true } });
+  const deduct = cls?.deduct ?? 0;
+
+  const otherPeriods = await tx.orderItemPeriod.findMany({
     where: {
       classId,
       refundedAt: null,
@@ -59,12 +65,18 @@ export async function detachStudentFromClassIfNoActivePeriod(
         },
       },
     },
+    select: { periodHours: true, consumedHours: true },
   });
 
-  if (otherActive > 0) {
+  // deduct>0：须有任一期剩余 ≥ deduct（够下次点名）才保留；deduct<=0（不扣课时的班级）退化为"有未退期即保留"。
+  const usable = otherPeriods.filter((p) =>
+    deduct > 0 ? p.periodHours - p.consumedHours >= deduct : true,
+  );
+
+  if (usable.length > 0) {
     return {
       detached: false,
-      reason: `学生在该班尚有 ${otherActive} 条 active 期（其他订单/期），保留 ClassStudent`,
+      reason: `学生在该班尚有 ${usable.length} 条够下次点名的期（剩余≥扣课时），保留 ClassStudent`,
     };
   }
 

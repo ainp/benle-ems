@@ -67,7 +67,7 @@ async function buildScenario(tag: string, periodHours: number, deduct: number, o
 }
 
 /** 给已有 student+class 追加「一张订单 + 一期(classId=cls) + 一条课时账户」，不建 ClassStudent/Schedule。用于多期同班场景。 */
-async function addOrderPeriod(studentId: string, classId: string, periodHours: number, orderStatus: number, tag: string) {
+async function addOrderPeriod(studentId: string, classId: string, periodHours: number, orderStatus: number, tag: string, consumed = 0) {
   const order = await prisma.order.create({
     data: { no: `${MARK}_${tag}_ord`, studentId, campusId: CAMPUS_ID, organizationId: ORG_ID, status: orderStatus },
   });
@@ -75,13 +75,13 @@ async function addOrderPeriod(studentId: string, classId: string, periodHours: n
     data: { orderId: order.id, courseId: COURSE_ID, courseName: `${MARK}_${tag}_course` },
   });
   const period = await prisma.orderItemPeriod.create({
-    data: { orderItemId: item.id, seqNo: 1, season: null, seasonYear: null, periodHours, consumedHours: 0, classId },
+    data: { orderItemId: item.id, seqNo: 1, season: null, seasonYear: null, periodHours, consumedHours: consumed, classId },
   });
   await prisma.classHour.create({
     data: {
       studentId, campusId: CAMPUS_ID, organizationId: ORG_ID, courseId: COURSE_ID,
       orderId: order.id, orderItemId: item.id,
-      period: periodHours, periodRemains: periodHours, tuition: 0, tuitionRemains: 0, unitPrice: 0,
+      period: periodHours, periodRemains: periodHours - consumed, tuition: 0, tuitionRemains: 0, unitPrice: 0,
       createdAt: new Date(Date.now() + 60_000), // 晚于场景主订单 → FIFO 扣减不先动它
     },
   });
@@ -188,6 +188,14 @@ async function cleanup() {
     const fRes = await detachStudentFromClassIfNoActivePeriod(prisma, F.classId, F.studentId, F.periodId);
     const fCs = await prisma.classStudent.findUnique({ where: { classId_studentId: { classId: F.classId, studentId: F.studentId } }, select: { status: true } });
     ok(fRes.detached === false && fCs?.status === 1, `detached=${fRes.detached} / status=${fCs?.status}（期望 不退/在读 ← status=20 期计入"其他在班期"）`);
+
+    // ===== 场景G：退某期 + 同班另有期【已耗尽】(剩余0<扣课时) → detach helper 应退班（旧实现把耗尽期当 active 会留欠费成员）=====
+    console.log("\n== 场景G：退 status=10 期(排除自身) + 同班另有期已耗尽(剩余0) → detach helper 应退班 ==");
+    const G = await buildScenario("G", 2, 2, 10);                      // P_refund，classId=班，ClassStudent 在读
+    await addOrderPeriod(G.studentId, G.classId, 2, 20, "G2", 2);      // 另一期 periodHours=2/consumed=2 → 剩余 0（已耗尽）
+    const gRes = await detachStudentFromClassIfNoActivePeriod(prisma, G.classId, G.studentId, G.periodId);
+    const gCs = await prisma.classStudent.findUnique({ where: { classId_studentId: { classId: G.classId, studentId: G.studentId } }, select: { status: true } });
+    ok(gRes.detached === true && gCs?.status === 2, `detached=${gRes.detached} / status=${gCs?.status}（期望 退课 ← 另期已耗尽不够下次点名，不能留欠费成员）`);
 
     console.log(`\n${fail === 0 ? "✅" : "❌"} 运行时验证：${pass} 通过 / ${fail} 失败`);
   } finally {

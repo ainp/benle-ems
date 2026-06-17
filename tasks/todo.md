@@ -4367,3 +4367,9 @@ M6-A/B/C/D 整体一次性 ssh-deploy（与 M5 同款节奏，避免分批引入
 - **Part 2 数据清理**：08g 逐校区 prod apply（dept113 触发整库 pg_dump 快照 `premig_08g_..._d113_2026-06-17`，其余 --skip-backup 复用），**共退课 115 名**（与 dry-run 预览一致；已结课耗尽学员按决策保留）。
 - **prod verify**：verify-migrate-phase8g 15 校区**全绿 0 失败**，未结课班零欠费在读成员。
 - commit e9f0173 → push。
+
+### 🔴 Codex stop-time 二修（退费/转期 helper 漏看剩余课时，2026-06-16）
+**问题**：`detachStudentFromClassIfNoActivePeriod` 用 `count` 只过滤 refundedAt/订单状态，**不看 periodHours-consumedHours**，已耗尽期被当 active → 退费/转期后留下「在读却不够下次点名」欠费成员（文档注释写了 remaining>0 但代码没实现）。
+**修复**：改 findMany 取 periodHours/consumedHours + 查班级 deduct，按「有任一期剩余 ≥ deduct（够下次点名）才保留」判定——与运行时 detach/08g/入班守卫统一不变量。deduct<=0 退化为「有未退期即保留」。
+**证据**：tsc 0 错；集成测试加场景 G（退一期+另期已耗尽→应退）→ 7 场景 A-G **13/13**；F（另期有课时→保留）无回归。
+**部署**：prod 数据已由 08g 清理干净（此 helper 修复为防未来退费/转期复发），仅需 code 重新部署。
