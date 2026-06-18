@@ -56,11 +56,22 @@ async function main() {
     WHERE cl."accountType" IS NULL AND cl."deletedAt" IS NULL AND COALESCE(pc.id, c.id) = ANY(${inScopeIds})`;
   console.log(`\n  待回填：ClassHour ${chPending[0].n} 行 / Class ${clPending[0].n} 行`);
 
-  // 3. 白名单并集（seed 06n 逻辑）
+  // 3. 白名单（与 06n 同口径）：并集纳入两桶 + 默认 seed，再剔除「不在两桶的【历史】id」。
+  //   Codex stop-review：纯并集只增不减，三桶环境收窄到两桶时旧「其他课程」id 残留 → 收窄失效。
+  //   显式剔除非两桶【历史】id 实现幂等收敛；seed-cat-*（无【历史】前缀）与手动 id 不动。
+  //   注：06p 只把 accountType IS NULL 的两桶行回填为归账（不反向）；prod 从未三桶归账故无「已归账其他
+  //   课程」需回退（若将来某环境曾三桶归账，已归账行的反向纠正需专门脚本，超出本定向回填范围）。
+  const allLegacyRoots = await prisma.courseCategory.findMany({
+    where: { name: { startsWith: "【历史】" }, parentId: null },
+    select: { id: true },
+  });
+  const legacyToExclude = allLegacyRoots.map((c) => c.id).filter((id) => !inScopeIds.includes(id));
   const existing = await prisma.systemConfig.findUnique({ where: { key: DUAL_ACCOUNT_WHITELIST_KEY }, select: { value: true } });
   const base = existing?.value == null ? [...DEFAULT_DUAL_ACCOUNT_ROOT_CATEGORY_IDS] : parseDualAccountWhitelist(existing.value);
-  const mergedWhitelist = [...new Set([...base, ...inScopeIds])];
+  const mergedWhitelist = [...new Set([...base, ...inScopeIds, ...DEFAULT_DUAL_ACCOUNT_ROOT_CATEGORY_IDS])]
+    .filter((id) => !legacyToExclude.includes(id));
   parseDualAccountWhitelist(JSON.stringify(mergedWhitelist));
+  if (legacyToExclude.length) console.log(`  白名单剔除非两桶【历史】id（收窄收敛）：${legacyToExclude.join("、")}`);
 
   await runInTx(prisma, opts, async (tx) => {
     // ① 白名单

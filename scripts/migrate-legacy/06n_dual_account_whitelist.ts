@@ -9,8 +9,8 @@
  *
  * 做法（决策③修订 2026-06-18：仅英文戏剧/中文戏剧两桶，其他课程(62)+周边(63) 走老逻辑）：
  *   1. 按 DUAL_ACCOUNT_LEGACY_ROOT_NAMES 解析 2 个【历史】顶级品类 id（缺任一 → fail-closed 抛错）。
- *   2. 读现有白名单（缺则用代码默认 seed id）→ 并集去重。
- *   3. parseDualAccountWhitelist 自校验（fail-closed）→ upsert SystemConfig → 重读断言 3 个【历史】id 全在。
+ *   2. 读现有白名单 → 并集纳入两桶 + 默认 seed，再剔除「不在两桶的【历史】id」（幂等收敛：三桶环境收窄也生效）。
+ *   3. parseDualAccountWhitelist 自校验（fail-closed）→ upsert → 重读断言两桶 id 全在 + 无非两桶【历史】残留。
  *
  * 编排：作为 migrate-campus 普通阶段执行（**不可入 PLATFORM_PHASES，否则被默认跳过 → 白名单静默不 seed**）。
  *   写无 idmap、幂等：每次校区迁移都重 seed 同一全局白名单（读现值→并集→回写），多跑无害。
@@ -50,7 +50,19 @@ async function main() {
   console.log(`\n  解析到【历史】顶级品类 ${cats.length} 个：`);
   for (const c of cats) console.log(`    ${c.name} → ${c.id}`);
 
-  // 2. 读现有白名单（缺则用代码默认 seed id）→ 并集去重（默认 seed id 在前，迁移 id 在后，稳定顺序）
+  // 1b. 查全部【历史】顶级品类，算出「不在两桶范围」的旧【历史】id —— 用于从白名单剔除。
+  //   Codex stop-review：白名单 seed 原是纯并集（只增不减）。决策③从三桶收窄到两桶后，已跑过三桶
+  //   的环境（白名单残留「【历史】其他课程」id）重跑两桶 06n，并集仍保留旧 id → 收窄不生效、其他课程
+  //   继续被当双账户品类。故显式剔除「【历史】顶级品类中不在两桶的 id」，实现幂等收敛（无论从三桶/
+  //   两桶/空状态跑，都收敛到正确两桶）。只剔【历史】非两桶 id：seed-cat-*（现行体系、无【历史】前缀）
+  //   与手动加的非【历史】id 一律不动。
+  const allLegacyRoots = await prisma.courseCategory.findMany({
+    where: { name: { startsWith: "【历史】" }, parentId: null },
+    select: { id: true },
+  });
+  const legacyToExclude = allLegacyRoots.map((c) => c.id).filter((id) => !legacyIds.includes(id));
+
+  // 2. 读现有白名单（缺则用代码默认 seed id）→ 并集纳入两桶 + 默认 seed，再剔除非两桶【历史】id（收窄收敛）
   const existing = await prisma.systemConfig.findUnique({
     where: { key: DUAL_ACCOUNT_WHITELIST_KEY },
     select: { value: true },
@@ -58,12 +70,14 @@ async function main() {
   const base = existing?.value == null
     ? [...DEFAULT_DUAL_ACCOUNT_ROOT_CATEGORY_IDS]
     : parseDualAccountWhitelist(existing.value);
-  const merged = [...new Set([...base, ...legacyIds])];
+  const merged = [...new Set([...base, ...legacyIds, ...DEFAULT_DUAL_ACCOUNT_ROOT_CATEGORY_IDS])]
+    .filter((id) => !legacyToExclude.includes(id));
   const value = JSON.stringify(merged);
 
   // 3. 写入前自校验（fail-closed）
   parseDualAccountWhitelist(value);
-  console.log(`\n  白名单合并：现有 ${base.length} 项 + 迁移 ${legacyIds.length} 项 → ${merged.length} 项（去重后）`);
+  console.log(`\n  白名单合并：现有 ${base.length} 项 ∪ 两桶 ${legacyIds.length} 项 − 非两桶【历史】 ${legacyToExclude.length} 项 → ${merged.length} 项`);
+  if (legacyToExclude.length) console.log(`  剔除的旧【历史】id（不在两桶/收窄）：${legacyToExclude.join("、")}`);
   console.log(`  写入值：${value}`);
 
   await runInTx(prisma, opts, async (tx) => {
@@ -84,8 +98,10 @@ async function main() {
     });
     const ids = parseDualAccountWhitelist(after!.value);
     const notIn = legacyIds.filter((id) => !ids.includes(id));
-    if (notIn.length) throw new Error(`断言失败：白名单缺【历史】id ${notIn.join("、")}，回滚`);
-    console.log(`  ✅ 断言：白名单含全部 ${legacyIds.length} 个【历史】品类 id + ${base.length} 个原有项`);
+    if (notIn.length) throw new Error(`断言失败：白名单缺【历史】两桶 id ${notIn.join("、")}，回滚`);
+    const leaked = legacyToExclude.filter((id) => ids.includes(id));
+    if (leaked.length) throw new Error(`断言失败：白名单残留非两桶【历史】id ${leaked.join("、")}（收窄未生效），回滚`);
+    console.log(`  ✅ 断言：白名单含两桶 ${legacyIds.length} 个【历史】id、无非两桶【历史】残留（${merged.length} 项）`);
   });
 
   console.log(`\n${opts.apply ? "✅ 已写入" : "🟢 DRY-RUN（未写库）"} 白名单 ${DUAL_ACCOUNT_WHITELIST_KEY}`);
