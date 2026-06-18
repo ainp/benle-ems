@@ -49,17 +49,21 @@
        修真 bug(batchAttendance 通知 courseId=null 匹配历史孤儿)+ 口径(check 函数账户池跨子课程);
        send 函数 deliveryMode→bucketKey/bucketLabel;端到端 12/12
 
-## P6 余额展示 + UI(进行中)
+## P6 余额展示 + UI ✅ 完成
 - [x] P6(1) 订单详情课时账户按「正规课/假期课」分组(page.tsx 接入 ClassHourAccountGroups + getOrderById/order-detail-types 加 accountType);端到端 8/8(Codex stop-review:已确认真接入,非死代码)
 - [x] P6(2) 班级表单:现行体系课程 → 课程下拉 1 项 + 「正规课/假期课」账户选择器(getAllCoursesSimple 加 isDualAccount;编辑态 disabled);端到端 9/9
 - [x] P6(3) 学生课时页(students/[id] tab-class-hours):现行体系按「品类×账户」聚合(正规课/假期课);现行账户隐藏 FIFO 退课(引导走订单按期退);历史按 course 不变
-- [ ] (可选) getBalanceByDeliveryMode → accountType 分桶 + wechat-notification 余额通知
+- [x] (可选) getBalanceByDeliveryMode → accountType 分桶 + wechat-notification 余额通知 —— **P7.5 已覆盖**:getBalanceBuckets(class-hour-balance.service.ts:136)现行走 (rootCategoryId,accountType) 账户池单桶 / 历史走 rolling+seasonal 双桶;wechat-notification.service.ts 三处调用(274/636/678)已全切换
+- [x] 选班弹窗 period-class-picker-dialog —— **按设计不需账户改造**:它依赖 courseId、按 course+season 匹配 = 历史订单期路径;现行体系班级 courseId=null 不走它,走 P7.7「入班 dialog 按品类+账户聚合」(48698c4);符合 plan §3 抉择 E(现行入班真相源回归 ClassStudent、期 classId 弱化)
 
-## P7 测试
-- [ ] Vitest:纯函数 / 下单拆账户 / 扣课时隔离 / 退费 / fail-closed
-- [ ] Playwright dev:现行体系下单→选班→点名→退费 全链
-- [ ] 隔离回归(最高优):历史课程 8722+ 活跃课时行为 1:1 不变
-- [ ] 上线前置闸门:审计 SQL 命中现行品类 = 0
+## P7 测试 ✅ 完成（dev 全绿）
+- [x] Vitest 纯函数:account-type.test.ts（seasonToAccountType 全季节 + toAccountType + parseDualAccountWhitelist fail-closed 6 case）+ season.test.ts → 30/30
+- [x] Vitest 下单拆账户 / 扣课时隔离 / 退费:dual-account.test.ts P1/P2/P4 → 绿
+- [x] Vitest fail-closed:① 纯函数解析层 6 case ② 建班缺 accountType 抛错 ③ **新增集成层**——vi.spyOn 注入 isDualAccountRootCategory 抛错（模拟白名单损坏）→ generateClassHoursForOrder 整事务回滚、零脏数据。**用 spy 而非改全局 DB 白名单**：后者在 vitest 文件并行下会让其他读白名单的 integration 测试在损坏窗口期误失败（零副作用铁律，见 lessons）
+- [x] **隔离回归(最高优)**:**新增** 3 case——非白名单品类下单→单条 accountType=NULL（不拆账户、走老 courseId FIFO）+ deduct courseId 分支只扣历史不碰现行账户 + 反向 deduct 现行账户键只扣现行不碰历史。证明双账户改造对历史课程零侵入
+- [x] **上线前置闸门**:**新增** `scripts/verify-dual-account-gate.ts`（dev/prod 通用，部署前必跑）——活跃历史 ClassHour 命中现行品类=0。dev 通过 + **反盲点自证**：命中白名单总数 472（已归账 472 / 未归账 0），证明 JOIN 命中逻辑有效非「SQL 恒 0 假绿」
+- 验证总账:纯函数 30/30 + dual-account.test.ts 16/16（原 12 + 隔离回归 3 + fail-closed 1）+ 闸门 dev 通过；全量回归对比证明零新增失败（10 个 pre-existing RLS 并行失败与本次无关）
+- 注:Playwright 纯浏览器全链未单独建 spec —— 「下单→选班→点名→退费」逻辑层已被 dual-account.test.ts 端到端覆盖、入班 UI 由 verify-dual-account-enroll-dev.mjs 覆盖,边际价值低
 
 ## P8 prod(待用户确认)
 - [ ] 前置闸门审计 → migrate deploy → seed 白名单 → prod smoke

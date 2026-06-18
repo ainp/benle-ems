@@ -9,7 +9,7 @@
  * RLS：dev 已启用,测试体用 runWithRlsBypass(脚本/cron 同款)绕过 RLS WITH CHECK,
  *      service 内部 runScopedTx 读 ALS bypass 同样直通。
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { runScopedTx, runWithRlsBypass } from "@/lib/prisma-rls-context";
 import { createOrder } from "@/services/order-crud.service";
@@ -19,10 +19,11 @@ import { batchAttendance } from "@/services/schedule-attendance";
 import { createPeriodRefundRequest, approvePeriodRefund } from "@/services/finance-refund.service";
 import { previewTransfer } from "@/services/period-transfer.service";
 import { listPendingAttendances } from "@/services/remedial.service";
-import { getBalanceBuckets } from "@/services/class-hour-balance.service";
+import { getBalanceBuckets, deduct } from "@/services/class-hour-balance.service";
 import { getOrderById } from "@/services/order-query.service";
 import { getAllCoursesSimple } from "@/services/course-spu.service";
 import { ACCOUNT_TYPE } from "@/lib/account-type";
+import * as accountTypeMod from "@/lib/account-type";
 
 const inBypass = <T>(fn: () => Promise<T>): Promise<T> => runWithRlsBypass(fn);
 const SYS = { orgIds: [] as string[], orgScopeAll: true };
@@ -40,6 +41,11 @@ let regularClassId: string;
 let holidayClassId: string;
 const orderIds: string[] = [];
 const classIds: string[] = [];
+// 隔离回归(最高优)用:非白名单品类 → 历史路径(accountType=NULL,走老 courseId FIFO)
+let histCategoryId: string;
+let histCourseId: string;
+let histSkuId: string;
+let histClassHourId: string;
 
 beforeAll(async () => {
   await inBypass(async () => {
@@ -110,6 +116,13 @@ afterAll(async () => {
       await prisma.courseSku.delete({ where: { id: skuId } }).catch(() => {});
     }
     if (courseId) await prisma.course.delete({ where: { id: courseId } }).catch(() => {});
+    // 隔离回归造的历史品类数据(order 已随 orderIds 清理,这里清 sku/course/category)
+    if (histSkuId) {
+      await prisma.courseSkuPeriodTemplate.deleteMany({ where: { skuId: histSkuId } });
+      await prisma.courseSku.delete({ where: { id: histSkuId } }).catch(() => {});
+    }
+    if (histCourseId) await prisma.course.delete({ where: { id: histCourseId } }).catch(() => {});
+    if (histCategoryId) await prisma.courseCategory.delete({ where: { id: histCategoryId } }).catch(() => {});
     if (studentId) await prisma.student.delete({ where: { id: studentId } }).catch(() => {});
   });
 });
@@ -326,6 +339,134 @@ describe("P6(2) 课程列表 isDualAccount 标记(班级表单分流数据源)",
       const rolling = all.find((c) => c.id === "seed-course-rolling");
       expect(seasonal?.isDualAccount).toBe(true);
       expect(rolling?.isDualAccount).toBe(true);
+    });
+  }, 30000);
+});
+
+// ⚠️ 最高优:证明双账户改造对历史课程(accountType=NULL)零侵入 —— 行为与改造前 1:1 等价。
+describe("隔离回归(最高优):历史课程 accountType=NULL 行为不变,双账户改造零侵入", () => {
+  it("非白名单品类下单 → 单条 ClassHour、accountType=NULL(走老 courseId FIFO,不按 season 拆账户)", async () => {
+    await inBypass(async () => {
+      // 造一个不在白名单的历史顶级品类(parentId=null,模拟迁移【历史】品类)
+      const histCat = await prisma.courseCategory.create({ data: { name: `[${TAG}] 历史品类` } });
+      histCategoryId = histCat.id;
+      const histCourse = await prisma.course.create({ data: { name: `[${TAG}] 历史课`, categoryId: histCategoryId, status: 1 } });
+      histCourseId = histCourse.id;
+      const histSku = await prisma.courseSku.create({
+        data: {
+          courseId: histCourseId, name: `[${TAG}] 历史60课时春暑`, price: 600000, priceB: 600000,
+          period: 60, kind: "normal", seasonality: "seasonal",
+          periodTemplates: {
+            create: [
+              { seqNo: 1, allowedSeasons: "spring", periodHours: 30, tuition: 300000, tuitionB: 300000, textbookPrice: 0 },
+              { seqNo: 2, allowedSeasons: "summer", periodHours: 30, tuition: 300000, tuitionB: 300000, textbookPrice: 0 },
+            ],
+          },
+        },
+      });
+      histSkuId = histSku.id;
+
+      const order = await createOrder({
+        studentId, campusId,
+        items: [{
+          skuId: histSkuId, quantity: 1,
+          periods: [
+            { seqNo: 1, season: "spring", seasonYear: YEAR },
+            { seqNo: 2, season: "summer", seasonYear: YEAR },
+          ],
+        }],
+        goodsItems: [], discountPolicyIds: [], discountPolicyAmounts: {}, adjustPrice: 0, depositIds: [], transferIds: [],
+      }, { orgScope: SYS });
+      orderIds.push(order.id);
+      await runScopedTx(async (tx) => { await generateClassHoursForOrder(tx, order.id, "order", order.id); });
+
+      const chs = await prisma.classHour.findMany({ where: { orderId: order.id } });
+      // 历史路径:春+暑不拆账户 → 单条(对比现行体系 P1 同结构拆 2 条),accountType=NULL
+      expect(chs).toHaveLength(1);
+      expect(chs[0].accountType).toBeNull();   // 关键:NULL → 走老 courseId FIFO,不进双账户
+      expect(chs[0].courseId).toBe(histCourseId);
+      expect(chs[0].period).toBe(60);          // 60 课时整条,不按 season 拆
+      histClassHourId = chs[0].id;
+    });
+  }, 30000);
+
+  it("deduct 历史 courseId 分支 → 只扣历史课时;现行(英文戏剧)账户余额纹丝不动", async () => {
+    await inBypass(async () => {
+      // 快照现行账户余额(只验证不被历史 deduct 影响,不耦合绝对值)
+      const before = await prisma.classHour.aggregate({
+        where: { studentId, rootCategoryId: DRAMA_CAT, accountType: { not: null }, deprecated: false },
+        _sum: { periodRemains: true },
+      });
+      // 历史 deduct:不传 accountType → 按 courseId FIFO(改造前的老逻辑)
+      await runScopedTx(async (tx) => {
+        await deduct(tx, {
+          studentId, courseId: histCourseId, periods: 2,
+          entryType: "ADJUST_DEDUCT", sourceType: "test", sourceId: "iso-hist", orgScope: SYS,
+        });
+      });
+      const hist = await prisma.classHour.findUnique({ where: { id: histClassHourId } });
+      expect(hist!.periodRemains).toBe(58); // 60→58:历史 courseId FIFO 正常扣
+      const after = await prisma.classHour.aggregate({
+        where: { studentId, rootCategoryId: DRAMA_CAT, accountType: { not: null }, deprecated: false },
+        _sum: { periodRemains: true },
+      });
+      expect(after._sum.periodRemains).toBe(before._sum.periodRemains); // 现行账户完全不动(零侵入)
+    });
+  }, 30000);
+
+  it("反向:deduct 现行账户键 → 只扣现行正规账户;历史课时纹丝不动", async () => {
+    await inBypass(async () => {
+      const histBefore = (await prisma.classHour.findUnique({ where: { id: histClassHourId } }))!.periodRemains;
+      // 现行 deduct:传 (rootCategoryId, accountType) → 按账户池 FIFO(新逻辑)
+      await runScopedTx(async (tx) => {
+        await deduct(tx, {
+          studentId, courseId: null, rootCategoryId: DRAMA_CAT, accountType: ACCOUNT_TYPE.REGULAR, periods: 2,
+          entryType: "ADJUST_DEDUCT", sourceType: "test", sourceId: "iso-cur", orgScope: SYS,
+        });
+      });
+      const histAfter = (await prisma.classHour.findUnique({ where: { id: histClassHourId } }))!.periodRemains;
+      expect(histAfter).toBe(histBefore); // 历史课时不被现行账户 deduct 触碰
+    });
+  }, 30000);
+});
+
+// fail-closed(Codex medium):白名单运行时解析失败时,命中现行品类的下单必须拒绝,绝不退回老逻辑生成 accountType=NULL 脏数据。
+// 用 vi.spyOn 进程内 mock generator 直接依赖的 isDualAccountRootCategory 抛错(模拟白名单解析失败),
+// **不改全局 DB 白名单** —— 否则 vitest 文件并行时其他读白名单的 integration 测试会在损坏窗口期误失败(零副作用铁律)。
+describe("fail-closed 集成层:白名单解析失败 → 命中现行品类下单拒绝且零脏数据", () => {
+  it("isDualAccountRootCategory 抛错(模拟白名单损坏)→ generateClassHoursForOrder 整事务回滚、零 ClassHour", async () => {
+    await inBypass(async () => {
+      // createOrder 不读白名单(只建 Order/Item/Period);白名单只在 generator 打 accountType 时读
+      // skuId = 90课时春暑秋(3 模板),期数须 = 模板数 × 数量
+      const order = await createOrder({
+        studentId, campusId,
+        items: [{
+          skuId, quantity: 1,
+          periods: [
+            { seqNo: 1, season: "spring", seasonYear: YEAR },
+            { seqNo: 2, season: "summer", seasonYear: YEAR },
+            { seqNo: 3, season: "autumn", seasonYear: YEAR },
+          ],
+        }],
+        goodsItems: [], discountPolicyIds: [], discountPolicyAmounts: {}, adjustPrice: 0, depositIds: [], transferIds: [],
+      }, { orgScope: SYS });
+      orderIds.push(order.id);
+
+      // 注入「白名单解析失败」:generator line 70 调 isDualAccountRootCategory → 抛错 → 整单 fail-closed
+      const spy = vi
+        .spyOn(accountTypeMod, "isDualAccountRootCategory")
+        .mockRejectedValue(new Error("双账户白名单解析失败(fail-closed 测试注入)"));
+      try {
+        await expect(runScopedTx(async (tx) => {
+          await generateClassHoursForOrder(tx, order.id, "order", order.id);
+        })).rejects.toThrow();
+
+        // 关键:绝不退回老逻辑生成 accountType=NULL 脏数据(事务回滚 → 该订单零 ClassHour)
+        const chs = await prisma.classHour.findMany({ where: { orderId: order.id } });
+        expect(chs).toHaveLength(0);
+      } finally {
+        spy.mockRestore(); // 进程内、自动恢复,不污染同文件后续 / 其他文件
+      }
     });
   }, 30000);
 });
