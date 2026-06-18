@@ -3352,3 +3352,10 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 - **dev←prod 全量 data-only 重镜像 SOP**（dev schema 领先 prod 时的正确恢复，见 `scripts/remirror-dev-from-prod.sh`）：① 先整库 `pg_dump` 备份当前 dev 兜底（失败可回滚）② `pg_dump prod --data-only --exclude-table-data=public._prisma_migrations`（**data-only 保留 dev 领先的 schema**：双账户 accountType 列在 prod 不存在→COPY 用 prod 列清单→dev 多出列自动 NULL=正确历史态；**排除 _prisma_migrations** 否则 dev 会丢领先 migration 记录回退）③ dev 端单 psql session：`SET session_replication_role=replica;` → `TRUNCATE <除 _prisma_migrations 全表> CASCADE;` → `\i prod_data.sql` → reset（replica 禁 FK 触发器，COPY 顺序无关、循环 FK 警告无害）④ 校验关键表计数 == prod ⑤ db:check-drift 必须仍「无漂移」+ 双账户 migration 仍在 + accountType 全 NULL。
 - **db:check-drift 输出别被 `tail -8` 骗**：尾部固定打印 Prisma「update available / 修复方案」样板块，真实结论是中间的 `✅ schema.prisma 与 migrations/ 完全一致，无漂移`。判定要 grep 那行，别只看 tail。
 - **修复测试债（后续，非本次）**：给 9 个未包 bypass 的集成测试文件统一加 `runWithRlsBypass` 包裹（或 vitest globalSetup 注入 RLS bypass 上下文），让全量在 `ENABLE_RLS=true`（dev 真相）下能跑；afterAll 的 deleteMany 全部加 `if (id)` 守卫（#310 已对 dual-account 加，其余文件仍是裸的 = 下一颗雷）。
+
+### #312 — 「编辑不生效」类 bug 必须追到 service 的 update data 字段白名单 + 置空语义须显式 null（2026-06-17）
+背景：重设计课程分类 UI（折叠分组树），顺手把编辑父分类「按名字反查 id」改成「树遍历直接带 parent.id」，自以为修好了改父级。Codex stop-review 命中「分类编辑的父级更新仍不会生效」。根因有二，前端入口正确 ≠ 真落库：
+- **后端白名单式 spread 漏字段**：`updateCategory` 的 `data: { ...(input.name && {name}), ...(input.sort!==undefined && {sort}) }` **从来没有 parentId 分支** → 前端传了也被静默丢弃。**判定手法：修「改 X 不生效」必先 grep 到对应 service 的 `prisma.update({ data })`，确认该字段真的在 data 里**，别停在前端把值传出去就以为完事。
+- **置空语义被 JSON 吞掉**：前端 `parentId: catFormParentId || undefined`，移回顶级时变 `undefined`，`JSON.stringify` 直接删键 → 服务端连「置空」信号都收不到，无法区分「不改」与「改为 null」。**置空/解绑类字段必须传显式 `null`**（且该路由不能走只认 `string|undefined` 的 zod，否则 null 被拒——本例 POST 走 createCategorySchema 故仍传 undefined，PUT 不走校验故传 null，两路分开）。
+- **两级层级树的 update 要带完整性守卫**（DBA 视角）：① 父级不能是自身 ② 目标父级必须是顶级（parentId=null，防 3 级）③ 自身已有子分类则不可再降为子级（防 3 级）。这三条守住后天然无环。
+- **回归测试要测「改父级」本身**：建 A/B 两顶级 + 子 X，PUT 改 X.parentId A→B 后**重新 GET 树断言 X 现在 B.children 里**（不是只断言 PUT 返回 200——原 bug 下 PUT 也返回 200，只是没改）。验证脚本 `scripts/verify-course-category-ui-dev.mjs` G 段 24/24 全绿。

@@ -1,16 +1,14 @@
 "use client";
-import { Layers } from "lucide-react";
+import { Layers, Plus, Pencil, Trash2 } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
 
 import { useEffect, useState, useCallback } from "react";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
-import {
-  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
-} from "@/components/ui/table";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
@@ -99,52 +97,53 @@ export function CoursesLevelSection() {
 
   return (
     <div className="shrink-0 space-y-3">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-medium">课程级别</h3>
-        <Button size="sm" onClick={openCreate}>新增级别</Button>
+        <Button size="sm" onClick={openCreate}>
+          <Plus className="h-4 w-4" />新增级别
+        </Button>
       </div>
-      <div className="rounded-lg border overflow-y-auto" style={{ maxHeight: "240px" }}>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-24">排序</TableHead>
-              <TableHead>名称</TableHead>
-              <TableHead className="w-24">状态</TableHead>
-              <TableHead>备注</TableHead>
-              <TableHead className="w-40">操作</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {levels.length === 0 ? (
-              <TableRow><TableCell colSpan={5} className="p-0"><EmptyState size="sm" icon={Layers} title="暂无级别" /></TableCell></TableRow>
-            ) : levels.map((lv) => (
-              <TableRow key={lv.id}>
-                <TableCell>{lv.sort}</TableCell>
-                <TableCell className="font-medium">{lv.value}</TableCell>
-                <TableCell>
-                  <button
-                    type="button"
-                    onClick={() => toggleStatus(lv)}
-                    className="cursor-pointer"
-                    title={lv.status === 1 ? "点击停用" : "点击启用"}
-                  >
-                    <Badge variant={lv.status === 1 ? "default" : "secondary"}>
-                      {lv.status === 1 ? "启用" : "停用"}
-                    </Badge>
-                  </button>
-                </TableCell>
-                <TableCell className="text-muted-foreground text-sm">{lv.remark || "-"}</TableCell>
-                <TableCell>
-                  <div className="flex gap-1">
-                    <Button variant="ghost" size="sm" onClick={() => openEdit(lv)}>编辑</Button>
-                    <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => setDeleteTarget(lv)}>删除</Button>
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+
+      <div className="max-h-[60vh] divide-y overflow-y-auto rounded-lg border">
+        {levels.length === 0 ? (
+          <EmptyState size="sm" icon={Layers} title="暂无级别" />
+        ) : (
+          levels.map((lv) => (
+            <div
+              key={lv.id}
+              className="group/row flex items-center gap-3 px-3 py-2 transition-colors hover:bg-accent/60"
+            >
+              <span className="inline-flex shrink-0 items-center rounded-md border bg-muted/50 px-2 py-0.5 font-mono text-xs font-medium">
+                {lv.value}
+              </span>
+              <button
+                type="button"
+                onClick={() => toggleStatus(lv)}
+                className="shrink-0 cursor-pointer"
+                title={lv.status === 1 ? "点击停用" : "点击启用"}
+              >
+                <Badge variant={lv.status === 1 ? "success" : "secondary"}>
+                  {lv.status === 1 ? "启用" : "停用"}
+                </Badge>
+              </button>
+              <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+                {lv.remark || ""}
+              </span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">排序 {lv.sort}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                <LevelAction title="编辑" icon={Pencil} onClick={() => openEdit(lv)} />
+                <LevelAction title="删除" icon={Trash2} destructive onClick={() => setDeleteTarget(lv)} />
+              </div>
+            </div>
+          ))
+        )}
       </div>
+
+      {levels.length > 0 && (
+        <div className="px-1 text-right text-xs text-muted-foreground tabular-nums">
+          共 {levels.length} 个级别
+        </div>
+      )}
 
       <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm(); }}>
         <DialogContent>
@@ -190,5 +189,31 @@ export function CoursesLevelSection() {
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+/** 行内操作：默认低调（muted），hover 行时升亮，与课程分类一致。 */
+function LevelAction({
+  title, icon: Icon, onClick, destructive,
+}: {
+  title: string;
+  icon: typeof Plus;
+  onClick: () => void;
+  destructive?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onClick={onClick}
+      className={cn(
+        "flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/70 transition-colors",
+        "hover:bg-background focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        destructive ? "hover:text-destructive" : "hover:text-foreground",
+      )}
+    >
+      <Icon className="h-4 w-4" />
+    </button>
   );
 }
