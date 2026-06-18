@@ -50,6 +50,8 @@ const PHASES: PhaseDef[] = [
   { id: "05_referrals",    desc: "转介绍记录",              deps: ["01_org_campus", "03_students"] },
   { id: "06_products",     desc: "商品/课程/SKU（平台级）",  deps: [], classB: true,
     prep: "旧库产品无 dept 字段=平台全局，06_products 迁全量目录；新校区默认复用（organizationId=null 共享），仅加盟需独立 SKU 时才设 organizationId" },
+  // 双账户白名单 seed：普通阶段（非平台级，否则被默认跳过）。无 idmap、幂等，每次校区迁移重 seed 全局白名单。
+  { id: "06n_dual_account_whitelist", desc: "双账户白名单 seed（【历史】品类→正规/假期）", deps: ["06_products"] },
   { id: "06c_classrooms",  desc: "教室",                   deps: ["01_org_campus"] },
   { id: "05_orders",       desc: "订单/订单项/期",          deps: ["01_org_campus", "02_users", "03_students", "04_marketing", "06_products"] },
   { id: "06_payments",     desc: "支付/定金",              deps: ["01_org_campus", "03_students", "05_orders"] },

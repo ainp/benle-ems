@@ -40,13 +40,15 @@ function encodeCourseValue(courseId: string, season: string | null, seasonYear: 
   return courseId;
 }
 
-function decodeCourseValue(value: string): { courseId: string; season: string | null; seasonYear: number | null } {
-  if (!value) return { courseId: "", season: null, seasonYear: null };
+function decodeCourseValue(value: string): { courseId: string; categoryId: string | null; season: string | null; seasonYear: number | null } {
+  if (!value) return { courseId: "", categoryId: null, season: null, seasonYear: null };
+  // 现行体系:cat|<顶级品类id>(班级绑品类,不绑具体子课程)
+  if (value.startsWith("cat|")) return { courseId: "", categoryId: value.slice(4), season: null, seasonYear: null };
   const parts = value.split(SEP);
   if (parts.length === 3) {
-    return { courseId: parts[0], season: parts[1], seasonYear: parseInt(parts[2], 10) };
+    return { courseId: parts[0], categoryId: null, season: parts[1], seasonYear: parseInt(parts[2], 10) };
   }
-  return { courseId: parts[0], season: null, seasonYear: null };
+  return { courseId: parts[0], categoryId: null, season: null, seasonYear: null };
 }
 
 // 班级创建/编辑弹窗的属性
@@ -70,6 +72,10 @@ interface ClassDialogProps {
   onClassSeasonChange: (v: string | null) => void;
   classSeasonYear: number | null;
   onClassSeasonYearChange: (v: number | null) => void;
+  classAccountType: string | null;
+  onClassAccountTypeChange: (v: string | null) => void;
+  classCategoryId: string;
+  onClassCategoryIdChange: (v: string) => void;
   classDeduct: string;
   onClassDeductChange: (v: string) => void;
   classTeacherDeduct: string;
@@ -97,6 +103,8 @@ export function ClassDialog({
   classCourseId, onClassCourseIdChange,
   classSeason, onClassSeasonChange,
   classSeasonYear, onClassSeasonYearChange,
+  classAccountType, onClassAccountTypeChange,
+  classCategoryId, onClassCategoryIdChange,
   classDeduct, onClassDeductChange,
   classTeacherDeduct, onClassTeacherDeductChange,
   classLevel, onClassLevelChange,
@@ -122,61 +130,63 @@ export function ClassDialog({
   }
 
   const currentValue = useMemo(
-    () => encodeCourseValue(classCourseId, classSeason, classSeasonYear),
-    [classCourseId, classSeason, classSeasonYear],
+    () => (classCategoryId ? `cat|${classCategoryId}` : encodeCourseValue(classCourseId, classSeason, classSeasonYear)),
+    [classCategoryId, classCourseId, classSeason, classSeasonYear],
   );
 
-  // 笛卡尔积展开课程下拉：rolling=1 项；seasonal=4 季×3 学年=12 项
-  // 编辑模式下若当前 (courseId, season, seasonYear) 不在 ±1 学年候选中，兜底插到首位带「（当前）」后缀
+  // 课程下拉：现行体系折叠为「品类」项(英文戏剧课程,班级绑品类+账户不绑子课程);
+  //          历史 rolling=1 项 / seasonal=季×学年笛卡尔积
   const courseOptions = useMemo(() => {
     const seasonYearCandidates = getSeasonYearCandidates();
-    const opts: { value: string; label: string; courseId: string; season: string | null; seasonYear: number | null }[] = [];
+    const opts: { value: string; label: string }[] = [];
+    // 现行体系:按顶级品类去重,只列品类
+    const dualCats = new Map<string, string>();
     for (const c of courses) {
+      if (c.isDualAccount) {
+        const topId = c.category?.parentId ?? c.categoryId ?? c.id;
+        const topName = c.category?.name ?? c.name;
+        if (topId) dualCats.set(topId, topName);
+      }
+    }
+    for (const [catId, catName] of dualCats) {
+      opts.push({ value: `cat|${catId}`, label: catName });
+    }
+    // 历史 course
+    for (const c of courses) {
+      if (c.isDualAccount) continue;
       if (getCourseDeliveryMode(c) === SEASONALITY.ROLLING) {
-        opts.push({
-          value: encodeCourseValue(c.id, null, null),
-          label: c.name,
-          courseId: c.id,
-          season: null,
-          seasonYear: null,
-        });
+        opts.push({ value: encodeCourseValue(c.id, null, null), label: c.name });
       } else {
         for (const year of seasonYearCandidates) {
           for (const s of SEASONS) {
-            opts.push({
-              value: encodeCourseValue(c.id, s, year),
-              label: `${c.name} · ${year}${SEASON_LABELS[s as Season]}`,
-              courseId: c.id,
-              season: s,
-              seasonYear: year,
-            });
+            opts.push({ value: encodeCourseValue(c.id, s, year), label: `${c.name} · ${year}${SEASON_LABELS[s as Season]}` });
           }
         }
       }
     }
+    // 编辑兜底:当前值不在候选中(品类被下架/季节超范围)
     if (currentValue && !opts.some((o) => o.value === currentValue)) {
-      const courseRow = courses.find((c) => c.id === classCourseId);
-      if (courseRow) {
-        const seasonLabel = classSeason && classSeasonYear != null
-          ? ` · ${classSeasonYear}${SEASON_LABELS[classSeason as Season] ?? classSeason}`
-          : "";
-        opts.unshift({
-          value: currentValue,
-          label: `${courseRow.name}${seasonLabel}（当前）`,
-          courseId: classCourseId,
-          season: classSeason,
-          seasonYear: classSeasonYear,
-        });
+      if (classCategoryId) {
+        opts.unshift({ value: currentValue, label: "（当前品类）" });
+      } else {
+        const courseRow = courses.find((c) => c.id === classCourseId);
+        if (courseRow) {
+          const seasonLabel = classSeason && classSeasonYear != null
+            ? ` · ${classSeasonYear}${SEASON_LABELS[classSeason as Season] ?? classSeason}`
+            : "";
+          opts.unshift({ value: currentValue, label: `${courseRow.name}${seasonLabel}（当前）` });
+        }
       }
     }
     return opts;
-  }, [courses, currentValue, classCourseId, classSeason, classSeasonYear]);
+  }, [courses, currentValue, classCategoryId, classCourseId, classSeason, classSeasonYear]);
 
   function handleCourseChange(value: string) {
-    const decoded = decodeCourseValue(value);
-    onClassCourseIdChange(decoded.courseId);
-    onClassSeasonChange(decoded.season);
-    onClassSeasonYearChange(decoded.seasonYear);
+    const d = decodeCourseValue(value);
+    onClassCategoryIdChange(d.categoryId ?? "");
+    onClassCourseIdChange(d.courseId);
+    onClassSeasonChange(d.season);
+    onClassSeasonYearChange(d.seasonYear);
   }
 
   return (
@@ -208,7 +218,7 @@ export function ClassDialog({
             <div className="space-y-2">
               <label className="text-sm font-medium">课程 *</label>
               <Select value={currentValue} onValueChange={handleCourseChange}>
-                <SelectTrigger><SelectValue placeholder="选择课程（旧体系含季节学年）" /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder="选择课程 / 品类" /></SelectTrigger>
                 <SelectContent>
                   {courseOptions.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
@@ -217,6 +227,24 @@ export function ClassDialog({
               </Select>
             </div>
           </div>
+
+          {/* 课时账户类型(仅现行体系课程显示,替代季节学年) */}
+          {(() => {
+            if (!classCategoryId) return null; // 选了现行品类才显示账户选择器
+            return (
+              <div className="space-y-2">
+                <label className="text-sm font-medium">课时账户类型 *</label>
+                <Select value={classAccountType ?? ""} onValueChange={onClassAccountTypeChange} disabled={!!editClass}>
+                  <SelectTrigger><SelectValue placeholder="选择正规课 / 假期课" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="regular">正规课账户（春/秋/不分季节）</SelectItem>
+                    <SelectItem value="holiday">假期课账户（暑/寒）</SelectItem>
+                  </SelectContent>
+                </Select>
+                {editClass && <p className="text-xs text-muted-foreground">账户类型建班时已定，不可修改</p>}
+              </div>
+            );
+          })()}
 
           {/* 教室 + 级别 */}
           <div className="grid grid-cols-2 gap-4">

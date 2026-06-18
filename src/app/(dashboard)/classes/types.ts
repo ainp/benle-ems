@@ -26,7 +26,8 @@ export interface ClassRow {
   endTime: string | null;
   createdBy: string | null;
   campus: { id: string; name: string };
-  course: { id: string; name: string } | null;
+  accountType: string | null;
+  course: { id: string; name: string; category?: { name: string } | null } | null;
   category: { id: string; name: string } | null;
   classroom: { id: string; name: string } | null;
   teachers: { id: string; type: number; user: { id: string; nickname: string } }[];
@@ -48,5 +49,10 @@ export interface CourseOption {
   name: string;
   // 后端 getAllCoursesSimple 已返回；用于前端判定 rolling/seasonal 并做笛卡尔积展开
   skus?: { seasonality?: string | null }[];
+  // 现行体系(双账户)标记：true=选「正规课/假期课」账户;false/缺=历史走季节笛卡尔积
+  isDualAccount?: boolean;
+  // 现行体系折叠品类用(getAllCoursesSimple 返回)
+  categoryId?: string;
+  category?: { id: string; name: string; parentId: string | null } | null;
 }
 export interface CampusOption { id: string; name: string }

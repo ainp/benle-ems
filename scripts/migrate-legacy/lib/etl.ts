@@ -186,6 +186,9 @@ type IdMapData = Record<string, Record<string, string>>; // { table: { oldId: ne
  * 下游 loadFrom 这些阶段时强制无后缀，避免按校区后缀找不到（各校区共用同一套 spu/sku 映射）。
  * 编排器 migrate-campus.ts 的 idmapExists 预检亦复用此集合，保持一致。
  */
+// ⚠️ PLATFORM_PHASES 成员被 migrate-campus【默认跳过】（catalog 归 seed 单一真相源，prod 不重迁）。
+// 06n_dual_account_whitelist 不可入此集 —— 它必须在每次校区迁移都执行以 seed 全局白名单，
+// 入集会导致默认不跑 → 双账户对迁移数据静默不激活（Codex stop-review 抓出）。06n 作普通阶段、无 idmap、幂等。
 export const PLATFORM_PHASES = new Set<string>(["06_products"]);
 
 export class IdMapStore {

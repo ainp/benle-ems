@@ -13,6 +13,11 @@
  *   → season=null + year=YYYY（rolling 语义）。新系统 Class.season/OrderItemPeriod.season
  *   对 rolling 本就是 null，口径自洽。
  */
+// season → accountType（正规/假期）纯函数：迁移归账复用应用层单一实现，杜绝口径副本。
+// account-type-constants.ts 是 client-safe 纯函数、零 prisma 依赖，可安全被迁移脚本 import
+// （tsx 相对 import src 已有先例：03_students.ts → ../../src/lib/school-class-normalize）。
+export { seasonToAccountType } from "../../../src/lib/account-type-constants";
+
 export function parseSeasonTag(tag: string | null): { season: string | null; year: number | null } {
   if (!tag) return { season: null, year: null };
   const m = String(tag).match(/(\d{4})/);

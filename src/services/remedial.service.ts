@@ -10,6 +10,7 @@ import type {
 } from "@/schemas/class";
 import { Prisma } from "@prisma/client";
 import * as Balance from "./class-hour-balance.service";
+import { resolveRootCategoryId, toAccountType } from "@/lib/account-type";
 import { sendRemedialCompleteNotification } from "./wechat-notification.service";
 
 const ERR_SAME_CLASS = "插班补课不可选学生原班的排课";
@@ -358,7 +359,7 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
           endTime: true,
           deduct: true,
           class: {
-            select: { id: true, name: true, courseId: true },
+            select: { id: true, name: true, courseId: true, accountType: true, categoryId: true },
           },
         },
       },
@@ -372,24 +373,43 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
   const byId = new Map(pageData.map((a) => [a.id, a]));
   const paged = pageIds.map((id) => byId.get(id)).filter((a) => a !== undefined);
 
-  // 附带每个学生该课程当前总剩余课时（用于前端校验是否够扣）
-  const balanceKeys = new Map<string, { studentId: string; courseId: string }>();
+  // 现行体系班级 courseId=null,按账户键(品类+账户)查余额;历史按 courseId。
+  // 预解析每个班级的 rootCategoryId(现行体系一次),避免循环内重复查 category
+  const classAccountCache = new Map<string, { accountType: ReturnType<typeof toAccountType>; rootCategoryId: string | null }>();
   for (const a of paged) {
-    const courseId = a.schedule.class.courseId;
-    if (!courseId) continue;
-    const key = `${a.studentId}|${courseId}`;
-    if (!balanceKeys.has(key)) {
-      balanceKeys.set(key, { studentId: a.studentId, courseId });
-    }
+    const cls = a.schedule.class;
+    if (classAccountCache.has(cls.id)) continue;
+    const at = toAccountType(cls.accountType);
+    classAccountCache.set(cls.id, {
+      accountType: at,
+      rootCategoryId: at ? await resolveRootCategoryId(cls.categoryId, prisma) : null,
+    });
+  }
+
+  // 附带每个学生当前余额(账户键唯一化:现行=studentId|rootCat|account;历史=studentId|courseId)
+  const balanceKeys = new Map<string, { studentId: string; courseId: string | null; accountType: ReturnType<typeof toAccountType>; rootCategoryId: string | null }>();
+  for (const a of paged) {
+    const cls = a.schedule.class;
+    const acct = classAccountCache.get(cls.id)!;
+    const key = acct.accountType
+      ? `${a.studentId}|${acct.rootCategoryId}|${acct.accountType}`
+      : (cls.courseId ? `${a.studentId}|${cls.courseId}` : null);
+    if (!key || balanceKeys.has(key)) continue;
+    balanceKeys.set(key, { studentId: a.studentId, courseId: cls.courseId, accountType: acct.accountType, rootCategoryId: acct.rootCategoryId });
   }
   const balances = new Map<string, number>();
-  for (const [key, { studentId, courseId }] of balanceKeys) {
-    const b = await Balance.getBalance(prisma, studentId, courseId, orgScope);
+  for (const [key, k] of balanceKeys) {
+    const b = await Balance.getBalance(prisma, k.studentId, k.courseId, orgScope,
+      k.accountType ? { rootCategoryId: k.rootCategoryId, accountType: k.accountType } : undefined);
     balances.set(key, b.totalRemains);
   }
 
   const enriched = paged.map((a) => {
-    const courseId = a.schedule.class.courseId;
+    const cls = a.schedule.class;
+    const acct = classAccountCache.get(cls.id)!;
+    const balKey = acct.accountType
+      ? `${a.studentId}|${acct.rootCategoryId}|${acct.accountType}`
+      : (cls.courseId ? `${a.studentId}|${cls.courseId}` : null);
     const origDeduct = a.schedule.deduct;
     const sumRemedied = a.remedials.reduce(
       (s, r) => s + effectiveDeduct(r.deduct, origDeduct), 0
@@ -401,7 +421,7 @@ export async function listPendingAttendances(query: PendingRemedialQueryInput, o
       status: a.status,
       createdAt: a.createdAt,
       schedule: a.schedule,
-      remainPeriods: courseId ? (balances.get(`${a.studentId}|${courseId}`) ?? 0) : 0,
+      remainPeriods: balKey ? (balances.get(balKey) ?? 0) : 0,
       origDeduct,
       sumRemedied,
     };
@@ -438,12 +458,16 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput, orgSc
     // 入口守卫：目标排课必须在可见 org（Schedule 有直列）
     const targetSchedule = await tx.schedule.findFirst({
       where: withOrgScope({ id: input.scheduleId }, orgScope),
-      select: { id: true, status: true, campusId: true, deduct: true, classId: true, class: { select: { courseId: true } } },
+      select: { id: true, status: true, campusId: true, deduct: true, classId: true, class: { select: { courseId: true, accountType: true, categoryId: true } } },
     });
     if (!targetSchedule) throw new Error("目标排课不存在");
     if (targetSchedule.status !== 0) throw new Error("目标排课不在未开始状态");
     const targetCourseId = targetSchedule.class.courseId;
-    if (!targetCourseId) throw new Error("目标排课所属班级未绑定课程");
+    // 现行体系班级:绑品类+账户(courseId 留空),按账户键校验余额;历史:按 courseId
+    const targetAccountType = toAccountType(targetSchedule.class.accountType);
+    if (!targetAccountType && !targetCourseId) throw new Error("目标排课所属班级未绑定课程");
+    const targetRootCat = targetAccountType ? await resolveRootCategoryId(targetSchedule.class.categoryId, tx) : null;
+    const targetAccountKey = targetAccountType ? { rootCategoryId: targetRootCat, accountType: targetAccountType } : undefined;
 
     // 入口守卫：考勤记录 withOrgScope 过滤——跨 org 考勤被排除后 count 不匹配直接抛错
     const attendances = await tx.attendance.findMany({
@@ -488,7 +512,7 @@ export async function batchCreateRemedial(input: BatchCreateRemedialInput, orgSc
     const insufficient: string[] = [];
     for (const a of attendances) {
       const remedialDeduct = recordDeducts.get(a.id)!;
-      const b = await Balance.getBalance(tx, a.studentId, targetCourseId, orgScope);
+      const b = await Balance.getBalance(tx, a.studentId, targetCourseId, orgScope, targetAccountKey);
       if (b.totalRemains < remedialDeduct) {
         const stu = await tx.student.findUnique({ where: { id: a.studentId }, select: { name: true } });
         insufficient.push(`${stu?.name ?? a.studentId}（剩 ${b.totalRemains} / 需 ${remedialDeduct}）`);

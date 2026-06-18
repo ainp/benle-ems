@@ -135,6 +135,7 @@ export async function getOrderById(id: string, orgScope: OrgScopeInput) {
           periodRemains: true,
           tuition: true,
           tuitionRemains: true,
+          accountType: true,
         },
       },
       payment: {

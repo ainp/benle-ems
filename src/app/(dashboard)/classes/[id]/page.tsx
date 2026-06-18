@@ -13,6 +13,7 @@ import { usePaginatedFetch, useMutation } from "@/hooks/use-fetch";
 import { toast } from "sonner";
 import { DepartedUserCell } from "@/components/departed-user-cell";
 import { formatSeasonBadge } from "@/lib/course-mode";
+import { toAccountType, ACCOUNT_TYPE_LABELS } from "@/lib/account-type-constants";
 import type { ClassDetail, ScheduleRow, RemedialRow } from "./class-detail-types";
 import { SCHEDULE_STATUS, CLASS_STATUS, REMEDIAL_STATUS, REMEDIAL_TYPE } from "./class-detail-types";
 import { ScheduleCreateDialog } from "./schedule-create-dialog";
@@ -152,16 +153,31 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
           { label: "校区", value: cls.campus.name },
           {
             label: "课程",
-            value: cls.course ? (
-              <span className="inline-flex items-center gap-1.5">
-                <span>{cls.course.name}</span>
-                {cls.season && cls.seasonYear != null && (
-                  <Badge variant="outline" className="text-[10px] px-1.5">
-                    {formatSeasonBadge(cls.season, cls.seasonYear)}
-                  </Badge>
-                )}
-              </span>
-            ) : "-",
+            value: (() => {
+              const acct = toAccountType(cls.accountType);
+              // 现行体系：班级绑顶级品类 + 账户类型（正规课/假期课）
+              if (acct && cls.category) {
+                return (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{cls.category.name}</span>
+                    <Badge className="text-[10px] px-1.5 bg-sky-600 hover:bg-sky-600">
+                      {ACCOUNT_TYPE_LABELS[acct]}
+                    </Badge>
+                  </span>
+                );
+              }
+              // 历史课程：course + 季节学年
+              return cls.course ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{cls.course.name}</span>
+                  {cls.season && cls.seasonYear != null && (
+                    <Badge variant="outline" className="text-[10px] px-1.5">
+                      {formatSeasonBadge(cls.season, cls.seasonYear)}
+                    </Badge>
+                  )}
+                </span>
+              ) : "-";
+            })(),
           },
           { label: "教师", value: cls.teachers.map((t) => `${t.user.nickname}(${t.type === 1 ? "主讲" : "助教"})`).join("、") || "-" },
           { label: "扣课时 / 教师课时 / 总课时 / 最大人数", value: `${cls.deduct}节 / ${cls.teacherDeduct}节 / ${cls.totalPeriod}节 / ${cls.maxStudent}人` },
@@ -337,7 +353,19 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
         </TabsContent>
 
         <TabsContent value="students">
-          <StudentList classId={id} campusId={cls?.campus.id || ""} maxStudent={cls?.maxStudent || 0} deduct={cls?.deduct || 0} courseId={cls?.course?.id || ""} courseName={cls?.course?.name || ""} season={cls.season} seasonYear={cls.seasonYear} />
+          <StudentList
+            classId={id}
+            campusId={cls?.campus.id || ""}
+            maxStudent={cls?.maxStudent || 0}
+            deduct={cls?.deduct || 0}
+            courseId={cls?.course?.id || ""}
+            courseName={cls?.course?.name || ""}
+            season={cls.season}
+            seasonYear={cls.seasonYear}
+            categoryId={cls.category?.id ?? null}
+            accountType={cls.accountType}
+            accountLabel={(() => { const a = toAccountType(cls.accountType); return a ? ACCOUNT_TYPE_LABELS[a] : null; })()}
+          />
         </TabsContent>
 
         <TabsContent value="homeworks">

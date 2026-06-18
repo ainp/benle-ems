@@ -21,6 +21,7 @@ export interface ClassDetail {
   campus: { id: string; name: string };
   course: { id: string; name: string } | null;
   category: { id: string; name: string } | null;
+  accountType: string | null;
   classroom: { id: string; name: string } | null;
   teachers: {
     id: string;

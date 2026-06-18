@@ -10,10 +10,30 @@
 
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { SEASONALITY, type DeliveryMode } from "@/lib/course-mode";
+import type { AccountType } from "@/lib/account-type";
 import type { OrgScopeInput } from "@/lib/org-scope";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 type Client = TxClient | PrismaClient;
+
+/**
+ * 账户键 where 片段(双账户模型):
+ * - 现行体系(accountType 非空)→ 按 (rootCategoryId, accountType) 聚合,跨 courseId 池化(正规/假期各一池)
+ * - 历史(accountType 空)→ 按 courseId(原逻辑,一行不变)
+ */
+export function buildAccountWhere(p: {
+  courseId?: string | null;
+  rootCategoryId?: string | null;
+  accountType?: AccountType | null;
+}): Record<string, unknown> {
+  if (p.accountType) {
+    if (!p.rootCategoryId) {
+      throw new Error("[dual-account] 现行体系账户键缺少 rootCategoryId（accountType 非空时必填，防跨品类误扣）");
+    }
+    return { rootCategoryId: p.rootCategoryId, accountType: p.accountType };
+  }
+  return { courseId: p.courseId ?? undefined };
+}
 
 /**
  * 纵深防御：给 ClassHour where 注入 organizationId 过滤。
@@ -97,16 +117,60 @@ export async function getBalanceByDeliveryMode(
   return result;
 }
 
+/** 余额桶（低课时通知分桶用）：现行体系按账户(regular/holiday)、历史按形态(rolling/seasonal） */
+export type BalanceBucket = { key: string; label: string; totalRemains: number };
+
+const BALANCE_BUCKET_LABEL: Record<string, string> = {
+  [SEASONALITY.ROLLING]: "滚动班",
+  [SEASONALITY.SEASONAL]: "春秋寒暑班",
+  regular: "正规课",
+  holiday: "假期课",
+};
+
+/**
+ * 统一余额分桶（低课时提醒用）：
+ * - 现行体系(source.accountType 非空)→ 按 (studentId, rootCategoryId, accountType) 账户池聚合,返回单桶
+ *   （现行班级 courseId=null，必须按账户键查；按 courseId 查会漏掉同账户其他子课程的课时 → 口径偏小）
+ * - 历史(accountType 空)→ 按 courseId + sku.seasonality 分 rolling/seasonal 双桶（原逻辑）
+ */
+export async function getBalanceBuckets(
+  client: Client,
+  studentId: string,
+  source: { courseId: string | null; accountType?: AccountType | null; rootCategoryId?: string | null },
+  orgScope?: OrgScopeInput,
+): Promise<BalanceBucket[]> {
+  if (source.accountType) {
+    const agg = await client.classHour.aggregate({
+      where: applyOrgScope({
+        studentId,
+        rootCategoryId: source.rootCategoryId ?? undefined,
+        accountType: source.accountType,
+        deprecated: false,
+      }, orgScope),
+      _sum: { periodRemains: true },
+    });
+    return [{ key: source.accountType, label: BALANCE_BUCKET_LABEL[source.accountType] ?? source.accountType, totalRemains: agg._sum.periodRemains ?? 0 }];
+  }
+  const dm = await getBalanceByDeliveryMode(client, studentId, source.courseId, orgScope);
+  return [
+    { key: SEASONALITY.ROLLING, label: BALANCE_BUCKET_LABEL[SEASONALITY.ROLLING], totalRemains: dm[SEASONALITY.ROLLING].totalRemains },
+    { key: SEASONALITY.SEASONAL, label: BALANCE_BUCKET_LABEL[SEASONALITY.SEASONAL], totalRemains: dm[SEASONALITY.SEASONAL].totalRemains },
+  ];
+}
+
 /** 查询学生某课程的总余额 + 各记录明细（FIFO 排序） */
 export async function getBalance(
   client: Client,
   studentId: string,
   courseId: string | null,
   orgScope?: OrgScopeInput,
+  accountKey?: { rootCategoryId?: string | null; accountType?: AccountType | null },
 ): Promise<BalanceSummary> {
   const where: Prisma.ClassHourWhereInput = applyOrgScope({
     studentId,
-    courseId: courseId ?? undefined,
+    ...(accountKey?.accountType
+      ? buildAccountWhere({ rootCategoryId: accountKey.rootCategoryId, accountType: accountKey.accountType })
+      : { courseId: courseId ?? undefined }),
     deprecated: false,
   }, orgScope);
   const records = await client.classHour.findMany({
@@ -138,8 +202,9 @@ export async function check(
   courseId: string | null,
   requiredPeriods: number,
   orgScope?: OrgScopeInput,
+  accountKey?: { rootCategoryId?: string | null; accountType?: AccountType | null },
 ): Promise<boolean> {
-  const { totalRemains } = await getBalance(client, studentId, courseId, orgScope);
+  const { totalRemains } = await getBalance(client, studentId, courseId, orgScope, accountKey);
   return totalRemains >= requiredPeriods;
 }
 
@@ -163,11 +228,14 @@ export async function deduct(
     description?: string;
     operatorId?: string;
     allowPartial?: boolean;
+    /** 现行体系账户键:传 accountType(+rootCategoryId)则按账户池 FIFO;不传则按 courseId(历史) */
+    rootCategoryId?: string | null;
+    accountType?: AccountType | null;
     /** 纵深防御：传入则强制只扣可见 org 的 ClassHour（fail-closed）；不传=系统级 */
     orgScope?: OrgScopeInput;
   },
 ): Promise<DeductResult> {
-  const { studentId, courseId, periods, entryType, sourceType, sourceId, description, operatorId, allowPartial, orgScope } = params;
+  const { studentId, courseId, periods, entryType, sourceType, sourceId, description, operatorId, allowPartial, rootCategoryId, accountType, orgScope } = params;
 
   if (periods <= 0) {
     return {
@@ -182,7 +250,7 @@ export async function deduct(
   const records = await tx.classHour.findMany({
     where: applyOrgScope({
       studentId,
-      courseId: courseId ?? undefined,
+      ...buildAccountWhere({ courseId, rootCategoryId, accountType }),
       deprecated: false,
       periodRemains: { gt: 0 },
     }, orgScope),

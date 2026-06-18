@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { periodRefundRequestSchema } from "@/schemas/finance";
 import * as Balance from "./class-hour-balance.service";
 import { recycleUnconsumedClassHours } from "./class-hour-generator";
+import { seasonToAccountType } from "@/lib/account-type";
 import { detachStudentFromClassIfNoActivePeriod } from "@/lib/class-student-helpers";
 import { upsertRefundDoc, fireSearchSync, fireRefundSync as fireRefund } from "./search.service";
 import { resolveRefundOrgIdInTx } from "@/lib/prisma-org-extension";
@@ -1147,11 +1148,11 @@ export async function approvePeriodRefund(
     const plan = normalizedPlan;
 
     // 第一遍：并发安全校验（refundedAt 未变 + consumedHours 未变）
-    const liveStates = new Map<string, { orderItemId: string; consumedHours: number; periodHours: number; tuition: number; textbookPaid: number; classId: string | null; textbookRevenueRecognized: boolean }>();
+    const liveStates = new Map<string, { orderItemId: string; season: string | null; consumedHours: number; periodHours: number; tuition: number; textbookPaid: number; classId: string | null; textbookRevenueRecognized: boolean }>();
     for (const p of plan.perPeriod) {
       const cur = await tx.orderItemPeriod.findUnique({
         where: { id: p.orderItemPeriodId },
-        select: { orderItemId: true, consumedHours: true, periodHours: true, tuition: true, textbookPaid: true, refundedAt: true, classId: true, textbookRevenueRecognized: true },
+        select: { orderItemId: true, season: true, consumedHours: true, periodHours: true, tuition: true, textbookPaid: true, refundedAt: true, classId: true, textbookRevenueRecognized: true },
       });
       if (!cur) throw new Error(`期 ${p.seqNo} 不存在`);
       if (cur.refundedAt) throw new Error(`第 ${p.seqNo} 期已退费`);
@@ -1161,8 +1162,16 @@ export async function approvePeriodRefund(
       liveStates.set(p.orderItemPeriodId, cur);
     }
 
-    // 按 OrderItem 归集 ClassHour 净扣减（仅 remains 部分；已消耗的课时不冲销）
-    const byOrderItem = new Map<string, { hours: number; amount: number }>();
+    // 预判每个 OrderItem 是否现行体系(有 accountType 非空 ClassHour),决定退费扣哪个账户
+    const refundOrderItemIds = [...new Set([...liveStates.values()].map((l) => l.orderItemId))];
+    const refundItemChs = await tx.classHour.findMany({
+      where: { orderItemId: { in: refundOrderItemIds }, deprecated: false },
+      select: { orderItemId: true, accountType: true },
+    });
+    const dualItemSet = new Set(refundItemChs.filter((c) => c.accountType).map((c) => c.orderItemId));
+
+    // 按 (OrderItem, accountType) 归集 ClassHour 净扣减（现行体系正规/假期分别扣对应账户；仅 remains 部分）
+    const byAccount = new Map<string, { orderItemId: string; accountType: string | null; hours: number; amount: number }>();
     let totalHours = 0;
 
     // 第二遍：按 actualTotal 比例分摊到每期 + 写每期更新 + 退班
@@ -1206,17 +1215,19 @@ export async function approvePeriodRefund(
         await detachStudentFromClassIfNoActivePeriod(tx, live.classId, refund.studentId, p.orderItemPeriodId);
       }
 
-      const agg = byOrderItem.get(live.orderItemId) ?? { hours: 0, amount: 0 };
+      const accountType = dualItemSet.has(live.orderItemId) ? seasonToAccountType(live.season) : null;
+      const key = `${live.orderItemId}|${accountType ?? ""}`;
+      const agg = byAccount.get(key) ?? { orderItemId: live.orderItemId, accountType, hours: 0, amount: 0 };
       agg.hours += p.remainsHours;
       agg.amount += periodActualRefund;
-      byOrderItem.set(live.orderItemId, agg);
+      byAccount.set(key, agg);
       totalHours += p.remainsHours;
     }
 
-    // 按 OrderItem 减 ClassHour 余额（仅减 remains 部分）+ 写 REFUND Ledger
-    for (const [orderItemId, { hours, amount }] of byOrderItem) {
+    // 按 (OrderItem, accountType) 减对应账户 ClassHour 余额（仅减 remains 部分）+ 写 REFUND Ledger
+    for (const { orderItemId, accountType, hours, amount } of byAccount.values()) {
       const ch = await tx.classHour.findFirst({
-        where: { orderItemId, deprecated: false },
+        where: { orderItemId, accountType: accountType ?? null, deprecated: false },
       });
       if (!ch) continue;
       const periodDecrement = Math.min(hours, ch.periodRemains);
@@ -1572,21 +1583,16 @@ export async function approveOrderRefund(
       });
     }
 
-    // 按 OrderItem 归集减 ClassHour（一笔订单一条 ClassHour）
-    const byOrderItem = new Map<string, { hours: number }>();
-    for (const p of plan.perPeriod) {
-      const agg = byOrderItem.get(p.orderItemId) ?? { hours: 0 };
-      agg.hours += p.remainsHours;
-      byOrderItem.set(p.orderItemId, agg);
-    }
-    for (const [orderItemId, { hours }] of byOrderItem) {
-      const ch = await tx.classHour.findFirst({
-        where: { orderItemId, deprecated: false },
-      });
-      if (!ch) continue;
-      // 整单退后该 ClassHour 不再可用：余额清零，总课时同步减
-      const periodDecrement = Math.min(hours, ch.periodRemains);
+    // 整单退：清零该订单每个 OrderItem 的【所有】ClassHour 余额
+    // (现行体系一个 OrderItem 有正规/假期多条,findFirst 会漏退 → 改 findMany 全清)
+    const refundItemIds = [...new Set(plan.perPeriod.map((p) => p.orderItemId))];
+    const orderChs = await tx.classHour.findMany({
+      where: { orderItemId: { in: refundItemIds }, deprecated: false },
+    });
+    for (const ch of orderChs) {
+      const periodDecrement = ch.periodRemains;
       const tuitionDecrement = ch.tuitionRemains;
+      if (periodDecrement <= 0 && tuitionDecrement <= 0) continue;
       await tx.classHour.update({
         where: { id: ch.id },
         data: {
@@ -1604,7 +1610,7 @@ export async function approveOrderRefund(
           balanceAfter: Math.max(0, ch.periodRemains - periodDecrement),
           sourceType: "refund",
           sourceId: refund.id,
-          description: `整单退费：${periodDecrement} 课时 / ¥${(refund.refundPrice / 100).toFixed(2)}`,
+          description: `整单退费：${periodDecrement} 课时${ch.accountType ? `（${ch.accountType}）` : ""}`,
           operatorId: approverId,
         },
       });

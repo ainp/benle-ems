@@ -10,6 +10,7 @@ import type {
 import { normalizeSchoolClass } from "@/lib/school-class-normalize";
 import { ACTIVE_PAID_ORDER_STATUSES } from "@/lib/order-status";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
+import { resolveRootCategoryId, toAccountType } from "@/lib/account-type";
 import {
   upsertStudentDoc,
   deleteStudentDoc,
@@ -351,8 +352,10 @@ export async function deleteStudent(id: string, orgScope: OrgScopeInput) {
 
 /**
  * 简单查询学生列表（用于班级添加学生 Dialog）
- * - rolling 班级：只传 courseId → 按 courseId 聚合 ClassHour.periodRemains
- * - seasonal 班级：传 courseId + season + seasonYear → 严格过滤（必须存在 OrderItemPeriod 同 course+season+seasonYear、refundedAt=null、classId=null）
+ * - 现行体系班级（双账户）：传 categoryId + accountType → 按 (studentId, rootCategoryId, accountType) 聚合
+ *   ClassHour.periodRemains，过滤余额 ≥ deduct 的学生；不返回 period 明细（账户聚合，不绑期）。
+ * - rolling 班级（历史）：只传 courseId → 按 courseId 聚合 ClassHour.periodRemains
+ * - seasonal 班级（历史）：传 courseId + season + seasonYear → 严格过滤（必须存在 OrderItemPeriod 同 course+season+seasonYear、refundedAt=null、classId=null）
  * - 返回 periods 列表（学生在该 course 下所有 OrderItemPeriod 期级明细），UI 用于折叠展示
  */
 export async function queryStudentsSimple(opts: {
@@ -362,9 +365,13 @@ export async function queryStudentsSimple(opts: {
   season?: string;
   seasonYear?: number;
   deduct?: number;
+  categoryId?: string;
+  accountType?: string;
 }, orgScope: OrgScopeInput) {
-  const { campusId, keyword, courseId, season, seasonYear, deduct } = opts;
-  const isSeasonalQuery = !!season && seasonYear != null;
+  const { campusId, keyword, courseId, season, seasonYear, deduct, categoryId } = opts;
+  const accountType = toAccountType(opts.accountType);
+  const isAccountQuery = !!accountType && !!categoryId; // 现行体系：账户聚合分支
+  const isSeasonalQuery = !isAccountQuery && !!season && seasonYear != null;
   const minRemainPerPeriod = (deduct ?? 0) > 0 ? (deduct as number) : 0;
 
   const where: Record<string, unknown> = withOrgScope({ deletedAt: null }, orgScope);
@@ -384,6 +391,27 @@ export async function queryStudentsSimple(opts: {
 
   const studentIds = students.map((s) => s.id);
 
+  // ---- 现行体系：双账户聚合分支（账户键 = rootCategoryId + accountType，与扣课时/选班路径一致）----
+  if (isAccountQuery) {
+    const rootCategoryId = await resolveRootCategoryId(categoryId);
+    const agg = rootCategoryId
+      ? await prisma.classHour.groupBy({
+          by: ["studentId"],
+          where: { studentId: { in: studentIds }, rootCategoryId, accountType, deprecated: false },
+          _sum: { periodRemains: true },
+        })
+      : [];
+    const remainByStudent = new Map<string, number>(agg.map((a) => [a.studentId, a._sum.periodRemains ?? 0]));
+    return students
+      .map((s) => {
+        const remainHours = remainByStudent.get(s.id) ?? 0;
+        // 现行体系不按期绑班，无 period 明细；hasMatch = 账户余额足够扣课时
+        return { ...s, remainHours, periods: [] as never[], hasMatch: remainHours >= minRemainPerPeriod };
+      })
+      .filter((s) => s.hasMatch);
+  }
+
+  // ---- 历史课程：按 courseId / season 路径（原逻辑，一行不改）----
   // 课时账户聚合 + 订单期级查询互不依赖，并行减一次串行 round-trip
   const [classHourAgg, periods] = await Promise.all([
     courseId

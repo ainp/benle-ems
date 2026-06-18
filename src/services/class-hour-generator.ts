@@ -2,10 +2,22 @@
  * 课时生成共享模块
  * 支付确认后为订单中的课程项创建 ClassHour + ClassHourLedger
  * 被 createOrder / simulatePaymentSuccess / reviewOfflinePayment / handleWechatNotify / handleAlipayNotify 共用
+ *
+ * 双账户模型(现行体系):
+ * - 命中白名单品类 → 按 OrderItemPeriod.season 分账户(春秋/rolling→正规、暑寒→假期),
+ *   每个 accountType 建一条 ClassHour(课时数 + 学费按期累加)。
+ * - 未命中(历史课程) → 原逻辑,一条 ClassHour,accountType=NULL(走老 courseId FIFO)。
  */
 
 import type { PrismaClient } from "@prisma/client";
 import { assertOrgAccess, type OrgScopeInput } from "@/lib/org-scope";
+import {
+  ACCOUNT_TYPE_LABELS,
+  isDualAccountRootCategory,
+  resolveRootCategoryId,
+  seasonToAccountType,
+  type AccountType,
+} from "@/lib/account-type";
 
 type TxClient = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 
@@ -32,7 +44,7 @@ export async function generateClassHoursForOrder(
 ) {
   const order = await tx.order.findUnique({
     where: { id: orderId },
-    include: { items: true },
+    include: { items: { include: { periods: true } } },
   });
 
   if (!order) return;
@@ -49,55 +61,97 @@ export async function generateClassHoursForOrder(
     // 商品项无课时，跳过
     if (!item.courseId || !item.skuId) continue;
 
-    // 查询课程获取分类
+    // 解析顶级品类（向上追溯一层，与历史逻辑一致）
     const course = await tx.course.findUnique({
       where: { id: item.courseId },
       select: { categoryId: true },
     });
+    const rootCategoryId = await resolveRootCategoryId(course?.categoryId, tx);
+    const isDual = await isDualAccountRootCategory(rootCategoryId, tx);
 
-    // 查询根分类（如果有父分类则向上追溯一层）
-    let rootCategoryId = course?.categoryId;
-    if (rootCategoryId) {
-      const cat = await tx.courseCategory.findUnique({
-        where: { id: rootCategoryId },
-        select: { parentId: true },
+    if (!isDual) {
+      // ===== 历史课程：原逻辑，一条 ClassHour（accountType=NULL，走老 courseId FIFO）=====
+      const unitPrice = item.period > 0 ? Math.round(item.payPrice / item.period) : 0;
+      const classHour = await tx.classHour.create({
+        data: {
+          studentId: order.studentId,
+          campusId: order.campusId,
+          leadId: order.leadId,
+          orderId: order.id,
+          orderItemId: item.id,
+          courseId: item.courseId,
+          rootCategoryId,
+          seasonTag: item.seasonTag,
+          periodType: 1, // 正价
+          period: item.period,
+          periodRemains: item.period,
+          tuition: item.payPrice,
+          tuitionRemains: item.payPrice,
+          unitPrice,
+        },
       });
-      if (cat?.parentId) rootCategoryId = cat.parentId;
+      await tx.classHourLedger.create({
+        data: {
+          classHourId: classHour.id,
+          entryType: "PURCHASE",
+          delta: item.period,
+          balanceAfter: item.period,
+          sourceType,
+          sourceId,
+          description: `购课：${item.courseName} ${item.period}课时`,
+        },
+      });
+      continue;
     }
 
-    const unitPrice =
-      item.period > 0 ? Math.round(item.payPrice / item.period) : 0;
-
-    const classHour = await tx.classHour.create({
-      data: {
-        studentId: order.studentId,
-        campusId: order.campusId,
-        leadId: order.leadId,
-        orderId: order.id,
-        orderItemId: item.id,
-        courseId: item.courseId,
-        rootCategoryId,
-        seasonTag: item.seasonTag,
-        periodType: 1, // 正价
-        period: item.period,
-        periodRemains: item.period,
-        tuition: item.payPrice,
-        tuitionRemains: item.payPrice,
-        unitPrice,
-      },
-    });
-
-    await tx.classHourLedger.create({
-      data: {
-        classHourId: classHour.id,
-        entryType: "PURCHASE",
-        delta: item.period,
-        balanceAfter: item.period,
-        sourceType,
-        sourceId,
-        description: `购课：${item.courseName} ${item.period}课时`,
-      },
-    });
+    // ===== 现行体系：按 period.season 分账户，每个 accountType 一条 ClassHour =====
+    // fail-closed（Codex medium）：命中现行品类但无期数据 → 抛错，绝不退回老逻辑生成 accountType=NULL 脏数据
+    if (item.periods.length === 0) {
+      throw new Error(`现行体系订单项 ${item.id}（${item.courseName}）缺少期数据，无法分配课时账户`);
+    }
+    // 学费按期实付累加（不含教材；教材按期 textbookRevenueRecognized 单独确认，不进课时账户）
+    const byAccount = new Map<AccountType, { hours: number; tuition: number }>();
+    for (const p of item.periods) {
+      const at = seasonToAccountType(p.season);
+      const agg = byAccount.get(at) ?? { hours: 0, tuition: 0 };
+      agg.hours += p.periodHours;
+      agg.tuition += p.tuition;
+      byAccount.set(at, agg);
+    }
+    for (const [accountType, agg] of byAccount) {
+      if (agg.hours <= 0) continue;
+      const unitPrice = Math.round(agg.tuition / agg.hours);
+      const classHour = await tx.classHour.create({
+        data: {
+          studentId: order.studentId,
+          campusId: order.campusId,
+          leadId: order.leadId,
+          orderId: order.id,
+          orderItemId: item.id,
+          courseId: item.courseId,
+          rootCategoryId,
+          seasonTag: item.seasonTag,
+          periodType: 1,
+          period: agg.hours,
+          periodRemains: agg.hours,
+          tuition: agg.tuition,
+          tuitionRemains: agg.tuition,
+          unitPrice,
+          accountType,
+        },
+      });
+      await tx.classHourLedger.create({
+        data: {
+          classHourId: classHour.id,
+          entryType: "PURCHASE",
+          delta: agg.hours,
+          balanceAfter: agg.hours,
+          sourceType,
+          sourceId,
+          description: `购课：${item.courseName} ${ACCOUNT_TYPE_LABELS[accountType]} ${agg.hours}课时`,
+        },
+      });
+    }
   }
 }
 

@@ -16,6 +16,17 @@ export async function register() {
   const { env } = await import("./lib/env");
   console.log(`[instrumentation] env 校验通过（NODE_ENV=${env.NODE_ENV}, RLS=${env.ENABLE_RLS}）`);
 
+  // 双账户白名单配置校验（回应 Codex medium：启动期发现配置漂移/非法 JSON）
+  // 配置非法 → console.error 报警；真正的 fail-closed 在下单/建班入口（命中现行品类必须写 accountType）。
+  // 此处不 crash：历史业务不依赖该配置，整体可用性优先。
+  try {
+    const { validateDualAccountConfig } = await import("./lib/account-type");
+    const r = await validateDualAccountConfig();
+    console.log(`[instrumentation] 双账户白名单校验通过（来源=${r.source}，${r.ids.length} 个品类）`);
+  } catch (e) {
+    console.error("[instrumentation] ⚠️ 双账户白名单配置非法（现行体系下单/建班将 fail-closed 拒绝）:", e);
+  }
+
   // 唯一开关：REDIS_URL 缺失即跳过；其他场景一律启动
   // 紧急关闭：移除容器 REDIS_URL 环境变量重启
   if (!env.REDIS_URL) {

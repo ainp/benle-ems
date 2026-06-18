@@ -60,6 +60,7 @@ export interface StudentDetail {
     tuition: number;
     tuitionRemains: number;
     unitPrice: number;
+    accountType: string | null;
     course: { id: string; name: string } | null;
     rootCategory: { id: string; name: string } | null;
   }[];
