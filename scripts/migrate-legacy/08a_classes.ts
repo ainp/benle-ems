@@ -24,7 +24,7 @@ import {
   ensureProdBackup, runInTx, assertVisibleInTx, assertNotLiveRerun,
 } from "./lib/etl";
 import { getCampusConfig } from "./campus-config";
-import { parseSeasonTag } from "./lib/season";
+import { parseSeasonTag, seasonToAccountType } from "./lib/season";
 import type { Prisma } from "@prisma/client";
 
 const toDate = (v: unknown): Date | null => (v ? new Date(v as string) : null);
@@ -110,6 +110,9 @@ async function main() {
           courseId, categoryId, classroomId,
           seasonTag: (r.season_tag as string) || null,
           season, seasonYear,
+          // 双账户归账（决策 ②：保留 courseId/season，只新增 accountType）：
+          // 春/秋/全年(null)→正规课；暑/寒→假期课。扣课时一旦 accountType 非空即走 (rootCat,accountType)，courseId 降级为参考。
+          accountType: seasonToAccountType(season),
           level: (r.course_tag as string) || null,
           subCategory: (r.stage_tag as string) || null,
           deduct: toInt(r.deduct) || 2,
