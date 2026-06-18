@@ -188,3 +188,35 @@
 - **根因**：整个 `refactor/dual-account` 功能分支（schema + 应用代码 services/UI）都还没上 prod；P6 UI「进行中」、P8 prod「待确认」。**数据回填（06p）不能脱离功能本身单独上 prod**——光加列不部署应用代码会造成 DB/代码不一致。
 - **正确顺序**（待双账户功能 ready 上 prod 时）：① `deploy.sh prod ssh-deploy` 部署 refactor/dual-account（含 migrate deploy 加列）→ ② `06p --prod --apply`（pg_dump 门禁 + 原子回填 8739 ClassHour + 1874 Class）→ ③ `npx tsx scripts/verify-dual-account-migration.ts --prod` → ④ 重启 app-claude（白名单缓存 5min TTL）+ smoke。
 - 本次 prod 连接已做即停（隧道已关、`.env.production.local` 已还原），未对 prod 做任何写入。
+
+### 8.5 prod 从头重迁 + dev 完整镜像（用户拍板 2026-06-18，**取代 8.4 的 06p 增量回填路线**）
+
+**决策背景**：dev 当前脏（校区下拉混入 50 个 seed.ts 测试校区，根因 = db-reset 跑 dev 专用 `seed.ts`）。用户要治本：按既有 SOP「代码改动从头重迁；dev 须 prod 完整镜像」——prod 也从头重置重迁（含七牛云），再把 prod 完整镜像复制到 dev。prod 数据本身是迁移产物，迁移工具已大改（双账户归账烧进 06m/06n/08a），重迁出来的数据**天生带 accountType，无需 06p**。
+
+**既有工具（全部现成，零新写）**：
+- `deploy.sh prod ssh-deploy`：本地 build linux/amd64 镜像 → 传 VPS → `migrate deploy`（应用 `20260617022349_add_dual_account_type` 加 accountType/rootCategoryId 列）→ seed-prod.cjs → 健康门禁
+- `deploy.sh prod db-reset`：7 步（备份 DB→七牛 dry-run→`migrate reset --skip-seed`→七牛 wipe→Meili 删索引→Redis FLUSHDB→seed-prod.cjs）。三道人工门禁：`YES` / `WIPE-QINIU` / admin 密码(≥8 位)
+- `migrate-all.ts --apply --prod`：全量重迁 15 校区（首 dept 自带 pg_dump；双账户归账已烧进迁移）
+- `verify-dual-account-migration.ts --prod` + `verify-dual-account-gate.ts`
+- `scripts/remirror-dev-from-prod.sh`：prod→dev data-only 完整镜像（备份 dev→dump prod→TRUNCATE dev 全表→载入→校验计数）
+
+**完整顺序**：
+- 阶段 0（本地）：① tsc 0 错 + 关键测试绿 → ② 合并 `refactor/dual-account` → `main`（23 commits）
+- 阶段 A（prod 上线 + 从头重迁）：
+  - A1. `deploy.sh prod ssh-deploy`（部署含双账户 migration 的镜像，让 prod 容器拿到最新 schema/seed/client）
+  - A2. `deploy.sh prod db-reset`（`YES` + `WIPE-QINIU` + admin 密码；清 DB/七牛/Meili/Redis + seed-prod 干净骨架）
+  - A3. **【用户操作】** prod 系统设置 UI 重新导入各城市学校字典（db-reset 显式清空字典，03_students 命中门禁 minSchoolHits 依赖）
+  - A4. `migrate-all.ts --apply --prod`（全量重迁 15 校区 + 双账户归账，首 dept 自带 pg_dump）
+  - A5. `verify-dual-account-migration.ts --prod` + gate + 迁移对账
+  - A6. 重启 app-claude（白名单缓存 5min TTL）+ smoke
+- 阶段 B（dev 完整镜像）：
+  - B1. `scripts/remirror-dev-from-prod.sh`（prod→dev data-only 完整镜像）
+  - B2. dev verify + **【用户】** 登录验收（校区下拉只剩真实校区 + 双账户 UI 正常）
+
+**需用户拍板/操作的关键点**：
+1. **七牛清空影响**：迁移工具不重传文件 → 历史合同 PDF / 作业附件链接将失效（重迁后这些文件不存在，需要时由系统重新生成）。确认接受。
+2. **admin 初始密码**：建议 = `.env.test.local` 的 `ADMIN_PASS`（17 位，≥8 满足）→ dev 镜像后手动登录 + 验证脚本 `adminPass()` 一致。
+3. **学校字典（A3）**：是 A4 重迁的硬前置依赖，需用户在 prod UI 导入各城市字典（既有做法）。
+4. **合并 main + push 时机**：合并方式 + push origin（commit/push 仅在用户明确指令时执行）。
+
+**风险门禁**：A2 prod db-reset 不可逆（DB + 七牛），步骤 1 自带 pg_dump → `/opt/ems/backups/`；A4 migrate-all 首 dept 自带 pg_dump；B1 remirror 先备份 dev → `/tmp/dev-backup-*.sql.gz`。全程「先备份后破坏」。
