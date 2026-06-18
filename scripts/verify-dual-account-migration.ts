@@ -81,6 +81,18 @@ async function main() {
     WHERE "deletedAt" IS NULL AND "accountType" IS NOT NULL AND "accountType" <>
       (CASE WHEN season IN ('summer','winter') THEN 'holiday' ELSE 'regular' END)`;
   check("Class accountType ↔ season 全一致", n(clBad) === 0, `${n(clBad)} 不一致`);
+
+  // 反向 scope（防 08a 强制全班归账 bug 复发）：已归账 Class 的顶级品类必须在白名单内。
+  // Class 无 rootCategoryId 列 → join course_categories 解析 root = parentId ?? id（与 06p/08a 守卫等价）；
+  // categoryId 为 null 也算违规（无品类班级不应被归账）。
+  const clRev = await prisma.$queryRaw`
+    SELECT count(*)::int n FROM classes cl
+    LEFT JOIN course_categories c ON c.id = cl."categoryId"
+    LEFT JOIN course_categories pc ON pc.id = c."parentId"
+    WHERE cl."deletedAt" IS NULL AND cl."accountType" IS NOT NULL
+      AND (cl."categoryId" IS NULL OR NOT (COALESCE(pc.id, c.id) = ANY(${wlArr})))`;
+  check("Class 反向一致性=0（accountType 非空但顶级品类不在白名单）", n(clRev) === 0, `${n(clRev)} 行`);
+
   const clAcct = await prisma.$queryRaw`
     SELECT count(*) FILTER (WHERE "accountType" IS NOT NULL)::int acc,
            count(*) FILTER (WHERE "accountType" IS NULL AND season IS NOT NULL)::int nullseason

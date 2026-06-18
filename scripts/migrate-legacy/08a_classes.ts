@@ -25,6 +25,7 @@ import {
 } from "./lib/etl";
 import { getCampusConfig } from "./campus-config";
 import { parseSeasonTag, seasonToAccountType } from "./lib/season";
+import { DUAL_ACCOUNT_LEGACY_ROOT_NAMES } from "./lib/course-fallback";
 import type { Prisma } from "@prisma/client";
 
 const toDate = (v: unknown): Date | null => (v ? new Date(v as string) : null);
@@ -71,8 +72,27 @@ async function main() {
   if (rows.length === 0) throw new Error("旧库未查到该校区班级");
 
   const prisma = getPrisma(opts);
+
+  // 双账户归账素材（决策 ③：仅英文戏剧/中文戏剧/其他课程三桶纳入；周边/无品类留 NULL，不强制双账户化）。
+  // 与 06m(ClassHour)、06p(prod 回填) 同一 fail-closed 口径，杜绝「迁移 vs 回填」双真相漂移。
+  const targetRootCats = await prisma.courseCategory.findMany({
+    where: { name: { in: [...DUAL_ACCOUNT_LEGACY_ROOT_NAMES] }, parentId: null },
+    select: { id: true, name: true },
+  });
+  for (const n of DUAL_ACCOUNT_LEGACY_ROOT_NAMES) {
+    if (!targetRootCats.some((c) => c.name === n)) {
+      throw new Error(`双账户【历史】顶级品类「${n}」不存在（06_products 未跑或品类名变更）—— fail-closed 拒绝归账`);
+    }
+  }
+  const targetRootIds = new Set(targetRootCats.map((c) => c.id));
+  // categoryId → 顶级品类 id（一次性预构）：root = category.parentId ?? category.id。
+  // 用 categoryId（而非 courseId）解析，与 06p Class 回填的 COALESCE(pc.id,c.id) FROM classes.categoryId 逐字对齐。
+  const allCats = await prisma.courseCategory.findMany({ select: { id: true, parentId: true } });
+  const categoryToRoot = new Map<string, string>(allCats.map((c) => [c.id, c.parentId ?? c.id]));
+
   const stats = {
     created: 0, updated: 0, noCourse: 0, noCat: 0, noRoom: 0, noCreator: 0,
+    acctRegular: 0, acctHoliday: 0, acctNull: 0,
     statusDist: {} as Record<number, number>, seasonDist: {} as Record<string, number>,
   };
   const createdIds: string[] = [];
@@ -95,6 +115,15 @@ async function main() {
         const { season, year } = parseSeasonTag(r.season_tag as string);
         // 与 05_orders OrderItemPeriod 同口径：无季节(全年班_Y)则 season+seasonYear 皆 null（年份留 seasonTag）
         const seasonYear = season ? year : null;
+
+        // 双账户归账：categoryId 的顶级品类命中三桶才打 accountType；周边/无品类 → null（不强制双账户化，决策 ③）
+        const rootCategoryId = categoryId ? categoryToRoot.get(categoryId) ?? null : null;
+        const inScope = rootCategoryId != null && targetRootIds.has(rootCategoryId);
+        const accountType = inScope ? seasonToAccountType(season) : null;
+        if (accountType === "regular") stats.acctRegular++;
+        else if (accountType === "holiday") stats.acctHoliday++;
+        else stats.acctNull++;
+
         const status = mapClassStatus(r.status);
         stats.statusDist[status] = (stats.statusDist[status] ?? 0) + 1;
         const sKey = season ?? "(全年/无季)";
@@ -110,9 +139,9 @@ async function main() {
           courseId, categoryId, classroomId,
           seasonTag: (r.season_tag as string) || null,
           season, seasonYear,
-          // 双账户归账（决策 ②：保留 courseId/season，只新增 accountType）：
-          // 春/秋/全年(null)→正规课；暑/寒→假期课。扣课时一旦 accountType 非空即走 (rootCat,accountType)，courseId 降级为参考。
-          accountType: seasonToAccountType(season),
+          // 双账户归账（决策 ②③：保留 courseId/season/categoryId，只新增 accountType；仅三桶品类纳入）：
+          // 命中三桶 → 春/秋/全年(null)→正规课、暑/寒→假期课；周边/无品类 → null（走老 courseId 逻辑，不强制双账户）。
+          accountType,
           level: (r.course_tag as string) || null,
           subCategory: (r.stage_tag as string) || null,
           deduct: toInt(r.deduct) || 2,
@@ -155,6 +184,7 @@ async function main() {
     console.log(`\n统计: 新建 ${stats.created} / 更新 ${stats.updated}`);
     console.log(`  状态分布(新): ${JSON.stringify(stats.statusDist)}  （0待开课/1有座/2无座/3已结课）`);
     console.log(`  季节分布: ${JSON.stringify(stats.seasonDist)}`);
+    console.log(`  双账户归账: 正规课 ${stats.acctRegular} / 假期课 ${stats.acctHoliday} / 未归账(周边/无品类,NULL) ${stats.acctNull}`);
     console.log(`  未命中 course ${stats.noCourse} / category ${stats.noCat} / classroom ${stats.noRoom} / creator ${stats.noCreator}`);
     if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚未落库）。加 --apply 真正执行。`);
