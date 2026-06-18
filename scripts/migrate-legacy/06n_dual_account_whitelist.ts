@@ -7,8 +7,8 @@
  *   生成的 cuid、dev/prod 各不同 → 白名单不能硬编码这些 id。
  *   故由迁移**自己按品类名解析 id 写入**（按环境正确、幂等），与「迁移拥有自己的真相」一致，不引第二真相源。
  *
- * 做法（决策 ③：仅英文戏剧/中文戏剧/其他课程三桶，排除周边）：
- *   1. 按 DUAL_ACCOUNT_LEGACY_ROOT_NAMES 解析 3 个【历史】顶级品类 id（缺任一 → fail-closed 抛错）。
+ * 做法（决策③修订 2026-06-18：仅英文戏剧/中文戏剧两桶，其他课程(62)+周边(63) 走老逻辑）：
+ *   1. 按 DUAL_ACCOUNT_LEGACY_ROOT_NAMES 解析 2 个【历史】顶级品类 id（缺任一 → fail-closed 抛错）。
  *   2. 读现有白名单（缺则用代码默认 seed id）→ 并集去重。
  *   3. parseDualAccountWhitelist 自校验（fail-closed）→ upsert SystemConfig → 重读断言 3 个【历史】id 全在。
  *

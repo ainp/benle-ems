@@ -3,11 +3,11 @@
  *
  * 为什么不全量重跑 06m/08a：它们的 update 会把 periodRemains/tuitionRemains 等**所有字段**按旧库
  *   快照覆盖 → 抹掉 prod 上线后的扣课消耗 / 班级运营改动。本脚本**只 UPDATE accountType + rootCategoryId
- *   两个新列**（命中三桶且当前为 NULL 的行），余额/运营字段一律不碰。
+ *   两个新列**（命中两桶且当前为 NULL 的行），余额/运营字段一律不碰。
  *
  * 与迁移期归账（06m/08a/06n）**完全同一纯逻辑**：
- *   - ClassHour：rootCategoryId 命中三桶（英文/中文戏剧 + 其他课程，排除周边）→ accountType = seasonTag 推正规/假期。
- *   - Class：root 命中三桶 → accountType = season 推正规/假期。
+ *   - ClassHour：rootCategoryId 命中两桶（仅英文/中文戏剧；其他课程(62)+周边(63) 走老逻辑）→ accountType = seasonTag 推正规/假期。
+ *   - Class：root 命中两桶 → accountType = season 推正规/假期。
  *   - 06n 白名单：按【历史】品类名 seed（环境特定 cuid，并集去重）。三者同事务原子写入。
  *
  * 幂等：只改 accountType IS NULL 的行，重跑空动。dry-run 默认 + --execute 写。prod 自带 pg_dump 门禁。
@@ -31,18 +31,18 @@ async function main() {
   ensureProdBackup(opts);
   const prisma = getPrisma(opts);
 
-  // 1. 解析三桶【历史】顶级品类 id（fail-closed）
+  // 1. 解析两桶【历史】顶级品类 id（fail-closed）
   const cats = await prisma.courseCategory.findMany({
     where: { name: { in: [...DUAL_ACCOUNT_LEGACY_ROOT_NAMES] }, parentId: null },
     select: { id: true, name: true },
   });
   const missing = DUAL_ACCOUNT_LEGACY_ROOT_NAMES.filter((n) => !cats.some((c) => c.name === n));
-  if (missing.length) throw new Error(`三桶【历史】品类缺失：${missing.join("、")} — fail-closed 拒绝回填`);
+  if (missing.length) throw new Error(`两桶【历史】品类缺失：${missing.join("、")} — fail-closed 拒绝回填`);
   const inScopeIds = cats.map((c) => c.id);
-  console.log(`\n  三桶【历史】顶级品类：`);
+  console.log(`\n  两桶【历史】顶级品类：`);
   for (const c of cats) console.log(`    ${c.name} → ${c.id}`);
 
-  // 2. 预统计（命中三桶、当前 accountType=NULL 的待回填量）
+  // 2. 预统计（命中两桶、当前 accountType=NULL 的待回填量）
   const chPending = await prisma.$queryRaw<{ n: bigint }[]>`
     SELECT count(*)::bigint n FROM class_hours ch
     JOIN courses co ON co.id = ch."courseId"
@@ -93,7 +93,7 @@ async function main() {
       }
     }
 
-    // ③ Class：只 set accountType（root 命中三桶；season 推正规/假期）
+    // ③ Class：只 set accountType（root 命中两桶；season 推正规/假期）
     const clUpd = await tx.$executeRaw`
       UPDATE classes cl
       SET "accountType" = CASE WHEN cl.season IN ('summer','winter') THEN 'holiday' ELSE 'regular' END
@@ -108,13 +108,13 @@ async function main() {
 
     console.log(`\n  已 UPDATE：ClassHour ${chUpd} 行 / Class ${clUpd} 行`);
 
-    // ④ commit 前隔离风险断言：命中三桶却 accountType=NULL 的活跃课时须=0（证明全部 in-scope 候选已归账）
+    // ④ commit 前隔离风险断言：命中两桶却 accountType=NULL 的活跃课时须=0（证明全部 in-scope 候选已归账）
     //    accountType↔season 一致性由 ② 的权威 parseSeasonTag 分组写入按构造保证；独立复核交给 verify 脚本。
     const isoRisk = await tx.$queryRaw<{ n: bigint }[]>`
       SELECT count(*)::bigint n FROM class_hours
       WHERE deprecated=false AND "periodRemains">0 AND "rootCategoryId" = ANY(${inScopeIds}) AND "accountType" IS NULL`;
     if (Number(isoRisk[0].n) > 0) throw new Error(`隔离风险断言失败：${isoRisk[0].n} 行命中白名单却 accountType=NULL，回滚`);
-    console.log(`  ✅ 不变量：隔离风险=0（命中三桶活跃课时全归账）`);
+    console.log(`  ✅ 不变量：隔离风险=0（命中两桶活跃课时全归账）`);
   });
 
   console.log(`\n${opts.apply ? "✅ 已写入" : "🟢 DRY-RUN（未写库，已回滚）"} ${opts.target.toUpperCase()}`);
