@@ -220,3 +220,16 @@
 4. **合并 main + push 时机**：合并方式 + push origin（commit/push 仅在用户明确指令时执行）。
 
 **风险门禁**：A2 prod db-reset 不可逆（DB + 七牛），步骤 1 自带 pg_dump → `/opt/ems/backups/`；A4 migrate-all 首 dept 自带 pg_dump；B1 remirror 先备份 dev → `/tmp/dev-backup-*.sql.gz`。全程「先备份后破坏」。
+
+### 8.5 执行结果 ✅（2026-06-18 完成，docs/prod-remigration-and-dev-mirror-runbook.md 全程对照）
+
+- **阶段 0**：tsc 0 错 + `refactor/dual-account`→`main`（merge `617d720`）+ push origin。
+- **A1** ssh-deploy：migration `20260617022349_add_dual_account_type` apply + 5 容器 healthy。
+- **A2** db-reset：DB + 七牛（本就 0 对象，印证迁移不传文件）+ Meili（10 索引）+ Redis 清空 + seed-prod 骨架；备份 `ems-before-reset-20260618-063157.sql.gz`（23M）。
+- **A3**〔用户〕导入字典 9671 条（西安3644/武汉3166/东莞1024/中山912/珠海715/榆林129/神木81）。
+- **A4** 全量重迁 **15/15 校区全绿**。⚠️ **踩坑**：首次 `04_marketing` FK 违反（`follow_ups_createdById_fkey`），根因 = 清 idmap 漏了 `*.prod.d*.json`（带 dept 后缀），`loadGlobalMap` 合并旧分片命中已清空 newId（lessons #316）；移走 169 个残留后重跑全绿。珠海命中 765 > 740 门禁（之前担心解除）。
+- **A5** verify 12/0 + gate 通过：ClassHour 正规 17951 / 假期 10422、Class 1809（**与 dev 完全一致**）。
+- **A6** 重启 app-claude healthy（刷白名单缓存）。
+- **B1** `remirror-dev-from-prod` 成功：dev = prod 完整 data-only 镜像（orders 21588 / order_items 36917 / classes 1875 等）。
+- **B2** dev verify 12/0 + **dev 校区 = 15 真实 / 0 seed 测试校区**（50 个 campus_1~50 测试校区彻底消失 → 用户最初问题解决）。
+- **待用户**：登录 dev（admin / A2 设的密码）+ prod 最终肉眼验收。

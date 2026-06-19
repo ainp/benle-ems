@@ -1,0 +1,215 @@
+# 生产从头重迁 + dev 完整镜像 Runbook（双账户上线）
+
+> **适用场景**：迁移工具发生重大改动后，按既有 SOP「代码改动从头重迁；dev 须 prod 完整镜像」——
+> 把 prod 从头重置重迁（含七牛云 / Meili / Redis），再把 prod 完整 data-only 镜像复制到 dev。
+>
+> **本次触发（2026-06-18）**：双账户重构（课时账户按 `学生 × 顶级品类 × 正规课/假期课` 拆分，归账逻辑烧进迁移 06m/06n/08a）已合并 main；
+> 同时 dev 被 `seed.ts` 的 50 个测试校区污染，需治本对齐 prod。
+>
+> 关联：`tasks/todo_dual_account_migration.md` §8.5、`tasks/plan_dual_account.md`、`scripts/remirror-dev-from-prod.sh`、`deploy.sh`、`scripts/wipe-qiniu-bucket.mjs`
+
+---
+
+## 0. 安全边界与铁律
+
+- **prod 数据是迁移产物**：从旧库 MySQL 迁来，重迁可完整重建，因此「从头重置重迁」在本工程语境下是合法的标准操作（区别于普通 SaaS 生产库绝不可 reset）。
+- **全程「先备份后破坏」**：每个破坏性步骤前自带 pg_dump（A2 步骤 1 → `/opt/ems/backups/`、A4 首 dept、B1 → `/tmp/`）。
+- **凭证只从环境变量读**：prod superuser 密码绝不进命令行 / shell history；`.env.production.local` 在 VPS 加载，本地需要时从 `.env.test.local` / 解密文件读。
+- **不可逆操作**：A2 清空 DB + **七牛云对象**（文件删除不可逆）。执行前确认下方「关键说明 §6.1」。
+
+---
+
+## 1. 分工
+
+| 步 | 命令 / 动作 | 交互? | 由谁执行 |
+|---|---|---|---|
+| 阶段 0 | tsc + 合并 main + push | 否 | Claude（已完成） |
+| A1 | `./deploy.sh prod ssh-deploy` | 否 | **用户终端** |
+| **A2** | **`./deploy.sh prod db-reset`** | **是**（`YES` / `WIPE-QINIU` / admin 密码×2） | **用户终端** |
+| A3 | prod 系统设置 UI 导入各城市学校字典 | UI | **用户** |
+| A4 | `npx tsx scripts/migrate-legacy/migrate-all.ts --apply --prod` | 否 | **用户终端** |
+| A5 | `verify-dual-account-migration.ts --prod` + gate | 否（只读） | Claude |
+| A6 | 重启 `app-claude` | 否 | **用户终端** |
+| B1 | `bash scripts/remirror-dev-from-prod.sh` | 否 | Claude |
+| B2 | dev verify + 登录验收 | — | Claude 跑 / **用户验收** |
+
+> 约定：所有 **prod 写入命令**由用户在自己终端执行（看实时输出、完全掌控、可随时 Ctrl-C）；Claude 给每步可直接 copy-paste 的命令、分析回贴的输出、判断是否继续。
+
+---
+
+## 2. 前置检查清单（开工前逐项确认）
+
+- [x] `npx tsc --noEmit` → 0 错
+- [x] `refactor/dual-account` → `main` 合并（merge `617d720`）+ `git push origin main`
+- [ ] 本地能 SSH 到 VPS：`ssh deploy@ems.ben-le.cn "echo ok"`（A1 传镜像、A4/A5 连库都依赖）
+- [ ] 本地 Docker 在运行（A1 要 build `linux/amd64` 镜像）
+- [ ] VPS `/opt/ems/.env.production.local` 完整（30+ 密钥；曾因整文件 scp 覆盖被清空——lessons #168，部署前务必确认非空且权限 600）
+- [ ] A4/A5 连 prod 所需 `PROD_DIRECT_URL` / superuser 凭证在 env 就绪（不写 shell history）
+- [ ] **admin 初始密码已定** = `.env.test.local` 的 `ADMIN_PASS`（≥8 位；这样 dev 镜像后手动登录与验证脚本 `adminPass()` 一致）
+- [ ] **各城市学校字典文件已备好**（A3 在 UI 导入；涉及城市：珠海 / 武汉 / 西安 / 榆林 / 神木 等 15 校区所在城市）
+
+---
+
+## 3. 阶段 0 · 本地（已完成 ✅）
+
+```bash
+npx tsc --noEmit                       # 0 错
+git checkout main
+git merge --no-ff refactor/dual-account # merge 617d720
+git push origin main                    # 88964bc..617d720
+```
+
+---
+
+## 4. 阶段 A · prod 上线 + 从头重迁
+
+### A1 · 部署双账户代码到 prod 〔用户终端〕
+
+```bash
+./deploy.sh prod ssh-deploy
+```
+
+- **动作**：本地 build `linux/amd64` 镜像（含双账户代码 + migration）→ 导出 tar → rsync 传 VPS → `docker load` → 远程 `prisma migrate deploy`（应用 `20260617022349_add_dual_account_type`，加 `accountType` / `rootCategoryId` 两列）→ seed-prod.cjs 幂等 → 重启容器 → 健康门禁。
+- **影响**：非破坏性（只加列 + 换代码，现有数据不动）；prod 短暂重启（几十秒）。
+- **耗时**：约 5–15 分钟。
+- **门禁/验收**：输出中应见 migration `20260617022349_add_dual_account_type` 被 apply；末尾健康门禁全部 Healthy。
+- **失败回滚**：健康门禁不过会中止；上一版镜像 tar 保留在 VPS，可 `docker load` 回滚。
+- ⚠️ 因为 A2 马上要 `migrate reset` 全清，A1 加的列/数据无所谓；A1 的唯一目的是让 prod 容器镜像**带上双账户 migration**，A2 才能重建出含双账户列的 schema。
+
+### A2 · 重置 prod（DB + 七牛 + Meili + Redis）〔用户终端 · 交互〕
+
+```bash
+./deploy.sh prod db-reset
+```
+
+**7 步（脚本自动顺序执行），3 处需你输入**：
+
+1. 备份当前 DB → `/opt/ems/backups/ems-before-reset-<时间戳>.sql.gz`
+2. 七牛 bucket dry-run（仅列对象数）
+3. `prisma migrate reset --force --skip-seed`（删全表 + 重跑全部 migration，含双账户列）+ 重设 `ems_app` RLS 角色密码
+   - 3b. 显式清空 `school_dicts` + `campus_schools`（字典由 UI 管理，迁移/seed 不灌）
+4. 七牛 wipe（**输入 `WIPE-QINIU` 二次确认**，prod bucket 自动带 `--i-know-this-is-prod`）
+5. Meilisearch 删全部索引
+6. Redis `FLUSHDB`（清 BullMQ 队列 + repeat scheduler）
+7. 同步本地最新 seed 到容器 → 跑 `seed-prod.cjs`（**输入 admin 初始密码两遍，不回显**）
+
+**你的三处输入**：
+- `确认重置生产？输入 YES 继续:` → 输 `YES`
+- `输入 WIPE-QINIU 确认:` → 输 `WIPE-QINIU`
+- `请输入 admin 初始密码（至少8位）:` → 输 **`.env.test.local` 里的 `ADMIN_PASS` 值**（两遍）
+
+- **结果**：prod = 空业务数据 + seed-prod 干净骨架（HQ org / 角色 / admin / 课程级别字典 / 课程目录 / 优惠政策）+ 双账户 schema；七牛/Meili/Redis 全空。
+- **失败回滚**：用步骤 1 的备份 `gunzip -c <备份> | docker exec -i postgres-claude psql -U <user> -d <db>` 恢复。
+
+### A3 · 导入各城市学校字典〔用户 · UI〕
+
+- prod 系统设置 → 学校字典 → 按城市导入（你以前做过的流程）。
+- **为什么是 A4 的硬前置**：`03_students` 按城市匹配 `SchoolDict`，且有 `minSchoolHits` 门禁（命中 < 基线会回滚）；字典空则迁移在学生阶段失败。
+- 涉及城市覆盖 15 校区：珠海 / 武汉 / 西安 / 榆林 / 神木 等。
+
+### A3.5 · 清空所有旧 prod idmap〔必做前置 · 否则 A4 FK 失败〕
+
+```bash
+D=scripts/migrate-legacy/_idmap
+mkdir -p "$D/_stale_$(date +%Y%m%d-%H%M%S)_prod"
+mv "$D"/*.prod.json "$D"/*.prod.d*.json "$D"/_stale_*_prod*/ 2>/dev/null   # 两种命名都要移！
+ls "$D"/*.prod*.json 2>/dev/null && echo "⚠️ 仍有残留" || echo "✅ prod idmap 已清空"
+```
+
+- **为什么**：db-reset 清空了 prod **库**，但本地 `_idmap/*.prod*.json`（上次迁移的旧 id 映射）还在。`migrate-all` 的 `loadGlobalUserMap`/`loadGlobalStudentMap`（`lib/etl.ts` regex `^phase\.prod(\.d\d+)?\.json$`）会合并这些旧映射 → `04_marketing` 等阶段的 `createdById` 命中**已被清空的旧 user newId** → `follow_ups_createdById_fkey` FK 违反（本次 2026-06-18 实战踩坑，lessons #316）。
+- **⚠️ 致命陷阱**：glob `*.prod.json` **只匹配无 dept 后缀的**，漏掉 `*.prod.d113.json`~`d127.json`（带 dept 后缀的旧映射）。必须**两种命名都移**（`*.prod.json` + `*.prod.d*.json`）。
+- 移到 `_stale_*` 子目录即可（`readdirSync` 不递归，`loadGlobalMap` 看不到）；可逆。
+
+### A4 · 全量重迁 15 校区〔用户终端〕
+
+```bash
+npx tsx scripts/migrate-legacy/migrate-all.ts --apply --prod
+```
+
+- **动作**：编排器按 dept 顺序串行迁移全部 15 校区（org/校区 → 用户 → 学生 → 教室 → 产品目录 → 订单 → 课时 → 班级 → 借读 sweep → 总部员工收口 → 退课收尾）。**双账户归账已烧进 06m/06n/08a**，重迁数据天生带 `accountType` / `rootCategoryId`。
+- **备份**：首个 dept 的首阶段自动整库 pg_dump（migrate-campus 默认行为）。
+- **断点续跑**：中途失败（如隧道瞬断 #264）→ `--from-dept=<N>` 从断点续；借读补迁单独 `--sweep-only --apply --prod`。
+- **预期**：15/15 校区绿；catalog 目录建一次后各 dept 复用。
+- ⚠️ **不需要 06p 回填**——06p 是「prod 不重置、增量补列」方案；从头重迁时归账由迁移本身完成。
+
+### A5 · 校验 prod〔Claude · 只读〕
+
+```bash
+npx tsx scripts/verify-dual-account-migration.ts --prod
+npx tsx scripts/verify-dual-account-gate.ts --prod        # 活跃历史 ClassHour 命中现行品类=0 闸门
+```
+
+- 断言：两桶（英文/中文戏剧常规课）归账正确；其他课程(62)+周边(63) → `accountType=NULL`（反向检查）；正规/假期池分离；隔离风险=0。
+- 期望：全绿（参照 dev 全量重迁的 12/0）。
+
+### A6 · 重启刷白名单缓存〔用户终端〕
+
+```bash
+ssh deploy@ems.ben-le.cn "docker restart app-claude"
+```
+
+- **为什么**：双账户白名单 `SystemConfig` 应用内缓存 TTL 5 分钟；重启立即生效。
+- 之后 prod smoke：登录 admin、看校区只剩真实校区、抽查学生课时按正规/假期分账户展示。
+
+---
+
+## 5. 阶段 B · prod → dev 完整镜像
+
+### B1 · data-only 镜像〔Claude〕
+
+```bash
+bash scripts/remirror-dev-from-prod.sh
+```
+
+- **6 步**：① 整库备份当前 dev → `/tmp/dev-backup-<时间戳>.sql.gz` ② 从 prod 导出 data-only（排除 `_prisma_migrations`）③ 生成 dev TRUNCATE 表清单 ④ `session_replication_role=replica` 禁 FK + TRUNCATE 全表 + 载入 prod 数据 ⑤ 校验关键表计数 ⑥ 完成（保留 dev 兜底备份）。
+- **要点**：data-only 保留 dev 本地 schema（已含双账户列，与 prod 部署后一致）；排除 `_prisma_migrations`（不回退 dev migration 状态）。
+- **失败回滚**：`gunzip -c /tmp/dev-backup-<时间戳>.sql.gz | docker compose -f docker-compose.dev.yml exec -T postgres-claude psql -U <user> -d <db>`。
+
+### B2 · dev 校验 + 验收〔Claude 跑 / 用户验收〕
+
+```bash
+npx tsx scripts/verify-dual-account-migration.ts          # dev（无 --prod）
+```
+
+- **用户登录验收**：用户名 `admin` / 密码 = `.env.test.local` 的 `ADMIN_PASS`；
+  - 校区下拉**只剩真实迁移校区**（无东莞东城 / 深圳龙华等 50 个 seed 测试校区）；
+  - 学生课时页按正规课 / 假期课分账户展示；班级带品类 + 账户徽标。
+
+---
+
+## 6. 关键说明
+
+### 6.1 七牛清空的影响（已与用户确认接受）
+迁移工具**不重传文件**到七牛。A2 清空 bucket 后，历史合同 PDF / 作业附件等链接将失效；这些文件重迁后不存在，需要时由系统重新生成（下单生成合同 PDF 等）。
+
+### 6.2 学校字典由 UI 管理（决策 2026-06-02）
+迁移 / seed **不灌字典**；db-reset 显式清空 `school_dicts` / `campus_schools`。字典由用户在系统设置 UI 干净导入维护，故 A3 是人工前置步骤。
+
+### 6.3 admin 密码一致性
+A2 输入的 admin 初始密码 = `.env.test.local` 的 `ADMIN_PASS`。dev 镜像（B1）会把 prod 的 admin 行复制过来，因此 dev 登录密码 = 该值，与验证脚本 `adminPass()` 读取的值一致，手动 / 自动验证统一。
+
+### 6.4 为什么不需要 06p
+`06p_backfill_account_type.ts` 是「prod 不重置、仅 UPDATE 两个新列」的增量回填方案。本次 prod 从头重迁，归账由迁移 06m/06n/08a 在写入时完成，故跳过 06p。
+
+---
+
+## 7. 回滚预案速查
+
+| 出问题的步 | 回滚手段 |
+|---|---|
+| A1 部署 | 健康门禁不过自动中止；VPS 保留上一版镜像 tar，`docker load` 回退 |
+| A2 reset 后 | `/opt/ems/backups/ems-before-reset-*.sql.gz` 恢复整库 |
+| A4 重迁中断 | 首 dept 自带 pg_dump；`--from-dept=<N>` 续跑 / `--sweep-only` 补借读 |
+| B1 镜像 | `/tmp/dev-backup-*.sql.gz` 恢复 dev |
+
+---
+
+## 8. 最终验收清单
+
+- [ ] A5：`verify-dual-account-migration --prod` + gate 全绿
+- [ ] prod 校区只含真实迁移校区，无 seed 测试校区
+- [ ] prod 学生课时正规/假期分账户、订单/班级归账正确
+- [ ] B2：dev verify 全绿
+- [ ] dev 校区下拉只剩真实校区（50 个 seed 测试校区消失）
+- [ ] dev 可用 `admin` / `.env.test.local:ADMIN_PASS` 登录
+- [ ] dev 双账户 UI（学生课时 / 建班 / 选班）正常

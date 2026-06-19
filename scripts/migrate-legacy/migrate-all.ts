@@ -425,6 +425,31 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
     }
   }
 
+  // ========== 订单业务类型(招新/续费)全局回填 05x（05_orders 历史写死 "new" 的修复）==========
+  // businessType 依赖该生【全局跨校区】历史，必须在【全部 dept 迁完后】统一跑（per-dept 中途跑会因 dept
+  //   先后漏算跨校区历史）。复用新系统续费规则（同 categoryId 历史课时达门槛 rolling≥40 / seasonal≥30），
+  //   按 studentId 全局查历史 + 订单创建时点过滤判定。UPDATE-only、幂等。仅正常全迁 apply 执行
+  //   （sweep-only 不新增订单、无需重判；dry-run 无本轮数据）。
+  if (apply && !sweepOnly) {
+    const has05Orders = (d: number) =>
+      existsSync(join(IDMAP_DIR, `05_orders.${target}${d === CATALOG_BUILDER_DEPT ? "" : `.d${d}`}.json`));
+    const btDepts = allDepts.filter(has05Orders);
+    console.log(`\n${"█".repeat(76)}\n  🏷  订单业务类型(招新/续费)全局回填 05x：对 ${btDepts.length} 个已迁 dept（全局历史判定）\n${"█".repeat(76)}`);
+    for (const dept of btDepts) {
+      const cfg = getCampusConfig(dept);
+      const bargs = ["tsx", "scripts/migrate-legacy/05x_backfill_business_type.ts", `--dept=${dept}`, "--apply"];
+      if (prod) bargs.push("--prod", "--skip-backup"); // 主链/sweep 首 spawn 已整库快照
+      const br = spawnSync("npx", bargs, { stdio: "inherit", encoding: "utf8" });
+      if (br.status !== 0) {
+        console.error(`\n❌ 05x 业务类型回填失败：dept=${dept}（${cfg.campusName}）（退出码 ${br.status}），中止。`);
+        console.error(`   ✅ 安全续跑（幂等、UPDATE-only、不碰其它）：npx tsx scripts/migrate-legacy/05x_backfill_business_type.ts --dept=${dept} --apply${prod ? " --prod" : ""}`);
+        printSummary(results);
+        process.exit(1);
+      }
+    }
+    console.log(`\n✅ 订单业务类型回填完成：${btDepts.length} 个 dept。`);
+  }
+
   if (sweepOnly) {
     console.log(`\n✅ sweep-only 完成（未跑主迁移链）：借读关系/考勤/期已${apply ? "补齐" : "预览（dry-run 未写库）"}。`);
   } else {

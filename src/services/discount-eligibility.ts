@@ -1,15 +1,19 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma, PrismaClient } from "@prisma/client";
+import {
+  RENEW_THRESHOLD_ROLLING_KEY,
+  RENEW_THRESHOLD_SEASONAL_KEY,
+  DEFAULT_RENEW_THRESHOLD_ROLLING,
+  DEFAULT_RENEW_THRESHOLD_SEASONAL,
+  RENEW_HISTORY_ORDER_STATUSES,
+} from "@/lib/renew-threshold-constants";
 
-// 续费门槛 SystemConfig key
-export const RENEW_THRESHOLD_ROLLING_KEY = "renew_threshold_rolling";
-export const RENEW_THRESHOLD_SEASONAL_KEY = "renew_threshold_seasonal";
+// 续费门槛常量/历史口径已抽到 client-safe 的 renew-threshold-constants.ts（迁移脚本 05x 共用，单一真相源）。
+// 此处 re-export 保持对外 API 不变（system-config.service 等仍从本模块 import）。
+export { RENEW_THRESHOLD_ROLLING_KEY, RENEW_THRESHOLD_SEASONAL_KEY, RENEW_HISTORY_ORDER_STATUSES };
 
-const DEFAULT_THRESHOLD_ROLLING = 40;
-const DEFAULT_THRESHOLD_SEASONAL = 30;
-
-// 历史订单口径（按用户决策 C）：已支付且未全退
-export const RENEW_HISTORY_ORDER_STATUSES = [5, 10, 20] as const;
+const DEFAULT_THRESHOLD_ROLLING = DEFAULT_RENEW_THRESHOLD_ROLLING;
+const DEFAULT_THRESHOLD_SEASONAL = DEFAULT_RENEW_THRESHOLD_SEASONAL;
 
 type Tx = PrismaClient | Prisma.TransactionClient;
 
