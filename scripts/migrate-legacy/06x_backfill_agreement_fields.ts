@@ -57,7 +57,22 @@ async function main() {
     for (const r of rows) fdByNo.set(String(r.agreement_no), r.form_data);
   }
 
-  // 3. 组装回填（派生 orderItemPeriodId + signatureUrl）
+  // 3a. 批量派生 orderItemId → 期id（seqNo 最小）：1 次 IN 查询替代逐条 findFirst
+  //     （prod 经 SSH 隧道时，12610 次往返 → 几次批量，关键性能/稳定性优化）
+  const orderItemIds = [...new Set(targets.map((t) => t.orderItemId).filter((x): x is string => !!x))];
+  const periodByItem = new Map<string, string>();
+  const PCHUNK = 1000;
+  for (let i = 0; i < orderItemIds.length; i += PCHUNK) {
+    const slice = orderItemIds.slice(i, i + PCHUNK);
+    const periods = await prisma.orderItemPeriod.findMany({
+      where: { orderItemId: { in: slice } },
+      select: { id: true, orderItemId: true },
+      orderBy: { seqNo: "asc" }, // 同 orderItemId 首个命中即最小 seqNo
+    });
+    for (const p of periods) if (!periodByItem.has(p.orderItemId)) periodByItem.set(p.orderItemId, p.id);
+  }
+
+  // 3b. 组装回填（派生 orderItemPeriodId + signatureUrl）
   const updates: Array<{ id: string; data: Prisma.AgreementUncheckedUpdateInput }> = [];
   let noFormData = 0, withPeriod = 0, withSign = 0;
   const samples: string[] = [];
@@ -66,14 +81,8 @@ async function main() {
     if (!fd) { noFormData++; continue; }
     const mapped = mapFormDataToAgreementFields(fd);
 
-    // 一期一合同：合同 → 其订单项的期（seqNo 最小）；商品/虚拟项无期 → null
-    let orderItemPeriodId: string | null = null;
-    if (t.orderItemId) {
-      const p = await prisma.orderItemPeriod.findFirst({
-        where: { orderItemId: t.orderItemId }, orderBy: { seqNo: "asc" }, select: { id: true },
-      });
-      orderItemPeriodId = p?.id ?? null;
-    }
+    // 一期一合同：合同 → 其订单项的期（seqNo 最小，批量预查）；商品/虚拟项无期 → null
+    const orderItemPeriodId = t.orderItemId ? periodByItem.get(t.orderItemId) ?? null : null;
     if (orderItemPeriodId) withPeriod++;
 
     // signatureUrl：已 re-host(/api/file)则保留；否则指向旧 CDN buyer_sign

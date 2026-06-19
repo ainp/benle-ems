@@ -3407,3 +3407,17 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 - **差点踩的坑**：原打算用「订单绑定的 0/0 占位 ClassHour」作账户锚点——只读量化发现印象城「显示0」单 **67.6% 连占位都没有**（order.classHours=0），锚点会漏 2/3。**动手前先量化锚点覆盖率**，改挂订单项才对。
 - **Codex stop-review 修复（org 作用域）**：accountPools 初版用裸 `prisma.classHour.aggregate` 漏了 orgScope → 加盟 RLS 多租户下可能把跨 org 课时计入账户池。修复套 `withOrgScope({...}, orgScope)`（与本文件 order.findFirst / class-hour-balance applyOrgScope 一致）。admin=orgScopeAll 直通、数值不变，复验 6/0。
 - **通用律**：① 当某显示口径与系统主逻辑（这里是余额引擎）不一致时，先查主逻辑用什么键，显示应**对齐主逻辑口径**而非自创。② 「按 X 关联显示」前先量化 X 的覆盖率，缺失高就换锚点。③ 迁移忠实复制旧系统的「关联缺失」不是迁移 bug，别试图在迁移侧凭空造关联（覆盖率会告诉你不可行）。④ **凡 ClassHour（及任何带 organizationId 的表）的 findMany/aggregate/groupBy，一律套 orgScope**——别因为「已按 studentId 过滤」就省，加盟 RLS 下是跨租户隐患。
+
+### #318 迁移合同「瘦数据」回填 + 按需 PDF：mysql2 JSON 列陷阱 / blob PDF 性质 / formDataJson 视觉对齐 / 按需生成省存储（2026-06-19）
+
+- **症状**：订单详情合同卡两份都「(第1份)」、课程名空、¥0.00、「PDF 生成中…」永久卡。全库 12610 份迁移合同 100% 瘦数据（formDataJson 全 NULL + 结构化列全空）。
+- **真根因（mysql2 JSON 列陷阱）**：旧库 `trade_order_agreement.form_data` 是 **MySQL JSON 类型**列，mysql2 驱动**已自动解析成 JS 对象**；05_orders `JSON.parse(a.form_data)` 对「已是对象」的值再 parse → 强转 `"[object Object]"` → 抛 SyntaxError 被 catch 吞 → formDataJson=NULL 且结构化字段从未提取。**探查时 `String(对象)` 打印得 `"[object Object]"`（长度 15）极易误判「源数据是垃圾」——必须 `JSON.stringify`**。我因此误判过一次「旧库无源可迁」，被用户用旧系统截图纠正。归一化要 `typeof === 'object' ? 用 : JSON.parse(string)`。
+- **blob: PDF = 前端实时渲染，不存文件**：旧系统合同「预览」是 `blob:` URL（浏览器内存生成），旧库只存 form_data（富 JSON 快照含全字段 + seal/buyer_sign/representative_sign 三图 URL）+ 按需渲染。别误判「旧库存了最终 PDF」或「没有 PDF 源」。
+- **视觉对齐走 formDataJson override，不动 schema**：迁移合同与新签合同金额口径不同（旧版「学费」=原价 period_price、应付≠实付差额=优惠、有备注/经办人手写签名）。在 PDF 渲染层对「formDataJson 非空」的迁移合同注入旧值覆盖（学费原价/材料/应付/实付/备注/校方代表+签名/期课时label），新签合同零影响。比加 schema 列优雅。
+- **按需生成 PDF 不落盘（采用旧系统方案）**：预生成存 PDF 每份都把同一公章 PNG（124KB）重复嵌入，12610 份≈1.5GB 冗余 + 总 ~2.5GB；按需生成只存 JSON+签名图，省 ~2.5GB。`renderPdf(data)` 本就是独立返回 Buffer 的纯函数，抽 `renderAgreementPdfBuffer` + 加 `GET /api/agreements/[id]/pdf` 流式返回即可，新签 fire-and-forget 落盘逻辑不动。
+- **签名持久化 re-host 解耦旧 CDN**：签名图 fetch 旧 CDN（statics.beloveddrama.com，实测活着）能即时用，但旧基建寿命未知 → admin API 幂等分批收编到七牛私有 bucket（signatureUrl 改 `/api/file/{key}`，PDF 生成对 signatureUrl 也走 `signAttachmentUrl` 签发，与 seal 一致）。校方代表签名复用度高不收编，按需 fetch。
+- **两个隐藏数据/时区坑**：① 旧库部分春季合同 `signDate` 脏值（2026-12-31）→ signedAt 优先取干净的付款日 `pay_date1`。② `new Date("2026-06-06")` 按 UTC 午夜解析 → +8 时区 `toLocaleDateString` 掉前一天 → 纯日期 `YYYY-MM-DD` 锚定 UTC 正午（同时修生日同类隐患）。
+- **prod 大批量经 SSH 隧道：批量查询替代逐条**：12610 次 `findFirst(period)` 经隧道往返极慢且脆弱（中断即前功尽弃）→ 改批量 `findMany({orderItemId: {in: chunk}}, orderBy seqNo asc)` + 内存 map（同 orderItemId 首个命中即最小 seqNo），1 次 IN 替代 N 次。
+- **playwright `request.post` 默认 30s 超时**：admin 收编 API 是同步处理 limit 张图的长 handler，limit=500 单批 >30s → client TimeoutError 崩（服务端已处理 389/500，幂等续跑无损）→ limit 降到 100 单批 <30s + `{timeout: 600000}` 兜底。
+- **又一例「半成品早已铺好」（[[lessons #141]] 系列）**：Agreement schema 早有 studentName/courseName/signatureUrl/totalAmount 等全部结构化列 + `agreement-pdf.service` 生成器 + `signAttachmentUrl` 私有图签发 + campus 合同章已迁七牛——只是迁移没填字段 + UI 没接按需路由。动手前先盘点系统已有能力。
+- **验证**：dev 回填 14/14 + re-host 6/6 + 两份 PDF Read 像素级对齐旧版图4；prod 部署 + 回填 12610（0 漏）+ UI/PDF 14/14 + 签名 7959 全量 re-host 七牛。
