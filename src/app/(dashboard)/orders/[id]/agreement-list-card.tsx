@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Download, CheckCircle2, Loader2, FileSignature } from "lucide-react";
+import { CheckCircle2, Loader2, FileSignature, FileText } from "lucide-react";
 import { formatMoney } from "@/lib/money";
 
 interface AgreementItem {
@@ -129,9 +129,6 @@ export function AgreementListCard({
     onRefresh?.();
   }, [onRefresh]);
 
-  const onRefreshRef = useRef(onRefresh);
-  useEffect(() => { onRefreshRef.current = onRefresh; }, [onRefresh]);
-
   // 过滤已作废 (status=2)
   const visibleAgreements = agreements.filter((a) => a.status !== 2);
 
@@ -151,20 +148,6 @@ export function AgreementListCard({
       if (b.displaySeq != null) return 1;
       return a.sequenceNo - b.sequenceNo;
     });
-
-  const hasPendingPdf = sortedAgreements.some((a) => a.status === 1 && !a.pdfUrl);
-  useEffect(() => {
-    if (!hasPendingPdf) return;
-    const start = Date.now();
-    const timer = setInterval(() => {
-      if (Date.now() - start > 60_000) {
-        clearInterval(timer);
-        return;
-      }
-      onRefreshRef.current?.();
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [hasPendingPdf]);
 
   const notSigned = sortedAgreements.length === 0;
 
@@ -219,14 +202,17 @@ export function AgreementListCard({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0 ml-2">
-                      {ag.status === 1 && ag.pdfUrl ? (
-                        <Button variant="outline" size="icon" className="h-8 w-8" asChild>
-                          <a href={ag.pdfUrl} target="_blank" rel="noopener noreferrer">
-                            <Download className="h-4 w-4" />
+                      {ag.status === 1 ? (
+                        <Button variant="outline" size="sm" className="h-8" asChild>
+                          <a
+                            href={`/api/agreements/${ag.id}/pdf`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <FileText className="mr-1.5 h-3.5 w-3.5" />
+                            查看合同
                           </a>
                         </Button>
-                      ) : ag.status === 1 ? (
-                        <span className="text-xs text-muted-foreground italic">PDF 生成中…</span>
                       ) : null}
                     </div>
                   </div>

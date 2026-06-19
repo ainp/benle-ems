@@ -33,6 +33,10 @@ import { getCampusConfig } from "./campus-config";
 import { parseSeasonTag } from "./lib/season"; // 季节口径单一真相源（08a/08f 共用，杜绝副本漂移）
 import { writeWorklist } from "./lib/review"; // 零静默丢弃：skip 订单落人类可读 worklist
 import type { Prisma } from "@prisma/client";
+import {
+  mapFormDataToAgreementFields,
+  parseLegacyAgreementFormData,
+} from "../../src/lib/agreement-form-data";
 
 // TARGET_DEPT/HQ_CODE 改由 main 内 opts.deptId + cfg.orgCode 提供（--dept 参数化）
 
@@ -339,9 +343,18 @@ async function main() {
 
     // ---- 合同 ----
     for (const a of agreementsByOrder.get(String(o.id)) ?? []) {
-      let formData: Prisma.InputJsonValue | undefined;
-      try { formData = a.form_data ? JSON.parse(a.form_data) : undefined; } catch { formData = undefined; }
+      const fd = parseLegacyAgreementFormData(a.form_data); // 修旧 bug：对象直用，不再误 JSON.parse
+      const mapped = fd ? mapFormDataToAgreementFields(fd) : null; // 提取结构化快照字段
       const aOrderItemId = a.order_item_id ? idmap.get("orderItem", a.order_item_id) ?? null : null;
+      // 一期一合同：合同 → 其订单项的期（seqNo 最小）；商品/虚拟项无期 → null
+      let orderItemPeriodId: string | null = null;
+      if (aOrderItemId) {
+        const p = await tx.orderItemPeriod.findFirst({
+          where: { orderItemId: aOrderItemId }, orderBy: { seqNo: "asc" }, select: { id: true },
+        });
+        orderItemPeriodId = p?.id ?? null;
+      }
+      const buyerSign = fd && typeof fd.buyer_sign === "string" && fd.buyer_sign ? fd.buyer_sign : null;
       const agNo = (a.agreement_no as string) || `AG${a.id}`;
       let agId: string | undefined;
       const existing = await tx.agreement.findFirst({ where: { agreementNo: agNo }, select: { id: true } });
@@ -350,9 +363,13 @@ async function main() {
         agreementNo: agNo,
         orderId,
         orderItemId: aOrderItemId,
+        orderItemPeriodId,
         organizationId: orgId,
         status: Number(a.status) || 0,
-        formDataJson: formData,
+        // 签名先指向旧 CDN（持久化 re-host 到七牛由 06x 回填脚本负责，避免大事务内网络 IO 拖垮分批）
+        signatureUrl: buyerSign,
+        ...(mapped ?? {}),
+        formDataJson: (fd ?? undefined) as Prisma.InputJsonValue | undefined,
         createdAt: toDate(a.create_time) ?? new Date(),
       };
       if (agId) await tx.agreement.update({ where: { id: agId }, data: agData });

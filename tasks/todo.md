@@ -1,5 +1,51 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-19：迁移合同回填 + 按需 PDF（修订单详情合同瘦数据）
+
+> 触发：订单详情「合同」卡两份都显示「(第1份)」、课程名空、课时空、¥0.00、「PDF 生成中…」永久卡。
+> 用户用旧系统证明合同数据完整（图3 协议内容齐全 + 图4 带签名/盖章 PDF）。
+
+### 根因（已定位）
+- `scripts/migrate-legacy/05_orders.ts:343` 对「mysql2 已自动解析的 JSON 对象」再 `JSON.parse(对象)` → 抛错被 catch 吞 → `formDataJson` 全存 NULL，**且结构化字段从未提取**。
+- 全库 **12610 份合同 100% 瘦数据**（dev 实测：courseName/orderItemPeriodId/totalAmount/signedAt/pdfUrl 全空，sequenceNo 全 =1）。
+- 「第X份」靠 `orderItemPeriodId → displaySeq`（lessons #125），NULL 导致全部 fallback 到 sequenceNo=1。
+
+### 已验证的事实
+- 旧库 `form_data` 是富 JSON，含全部协议字段 + 3 图 URL（seal/buyer_sign/representative_sign，均在旧 CDN `statics.beloveddrama.com`，实测 HTTP 200 活着）。
+- 全库签名分布：8441 份有 buyer_sign、5150 份无（无签名者 PDF 降级显示姓名）。
+- 新 PDF 生成器 `agreement-pdf.service.ts` 是唯一硬编码模板（PDFKit + 内联条款），已 1:1 复刻旧版；校方信息来自 campus seed。
+- gender 口径：Agreement/PDF 用 `0=女/1=男`；旧 `"男"→1, "女"→0`。
+- 金额：卡片 `totalAmount←实付total_price`；PDF 视觉对齐从 formDataJson 还原旧版（学费=period_price 原价/应付=pay_price/实付=total_price/备注=remark/校方代表=representative）。
+
+### 用户拍板（2026-06-19）
+- A：范围 1–3 + 4（视觉对齐**要做**）+ 5 + 6（dev→prod）
+- B：**纯按需生成，不存 pdfUrl、不做懒缓存**（每次现生成）
+- C：迁移脚本 bug 折中修（修 05_orders.ts，但不为它单独触发全库 reset，下次正常重迁自验）
+
+### 任务清单
+- [x] T1. 抽共享映射 `src/lib/agreement-form-data.ts`：
+  - `LegacyAgreementFormData` 类型 + `mapFormDataToAgreementFields(fd)`（→结构化列，回填脚本&迁移脚本共用）
+  - `extractLegacyDisplayValues(fd)`（→视觉对齐展示值，按需路由用）
+- [x] T2. 回填脚本 `scripts/migrate-legacy/06x_backfill_agreement_fields.ts`（连旧库，dry-run 默认 + execute/--force，幂等）：
+  - 按 agreementNo 取旧 form_data → mapFormDataToAgreementFields → update（仅已迁移合同）
+  - 派生 orderItemPeriodId（agreement.orderItemId→该 item seqNo=1 的 period.id；无 period 留 null）
+  - re-host buyer_sign → 七牛（uploadFile → /api/file/{key}）→ signatureUrl；无签名留 null
+  - formDataJson ← 整个 form_data 对象
+- [x] T3. 按需 PDF 路由 `GET /api/agreements/[id]/pdf`（withAuth orders:read + 行级可见性）：复用 renderAgreementPdfBuffer 流式返回，不落盘；迁移合同（formDataJson 非空）注入 formDataJson 展示值
+- [x] T2b. 签名 re-host admin API `POST /api/admin/rehost-agreement-signatures`（super_admin，dryRun/limit/orderNo，幂等分批）：旧 CDN→七牛 /api/file
+- [x] T4. 模板视觉对齐 `agreement-pdf.service.ts`：renderFrontPage 支持迁移合同 override（学费原价/材料费/应付/实付/备注/校方代表+手写签名/期课时label）；signatureUrl 也走 signAttachmentUrl
+- [x] T5. 修迁移脚本 bug `05_orders.ts`：用 parseLegacyAgreementFormData + mapFormDataToAgreementFields + 派生 orderItemPeriodId + signatureUrl（不重迁，下次自验）
+- [x] T6. UI `agreement-list-card.tsx`：移除「PDF 生成中…」+ 60s 轮询；status=1 统一「查看合同」按钮 → 新路由
+- [x] T7. dev 全链验证：tsc 0 错 + 回填 14/14（verify-agreement-backfill-dev）+ re-host 6/6（verify-agreement-rehost-dev）+ 两份 PDF 像素级对齐旧版图4（Read 核对：学费3898原价/材料200/应付4098/实付3750/备注348/红章/校方+乙方手写签名/2026-06-06）
+- [ ] T8. prod：部署 → 06x --prod --apply 回填 → rehost admin API 全量分批 → prod 验证
+
+### dev 修复过程踩到的两个隐藏问题
+- 第2份 signDate 旧库脏值（2026-12-31）→ signedAt 改优先 pay_date1（付款日干净）
+- 纯日期 new Date 按 UTC 午夜解析 → +8 时区显示掉前一天 → parseLegacyDate 锚定 UTC 正午
+
+### 备注
+- 印象城旗舰校区 `contractSealUrl` 仍是旧 CDN http（公章未迁七牛，独立小问题，不阻塞——按需生成可 fetch）。
+
 ## 2026-06-16：学校选择支持跨城市（默认校区城市，可切邻市）
 
 > 触发：珠海印象城旗舰校区地处珠海/中山交界，有中山坦洲学校学生来读；当前学校字典搜索城市锁死为校区城市，无法跨城找校。

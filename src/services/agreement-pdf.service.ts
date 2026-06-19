@@ -8,6 +8,7 @@ import path from "path";
 import { uploadFile } from "@/services/upload.service";
 import { prisma } from "@/lib/prisma";
 import { signAttachmentUrl } from "@/lib/qiniu";
+import { extractLegacyDisplayValues, type LegacyAgreementFormData } from "@/lib/agreement-form-data";
 
 // A4 尺寸（pt）
 const PAGE_W = 595.28;
@@ -51,6 +52,17 @@ interface AgreementPdfData {
   signatureUrl: string | null;
   signatureBuffer: Buffer | null; // 预下载的签名图片
   signedAt: Date;
+
+  // 迁移合同视觉对齐 override（来自旧 form_data；新签合同为 null → 走默认逻辑）
+  legacyTuitionCents?: number | null; // 学费原价（旧版"学费"显示的是原价 period_price）
+  legacyPayableCents?: number | null; // 应付总额（旧版 pay_price）
+  legacyActualPaidCents?: number | null; // 实付总额（旧版 total_price）
+  remark?: string | null; // 备注（旧版备注框文案，如"校长特批优惠…"）
+  representativeName?: string | null; // 校方代表/经办人（旧版"代表/校方授权代表签字"用经办人，非法人）
+  representativeSignBuffer?: Buffer | null; // 校方代表手写签名图（旧版有；新签合同 null）
+  legacyMaterialCents?: number | null; // 培训材料费（旧版 material_price；迁移单无 period=0 教材项，均摊算 0 → 用此覆盖）
+  legacyCourseYear?: string | null; // "2026"
+  legacyStage?: number | null; // 期号
 }
 
 /** 金额（分）→ 元字符串 */
@@ -79,8 +91,8 @@ function getFontPath(): string {
   return candidates[0];
 }
 
-/** 生成合同 PDF 并上传到 R2，返回 URL */
-export async function generateAgreementPdf(agreementId: string): Promise<string> {
+/** 组装合同 PDF 渲染数据（查库 + 预下载图片 + 注入迁移合同 override） */
+async function buildAgreementPdfData(agreementId: string): Promise<AgreementPdfData> {
   // 查询合同完整信息
   const agreement = await prisma.agreement.findUniqueOrThrow({
     where: { id: agreementId },
@@ -121,22 +133,19 @@ export async function generateAgreementPdf(agreementId: string): Promise<string>
     ? totalMaterialFee - perMaterialFee * (agreementCount - 1)
     : perMaterialFee;
 
-  // 预下载签名图片（R2 URL 或 base64）
+  // 预下载签名图片：私有 Bucket /api/file/{key} → 签七牛 CDN；旧 CDN http / data: base64 不受影响
   let signatureBuffer: Buffer | null = null;
   if (agreement.signatureUrl) {
-    if (agreement.signatureUrl.startsWith("data:")) {
-      // base64 签名（开发环境）
+    const sigFetchUrl = signAttachmentUrl(agreement.signatureUrl);
+    if (sigFetchUrl.startsWith("data:")) {
       try {
-        const base64 = agreement.signatureUrl.replace(/^data:image\/\w+;base64,/, "");
+        const base64 = sigFetchUrl.replace(/^data:image\/\w+;base64,/, "");
         signatureBuffer = Buffer.from(base64, "base64");
       } catch { /* 忽略 */ }
-    } else if (agreement.signatureUrl.startsWith("http")) {
-      // R2 URL → 下载图片
+    } else if (sigFetchUrl.startsWith("http")) {
       try {
-        const res = await fetch(agreement.signatureUrl);
-        if (res.ok) {
-          signatureBuffer = Buffer.from(await res.arrayBuffer());
-        }
+        const res = await fetch(sigFetchUrl);
+        if (res.ok) signatureBuffer = Buffer.from(await res.arrayBuffer());
       } catch { /* 忽略下载失败 */ }
     }
   }
@@ -191,10 +200,46 @@ export async function generateAgreementPdf(agreementId: string): Promise<string>
     signedAt: agreement.signedAt || new Date(),
   };
 
-  // 生成 PDF Buffer
+  // 迁移合同（formDataJson 非空）→ 注入旧版展示值，做到与旧系统 PDF 视觉一致
+  const fd = agreement.formDataJson as LegacyAgreementFormData | null;
+  if (fd && typeof fd === "object") {
+    const legacy = extractLegacyDisplayValues(fd);
+    data.legacyTuitionCents = legacy.tuitionOriginalCents;
+    data.legacyPayableCents = legacy.payableCents;
+    data.legacyActualPaidCents = legacy.actualPaidCents;
+    data.remark = legacy.remark;
+    data.representativeName = legacy.representative;
+    data.legacyMaterialCents = legacy.materialCents;
+    data.legacyCourseYear = legacy.courseYear || null;
+    data.legacyStage = legacy.stage;
+
+    // 校方代表手写签名（旧 CDN http，按需 fetch，不 re-host）
+    const repSign = typeof fd.representative_sign === "string" ? fd.representative_sign : null;
+    if (repSign) {
+      const repFetchUrl = signAttachmentUrl(repSign);
+      if (repFetchUrl.startsWith("http")) {
+        try {
+          const res = await fetch(repFetchUrl);
+          if (res.ok) data.representativeSignBuffer = Buffer.from(await res.arrayBuffer());
+        } catch { /* 忽略下载失败，降级文字 */ }
+      }
+    }
+  }
+
+  return data;
+}
+
+/** 按需渲染合同 PDF 为 Buffer（不落盘、不写库）——查看合同走此入口，每次现生成 */
+export async function renderAgreementPdfBuffer(agreementId: string): Promise<Buffer> {
+  const data = await buildAgreementPdfData(agreementId);
+  return renderPdf(data);
+}
+
+/** 生成合同 PDF 并上传七牛、回写 pdfUrl，返回 URL（新签流程 fire-and-forget 用） */
+export async function generateAgreementPdf(agreementId: string): Promise<string> {
+  const data = await buildAgreementPdfData(agreementId);
   const pdfBuffer = await renderPdf(data);
 
-  // 上传到七牛云
   let pdfUrl: string;
   try {
     const result = await uploadFile(pdfBuffer, "application/pdf", "agreements");
@@ -204,13 +249,12 @@ export async function generateAgreementPdf(agreementId: string): Promise<string>
     return "";
   }
 
-  // 更新合同记录
   await prisma.agreement.update({
     where: { id: agreementId },
     data: { pdfUrl },
   });
 
-  console.log(`[合同PDF] 生成成功: ${agreement.agreementNo} → ${pdfUrl}`);
+  console.log(`[合同PDF] 生成成功: ${data.agreementNo} → ${pdfUrl}`);
   return pdfUrl;
 }
 
@@ -285,7 +329,7 @@ function renderFrontPage(doc: PDFKit.PDFDocument, data: AgreementPdfData) {
   doc.text(data.studentBirthday, colR + 210, y);
   y += 22;
 
-  drawField(doc, "代表：", data.legalRep, colL, y, fw1);
+  drawField(doc, "代表：", data.representativeName || data.legalRep, colL, y, fw1);
   drawField(doc, "身份证件类型及号码：", data.parentIdNo, colR, y, fw2);
   y += 22;
 
@@ -330,17 +374,22 @@ function renderFrontPage(doc: PDFKit.PDFDocument, data: AgreementPdfData) {
   doc.text(`课程内容：${data.courseName}`, cx - 100, y, { width: 200, align: "center" });
   y += 22;
 
-  const yr = data.signedAt.getFullYear().toString().slice(2);
-  doc.text(`20${yr}年${data.sequenceNo}期${data.totalPeriod}课时`, cx - 100, y, {
+  // 迁移合同用旧版课程年/期号；新签合同用签署年 + sequenceNo
+  const yr = (data.legacyCourseYear || `20${data.signedAt.getFullYear().toString().slice(2)}`).slice(2);
+  const stageNo = data.legacyStage ?? data.sequenceNo;
+  doc.text(`20${yr}年${stageNo}期${data.totalPeriod}课时`, cx - 100, y, {
     width: 200,
     align: "center",
   });
   y += 22;
 
-  doc.text(`学费${yuan(data.totalAmount)}元`, cx - 100, y, { width: 200, align: "center" });
+  // 学费：迁移合同显示原价 period_price（与旧版一致），新签合同显示 totalAmount
+  const tuitionCents = data.legacyTuitionCents ?? data.totalAmount;
+  doc.text(`学费${yuan(tuitionCents)}元`, cx - 100, y, { width: 200, align: "center" });
   y += 22;
 
-  doc.text(`培训材料费${yuan(data.materialFee)}元`, cx - 100, y, { width: 200, align: "center" });
+  const materialDisplayCents = data.legacyMaterialCents ?? data.materialFee;
+  doc.text(`培训材料费${yuan(materialDisplayCents)}元`, cx - 100, y, { width: 200, align: "center" });
   y += 35;
 
   // ===== 二、付款安排 =====
@@ -348,11 +397,14 @@ function renderFrontPage(doc: PDFKit.PDFDocument, data: AgreementPdfData) {
   y += 20;
 
   const totalWithMaterial = data.totalAmount + data.materialFee;
+  // 迁移合同：应付=pay_price、实付=total_price（旧版应付≠实付，差额=优惠）；新签合同两者相等
+  const payableCents = data.legacyPayableCents ?? totalWithMaterial;
+  const actualPaidCents = data.legacyActualPaidCents ?? totalWithMaterial;
   doc.fontSize(9);
-  drawField(doc, "应付总金额￥", yuan(totalWithMaterial), MARGIN_L, y, 200);
+  drawField(doc, "应付总金额￥", yuan(payableCents), MARGIN_L, y, 200);
   y += 22;
 
-  drawField(doc, "实付总金额￥", yuan(totalWithMaterial), MARGIN_L, y, 200);
+  drawField(doc, "实付总金额￥", yuan(actualPaidCents), MARGIN_L, y, 200);
   y += 22;
 
   // 付款方式勾选（手绘方框+勾号，避免字体不支持 ☑☐ 符号）
@@ -388,6 +440,9 @@ function renderFrontPage(doc: PDFKit.PDFDocument, data: AgreementPdfData) {
   const remarkY = y - 120;
   doc.rect(remarkX, remarkY, 200, 100).lineWidth(0.5).stroke("#000");
   doc.fontSize(9).text("备注：", remarkX + 5, remarkY + 5);
+  if (data.remark) {
+    doc.fontSize(8).text(data.remark, remarkX + 5, remarkY + 20, { width: 190, lineGap: 2 });
+  }
 
   // ===== 三、签署 =====
   doc.fontSize(10).text("三、签署：", MARGIN_L, y);
@@ -410,8 +465,21 @@ function renderFrontPage(doc: PDFKit.PDFDocument, data: AgreementPdfData) {
   doc.text("本人在此声明已阅读并接受本协议背页所列所有条款", colR, y, { width: 200 });
   y += 25;
 
-  drawField(doc, "校方授权代表签字：", data.legalRep, MARGIN_L, y, 200);
-  // 签名图片 — 放在签字位置上
+  // 校方授权代表签字：迁移合同有手写签名图则画图，否则降级文字
+  doc.font("CN").fontSize(9);
+  const repLabel = "校方授权代表签字：";
+  doc.text(repLabel, MARGIN_L, y);
+  const repValX = MARGIN_L + doc.widthOfString(repLabel);
+  const repLineW = 200 - doc.widthOfString(repLabel);
+  if (data.representativeSignBuffer) {
+    try {
+      doc.image(data.representativeSignBuffer, repValX, y - 10, { width: 90, height: 35 });
+    } catch { /* 忽略签名图片错误 */ }
+  } else {
+    doc.text(data.representativeName || data.legalRep || "", repValX, y, { width: repLineW, align: "left" });
+  }
+  doc.moveTo(repValX, y + 12).lineTo(repValX + repLineW, y + 12).lineWidth(0.5).stroke("#000");
+  // 乙方签名图片 — 放在签字位置上
   doc.text("签字（接受培训方监护人）：", colR, y);
   const sigX = colR + doc.widthOfString("签字（接受培训方监护人）：");
   if (data.signatureBuffer) {
