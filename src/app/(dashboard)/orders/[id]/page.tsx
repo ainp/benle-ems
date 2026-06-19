@@ -403,7 +403,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                 <>
                   <Separator className="my-1" />
                   <p className="text-xs font-medium text-muted-foreground">课时账户</p>
-                  <ClassHourAccountGroups classHours={order.classHours} accountPools={order.accountPools} />
+                  <ClassHourAccountGroups classHours={order.classHours} accountPools={order.accountPools} unpaid={order.status < 5} />
                 </>
               )}
             </CardContent>
@@ -417,7 +417,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                   无课时记录
                 </p>
               ) : (
-                <ClassHourAccountGroups classHours={order.classHours} accountPools={order.accountPools} />
+                <ClassHourAccountGroups classHours={order.classHours} accountPools={order.accountPools} unpaid={order.status < 5} />
               )}
             </CardContent>
           </Card>

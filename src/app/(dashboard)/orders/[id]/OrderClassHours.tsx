@@ -37,9 +37,13 @@ const ACCOUNT_ORDER = ["regular", "holiday"];
 export function ClassHourAccountGroups({
   classHours,
   accountPools = [],
+  unpaid = false,
 }: {
   classHours: CH[];
   accountPools?: AccountPool[];
+  /** 订单未支付（status<5）：账户池余额按学生维度聚合、可能"借显"该生其他已支付订单的课时，
+   *  在未支付订单页需加说明，避免误读为"本单已发课时"。 */
+  unpaid?: boolean;
 }) {
   const pools = [...accountPools].sort(
     (a, b) => ACCOUNT_ORDER.indexOf(a.accountType) - ACCOUNT_ORDER.indexOf(b.accountType),
@@ -49,6 +53,11 @@ export function ClassHourAccountGroups({
 
   return (
     <div className="space-y-3">
+      {unpaid && pools.length > 0 && (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-400">
+          本单尚未支付，本单课时将在支付后发放；下方为该生既有账户池余额，非本单发放。
+        </p>
+      )}
       {pools.map((p) => (
         <div key={`${p.rootCategoryId}|${p.accountType}`} className="space-y-1.5">
           <div className="flex items-center justify-between">
