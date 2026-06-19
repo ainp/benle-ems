@@ -37,7 +37,8 @@
 - [x] T5. 修迁移脚本 bug `05_orders.ts`：用 parseLegacyAgreementFormData + mapFormDataToAgreementFields + 派生 orderItemPeriodId + signatureUrl（不重迁，下次自验）
 - [x] T6. UI `agreement-list-card.tsx`：移除「PDF 生成中…」+ 60s 轮询；status=1 统一「查看合同」按钮 → 新路由
 - [x] T7. dev 全链验证：tsc 0 错 + 回填 14/14（verify-agreement-backfill-dev）+ re-host 6/6（verify-agreement-rehost-dev）+ 两份 PDF 像素级对齐旧版图4（Read 核对：学费3898原价/材料200/应付4098/实付3750/备注348/红章/校方+乙方手写签名/2026-06-06）
-- [ ] T8. prod：部署 → 06x --prod --apply 回填 → rehost admin API 全量分批 → prod 验证
+- [x] T8. prod：部署(exit 0) → 06x --prod --apply 回填 12610(0漏) → rehost 7959全量收编七牛(sig_oldcdn=0) → prod UI/PDF 14/14 + PDF Read 像素对齐旧版。两次 commit+push。
+  - prod 踩坑：① 本地 tsx 经 SSH 隧道连 prod，逐条 findFirst×12610 极慢 → 改批量 IN 单查 ② playwright request.post 默认 30s 超时，limit 500 单批崩 → limit 100 + timeout 600s（幂等续跑无损）③ zsh ssh wrapper → /usr/bin/ssh ④ macOS 无 timeout 命令
 
 ### dev 修复过程踩到的两个隐藏问题
 - 第2份 signDate 旧库脏值（2026-12-31）→ signedAt 改优先 pay_date1（付款日干净）
