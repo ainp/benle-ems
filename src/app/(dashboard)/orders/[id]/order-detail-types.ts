@@ -91,6 +91,15 @@ export interface OrderDetail {
     tuitionRemains: number;
     accountType: string | null;
   }[];
+  // 双账户范围的「账户池」口径（本单购买 + 该生账户池余额；详见 OrderClassHours.tsx）
+  accountPools: {
+    rootCategoryId: string;
+    accountType: string;
+    orderPurchased: number;
+    poolPeriod: number;
+    poolPeriodRemains: number;
+    poolTuitionRemains: number;
+  }[];
   payment: {
     id: string;
     no: string;

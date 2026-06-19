@@ -6,6 +6,7 @@ import { isPhase2EnabledForCampus } from "@/lib/feature-flags";
 import { UNDO_CANCEL_WINDOW_MINUTES } from "@/lib/cancel-window";
 import { withOrgScope, type OrgScopeInput } from "@/lib/org-scope";
 import { upsertOrderDoc, deleteOrderDoc, fireSearchSync } from "./search.service";
+import { getDualAccountRootCategoryIds, seasonToAccountType, type AccountType } from "@/lib/account-type";
 
 // 注意：本文件不直接 import wechat-pay/alipay，避免被 cron / instrumentation 链路把
 // Node 内置模块（crypto/fs）拉进 Edge candidate 导致 build 失败。
@@ -101,6 +102,7 @@ export async function getOrderById(id: string, orgScope: OrgScopeInput) {
       items: {
         include: {
           sku: { select: { isAnnualPlan: true, renewalDiscountPolicyId: true } },
+          course: { select: { categoryId: true, category: { select: { parentId: true } } } },
           periods: {
             orderBy: { seqNo: "asc" },
             include: {
@@ -293,7 +295,56 @@ export async function getOrderById(id: string, orgScope: OrgScopeInput) {
     }
   }
 
-  return { ...order, refunds: orderRefunds, cancelLog, hasPendingOrderRefund, pendingPeriodRefundIds, sourceTransfer };
+  // ===== 课时账户「账户池」口径（双账户范围）=====
+  // 背景：旧系统对年课在排班激活时把课时挪到 order_id=NULL 的游离钱包、清零订单绑定钱包（迁移忠实复制），
+  //   故订单绑定的 ClassHour 常是 0/0 占位、甚至缺失 —— 订单页若按 orderId 关系显示就会显示 0/无记录。
+  //   但课时已正确归入 (studentId, rootCategoryId, accountType) 账户池（选班/排课/扣课时本就读此池，
+  //   见 schedule-attendance.ts:63 / class-hour-balance.ts:143）。这里把订单页显示也对齐到账户池口径。
+  // 锚点挂在【订单项的期】上（非订单绑定 ClassHour）—— 因 67.6% 的受影响单连 0/0 占位都没有。
+  // 仅双账户范围（英文/中文戏剧）走账户池显示；范围外（历史/周边，accountType=null）保留 order.classHours 逐条。
+  const dualRootIds = await getDualAccountRootCategoryIds(prisma);
+  const acctGroups = new Map<string, { rootCategoryId: string; accountType: AccountType; orderPurchased: number }>();
+  if (order.studentId) {
+    for (const it of order.items) {
+      const rootId = it.course ? (it.course.category?.parentId ?? it.course.categoryId) : null;
+      if (!rootId || !dualRootIds.includes(rootId)) continue;
+      for (const p of it.periods) {
+        if (p.refundedAt) continue; // 已退期不计入「本单购买」
+        const accountType = seasonToAccountType(p.season);
+        const key = `${rootId}|${accountType}`;
+        const g = acctGroups.get(key) ?? { rootCategoryId: rootId, accountType, orderPurchased: 0 };
+        g.orderPurchased += p.periodHours ?? 0;
+        acctGroups.set(key, g);
+      }
+    }
+  }
+  const accountPools = order.studentId
+    ? await Promise.all(
+        [...acctGroups.values()].map(async (g) => {
+          const agg = await prisma.classHour.aggregate({
+            // 组织作用域：与本文件 order.findFirst / 余额引擎(class-hour-balance applyOrgScope)一致，
+            //   ClassHour 聚合必须套 orgScope，避免跨 org 课时被计入（加盟 RLS 多租户）。
+            where: withOrgScope({
+              studentId: order.studentId!,
+              rootCategoryId: g.rootCategoryId,
+              accountType: g.accountType,
+              deprecated: false,
+            }, orgScope),
+            _sum: { period: true, periodRemains: true, tuitionRemains: true },
+          });
+          return {
+            rootCategoryId: g.rootCategoryId,
+            accountType: g.accountType,
+            orderPurchased: g.orderPurchased,
+            poolPeriod: agg._sum.period ?? 0,
+            poolPeriodRemains: agg._sum.periodRemains ?? 0,
+            poolTuitionRemains: agg._sum.tuitionRemains ?? 0,
+          };
+        }),
+      )
+    : [];
+
+  return { ...order, refunds: orderRefunds, cancelLog, hasPendingOrderRefund, pendingPeriodRefundIds, sourceTransfer, accountPools };
 }
 
 // ========== 订单更新 ==========

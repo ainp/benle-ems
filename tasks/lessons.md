@@ -3383,3 +3383,27 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 - **全量重迁 SOP（验证迁移代码改动，[[reset-remigrate-on-code-change]]）**：① `pg_dump --data-only -t school_dicts -t campus_schools` 备份字典（db-reset 会清空、seed 不灌字典）② `deploy.sh dev db-reset`（migrate reset + seed）③ reload 字典 ④ 移开 stale dev idmap（`mv _idmap/*.dev*.json` 备份，prod idmap 不动，否则增量 dry-run 撞 FK，见 #313）⑤ **先 `migrate-all --depts=<catalog-builder> --apply` 单 dept 验证归账逻辑（几分钟），verify 绿了再 `--from-dept=N --apply` 续全量 14 dept**（先验证后全量，避免数小时后才发现逻辑错重来）⑥ verify-dual-account-migration + gate 全量复核。实测 15 dept 全绿、归账 ClassHour 正规17951/假期10422、英文戏剧5632+2967/中文戏剧1、其他课程139+周边10 转 NULL、5 名学生持英中独立账户。
 - **`TRUNCATE ... CASCADE` reload 字典前清表会级联清掉外键子表**：`TRUNCATE campus_schools, school_dicts CASCADE` 把 `student_details` 也清了（FK 链）。dump 是 `--data-only`，reload 时 `campus_schools` 关联旧 campus id（db-reset 后 campus 重建 id 变）→ FK 失败属预期（迁移会重建关联），只要 `school_dicts` 本身 reload 成功（9671）即可；级联清掉的 seed 测试 student_details 不影响迁移（迁移建自己的）。
 - **白名单/集合型配置的 seed 绝不能用纯并集（只增不减），否则收窄/重命名/移除场景静默失效**（Codex stop-review 二抓）：06n/06p 原 `[...new Set([...现有, ...新id])]` 纯并集。决策③从三桶收窄两桶后，已跑过三桶的环境白名单残留「【历史】其他课程」id → 并集保留 → 收窄不生效、其他课程继续被当双账户品类。**修：seed 要「重算目标集合」**——查该体系全部候选（所有 `name LIKE '【历史】%' AND parentId=null` 的顶级品类）算出「不在新范围(两桶)的 id」显式 `.filter()` 剔除，且**只剔本体系的**（seed-cat-*/手动加的非【历史】id 一律不动）→ 幂等收敛（任意起点都收敛到正确集合）+ commit 前断言「无非两桶残留」。**round-trip 才算证**：注入旧「其他课程」id 进白名单(5项)→重跑 06n→确认剔除回两桶(4项)+断言绿。dev 因 db-reset 清空白名单偶然没触发，但逻辑缺陷真实（prod / 任何不 reset 就重跑的环境会中招）。**通用律：凡「读现值→合并→回写」的幂等 seed，合并函数必须能表达「移除」，纯 union 是只进不出的陷阱。**
+
+### #316 prod 从头重迁前清 idmap，glob 必须覆盖「带 dept 后缀」命名，否则 loadGlobalMap 命中已清空旧 newId → FK 违反
+
+- **场景**（2026-06-18 prod 双账户从头重迁实战，[[reset-remigrate-on-code-change]]）：prod db-reset 清空库后 `migrate-all --apply --prod`，在 `04_marketing` 报 `follow_ups_createdById_fkey` FK 违反 + 警告「21 条 legacyId 跨 dept 多 newId」。01/02/03 已写入、04 回滚。
+- **根因**：清 idmap 时只跑 `mv _idmap/*.prod.json`，**漏掉 `*.prod.d113.json`~`d127.json`（带 dept 后缀的旧映射，169 个）**。`lib/etl.ts:loadGlobalMap` regex `^${phase}\.${target}(\.d\d+)?\.json$` 同时匹配两种命名 → 把上次迁移的旧 dept 用户映射全合并进来 → `04_marketing.createdById` 经 `loadGlobalUserMap` 跨 dept 兜底命中一个**已被 db-reset 清空的旧 user newId** → FK 违反。验证坐实：抽 `02_users.prod.d115.json` 一个 newId，查新 prod `users` count=0。
+- **dev 为何不中招**：dev 上次是 15 校区**全部**重迁，`*.dev.d*.json` 全是本次有效 newId；prod 只迁 114（首 dept），残留 d113-d127 却是上次的幽灵 id。**「逐 dept 迁移 + 残留旧分片 idmap」= 跨 dept 全局兜底命中幽灵 id**；全量同环境重迁因映射全有效而掩盖此缺陷。
+- **修复**：`mv "$D"/*.prod.json "$D"/*.prod.d*.json <stale>/`（两种命名都移），移到 `_stale_*` 子目录即可（`readdirSync` 不递归，`loadGlobalMap` 看不到）。修完 `--apply --prod` 重跑 15/15 全绿（正规17951/假期10422、Class 1809，与 dev 一致）。已写进 `docs/prod-remigration-and-dev-mirror-runbook.md` A3.5。
+- **通用律**：凡用 glob 清理「按 target/dept 分片」的状态文件，glob 必须枚举全部命名变体（`X.<target>.json` + `X.<target>.dNNN.json`）；只清一种 = 静默残留。清完用 `ls <pattern> && echo 残留` 兜底断言，别假设 glob 全覆盖。
+
+## 迁移回填脚本的写入范围必须用 idmap 限定到「本次迁移实体」（Codex stop-review 2026-06-18）
+- **背景**：新增 `05x_backfill_business_type`（迁移订单招新/续费归位）初版按 `where:{campusId}` 扫【本校区全部订单】回填 businessType。
+- **缺陷**：prod 已上线、校区下既有迁移订单**也有上线后新系统真实下单/人工单**。按 campusId 全量扫会把这些**非迁移订单**的 businessType 一并覆盖（即便跳过了 businessTypeOverride=true，未覆盖的真实新单仍被改）。
+- **修复**：写入集改为仅 `idmap.loadFrom("05_orders").order` 的映射值（= 本次迁移创建的订单 newId），`where:{ id:{ in: migratedOrderIds } }`。与 06m_class_hours 用 idmap 限定迁移实体同源。历史(只读)仍按 studentId 全局查，不受限（含真实历史更准）。
+- **通用律**：迁移/回填脚本凡是 **UPDATE 既有表**，写入范围必须用本阶段/上游 idmap 限定到「本次迁移创建的行」，绝不能按 campusId/orgId/全表等业务键全量扫——否则在【已上线、迁移数据与运营数据共存】的库上会改到真实运营数据。校验点：迁移单数应 == 对应 idmap 的映射值数（dev 实测 1666==1666）。
+
+## #317 订单页课时账户「显示离群点」：旧系统订单↔钱包关联缺失，对齐已账户池化的余额引擎（2026-06-18）
+- **现象**：用户（老板）看订单管理，方恩瞳 o202606021425511（26春英文戏剧40课时，rolling）订单页「正规课账户」显示 **0/0**；同款龙维燊 o202606061821521 却正常 40/40。
+- **只读查实根因**：「钱包」= 旧库 `student_class_hour`（每行一笔课时余额，新 ClassHour 1:1 迁自它）。旧系统对年课在**排班激活上课**时，会新建一条 `season_tag=2026_spring` 的钱包承载真实课时但 **`order_id=NULL`**，并把原订单绑定的 `_Y` 钱包**清零(period=0)**。迁移忠实复制 → 订单绑定的是 0/0 占位、真实 40 课时在 order_id=NULL 游离钱包（**但已正确归入正规账户**）。龙维燊未激活 → 课时仍在订单钱包。**课时数据 100% 正确，纯订单页归属显示问题。**
+- **规模**：戏剧范围(65/66) 游离钱包 **6116 条 / 263,982 课时**；靠 orderId/leads_id 重连覆盖率仅个位数～14.8%（**源数据缺失，不可还原**——旧系统压根没存订单关联）。
+- **关键架构发现**：新系统「扣课时引擎」（选班/排课/消耗/自动退班）双账户改造时**早已从 orderId 切到 `(studentId, rootCategoryId, accountType)` 账户池**（schedule-attendance.ts:63 / class-hour-balance.ts:143，注释明写「按 orderId/courseId 查会漏课时」）。**唯独订单详情显示**还按 `order.classHours`(orderId 关系) → 离群点。退费/转期仍按 `orderItemId`（同根隐患，本期不修）。
+- **修复(A1,纯显示层)**：getOrderById 加 `accountPools`，按订单项 OrderItem→root + OrderItemPeriod.season 推账户，展示「本单购买(OrderItemPeriod 精确,订单专属) + 该生账户池余额」。变体1 避免「同品类多订单各显示同一池总额」的过度归属（续费学生常见，薛弈新本单60/池144 印证）。
+- **差点踩的坑**：原打算用「订单绑定的 0/0 占位 ClassHour」作账户锚点——只读量化发现印象城「显示0」单 **67.6% 连占位都没有**（order.classHours=0），锚点会漏 2/3。**动手前先量化锚点覆盖率**，改挂订单项才对。
+- **Codex stop-review 修复（org 作用域）**：accountPools 初版用裸 `prisma.classHour.aggregate` 漏了 orgScope → 加盟 RLS 多租户下可能把跨 org 课时计入账户池。修复套 `withOrgScope({...}, orgScope)`（与本文件 order.findFirst / class-hour-balance applyOrgScope 一致）。admin=orgScopeAll 直通、数值不变，复验 6/0。
+- **通用律**：① 当某显示口径与系统主逻辑（这里是余额引擎）不一致时，先查主逻辑用什么键，显示应**对齐主逻辑口径**而非自创。② 「按 X 关联显示」前先量化 X 的覆盖率，缺失高就换锚点。③ 迁移忠实复制旧系统的「关联缺失」不是迁移 bug，别试图在迁移侧凭空造关联（覆盖率会告诉你不可行）。④ **凡 ClassHour（及任何带 organizationId 的表）的 findMany/aggregate/groupBy，一律套 orgScope**——别因为「已按 studentId 过滤」就省，加盟 RLS 下是跨租户隐患。

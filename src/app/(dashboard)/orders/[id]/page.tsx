@@ -399,11 +399,11 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                   </div>
                 </>
               )}
-              {order.classHours.length > 0 && (
+              {(order.accountPools.length > 0 || order.classHours.length > 0) && (
                 <>
                   <Separator className="my-1" />
                   <p className="text-xs font-medium text-muted-foreground">课时账户</p>
-                  <ClassHourAccountGroups classHours={order.classHours} />
+                  <ClassHourAccountGroups classHours={order.classHours} accountPools={order.accountPools} />
                 </>
               )}
             </CardContent>
@@ -412,12 +412,12 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
           <Card>
             <CardHeader><CardTitle className="text-base">课时账户</CardTitle></CardHeader>
             <CardContent>
-              {order.classHours.length === 0 ? (
+              {order.accountPools.length === 0 && order.classHours.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   无课时记录
                 </p>
               ) : (
-                <ClassHourAccountGroups classHours={order.classHours} />
+                <ClassHourAccountGroups classHours={order.classHours} accountPools={order.accountPools} />
               )}
             </CardContent>
           </Card>
