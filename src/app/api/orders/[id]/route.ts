@@ -9,26 +9,11 @@ import {
   resubmitOrder,
 } from "@/services/order.service";
 import { success, error, notFound } from "@/lib/api-response";
-import { getDataScope } from "@/lib/data-scope";
-import { canAccessCampus } from "@/lib/campus-scope";
+import { checkOrderAccess } from "@/lib/order-access";
 import { isReasonAllowedForRoles } from "@/lib/order-cancel-reasons";
 import { closePaymentChannels } from "@/lib/payment-channels";
 
 type RouteParams = { params: Promise<{ id: string }> };
-
-/** 检查当前用户是否有权访问该订单 */
-function checkOrderAccess(order: { campusId: string; sellerId: string | null }, ctx: AuthContext): string | null {
-  const scope = getDataScope(ctx);
-  if (scope === "all") return null;
-  if (scope === "teacher") return "教师角色无权访问订单";
-  if (scope === "campus" && !canAccessCampus(ctx, order.campusId)) {
-    return "无权访问其他校区的订单";
-  }
-  if (scope === "sales" && order.sellerId !== ctx.userId) {
-    return "无权访问其他顾问的订单";
-  }
-  return null;
-}
 
 async function handleGet(_request: NextRequest, ctx: AuthContext, { params }: RouteParams) {
   try {
