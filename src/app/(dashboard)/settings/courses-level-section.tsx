@@ -97,14 +97,17 @@ export function CoursesLevelSection() {
 
   return (
     <div className="shrink-0 space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-medium">课程级别</h3>
-        <Button size="sm" onClick={openCreate}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-sm font-medium">课程级别</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">班级级别选项，统一在此维护</p>
+        </div>
+        <Button size="sm" className="shrink-0" onClick={openCreate}>
           <Plus className="h-4 w-4" />新增级别
         </Button>
       </div>
 
-      <div className="max-h-[60vh] divide-y overflow-y-auto rounded-lg border">
+      <div className="max-h-[360px] divide-y overflow-y-auto rounded-lg border">
         {levels.length === 0 ? (
           <EmptyState size="sm" icon={Layers} title="暂无级别" />
         ) : (

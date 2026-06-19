@@ -2,10 +2,11 @@
 import { BookOpen } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -34,10 +35,18 @@ export function CoursesListSection() {
   const [deleteTarget, setDeleteTarget] = useState<CourseRow | null>(null);
   const [skuDialogOpen, setSkuDialogOpen] = useState(false);
   const [skuCourse, setSkuCourse] = useState<CourseRow | null>(null);
+  // 旧系统迁移来大量下架课程，默认隐藏（与「课程分类→隐藏历史分类」同款交互）
+  const [hideOffline, setHideOffline] = useState(true);
   const { mutate } = useMutation();
   const [formName, setFormName] = useState("");
   const [formCategoryId, setFormCategoryId] = useState("");
   const [formDescription, setFormDescription] = useState("");
+
+  const offlineCount = useMemo(() => courses.filter((c) => c.status === 0).length, [courses]);
+  const visibleCourses = useMemo(
+    () => (hideOffline ? courses.filter((c) => c.status === 1) : courses),
+    [courses, hideOffline],
+  );
 
   const flatCategories = categories.flatMap((c) =>
     c.children && c.children.length > 0
@@ -138,9 +147,16 @@ export function CoursesListSection() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {courses.length === 0 ? (
-                <TableRow><TableCell colSpan={6} className="p-0"><EmptyState size="sm" icon={BookOpen} title="暂无课程" /></TableCell></TableRow>
-              ) : courses.map((c) => (
+              {visibleCourses.length === 0 ? (
+                <TableRow><TableCell colSpan={6} className="p-0">
+                  <EmptyState
+                    size="sm"
+                    icon={BookOpen}
+                    title={courses.length === 0 ? "暂无课程" : "当前无上架课程"}
+                    description={courses.length === 0 ? undefined : "关闭「隐藏下架」可查看下架课程"}
+                  />
+                </TableCell></TableRow>
+              ) : visibleCourses.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell className="font-medium">{c.name}</TableCell>
                   <TableCell>{c.category.name}</TableCell>
@@ -186,6 +202,16 @@ export function CoursesListSection() {
               ))}
             </TableBody>
           </Table>
+        </div>
+      )}
+
+      {!loading && courses.length > 0 && (
+        <div className="flex shrink-0 items-center justify-between px-1 text-xs text-muted-foreground">
+          <label className="flex cursor-pointer items-center gap-2">
+            <Switch checked={hideOffline} onCheckedChange={setHideOffline} className="scale-90" />
+            隐藏下架{offlineCount > 0 ? `（${offlineCount}）` : ""}
+          </label>
+          <span className="tabular-nums">共 {visibleCourses.length} 门课程</span>
         </div>
       )}
 
