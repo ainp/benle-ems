@@ -46,9 +46,15 @@
 - [x] A3.5'〔Claude〕清 prod idmap 182→_stale_..._prod_routeX，剩 0
 - [x] A4'〔用户〕`migrate-all --apply --prod` ✅ 15/15 + L2 后置自动跑(更新20764/新建3639/弃用7625==dev) 总~2.7h
 - [x] A5'〔Claude〕校验全绿：双账户 **12/0** + gate指标0 + 林煜俊**160** + holiday-null**0** + count漏乘残留**0** + L2 dry-run**0改动**(自包含)；池值867857/323400==dev彩排2
-- [ ] A6〔用户〕`ssh deploy@ems.ben-le.cn "docker restart app-claude"`（刷双账户白名单缓存）
-- [ ] B1〔Claude〕`bash scripts/remirror-dev-from-prod.sh`（prod→dev data-only 镜像）
-- [ ] B2〔Claude 跑 / 用户验收〕dev verify + 登录验收（校区只剩真实校区、课时正规/假期分账户）
+- [x] A6〔用户〕`docker restart app-claude` ✅ 刷双账户白名单缓存
+- [x] B1〔Claude〕`remirror-dev-from-prod.sh` ✅ dev←prod data-only 镜像（dev 兜底备份 /tmp/dev-backup-20260620-044830.sql.gz）
+- [x] B2〔Claude〕dev verify ✅ 双账户 12/0 + 林煜俊160 + holiday-null0 + **8 关键表 dev==prod 逐项相等**(orders21642/items36977/periods30843/ch33055/orgs6/campuses15/classes1876/dicts9671)
+- 代码已提交 cb0cd3f
+
+### ✅ 从头重迁工程全部完成（2026-06-20）
+- count 修复(Layer1) + L2 双账户池纳入编排器自包含(Layer2) + seasonTag round-trip 修复 + 七牛 wipe 健壮化
+- prod 路X 完整从头重迁 15/15 + 全验证全绿；dev=prod 字节级镜像
+- **关键：dev 完整彩排（用户坚持）抓出 seasonTag bug（767 例）避免污染 prod** — 彩排价值兑现
 
 ## 2026-06-19：订单课时「数量(count)」迁移漏乘修复（两层）✅ prod 已上线
 

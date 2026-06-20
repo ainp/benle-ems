@@ -3,10 +3,15 @@
 > **适用场景**：迁移工具发生重大改动后，按既有 SOP「代码改动从头重迁；dev 须 prod 完整镜像」——
 > 把 prod 从头重置重迁（含七牛云 / Meili / Redis），再把 prod 完整 data-only 镜像复制到 dev。
 >
-> **本次触发（2026-06-18）**：双账户重构（课时账户按 `学生 × 顶级品类 × 正规课/假期课` 拆分，归账逻辑烧进迁移 06m/06n/08a）已合并 main；
-> 同时 dev 被 `seed.ts` 的 50 个测试校区污染，需治本对齐 prod。
+> **触发示例（2026-06-18）**：双账户重构（课时账户按 `学生 × 顶级品类 × 正规课/假期课` 拆分，归账逻辑烧进迁移 06m/06n/08a）已合并 main；同时 dev 被 `seed.ts` 的 50 个测试校区污染，需治本对齐 prod。
 >
-> 关联：`tasks/todo_dual_account_migration.md` §8.5、`tasks/plan_dual_account.md`、`scripts/remirror-dev-from-prod.sh`、`deploy.sh`、`scripts/wipe-qiniu-bucket.mjs`
+> **本轮更新（2026-06-20，count 修复 + L2 自包含；lessons #319/#320）**：
+> - **L2 双账户课时池重建已纳入 `migrate-all` 全局后置阶段**（05x 段之后自动 spawn `patch_rebuild_dual_account_pool`，更新~20764/新建~3639/弃用~7625）——从头重迁天生含 Layer2，**不再需要 06p 回填、也不需手动跑 patch**（见 §6.4）。
+> - `patch_rebuild_dual_account_pool` 的 `seasonTag` 已修为从 period `seasonYear_season`/`_Y` 构造（原用 oi.seasonTag→多季订单新建 holiday 账户 seasonTag=NULL→accountType↔seasonTag 不一致）。
+> - `wipe-qiniu-bucket.mjs` 已健壮化（HTTPS + CHUNK 200 + 重试），解决 db-reset 七牛 batch 5s timeout（见 §6.1）。
+> - **改迁移代码后 dev 彩排已脚本化**：`scripts/dev-rehearsal-remigrate.sh` 一键（绕 seed.ts 污染），见 §3.5。
+>
+> 关联：`scripts/dev-rehearsal-remigrate.sh`、`scripts/remirror-dev-from-prod.sh`、`deploy.sh`、`scripts/wipe-qiniu-bucket.mjs`、`tasks/plan_dual_account.md`、lessons #319/#320
 
 ---
 
@@ -58,6 +63,26 @@ git checkout main
 git merge --no-ff refactor/dual-account # merge 617d720
 git push origin main                    # 88964bc..617d720
 ```
+
+---
+
+## 3.5 阶段 0.5 · dev 彩排（改了迁移代码必做，lessons #320）
+
+**铁律**：改迁移代码（`05_orders` / `migrate-all` / `patch_*` / `seed-data` / schema 守卫）后，**先 dev 完整从头重迁验证、全绿再动 prod**。完整彩排比轻量验证（只跑某一步）更能暴露端到端缺陷——本轮即靠它抓出 L2 `seasonTag` bug（767 例），避免直接污染 prod。
+
+`deploy.sh dev db-reset` 用 `seed.ts`（污染 50 测试校区），**不能**用于彩排。已脚本化绕过：
+
+```bash
+bash scripts/dev-rehearsal-remigrate.sh
+# 7 步：dump字典 → migrate reset --skip-seed → ems_app密码 → seed-prod骨架 → 还原字典 → 清idmap → migrate-all dev
+# 跑完按提示校验：
+npx tsx scripts/verify-dual-account-migration.ts   # 双账户 12/0 + accountType↔seasonTag 一致
+npx tsx scripts/verify-dual-account-gate.ts        # gate 指标=0
+```
+
+- 前置：本地 `prisma/seed-data` 存在（git tracked，丢失先 `git restore prisma/seed-data`）；`.env.test.local` 有 `ADMIN_PASS`。
+- dev 字典由脚本自动 `pg_dump`/restore 保留（dev-only 便利，prod 仍 UI 手工导）。
+- dev 彩排是【独立重迁】（cuid 与 prod 不同）；最终 dev=prod 字节级镜像仍靠**阶段 B**（remirror prod→dev）。彩排只为验证「编排器从头重迁产出正确」。
 
 ---
 
@@ -182,14 +207,21 @@ npx tsx scripts/verify-dual-account-migration.ts          # dev（无 --prod）
 ### 6.1 七牛清空的影响（已与用户确认接受）
 迁移工具**不重传文件**到七牛。A2 清空 bucket 后，历史合同 PDF / 作业附件等链接将失效；这些文件重迁后不存在，需要时由系统重新生成（下单生成合同 PDF 等）。
 
+**七牛 wipe 卡住排查（lessons #320）**：A2 步骤 4 的 `node scripts/wipe-qiniu-bucket.mjs` 在**本地**跑、连七牛公网 API。
+- **症状 ①** `ResponseTimeoutError ... remoteAddress: 198.18.x.x`：本地代理（Clash/Surge）**fake-ip 模式劫持**七牛域名 → 黑洞超时。修：代理 `dns.fake-ip-filter` + `DIRECT` 规则放行七牛域名后缀 `qbox.me / qiniuapi.com / qiniu.com / qiniup.com / qiniucs.com / qnssl.com / clouddn.com`；`nslookup rs-z2.qbox.me` 应回真实 IP（非 198.18.x.x）。
+- **症状 ②** `remoteAddress` 已是真实 IP 但 `POST /batch` 仍 5s timeout：旧版 1000-op 单批 POST > urllib 内置 5000ms。**已在脚本修复**（`useHttpsDomain=true` + CHUNK 200 + 每批重试 3 次），现版本无此问题。
+- 第二轮起七牛通常已空（迁移不传文件）→ wipe 列 0 对象秒过。
+
 ### 6.2 学校字典由 UI 管理（决策 2026-06-02）
 迁移 / seed **不灌字典**；db-reset 显式清空 `school_dicts` / `campus_schools`。字典由用户在系统设置 UI 干净导入维护，故 A3 是人工前置步骤。
 
 ### 6.3 admin 密码一致性
 A2 输入的 admin 初始密码 = `.env.test.local` 的 `ADMIN_PASS`。dev 镜像（B1）会把 prod 的 admin 行复制过来，因此 dev 登录密码 = 该值，与验证脚本 `adminPass()` 读取的值一致，手动 / 自动验证统一。
 
-### 6.4 为什么不需要 06p
-`06p_backfill_account_type.ts` 是「prod 不重置、仅 UPDATE 两个新列」的增量回填方案。本次 prod 从头重迁，归账由迁移 06m/06n/08a 在写入时完成，故跳过 06p。
+### 6.4 为什么不需要 06p / 不需手动跑 L2 patch（2026-06-20 更新）
+`06p_backfill_account_type.ts` 是「prod 不重置、仅 UPDATE 两个新列」的增量回填方案。从头重迁时归账由迁移 06m/06n/08a 在写入时完成，故跳过 06p。
+
+**Layer2 账户池重建（按订单期权威重建 ClassHour，解「游离钱包 / 缺账户」偏差）现已纳入 `migrate-all` 全局后置阶段**（05x 之后自动 spawn `patch_rebuild_dual_account_pool`）——从头重迁一条龙天生含 Layer2，**无需事后手动跑 patch**。这是 lessons #320 的核心修复：patch 的修复逻辑若只在 patch、没进编排器，从头重迁会静默丢失（曾致学生课时余额偏少 6.7 万）。A5 校验 `verify-dual-account-migration --prod` 应 12/0，且 L2 patch 再 dry-run = 0 改动（自包含证明）。
 
 ---
 
