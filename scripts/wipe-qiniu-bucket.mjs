@@ -42,6 +42,9 @@ if (EXECUTE && BUCKET.toLowerCase().includes("prod") && !FORCE_PROD) {
 
 const mac = new qiniu.auth.digest.Mac(AK, SK);
 const config = new qiniu.conf.Config();
+// 走 HTTPS（443）而非默认明文 HTTP：更稳定，规避中间网络设备 / 代理对大 POST body 的干扰
+// （症状：明文 POST /batch 5s 内收不到响应 → urllib ResponseTimeoutError）。
+config.useHttpsDomain = true;
 const bucketManager = new qiniu.rs.BucketManager(mac, config);
 
 /** 分页拉全部 key */
@@ -71,25 +74,46 @@ async function listAllKeys() {
   return keys;
 }
 
-/** 批量删除（七牛 batch 单次最多 1000 op） */
+/** 单批删除（七牛 batch 单次最多 1000 op），Promise 化便于 try/catch 重试 */
+function batchDeleteOnce(ops) {
+  return new Promise((resolve, reject) => {
+    bucketManager.batch(ops, (err, body, info) =>
+      err ? reject(err) : resolve({ resp: info, data: body }),
+    );
+  });
+}
+
+/** 批量删除：小批 + 每批重试，规避默认 5s timeout（1000-op 单批 POST 处理超时）。 */
 async function batchDelete(keys) {
-  const CHUNK = 1000;
+  // 1000→200：单批 body / 七牛侧处理量降 5 倍，单请求耗时稳稳落在 5s timeout 内。
+  const CHUNK = 200;
+  const MAX_RETRY = 3;
   let okCount = 0;
   let failCount = 0;
   for (let i = 0; i < keys.length; i += CHUNK) {
     const batch = keys.slice(i, i + CHUNK);
     const ops = batch.map((k) => qiniu.rs.deleteOp(BUCKET, k));
-    const { resp, data } = await new Promise((resolve, reject) => {
-      bucketManager.batch(ops, (err, body, info) =>
-        err ? reject(err) : resolve({ resp: info, data: body }),
-      );
-    });
-    if (resp.statusCode === 200 || resp.statusCode === 298) {
-      const results = data ?? [];
-      results.forEach((r) => (r.code === 200 ? okCount++ : failCount++));
-    } else {
-      failCount += batch.length;
-      console.error(`  批次 ${i}-${i + batch.length} 失败 ${resp.statusCode}`);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { resp, data } = await batchDeleteOnce(ops);
+        if (resp.statusCode === 200 || resp.statusCode === 298) {
+          const results = data ?? [];
+          results.forEach((r) => (r.code === 200 ? okCount++ : failCount++));
+        } else {
+          failCount += batch.length;
+          console.error(`\n  批次 ${i}-${i + batch.length} HTTP ${resp.statusCode}`);
+        }
+        break; // 本批已完成（即便部分 key 失败），跳出重试循环
+      } catch (e) {
+        if (attempt > MAX_RETRY) {
+          failCount += batch.length;
+          console.error(`\n  批次 ${i}-${i + batch.length} 重试 ${MAX_RETRY} 次仍失败：${(e && e.message ? e.message.split("\n")[0] : e)}`);
+          break;
+        }
+        const backoff = 500 * attempt; // 线性退避 0.5 / 1 / 1.5s
+        process.stdout.write(`\n  批次 ${i}-${i + batch.length} 第 ${attempt} 次超时/出错，${backoff}ms 后重试...`);
+        await new Promise((r) => setTimeout(r, backoff));
+      }
     }
     process.stdout.write(`\r  已处理 ${Math.min(i + CHUNK, keys.length)}/${keys.length}（成功 ${okCount}, 失败 ${failCount}）`);
   }

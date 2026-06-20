@@ -450,6 +450,29 @@ type Result = { dept: number; status: "ok" | "fail"; ms: number };
     console.log(`\n✅ 订单业务类型回填完成：${btDepts.length} 个 dept。`);
   }
 
+  // ========== Layer2：双账户课时池按订单期权威重建（全局后置；05_orders count 修复后必须重建）==========
+  // 06m 纯迁旧库 student_class_hour（缺账户/游离钱包/手工修正）→ 账户池与订单期权威背离（学生课时余额偏少）。
+  //   重建口径按 student×root×accountType【全局跨校区】聚合（购买=Σ订单期 periodHours，已含 count 修复；
+  //   剩余=delta 保留法），故必须在【全部 dept 的 05_orders+06m + sweep 08f consumedHours 回填】全部就绪后跑，
+  //   置于主链+sweep+08g+05x 全部之后（与 05x 业务类型回填同款「全局后置」模式）。
+  //   复用 patch_rebuild_dual_account_pool（已 dry-run 验证：按订单权威重建 + 弃用游离钱包 + 幂等 + 快照回滚 +
+  //   ClassHourLedger>0 守卫——重迁后 ledger=0 自然放行，若有运营扣课会主动中止防脱钩）。
+  //   仅正常全迁 apply 执行（sweep-only 不动账户池；dry-run 无本轮数据）。
+  if (apply && !sweepOnly) {
+    console.log(`\n${"█".repeat(76)}\n  💰 Layer2 双账户课时池按订单期权威重建（全局，patch_rebuild_dual_account_pool）\n${"█".repeat(76)}`);
+    const pargs = ["tsx", "scripts/migrate-legacy/patch_rebuild_dual_account_pool.ts", "--apply"];
+    if (prod) pargs.push("--prod", "--skip-backup"); // 主链/sweep 首 spawn 已整库快照，复用之
+    const pr = spawnSync("npx", pargs, { stdio: "inherit", encoding: "utf8" });
+    if (pr.status !== 0) {
+      console.error(`\n❌ 双账户课时池重建失败（退出码 ${pr.status}），一键全迁中止。`);
+      console.error(`   ✅ 安全续跑（幂等、按订单权威重建、自带快照回滚、不碰其它）：`);
+      console.error(`      npx tsx scripts/migrate-legacy/patch_rebuild_dual_account_pool.ts --apply${prod ? " --prod" : ""}`);
+      printSummary(results);
+      process.exit(1);
+    }
+    console.log(`\n✅ 双账户课时池重建完成（Layer2 自包含）。`);
+  }
+
   if (sweepOnly) {
     console.log(`\n✅ sweep-only 完成（未跑主迁移链）：借读关系/考勤/期已${apply ? "补齐" : "预览（dry-run 未写库）"}。`);
   } else {

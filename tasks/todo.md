@@ -1,5 +1,55 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-19：prod 从头重迁（count 修复升级为标准重迁）+ dev 镜像 🚧 进行中
+
+> **触发**：`c42540b`（订单课时 count 漏乘修复）改了 `05_orders.ts`。上次靠两个 patch 增量打 prod；
+> 按铁律 [[reset-remigrate-on-code-change]] 升级为**从头重迁**——重迁后 05_orders 天生带 count 修复，
+> **两个 patch 脚本本轮不跑**（`patch_backfill_qty_period_hours` / `patch_rebuild_dual_account_pool`）。
+> 照做手册：`docs/prod-remigration-and-dev-mirror-runbook.md`
+
+### 核查结论（DBA + DevOps）
+- ✅ `617d720..HEAD` **prisma/ 零改动** → 最新 migration 仍 `20260617022349_add_dual_account_type`，db-reset 重建 schema 正确（含双账户列）。
+- ✅ `seed-prod.cjs` / `seed-data/` 自 617d720 零改动 → 骨架 seed 不变。
+- ⚠️ 自 617d720 有 17 个 `src/` 应用改动（合同 PDF 瘦数据 / 订单课时账户池显示 / businessType 归位 / 课程管理页重构）→ 迁移数据正确性不依赖，但决定 prod UI 是否最新 → **用户拍板先 A1 部署**。
+- 校区 = **15 个**（直营 9：114/113/115/116/117/118/119/120/121 + 加盟 6：122/123/124/125/126/127），catalog builder=114。字典覆盖 7 城市：珠海/中山/东莞/武汉/西安/榆林/神木。
+
+### 分工 & 步骤（prod 写入由用户终端执行，Claude 只读校验 + dev 镜像）
+- [x] A1〔用户〕`./deploy.sh prod ssh-deploy` ✅ No pending migrations + 5 门禁全绿 + seed 骨架(4分类/2课程/18SKU/11政策/3配置)
+- [x] A2〔用户·交互〕`./deploy.sh prod db-reset` ✅ 七牛清空 5959/0 + 干净骨架(HQ/6角色/admin/12级别/4分类·2课程·18SKU·48期模板/11政策/3配置) + 备份 ems-before-reset-20260619-210355.sql.gz
+  - 🔁 首跑卡步骤4七牛 wipe：本地代理 **fake-ip 模式劫持** `rs-z2.qbox.me`→198.18.0.5 黑洞超时；前3步已执行（DB 已备份+已 migrate reset 成空库，字典已清，seed 未种）。
+  - 修复1（DNS）：代理 `fake-ip-filter` + `DIRECT` 规则放行七牛域名后缀（qbox.me/qiniuapi.com/qiniu.com/qiniup.com/qiniucs.com/qnssl.com/clouddn.com）；实连 4 域名全真实 IP 秒回。
+  - 重跑仍卡：remoteAddress 已是真实 IP（120.232.101.13）但 `POST /batch` 5s 收不到响应 → 根因=**1000-op 单批太大 + SDK 默认 5s timeout**，与代理无关。
+  - 修复2（脚本治本）：`wipe-qiniu-bucket.mjs` 加 `useHttpsDomain=true` + CHUNK 1000→200 + 每批重试3次。本地跑立即生效 → **重跑 db-reset 收尾**。
+- [x] A3〔用户·UI〕导入 7 城市学校字典 ✅ 9671 条(珠海715/中山912/东莞1024/武汉3166/西安3644/榆林129/神木81)；归一化正确(无「市」)；campus_schools=0
+- [x] A3.5〔Claude〕清 prod idmap ✅ 182个(13无后缀+169带dept后缀)→ _stale_20260619-212931_prod_remigrate；dev idmap 未动(182)
+- [x] A4〔用户〕`migrate-all --apply --prod` ✅ 15/15 校区全绿（114:663s/113:2568s/115-121各~10min/122:245s/123-127快）总~2.7h；前置 SSH隧道+PROD_DIRECT_URL
+- [~] A5〔Claude·只读〕校验：双账户迁移 12/0 ✅ + gate ✅ + count修复(Layer1)✅(林煜俊80/80,全局漏乘残留0)
+  - ⚠️ **发现 Layer 2 缺口**：06m 纯迁旧库 student_class_hour(缺账户/游离钱包)→账户池偏少。L2 重建逻辑只在 patch_rebuild_dual_account_pool、没进 06m。
+  - dry-run 量化：新建 3639 缺账户 + 弃用 7625 游离钱包；periodRemains 256535→323400(**学生课时余额恢复+66865**)。林煜俊 ClassHour 仅 80(应160)。
+  - 用户决策 B：治本——把 L2 重建纳入编排器**全局后置阶段**(非字面改 06m，因 L2 是跨校区全局聚合，per-dept 06m 做不了)，db-reset+重导字典+全链重迁。
+  - 方案：migrate-all.ts 后置段(05x 之后)加 spawn patch_rebuild_dual_account_pool(复用已验证逻辑，DRY+幂等+快照回滚)；待用户批准实现。
+- [x] L2 实现：migrate-all.ts 05x 段后加「Layer2 双账户池全局后置」spawn patch_rebuild_dual_account_pool（复用已验证逻辑）✅ tsc 0 错 + skip-backup 兼容确认
+  - dev 现状：字典 9671 + 林煜俊 ClassHour=160（旧 patch 镜像态，非新编排器产物）；prod 刚重迁=80（证 L2 缺口）
+  - ⚠️ deploy.sh dev db-reset 用 seed.ts（污染）→ dev 彩排手动绕过 seed.ts。用户选**完整 dev 彩排**。
+- [~] dev 彩排（手动复刻 prod SOP 绕过 seed.ts）— 进行中
+  - [x] 1 dump dev 字典 9671→/tmp [x] 2 migrate reset --skip-seed + ems_app 密码 [x] 3 seed-prod 骨架(4分类/2课程/18SKU/11政策)
+  - [x] 4 还原字典 9671 [x] 5 清 dev idmap 182→_stale [~] 6 migrate-all --apply(dev,含L2后置) 后台跑 bkl1ywaxt
+  - 插曲：本地 prisma/seed-data 缺失(git tracked 6文件但 working tree 丢)→git restore 恢复+cp 容器；.env.test.local 非 shell-source 格式→grep/sed 提取 ADMIN_PASS
+  - [x] 6 migrate-all dev 15/15 + L2 后置自动跑(更新20764/新建3639/弃用7625==prod dry-run) [x] 7.1 林煜俊 dev=160 [x] 7.2 L2 复跑 dry-run=0 改动(自包含)
+  - 🐛 **dev 彩排抓到真 bug**：L2 后置后双账户校验 11/1——767 个 holiday 账户 seasonTag=NULL（patch 新建用 oi.seasonTag，多季订单为 null）→ accountType↔seasonTag 不一致。直接 prod 重迁会带过去。
+  - ✅ 修复 patch_rebuild_dual_account_pool（3处）：periods 补 seasonYear + seasonTag 改从 period `seasonYear_season`/`Y` 构造(与 accountType round-trip 一致) + 复用路径也写 seasonTag(幂等自愈)。tsc 0 错。
+  - ✅ dev 重跑修复 patch → 双账户 12/0 + holiday-null 残留 0。
+- [x] dev 彩排-2（修复后从头重迁）✅ 15/15 + 双账户 12/0 + 林煜俊160 + holiday-null残留0 + L2复跑dry-run=0改动（自包含铁证，不靠事后补）
+### prod 路 X 完整从头重迁（含修复后 L2 自包含 + seasonTag 修复）— 用户选严格 single-run provenance
+- [x] A2'〔用户〕`./deploy.sh prod db-reset` ✅ 七牛 0 对象(秒过) + 干净骨架 + 备份 ems-before-reset-20260620-020025.sql.gz(25M)
+- [x] A3'〔用户·UI〕重导 7 城市字典 9671 ✅ 复核全绿(珠海715/中山912/东莞1024/武汉3166/西安3644/榆林129/神木81)+归一化正确+campus_schools=0
+- [x] A3.5'〔Claude〕清 prod idmap 182→_stale_..._prod_routeX，剩 0
+- [x] A4'〔用户〕`migrate-all --apply --prod` ✅ 15/15 + L2 后置自动跑(更新20764/新建3639/弃用7625==dev) 总~2.7h
+- [x] A5'〔Claude〕校验全绿：双账户 **12/0** + gate指标0 + 林煜俊**160** + holiday-null**0** + count漏乘残留**0** + L2 dry-run**0改动**(自包含)；池值867857/323400==dev彩排2
+- [ ] A6〔用户〕`ssh deploy@ems.ben-le.cn "docker restart app-claude"`（刷双账户白名单缓存）
+- [ ] B1〔Claude〕`bash scripts/remirror-dev-from-prod.sh`（prod→dev data-only 镜像）
+- [ ] B2〔Claude 跑 / 用户验收〕dev verify + 登录验收（校区只剩真实校区、课时正规/假期分账户）
+
 ## 2026-06-19：订单课时「数量(count)」迁移漏乘修复（两层）✅ prod 已上线
 
 > 现象：林煜俊 o202606172119571（秋季 40课时×**数量2**=80）新系统只显示「本单购买 40 课时」，

@@ -84,7 +84,7 @@ async function main() {
     const periods = await prisma.orderItemPeriod.findMany({
       where: { refundedAt: null, orderItem: { order: { status: { notIn: [0, 30] } }, courseId: { not: null } } },
       select: {
-        periodHours: true, consumedHours: true, season: true, tuition: true,
+        periodHours: true, consumedHours: true, season: true, seasonYear: true, tuition: true,
         orderItem: {
           select: {
             id: true, courseId: true, seasonTag: true,
@@ -100,8 +100,14 @@ async function main() {
       const root = oi.course.category?.parentId ?? oi.course.categoryId;
       if (!root || !dualRoots.has(root)) continue;
       const at = seasonToAcct(p.season);
+      // ClassHour.seasonTag 必须与 accountType round-trip 一致（验证：seasonToAccountType(parseSeasonTag(seasonTag).season)==accountType）。
+      // 用本 period 的 season/seasonYear 构造（seasonal=YYYY_season / rolling=YYYY_Y），绝不用 oi.seasonTag——
+      // 多季/rolling 订单 oi.seasonTag 常为 null → 新建 holiday 账户 seasonTag 空 → 与 accountType 矛盾（dev 彩排抓出 767 例）。
+      const acctSeasonTag = p.season != null
+        ? `${p.seasonYear}_${p.season}`
+        : (p.seasonYear != null ? `${p.seasonYear}_Y` : (oi.seasonTag ?? null));
       const key = `${oi.id}|${at}`;
-      const t = targets.get(key) ?? { orderItemId: oi.id, orderId: oi.order.id, accountType: at, groupKey: `${oi.order.studentId}|${root}|${at}`, studentId: oi.order.studentId, campusId: oi.order.campusId, organizationId: oi.order.organizationId, leadId: oi.order.leadId, courseId: oi.courseId!, rootCategoryId: root, seasonTag: oi.seasonTag ?? null, hours: 0, consumed: 0, tuition: 0 };
+      const t = targets.get(key) ?? { orderItemId: oi.id, orderId: oi.order.id, accountType: at, groupKey: `${oi.order.studentId}|${root}|${at}`, studentId: oi.order.studentId, campusId: oi.order.campusId, organizationId: oi.order.organizationId, leadId: oi.order.leadId, courseId: oi.courseId!, rootCategoryId: root, seasonTag: acctSeasonTag, hours: 0, consumed: 0, tuition: 0 };
       t.hours += p.periodHours; t.consumed += p.consumedHours; t.tuition += p.tuition;
       targets.set(key, t);
     }
@@ -176,7 +182,7 @@ async function main() {
         const cands = (byItemAcct.get(`${t.orderItemId}|${t.accountType}`) ?? []).filter((c) => usedIds.has(c.id));
         const pick = cands.sort((a, b) => b.period - a.period)[0];
         if (pick) {
-          await tx.classHour.update({ where: { id: pick.id }, data: { period: hours, periodRemains: remains, tuition: t.tuition, tuitionRemains, unitPrice, deprecated: false } });
+          await tx.classHour.update({ where: { id: pick.id }, data: { period: hours, periodRemains: remains, tuition: t.tuition, tuitionRemains, unitPrice, seasonTag: t.seasonTag, deprecated: false } });
           u++;
         } else {
           await tx.classHour.create({ data: {
