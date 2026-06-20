@@ -1,5 +1,79 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-19：订单课时「数量(count)」迁移漏乘修复（两层）✅ prod 已上线
+
+> 现象：林煜俊 o202606172119571（秋季 40课时×**数量2**=80）新系统只显示「本单购买 40 课时」，
+> 两单合计应 160 实显异常。举一反三发现是全量迁移 bug。
+
+### 根因（已坐实，纯迁移 bug，运行时代码正确）
+- 旧库课时模型 = `period`(单位课时) × `count`(份数/数量)；`price` 也是**单位价**；`pay_price`/`material_price` 是**总额**。
+  - 验证：`pay = price×count − adjust + material`（38402: 779600−109600+40000=710000 ✓）；旧 UI「共160课时」= Σ(period×count)。
+- `scripts/migrate-legacy/05_orders.ts` 只取 `num(i.period)`，**丢弃 count**：
+  - `:283 originalPrice = num(i.price)` → 漏乘（取单价 ¥3898 而非总价 ¥7796，即 Image 5 划线价错的原因）
+  - `:294 period`、`:324 periodHours` → 漏乘（取 40 而非 80）
+- 运行时 `order-price-builders.ts:192/109` 已正确 `×quantity`；lessons #105 确立 rolling「1订单=1累加余额」→ **修法 = 单期 periodHours = period×count，不展开多期**。
+
+### 规模（dev 镜像=prod）
+- 受影响课程项 **3217** | 去重订单 **3014** | 去重学生 **2101** | 课时缺口 **82757**（占全部课程课时 7.6%）
+  - status=10 已支付 2778 项/64029 课时；status=0 未支付 439 项/18728 课时
+- 最常见形态 `period=1 × count=20`（按节售卖的季度课迁成 1 课时）。
+
+### 「错了不止一个地方」=两层
+- **Layer 1 期级**：`OrderItemPeriod.periodHours` + `OrderItem.period/originalPrice` + 期级 `tuitionOriginal/tuitionDiscount`
+  → 修后「本单购买 X 课时」、原价/优惠、期级选班/退费/转期口径正确。
+- **Layer 2 账户池**：`ClassHour`（账户余额「剩X/Y」）。06m 取自旧库 `student_class_hour`，被「游离钱包清零」搞乱 +
+  缺账户（林煜俊秋季 80 课时旧库无任何 student_class_hour 记录）→ 即使修 Layer 1，账户池仍偏少。
+  需按订单权威值（Σperiod×count − 已消耗）补齐/对账，**dev 先验证影响面再定 prod**（防游离钱包重复计）。
+
+### 执行方式（已获用户批准）
+- 改迁移代码（防未来重迁复发）；**dev 全链重迁验证**；**prod 走幂等定向回填脚本**（只 UPDATE 受影响字段，绝不碰 consumed/classId）。
+
+### 待办
+- [x] L1-1 改 `05_orders.ts`：hoist `count`；originalPrice/period/periodHours 乘 count；tuitionOriginal/Discount 自然纠正
+- [x] L1-2 写幂等回填脚本 `patch_backfill_qty_period_hours.ts`（签名匹配 `no|courseName|skuName|数量`，idmap 已陈旧弃用）
+- [x] L1-3 dev 回填 + 验证：林煜俊秋季 40→80、两单 160；全量缺口归零(1088710==1088710)；不变量 0 违反；幂等 0 需改；原价 ¥7796/优惠 ¥696
+- [ ] L1-4 dev 全链重迁验证（评估：backfill 已用同公式同源逐字节复刻，且幂等/不变量全绿 → 建议作为可选冗余，避免扰动其他在迁 dev 工作）
+- [x] L2-1 影响面测量：双向背离(少4150/多2859/游离7620)；全量重建剩余 +215k（含 +123965 游离钱包考勤少算风险）
+- [x] L2-1b 用户定 **delta 保留法**：剩余=旧池剩余+(新购买−旧购买)，保留旧库消耗；写 `patch_rebuild_dual_account_pool.ts`（ledger 守卫+快照回滚+幂等）
+- [x] L2-1c dev 重建 + 验证：林煜俊池 28/80→**108/160**；逐条 2026单80/40+秋季80/68（消耗精确分摊）；净增 +66629(风险膨胀消除)；幂等 0 变化；tsc 0 错
+- [x] L2-2 汇报 dev 结果，用户确认 prod；prod ClassHourLedger=0（无脱钩风险，无需 --force-ledger）
+- [x] L1/L2 prod 回填 + 只读验证全绿：林煜俊 80+80=160 / 原价¥7796 / 账户池 28/80→**108/160**；全量缺口 0（1088710）；双账户池 867181/322894；L1+L2 prod 幂等 0 变化；两份 pg_dump(25M) + 快照 `_review/rebuild_dual_pool_snapshot.prod.json` 已存可回滚
+- [ ] lessons 沉淀（进行中）
+- [ ] UI 复核（可选）：订单详情「本单购买80」「账户余额 剩108/160」「原价¥7796」——后端数据已确认，渲染路径(order-query.service.ts→OrderClassHours.tsx)读同字段
+
+## 2026-06-19：课程管理页 UI/UX 重构（系统设置 → 课程管理）✅ prod 已上线
+
+> 应用 skill：redesign-existing-projects（去拥挤/留白/非对称栅格）+ minimalist-ui（warm monochrome/扁平/1px 边框）。
+> 约束：沿用现有 shadcn/ui + Tailwind v4，不换字体/图标库（铁律「最小影响」），不做侵入式迁移。
+
+### 完成情况
+- [x] 布局并排 2:1（`courses-tab.tsx`：分类 `lg:col-span-2` + 级别 `lg:col-span-1`，列表全宽；小屏堆叠）
+- [x] 课程级别收窄（`max-h-[360px]`）+ 加「班级级别选项，统一在此维护」说明（`courses-level-section.tsx`）
+- [x] 通用字典子 tab 移除，直接渲染学校字典（`dicts-tab.tsx`，清理死代码 GeneralDictsSection）
+- [x] 课程列表「隐藏下架（34）」开关默认开启 + 计数（`courses-list-section.tsx`）
+- [x] tsc 0 错；dev Playwright 9/9；prod Playwright（只读）9/9（默认隐藏 2 上架 → 关闭显 36；通用字典/ class_level 已无；班级级别下拉 12 项正常）
+- [x] `./deploy.sh prod ssh-deploy` 成功，健康门禁全过
+- 验收脚本：`scripts/verify-courses-ui-dev.mjs`（dev/prod 共用，`BASE=` 切换）
+
+### 背景（调研已确认）
+- 「课程级别」section（`/api/class-levels`）与「字典管理 → 通用字典」读同一张表 `Dictionary[dictType=class_level]`（12 条），班级 dialog 级别下拉同源。真理源唯一，但**两个 UI 入口重复展示** → 混乱。
+- DB 实测：通用字典当前**只有 class_level**；课程 **34 下架 / 2 上架**（历史迁移课程淹没列表）。
+- 布局：课程分类 / 课程级别 / 课程列表 **三块纵向堆叠**，各自滚动 → 挤迫。
+
+### 待办（实现阶段勾选）
+1. 布局重排 `courses-tab.tsx`：课程分类（左 `lg:col-span-2`）+ 课程级别（右 `lg:col-span-1`）并排 2:1；课程列表全宽在下保持不变；小屏自动堆叠。分类列表加高、级别列表收窄。
+2. 课程级别归一：通用字典过滤 `class_level` + 空态指引「请在课程管理维护」；课程级别 section 加一行说明（同时供班级级别下拉，唯一维护入口）。
+3. 课程列表「隐藏下架（N）」Switch，默认开启，过滤 `status===0`，复用课程分类同款样式。
+4. 视觉细节：标题/留白/分隔线/hover 统一（两 skill 精神，非破坏式）。
+
+### 验证
+- `npx tsc --noEmit` 0 错；dev 重启后 Playwright 截图核对布局/开关/通用字典无 class_level；班级 dialog 级别下拉正常；部署 prod 复核（铁律 17/18）。
+
+### 风险/回滚
+- 纯前端展示层改动，零 schema/API 行为变更（class-levels、dictionaries、班级 dialog 取数均不动）；通用字典过滤为一行 filter 可即时回退。
+
+---
+
 ## 2026-06-19：迁移合同回填 + 按需 PDF（修订单详情合同瘦数据）
 
 > 触发：订单详情「合同」卡两份都显示「(第1份)」、课程名空、课时空、¥0.00、「PDF 生成中…」永久卡。

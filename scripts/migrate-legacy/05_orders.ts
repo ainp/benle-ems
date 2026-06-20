@@ -272,6 +272,11 @@ async function main() {
       }
       const skuId = courseId ? (mapSku(i.sku_id) ?? null) : null;
 
+      // 旧库语义：period(单位课时)/price(单位价) 是「每份」值，count(数量/份数) 是份数；
+      //   pay_price/material_price 已是「总额」（验证 pay = price×count − adjust + material）。
+      //   总课时 = period×count（= 旧 UI「共X课时」），总原价 = price×count。
+      //   故 period/periodHours/originalPrice 必须 ×count；payPrice/material 不乘。运行时 order-price-builders 同口径(×quantity)。
+      const count = Number(i.count) || 1;
       const material = num(i.material_price);
       const materialDisc = num(i.material_discount_price);
       const textbookPaidRaw = Math.max(0, material - materialDisc);
@@ -280,7 +285,7 @@ async function main() {
       // 不钳制会破坏不变量。钳制后 tuition + textbookPaid == payPrice 恒成立，且不丢单。
       const textbookPaid = Math.min(textbookPaidRaw, payPrice);
       const tuitionPaid = payPrice - textbookPaid; // 恒 >= 0
-      const originalPrice = num(i.price);
+      const originalPrice = num(i.price) * count; // 单位价 × 份数 = 总原价
 
       // 幂等：idmap 优先；DB 自然键 (orderId, 旧item标识) 难定，靠 idmap + 重跑前清理
       let itemId = idmap.get("orderItem", i.id);
@@ -291,8 +296,8 @@ async function main() {
         goodsId: goodsId ?? null,
         courseName: (i.spu_name as string) || (i.name as string) || "未知",
         skuName: (i.name as string) || null,
-        period: num(i.period),
-        quantity: Number(i.count) || 1,
+        period: num(i.period) * count, // 总课时（与运行时 sku.period×quantity 同口径）
+        quantity: count,
         seasonTag: null, // 历史 item 无 season_tag 列，期级 season 由 spu 推
         originalPrice,
         combinationPrice: num(i.combination_discount_price),
@@ -321,7 +326,7 @@ async function main() {
         seqNo: 1,
         season: season, // seasonal→具体季节 / rolling→null
         seasonYear: season ? year : null,
-        periodHours: num(i.period),
+        periodHours: num(i.period) * count, // 总课时（漏乘 count 是本次修复主因）
         tuitionOriginal: Math.max(0, originalPrice - material),
         tuitionDiscount: Math.max(0, Math.max(0, originalPrice - material) - tuitionPaid),
         tuition: tuitionPaid,
