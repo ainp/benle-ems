@@ -39,7 +39,7 @@ for arg in "$@"; do
 done
 
 if [[ -z "$ENV" || -z "$CMD" ]]; then
-  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|set-ems-app-password|logs|status|deploy|ssh-deploy|compose-only|db-reset|encrypt|decrypt|tunnel-check} [--skip-seed]"
+  echo -e "${CYAN}用法:${NC} $0 [dev|prod] {up|down|restart|build|migrate|seed|set-ems-app-password|logs|status|deploy|ssh-deploy|compose-only|db-reset|rehost-files|encrypt|decrypt|tunnel-check} [--skip-seed]"
   echo ""
   echo "  环境:"
   echo "    dev   - 本地开发环境（app + postgres + meilisearch + tunnel）"
@@ -817,6 +817,24 @@ cmd_decrypt() {
   warn "注意：sops dotenv 模式会丢失空行和注释（不影响运行；KEY=VALUE 严格保留）"
 }
 
+# 旧 CDN 章/签名 re-host 到七牛（容器内 node 执行，用容器各自 dev/prod 七牛凭据）。
+# 为什么容器内：prod 七牛凭据只在容器；prod standalone 无 tsx/TS 源 → 必须 node 直跑 .cjs（仿 seed-prod.cjs）。
+# 范围：campus.contractSealUrl + agreement.signatureUrl；课程图/头像不动（plan Part E）。幂等可重跑补残量。
+# 用法：./deploy.sh prod rehost-files [--dry-run]
+cmd_rehost_files() {
+  local dry="${1:-}"
+  if [ "$ENV" = "prod" ]; then
+    log "[prod] 同步 rehost-legacy-files.cjs 到容器（/tmp 中转）..."
+    scp -P "$VPS_PORT" scripts/rehost-legacy-files.cjs "${VPS_USER}@${VPS_HOST}:/tmp/rehost-legacy-files.cjs" >/dev/null
+    ssh_cmd "docker cp /tmp/rehost-legacy-files.cjs app-claude:/app/rehost-legacy-files.cjs && rm -f /tmp/rehost-legacy-files.cjs" >/dev/null
+    log "[prod] 容器内 re-host 章/签名 → 七牛 ${dry}..."
+    remote_compose "exec app-claude node /app/rehost-legacy-files.cjs ${dry}"
+  else
+    log "[dev] 容器内 re-host 章/签名 → 七牛 ${dry}..."
+    compose exec app-claude node /app/scripts/rehost-legacy-files.cjs ${dry}
+  fi
+}
+
 # 主入口
 case "$CMD" in
   up)      cmd_up ;;
@@ -835,6 +853,7 @@ case "$CMD" in
   encrypt)    cmd_encrypt ;;
   decrypt)    cmd_decrypt ;;
   tunnel-check) cmd_tunnel_check ;;
+  rehost-files) cmd_rehost_files "${3:-}" ;;
   *)
     err "未知命令: ${CMD}（运行 $0 查看帮助）"
     ;;

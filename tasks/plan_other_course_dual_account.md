@@ -82,3 +82,37 @@
 1. 改名零 DB/枚举影响，低风险。
 2. 其他课程订单详情页显示口径由「逐条课时」→「账户池」（预期 UI 变化，需抽查确认）。
 3. prod 已上线，重迁 prod 是大动作 —— 严格走 cutover SOP，dev 全绿后单独评估 prod 时机。
+
+---
+
+# Part E — 文件持久化：章/签名 re-host 七牛（永久生效）（决策 2026-06-20 晚）
+
+## 背景
+- 迁移把 `campus.contractSealUrl`（公章）/ `agreement.signatureUrl`（签名）/ `course.picUrl`（课程图）**只指向旧 CDN** `statics.beloveddrama.com`（已实证存活 HTTP 200，本乐自有域名）。
+- 风险：旧系统/CDN 一旦关停，未 re-host 到七牛的章/签名永久丢失。
+- 已有 2 个 **admin 手动路由**做收编（fetch 旧 CDN → `uploadBufferToQiniu` → 回写 `/api/file/{key}`，dryRun 默认 + 幂等只扫 http 外链）：
+  - `migrate-campus-seals`（公章 → `system/seals/...`）
+  - `rehost-agreement-signatures`（签名 → `agreements/signatures/...`，limit 分批）
+- 缺口：手动触发、重迁后易遗忘 → 不"永久生效"。
+
+## 目标（用户决策 2026-06-20，已对齐）
+- **迁移历史对象**：除「课程相关」外全部搬七牛 + 改 DB 链接。本轮命中（dev 实测 http 外链数）：校区公章 `campus.contractSealUrl`(10) + 合同签名 `agreement.signatureUrl`(7959)。
+- **新系统新建的任何对象（含课程图、头像）**：一律七牛存储+读取（`generateUploadToken` 出口，现状已满足）。
+- **「持久化」两层含义**（用户强调）：① 以后**每次迁移都自动**搬七牛（不靠手动）；② 新系统**从七牛读**（DB 存 `/api/file/{key}`，`/api/file` 路由签发七牛私有 URL）。
+
+## 方案（对齐后）
+**硬约束**：prod 七牛凭据只在 prod 容器内，本地 `migrate-all` 无 → re-host **必须容器内执行**（用容器各自 dev/prod 凭据）。
+1. **系统侧（TS）** ✅ 已完成：`src/services/file-rehost.service.ts`（章+签名 re-host 单一真相源）+ admin 两路由复用 — UI 手动入口。
+2. **自动化（容器内 CJS CLI）**：`scripts/rehost-legacy-files.cjs`（仿 `seed-prod.cjs`，`node` 直跑，require `@prisma/client`+`qiniu`，连 DIRECT_URL superuser 绕 RLS 扫全量）：扫 章+签名 http 外链 → 下载旧 CDN → 上传七牛 → 回写 `/api/file/{key}`。分批+并发（7959 签名）。**不碰 picUrl/avatar**。幂等只扫 http 外链。
+3. **接进迁移流程「每次自动」**：dev = `dev-rehearsal-remigrate.sh` 末尾 `docker exec app-claude node …rehost.cjs`；prod = `deploy.sh prod rehost-files` 子命令（docker cp cjs → docker exec node）+ 写进 runbook A 阶段（A4 后自动）。
+4. **新系统从七牛读**：re-host 后 DB=`/api/file/{key}` → `/api/file` 路由从七牛取，天然满足。
+
+## 暂不迁移 TODO（维持旧 CDN / 以后视情况，用户 2026-06-20）
+- [ ] `course.picUrl` 课程封面（34）+ 其它课程相关图 —— 课程相关，**永久留旧 CDN**（除非以后再定）。
+- [ ] 头像 `avatar`（员工 9 / 学生 `students` / 家长 `member_users`）—— 暂不迁，以后视情况。
+- 注：仅指**迁移历史数据**；新系统新建的课程图/头像仍走七牛，不受影响。
+
+## 执行顺序（建议）
+1. 先完成 prod 三桶重迁 **A3（字典 restore）→ A4（migrate-all）** 恢复 prod 数据（URL 指活着的旧 CDN，prod 立即可用）。
+2. 再开发 Part E（re-host 固化）→ dev 彩排验证（章/签名上 dev 七牛）→ prod 跑一次 re-host（持久化存量）。之后重迁自动生效。
+   - 理由：re-host 依赖 A4 迁入的 campus/agreement 数据；prod 不宜长期空窗；旧 CDN 活着，re-host 不紧急可紧随。

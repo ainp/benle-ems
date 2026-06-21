@@ -88,8 +88,13 @@ find "$D" -maxdepth 1 -type f -name '*.dev.json'    -exec mv {} "$STALE"/ \; 2>/
 find "$D" -maxdepth 1 -type f -name '*.dev.d*.json' -exec mv {} "$STALE"/ \; 2>/dev/null || true
 echo "    ✅ dev idmap 已清（剩 $(find "$D" -maxdepth 1 -type f -name '*.dev*.json' | wc -l | tr -d ' ')）"
 
-echo "═══ [7/7] dev 全链重迁（含全部后置阶段：sweep / 08g / 05x / Layer2 双账户池）═══"
+echo "═══ [7/8] dev 全链重迁（含全部后置阶段：sweep / 08g / 05x / Layer2 双账户池）═══"
 npx tsx scripts/migrate-legacy/migrate-all.ts --apply
+
+echo "═══ [8/8] 旧 CDN 章/签名 re-host 到七牛（容器内 node，用 dev 七牛凭据；课程图/头像不动）═══"
+# 容器内执行（七牛凭据在容器 env；DIRECT_URL superuser 绕 RLS 扫全量）。失败不阻塞——URL 仍指旧 CDN 可用，可重跑补残量。
+docker exec app-claude node /app/scripts/rehost-legacy-files.cjs \
+  || echo "⚠️ re-host 非致命失败，可重跑：docker exec app-claude node /app/scripts/rehost-legacy-files.cjs"
 
 echo ""
 echo "✅ dev 彩排重迁完成。建议校验（全绿后才 prod 从头重迁）："

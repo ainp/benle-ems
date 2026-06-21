@@ -162,6 +162,20 @@ npx tsx scripts/migrate-legacy/migrate-all.ts --apply --prod
 - **预期**：15/15 校区绿；catalog 目录建一次后各 dept 复用。
 - ⚠️ **不需要 06p 回填**——06p 是「prod 不重置、增量补列」方案；从头重迁时归账由迁移本身完成。
 
+### A4.5 · 旧 CDN 章/签名 re-host 到七牛〔用户终端〕（持久化，用户决策 2026-06-20）
+
+```bash
+./deploy.sh prod rehost-files               # 实际执行（章 10 + 签名 ~7959 → 七牛）
+# ./deploy.sh prod rehost-files --dry-run    # 可选：仅 HEAD 探测可达性
+```
+
+- **动作**：scp `scripts/rehost-legacy-files.cjs` → prod 容器 → `node` 直跑（用 prod 容器七牛凭据 + `DIRECT_URL` superuser 绕 RLS 扫全量）。下载旧 CDN 章/签名 → 上传七牛 → 回写 `campus.contractSealUrl` / `agreement.signatureUrl` 为 `/api/file/{key}`。
+- **范围**：仅**公章 + 合同签名**；**课程图 `picUrl` / 头像 `avatar` 不动**（留旧 CDN，plan Part E TODO）。新系统新建对象（含课程图）本就走七牛。
+- **为什么必须**：迁移只把 URL 指旧 CDN（寿命未知）。本步持久化到自有七牛，使新系统**从七牛读、不依赖旧系统存活**。re-host 后 DB=`/api/file/{key}`，`/api/file` 路由签发七牛私有 URL。
+- **并发/重试**：并发 4 + GET 重试 3 次（旧 CDN 高并发限流；dev 实测降并发后 100% 成功 7959/7959）。幂等只扫 http 外链，失败可重跑补残量。
+- **预期**：`[公章] 已收编 10` + `[签名] 完成：成功收编 ~7959 / 剩余 http 外链 0`。
+- ⚠️ 失败不阻塞主流程（URL 仍指旧 CDN 可用），但**应跑到剩余=0**再认为持久化完成。
+
 ### A5 · 校验 prod〔Claude · 只读〕
 
 ```bash
