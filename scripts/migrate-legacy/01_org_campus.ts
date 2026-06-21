@@ -105,6 +105,17 @@ async function main() {
       //    若把 city/district 纳入自然键，idmap 丢失重跑时新 cfg.city ≠ DB 旧 city → findFirst 查不到 → 误判不存在
       //    → 重复 create 校区（兜底反而失效）。校区在 org 下按 name 唯一，name+org 才是稳定自然键。
       let campusId = idmap.get("dept", opts.deptId);
+      // 幽灵防御（2026-06-21 prod 从头重迁踩坑 lessons #321）：db-reset 清空 prod 库后，本地 idmap 里旧
+      //   campus newId 仍在，命中后 `tx.campus.update({where:{id}})` → "No record found" 崩（漏跑 runbook
+      //   A3.5 清 idmap 时必现）。先验该行是否仍存在；不在则视作未建（清 campusId，回退下方 DB 自然键兜底 /
+      //   create 重建）。与 06_products 的 aliveById 同款。正常流程（已清 idmap 或行存在）零行为变化。
+      if (campusId) {
+        const alive = await tx.campus.findUnique({ where: { id: campusId }, select: { id: true } });
+        if (!alive) {
+          console.log(`  ⚠ idmap 命中 ${campusId} 但 DB 行已消失（陈旧 idmap，db-reset 残留）→ 回退自然键/create 重建`);
+          campusId = undefined;
+        }
+      }
       if (!campusId) {
         const dup = await tx.campus.findFirst({
           where: {

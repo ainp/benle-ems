@@ -149,10 +149,17 @@ ls "$D"/*.prod*.json 2>/dev/null && echo "⚠️ 仍有残留" || echo "✅ prod
 - **为什么**：db-reset 清空了 prod **库**，但本地 `_idmap/*.prod*.json`（上次迁移的旧 id 映射）还在。`migrate-all` 的 `loadGlobalUserMap`/`loadGlobalStudentMap`（`lib/etl.ts` regex `^phase\.prod(\.d\d+)?\.json$`）会合并这些旧映射 → `04_marketing` 等阶段的 `createdById` 命中**已被清空的旧 user newId** → `follow_ups_createdById_fkey` FK 违反（本次 2026-06-18 实战踩坑，lessons #316）。
 - **⚠️ 致命陷阱**：glob `*.prod.json` **只匹配无 dept 后缀的**，漏掉 `*.prod.d113.json`~`d127.json`（带 dept 后缀的旧映射）。必须**两种命名都移**（`*.prod.json` + `*.prod.d*.json`）。
 - 移到 `_stale_*` 子目录即可（`readdirSync` 不递归，`loadGlobalMap` 看不到）；可逆。
+- 🛡 编排器兜底（lessons #321）：`01_org_campus` 已补 `aliveById` 幽灵防御（idmap 命中但行已消失 → 回退 create，不再 "No record found" 崩）。但**本步仍必做**——01 兜底只护 campus，02/03 等其他阶段的陈旧映射仍会致 FK 违反（`follow_ups_createdById_fkey` 等）。
 
 ### A4 · 全量重迁 15 校区〔用户终端〕
 
 ```bash
+# 1) 开 SSH 隧道（prod PG，本地 15432→VPS 21432）。⚠️ 必加 keepalive，否则 `ssh -f -N` idle 会断（lessons #321 反复踩）
+ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 15432:127.0.0.1:21432 -p 22 deploy@ems.ben-le.cn
+#   （报 "Address already in use" = 隧道已开，忽略；若旧隧道 stale → `lsof -ti:15432 | xargs kill` 后重开）
+set -a; source scripts/migrate-legacy/.prod-tunnel.env; set +a   # 载入 PROD_DIRECT_URL
+
+# 2) 全链重迁（约 20 分钟）
 npx tsx scripts/migrate-legacy/migrate-all.ts --apply --prod
 ```
 
@@ -175,6 +182,7 @@ npx tsx scripts/migrate-legacy/migrate-all.ts --apply --prod
 - **并发/重试**：并发 4 + GET 重试 3 次（旧 CDN 高并发限流；dev 实测降并发后 100% 成功 7959/7959）。幂等只扫 http 外链，失败可重跑补残量。
 - **预期**：`[公章] 已收编 10` + `[签名] 完成：成功收编 ~7959 / 剩余 http 外链 0`。
 - ⚠️ 失败不阻塞主流程（URL 仍指旧 CDN 可用），但**应跑到剩余=0**再认为持久化完成。
+- ⚠️ 本步用 prod **容器内**七牛凭据/DB（不走 15432 隧道），30-40 分钟内 15432 隧道会 idle 断 → **A5 前需重开隧道**（带 keepalive，lessons #321）。
 
 ### A5 · 校验 prod〔Claude · 只读〕
 
@@ -184,7 +192,8 @@ npx tsx scripts/verify-dual-account-gate.ts --prod        # 活跃历史 ClassHo
 ```
 
 - 断言：**三桶（英文/中文/其他课程）归账正确**；周边(63) 课时账户经 `ROOT_CAT_COURSE_NAME` 并入「其他课程」一并归账；其他课程 暑/寒→假期课、春/秋/全年(`_Y`)→常规课；仅不命中三桶的极少数（无品类/纯实物等）→ `accountType=NULL`；常规/假期池分离；隔离风险=0、反向一致性=0。
-- 期望：全绿（参照 dev 三桶全量重迁：`verify-dual-account-migration` 12/0、gate 闸门=0、双账户 root=3、其他课程 819 行归账 = 常规 144/假期 675）。
+- 期望：全绿（参照 prod 实测：`verify-dual-account-migration` 12/0、gate 闸门=0、Layer2 root=3、常规 16258/假期 8608；章 10+签名 7964 搬七牛、课程图 34 留旧 CDN、`/api/file` 读 200 image/jpeg）。
+- ⚠️ **连 prod 的两种姿势**（lessons #321）：A4.5 后 15432 隧道常已 idle 断，且 zsh `ssh` 是 wrapper function（`_kaku_wrapped_ssh` 非交互失效）。最稳：① 重开隧道（keepalive）跑上面两个 verify；② 文件/DB 抽查用 `/usr/bin/ssh deploy@ems.ben-le.cn "docker exec -i postgres-claude psql ..."`（容器内直查，**不依赖隧道**）；`/api/file` 读用 `/usr/bin/ssh ... "docker exec app-claude node -e 'fetch(...)'"`。
 
 ### A6 · 重启刷白名单缓存〔用户终端〕
 
