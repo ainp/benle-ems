@@ -5,6 +5,11 @@
 >
 > **触发示例（2026-06-18）**：双账户重构（课时账户按 `学生 × 顶级品类 × 常规课/假期课` 拆分，归账逻辑烧进迁移 06m/06n/08a）已合并 main；同时 dev 被 `seed.ts` 的 50 个测试校区污染，需治本对齐 prod。
 >
+> **本轮更新（2026-06-20 晚，其他课程纳入双账户三桶 +「正规课→常规课」改名；commit af7cdf3）**：
+> - **决策④恢复三桶**：`DUAL_ACCOUNT_LEGACY_ROOT_NAMES` 加回「【历史】其他课程」——英文/中文/其他课程三桶统一双账户规则（rolling+春/秋→常规课，暑/寒→假期课）。06m/08a/06n/06p 靠该常量驱动，归账逻辑零改自动生效。
+> - **A5 断言已随三桶更新**（见 §A5）：其他课程现【有】accountType（非 NULL）。dev 三桶实测：其他课程 819 行归账（常规 144/假期 675）、双账户 root=3、Layer2 更新 21169/新建 3670/弃用 8008。
+> - **`dev-rehearsal-remigrate.sh` mount 陷阱已修**：bind mount 环境跳过 `rm + docker cp`（防 `rm -rf /app/prisma/seed-data` 透 mount 删本地 seed-data）。
+>
 > **本轮更新（2026-06-20，count 修复 + L2 自包含；lessons #319/#320）**：
 > - **L2 双账户课时池重建已纳入 `migrate-all` 全局后置阶段**（05x 段之后自动 spawn `patch_rebuild_dual_account_pool`，更新~20764/新建~3639/弃用~7625）——从头重迁天生含 Layer2，**不再需要 06p 回填、也不需手动跑 patch**（见 §6.4）。
 > - `patch_rebuild_dual_account_pool` 的 `seasonTag` 已修为从 period `seasonYear_season`/`_Y` 构造（原用 oi.seasonTag→多季订单新建 holiday 账户 seasonTag=NULL→accountType↔seasonTag 不一致）。
@@ -164,8 +169,8 @@ npx tsx scripts/verify-dual-account-migration.ts --prod
 npx tsx scripts/verify-dual-account-gate.ts --prod        # 活跃历史 ClassHour 命中现行品类=0 闸门
 ```
 
-- 断言：两桶（英文/中文戏剧常规课）归账正确；其他课程(62)+周边(63) → `accountType=NULL`（反向检查）；正规/假期池分离；隔离风险=0。
-- 期望：全绿（参照 dev 全量重迁的 12/0）。
+- 断言：**三桶（英文/中文/其他课程）归账正确**；周边(63) 课时账户经 `ROOT_CAT_COURSE_NAME` 并入「其他课程」一并归账；其他课程 暑/寒→假期课、春/秋/全年(`_Y`)→常规课；仅不命中三桶的极少数（无品类/纯实物等）→ `accountType=NULL`；常规/假期池分离；隔离风险=0、反向一致性=0。
+- 期望：全绿（参照 dev 三桶全量重迁：`verify-dual-account-migration` 12/0、gate 闸门=0、双账户 root=3、其他课程 819 行归账 = 常规 144/假期 675）。
 
 ### A6 · 重启刷白名单缓存〔用户终端〕
 
