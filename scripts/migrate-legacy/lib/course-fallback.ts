@@ -14,16 +14,18 @@ export const ROOT_CAT_COURSE_NAME: Record<string, string> = {
 };
 
 /**
- * 纳入双账户（正规课/假期课）的【历史】顶级品类名 —— 06m_class_hours 与 06n_dual_account_whitelist 共用，单一真相源。
+ * 纳入双账户（常规课/假期课）的【历史】顶级品类名 —— 06m_class_hours 与 06n_dual_account_whitelist 共用，单一真相源。
  *
- * 决策 ③ 修订（用户 2026-06-18）：**仅英文戏剧 + 中文戏剧两个课程桶进双账户**（即 legacy 65→常规课67 /
- *   66→常规课68 这两类纯戏剧常规课）。**「【历史】其他课程(62)」整桶改走老逻辑**——因为它下面是戏剧营(70)/
- *   中文戏剧营(72)/戏剧社(80)/补充课包(73)/本乐学习力(79)，用户决定这些 + 周边(63) 全部 accountType=NULL。
- *   归账维度 = 英文戏剧(65) / 中文戏剧(66) 两个独立 rootCategory，各分正规/假期 → 学生最多 4 个戏剧账户（决定②a）。
- * 06m 据此 gate：课时 rootCategoryId 命中这 2 个品类才打 accountType；06n 据此 seed 白名单。
- * （历史修订前为三桶含「【历史】其他课程」，2026-06-18 缩为两桶，见 plan_dual_account / todo_dual_account_migration。）
+ * 决策④（用户 2026-06-20）：**英文戏剧 + 中文戏剧 + 其他课程三桶全进双账户**，三类统一同一规则
+ *   （rolling / 春 / 秋 → 常规课；暑 / 寒 → 假期课，即 seasonToAccountType 全局函数，逻辑不变）。
+ *   即恢复 2026-06-18 决策③缩成两桶前的三桶设计——其他课程(62) 重新纳入归账。
+ *   周边产品(63) 的课时账户仍由 ROOT_CAT_COURSE_NAME 并入「【历史】其他课程」，随其他课程一并归账（保住学生已购课时）。
+ *   归账维度 = 英文戏剧(65) / 中文戏剧(66) / 其他课程(62) 三个独立 rootCategory，各分常规/假期。
+ * 06m / 08a 据此 gate：课时 / 班级的 rootCategoryId 命中这 3 个品类才打 accountType；06n 据此 seed 白名单。
+ * （沿革：初版三桶 → 2026-06-18 决策③缩两桶 → 2026-06-20 决策④恢复三桶，见 plan_other_course_dual_account。）
  */
 export const DUAL_ACCOUNT_LEGACY_ROOT_NAMES = [
   "【历史】英文戏剧课程",
   "【历史】中文戏剧课程",
+  "【历史】其他课程",
 ] as const;

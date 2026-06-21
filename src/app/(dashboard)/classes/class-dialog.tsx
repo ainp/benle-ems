@@ -235,9 +235,9 @@ export function ClassDialog({
               <div className="space-y-2">
                 <label className="text-sm font-medium">课时账户类型 *</label>
                 <Select value={classAccountType ?? ""} onValueChange={onClassAccountTypeChange} disabled={!!editClass}>
-                  <SelectTrigger><SelectValue placeholder="选择正规课 / 假期课" /></SelectTrigger>
+                  <SelectTrigger><SelectValue placeholder="选择常规课 / 假期课" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="regular">正规课账户（春/秋/不分季节）</SelectItem>
+                    <SelectItem value="regular">常规课账户（春/秋/不分季节）</SelectItem>
                     <SelectItem value="holiday">假期课账户（暑/寒）</SelectItem>
                   </SelectContent>
                 </Select>

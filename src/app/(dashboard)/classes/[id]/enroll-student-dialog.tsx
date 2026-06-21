@@ -77,7 +77,7 @@ export function EnrollStudentDialog({
   const [submitting, setSubmitting] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(null);
 
-  // 现行体系账户分支：绑品类 + 账户类型（正规课/假期课），按账户余额筛选
+  // 现行体系账户分支：绑品类 + 账户类型（常规课/假期课），按账户余额筛选
   const isAccountClass = !!accountType && !!categoryId;
   const isSeasonal = !isAccountClass && !!season && seasonYear != null;
   const isFiltered = !!courseId || isAccountClass;

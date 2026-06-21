@@ -14,7 +14,7 @@ import { ClassHourRefundDialog } from "./class-hour-refund-dialog";
 
 type ClassHour = StudentDetail["classHours"][number];
 
-const ACCOUNT_LABEL: Record<string, string> = { regular: "正规课", holiday: "假期课" };
+const ACCOUNT_LABEL: Record<string, string> = { regular: "常规课", holiday: "假期课" };
 
 type CourseSummary = {
   courseId: string | null;
@@ -27,7 +27,7 @@ type CourseSummary = {
   recordCount: number;
 };
 
-// 现行体系按「品类 × 账户类型」聚合(正规课/假期课);历史课程按 course 聚合(原逻辑)
+// 现行体系按「品类 × 账户类型」聚合(常规课/假期课);历史课程按 course 聚合(原逻辑)
 function summarize(classHours: ClassHour[]): CourseSummary[] {
   const map = new Map<string, CourseSummary>();
   for (const ch of classHours) {

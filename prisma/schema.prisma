@@ -1787,7 +1787,7 @@ model Class {
   seasonYear  Int? // 新：学年（如 2026 学年的寒假即使跨到 2027 上课也记 2026）
   level       String? @db.VarChar(50) // 级别
   subCategory String? @db.VarChar(50) // 细分类型
-  /// 双账户类型(现行体系班级):regular=正规课 holiday=假期课;NULL=历史班级(走 season/seasonYear 老逻辑)
+  /// 双账户类型(现行体系班级):regular=常规课 holiday=假期课;NULL=历史班级(走 season/seasonYear 老逻辑)
   accountType String? @db.VarChar(10)
 
   deduct        Int    @default(2) // 每次考勤扣课时数
@@ -2116,7 +2116,7 @@ model ClassHour {
   seasonTag  String? @db.VarChar(50) // 学期标签
   courseTag  String? @db.VarChar(50)
   periodType Int     @default(1) // 1=正价 2=赠送
-  /// 双账户类型(现行体系):regular=正规课 holiday=假期课;NULL=历史课程(走老 courseId FIFO,不参与双账户)
+  /// 双账户类型(现行体系):regular=常规课 holiday=假期课;NULL=历史课程(走老 courseId FIFO,不参与双账户)
   accountType String? @db.VarChar(10)
 
   // 课时

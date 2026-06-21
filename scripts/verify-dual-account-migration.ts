@@ -1,9 +1,9 @@
 /**
- * verify-dual-account-migration - 双账户迁移归账验证（正规课/假期课）
+ * verify-dual-account-migration - 双账户迁移归账验证（常规课/假期课）
  *
  * 验证 06m_class_hours / 08a_classes / 06n_dual_account_whitelist 把迁移数据正确归账：
- *   - 白名单含 2 个【历史】课程顶级品类 id（英文/中文戏剧，按名解析，环境特定 cuid）
- *   - ClassHour：命中两桶全归账、accountType ↔ seasonTag 一致、隔离风险闸门=0、反向一致性=0
+ *   - 白名单含 3 个【历史】课程顶级品类 id（英文/中文戏剧+其他课程，按名解析，环境特定 cuid）
+ *   - ClassHour：命中三桶全归账、accountType ↔ seasonTag 一致、隔离风险闸门=0、反向一致性=0
  *   - Class：迁移班级全归账、accountType ↔ season 一致
  *   - 行为：存在同时有正规+假期池的迁移学生，账户正确分离
  *
@@ -25,8 +25,8 @@ if (!url) { console.error(isProd ? "缺 PROD_DIRECT_URL" : "缺 DIRECT_URL"); pr
 const prisma = new PrismaClient({ datasourceUrl: url });
 
 // 与 scripts/migrate-legacy/lib/course-fallback.ts 的 DUAL_ACCOUNT_LEGACY_ROOT_NAMES 一致
-// 决策③修订（2026-06-18）：仅英文/中文戏剧两桶；「【历史】其他课程(62)」+ 周边(63) 改走老逻辑（accountType=NULL）。
-const LEGACY_ROOT_NAMES = ["【历史】英文戏剧课程", "【历史】中文戏剧课程"];
+// 决策④（2026-06-20）：英文/中文戏剧 + 其他课程三桶全进双账户（恢复 2026-06-18 缩两桶前设计）；周边(63) 课时并入其他课程一并归账。
+const LEGACY_ROOT_NAMES = ["【历史】英文戏剧课程", "【历史】中文戏剧课程", "【历史】其他课程"];
 
 let pass = 0, fail = 0;
 const check = (l, c, d = "") => { if (c) { pass++; console.log(`  ✅ ${l}`); } else { fail++; console.log(`  ❌ ${l}  ${d}`); } };
@@ -45,9 +45,9 @@ async function main() {
   check("白名单含全部【历史】顶级品类 id", legacyIds.every((id) => whitelist.includes(id)), `缺 ${legacyIds.filter((id) => !whitelist.includes(id)).join(",")}`);
   check("白名单含默认 seed 品类", ["seed-cat-en-drama", "seed-cat-cn-drama"].every((id) => whitelist.includes(id)));
 
-  // --- ClassHour 归账（命中两桶 = rootCategoryId ∈ 白名单）---
+  // --- ClassHour 归账（命中三桶 = rootCategoryId ∈ 白名单）---
   const wlArr = whitelist;
-  // 命中两桶全归账（accountType 非空）
+  // 命中三桶全归账（accountType 非空）
   const chNullInScope = await prisma.$queryRaw`
     SELECT count(*)::int n FROM class_hours ch
     WHERE ch.deprecated=false AND ch."periodRemains">0

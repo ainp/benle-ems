@@ -1,4 +1,4 @@
-// 双账户模型(正规课 / 假期课)— 纯常量 / 纯函数（client-safe，零 prisma 依赖）。
+// 双账户模型(常规课 / 假期课)— 纯常量 / 纯函数（client-safe，零 prisma 依赖）。
 //
 // 为什么独立成文件：account-type.ts 顶部 `import { prisma }` 会拖入 prisma-rls-context.ts
 // 的 Node 专属 async_hooks，被客户端组件 import 时 webpack 打包失败。
@@ -11,13 +11,13 @@ export const ACCOUNT_TYPE = { REGULAR: "regular", HOLIDAY: "holiday" } as const;
 export type AccountType = (typeof ACCOUNT_TYPE)[keyof typeof ACCOUNT_TYPE];
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
-  regular: "正规课",
+  regular: "常规课",
   holiday: "假期课",
 };
 
 /**
  * season → accountType(纯函数,全局统一,无例外)。
- * 暑/寒 → 假期课;其余(春/秋/null=rolling)→ 正规课。
+ * 暑/寒 → 假期课;其余(春/秋/null=rolling)→ 常规课。
  */
 export function seasonToAccountType(season: string | null | undefined): AccountType {
   return season === "summer" || season === "winter"

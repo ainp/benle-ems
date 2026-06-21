@@ -123,7 +123,7 @@ export type BalanceBucket = { key: string; label: string; totalRemains: number }
 const BALANCE_BUCKET_LABEL: Record<string, string> = {
   [SEASONALITY.ROLLING]: "滚动班",
   [SEASONALITY.SEASONAL]: "春秋寒暑班",
-  regular: "正规课",
+  regular: "常规课",
   holiday: "假期课",
 };
 

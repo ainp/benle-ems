@@ -23,7 +23,7 @@ type AccountPool = {
 };
 
 // 账户类型标签(client-safe;不从 server-only 的 lib/account-type 引,避免 prisma 进 client bundle)
-const ACCOUNT_LABEL: Record<string, string> = { regular: "正规课", holiday: "假期课" };
+const ACCOUNT_LABEL: Record<string, string> = { regular: "常规课", holiday: "假期课" };
 const ACCOUNT_ORDER = ["regular", "holiday"];
 
 /**

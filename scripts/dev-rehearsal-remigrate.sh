@@ -50,13 +50,19 @@ echo "═══ [3/7] 重设 ems_app role 密码（reset 重建了 RLS role）�
 ./deploy.sh dev set-ems-app-password >/dev/null
 echo "    ✅ ems_app 密码已同步"
 
-echo "═══ [4/7] seed-prod 骨架（docker cp 本地最新 seed → node seed-prod.cjs）═══"
-docker cp prisma/seed-prod.cjs app-claude:/app/prisma/seed-prod.cjs >/dev/null
-if [ -d prisma/seed-data ]; then
+echo "═══ [4/7] seed-prod 骨架（按容器是否 bind mount /app 选择路径）═══"
+# mount 陷阱修复（2026-06-20）：dev 容器若把项目根整目录 bind mount 到 /app（热重载场景），
+#   则容器内 /app/prisma 即本地文件 —— docker cp 多余，且 `rm -rf /app/prisma/seed-data`
+#   会透 mount 把本地源也删掉（只能 git restore 救回）。故先探测 /app 是否 bind mount：
+#   mount → 直接用容器内已挂载文件、跳过 rm+cp；无 mount（standalone 镜像）→ 保持原 cp 路径。
+[ -d prisma/seed-data ] || { echo "❌ 本地缺 prisma/seed-data（git tracked）。先 `git restore prisma/seed-data` 再重跑。"; exit 1; }
+APP_MOUNT_SRC=$(docker inspect app-claude --format '{{range .Mounts}}{{if eq .Destination "/app"}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true)
+if [ -n "$APP_MOUNT_SRC" ]; then
+  echo "    检测到 /app bind mount（$APP_MOUNT_SRC）→ 容器内即本地文件，跳过 docker cp（避免 rm 透 mount 删本地源）"
+else
+  docker cp prisma/seed-prod.cjs app-claude:/app/prisma/seed-prod.cjs >/dev/null
   docker exec -u root app-claude rm -rf /app/prisma/seed-data
   docker cp prisma/seed-data app-claude:/app/prisma/seed-data >/dev/null
-else
-  echo "❌ 本地缺 prisma/seed-data（git tracked）。先 `git restore prisma/seed-data` 再重跑。"; exit 1
 fi
 # admin 初始密码走官方 helper（scripts/lib/test-creds.mjs 的 adminPass()，读 .env.test.local），
 # 不在脚本里出现密钥字面 + 复用单一凭证源（pre-commit 密钥扫描友好）。

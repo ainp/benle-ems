@@ -205,7 +205,7 @@ export function useClassCrud() {
     const isSeasonalCourse = !!selectedCourse && isCourseSeasonal(selectedCourse);
     // 现行体系建班必须选账户类型(编辑态不校验:updateClass 不支持改 accountType)
     if (isDual && !editClass && !classAccountType) {
-      toast.error("现行体系课程必须选择账户类型（正规课 / 假期课）");
+      toast.error("现行体系课程必须选择账户类型（常规课 / 假期课）");
       return;
     }
     if (isSeasonalCourse && (!classSeason || classSeasonYear == null)) {

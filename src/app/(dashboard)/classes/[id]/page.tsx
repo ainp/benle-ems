@@ -155,7 +155,7 @@ export default function ClassDetailPage({ params }: { params: Promise<{ id: stri
             label: "课程",
             value: (() => {
               const acct = toAccountType(cls.accountType);
-              // 现行体系：班级绑顶级品类 + 账户类型（正规课/假期课）
+              // 现行体系：班级绑顶级品类 + 账户类型（常规课/假期课）
               if (acct && cls.category) {
                 return (
                   <span className="inline-flex items-center gap-1.5">

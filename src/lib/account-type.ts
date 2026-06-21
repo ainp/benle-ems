@@ -1,8 +1,8 @@
-// 双账户模型(正规课 / 假期课)— 现行体系课时账户的核心 helper
+// 双账户模型(常规课 / 假期课)— 现行体系课时账户的核心 helper
 //
-// 账户 = 学生 × 顶级课程品类(rootCategory) × {regular 正规课, holiday 假期课}
+// 账户 = 学生 × 顶级课程品类(rootCategory) × {regular 常规课, holiday 假期课}
 // 归并规则(按 OrderItemPeriod.season,全局统一无例外):
-//   春(spring) / 秋(autumn) / rolling(null) → 正规课
+//   春(spring) / 秋(autumn) / rolling(null) → 常规课
 //   暑(summer) / 寒(winter)                → 假期课
 //
 // 设计要点(回应 Codex 对抗审查 medium):

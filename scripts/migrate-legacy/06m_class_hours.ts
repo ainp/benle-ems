@@ -89,7 +89,7 @@ async function main() {
     if (!nameToCourse.has(n)) throw new Error(`root_category 兜底课程「${n}」不存在（06_products 未跑或课名变更）`);
   }
 
-  // 双账户归账素材（决策③修订 2026-06-18：仅英文戏剧/中文戏剧两桶纳入；其他课程(62)/周边(63)/未解析留 NULL 走老 courseId 逻辑）
+  // 双账户归账素材（决策④ 2026-06-20：英文戏剧/中文戏剧/其他课程三桶纳入；周边(63)课时并入其他课程；未解析留 NULL 走老 courseId 逻辑）
   const targetRootCats = await prisma.courseCategory.findMany({
     where: { name: { in: [...DUAL_ACCOUNT_LEGACY_ROOT_NAMES] }, parentId: null },
     select: { id: true, name: true },
@@ -151,8 +151,8 @@ async function main() {
         stats.sumPeriod += period;
         stats.sumRemains += periodRemains;
 
-        // 双账户归账：rootCategoryId 命中两桶(英文/中文戏剧)才打 accountType（由 season_tag 推正规/假期）；
-        // 其他课程(62)/周边(63)/未解析 → 留 NULL 走老 courseId 逻辑（决策③修订）。每行单一 season_tag → 天然单账户，无拆分。
+        // 双账户归账：rootCategoryId 命中三桶(英文/中文/其他课程)才打 accountType（由 season_tag 推正规/假期）；
+        // 周边(63)课时并入其他课程随三桶归账；未解析 → 留 NULL 走老 courseId 逻辑（决策④）。每行单一 season_tag → 天然单账户，无拆分。
         const rootCategoryId = courseId ? courseToRoot.get(courseId) ?? null : null;
         const inScope = rootCategoryId != null && targetRootIds.has(rootCategoryId);
         const accountType = inScope
@@ -210,7 +210,7 @@ async function main() {
     console.log(`\n统计:`);
     console.log(`  ClassHour ${stats.ch}（关联订单项 ${stats.withOi}）`);
     console.log(`  courseId 解析链: ①orderItem ${stats.byOi} / ②spu ${stats.bySpu} / ③rootCat ${stats.byRootCat} / ④未解析 ${stats.unresolved}`);
-    console.log(`  双账户归账: 正规课 ${stats.acctRegular} / 假期课 ${stats.acctHoliday} / 未归账(其他课程/周边/未解析,NULL) ${stats.acctNull}`);
+    console.log(`  双账户归账: 常规课 ${stats.acctRegular} / 假期课 ${stats.acctHoliday} / 未归账(其他课程/周边/未解析,NULL) ${stats.acctNull}`);
     console.log(`  总课时 ${stats.sumPeriod} | 剩余课时合计 ${stats.sumRemains}`);
 
     // ④ 残留 worklist（零静默丢弃铁律；dry-run 也写盘以便提前人工介入）

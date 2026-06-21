@@ -168,7 +168,7 @@ export async function createClass(
     let resolvedSeasonYear: number | null = null;
     if (isDual) {
       const at = toAccountType(rawAccountType ?? null);
-      if (!at) throw new Error("现行体系课程班级必须指定账户类型（正规课 / 假期课）");
+      if (!at) throw new Error("现行体系课程班级必须指定账户类型（常规课 / 假期课）");
       accountType = at;
     } else {
       const resolved = rest.courseId

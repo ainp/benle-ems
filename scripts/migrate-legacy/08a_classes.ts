@@ -73,7 +73,7 @@ async function main() {
 
   const prisma = getPrisma(opts);
 
-  // 双账户归账素材（决策③修订 2026-06-18：仅英文戏剧/中文戏剧两桶纳入；其他课程(62)/周边(63)/无品类留 NULL，不强制双账户化）。
+  // 双账户归账素材（决策④ 2026-06-20：英文戏剧/中文戏剧/其他课程三桶纳入；周边(63)课时并入其他课程一并归账；无品类留 NULL）。
   // 与 06m(ClassHour)、06p(prod 回填) 同一 fail-closed 口径，杜绝「迁移 vs 回填」双真相漂移。
   const targetRootCats = await prisma.courseCategory.findMany({
     where: { name: { in: [...DUAL_ACCOUNT_LEGACY_ROOT_NAMES] }, parentId: null },
@@ -116,7 +116,7 @@ async function main() {
         // 与 05_orders OrderItemPeriod 同口径：无季节(全年班_Y)则 season+seasonYear 皆 null（年份留 seasonTag）
         const seasonYear = season ? year : null;
 
-        // 双账户归账：categoryId 的顶级品类命中两桶才打 accountType；周边/无品类 → null（不强制双账户化，决策 ③）
+        // 双账户归账：categoryId 的顶级品类命中三桶才打 accountType；无品类 → null（决策 ④）
         const rootCategoryId = categoryId ? categoryToRoot.get(categoryId) ?? null : null;
         const inScope = rootCategoryId != null && targetRootIds.has(rootCategoryId);
         const accountType = inScope ? seasonToAccountType(season) : null;
@@ -139,8 +139,8 @@ async function main() {
           courseId, categoryId, classroomId,
           seasonTag: (r.season_tag as string) || null,
           season, seasonYear,
-          // 双账户归账（决策 ②③：保留 courseId/season/categoryId，只新增 accountType；仅两桶品类纳入）：
-          // 命中两桶 → 春/秋/全年(null)→正规课、暑/寒→假期课；周边/无品类 → null（走老 courseId 逻辑，不强制双账户）。
+          // 双账户归账（决策 ②③：保留 courseId/season/categoryId，只新增 accountType；仅三桶品类纳入）：
+          // 命中三桶 → 春/秋/全年(null)→常规课、暑/寒→假期课；无品类 → null（走老 courseId 逻辑，不强制双账户）。
           accountType,
           level: (r.course_tag as string) || null,
           subCategory: (r.stage_tag as string) || null,
@@ -184,7 +184,7 @@ async function main() {
     console.log(`\n统计: 新建 ${stats.created} / 更新 ${stats.updated}`);
     console.log(`  状态分布(新): ${JSON.stringify(stats.statusDist)}  （0待开课/1有座/2无座/3已结课）`);
     console.log(`  季节分布: ${JSON.stringify(stats.seasonDist)}`);
-    console.log(`  双账户归账: 正规课 ${stats.acctRegular} / 假期课 ${stats.acctHoliday} / 未归账(其他课程/周边/无品类,NULL) ${stats.acctNull}`);
+    console.log(`  双账户归账: 常规课 ${stats.acctRegular} / 假期课 ${stats.acctHoliday} / 未归账(其他课程/周边/无品类,NULL) ${stats.acctNull}`);
     console.log(`  未命中 course ${stats.noCourse} / category ${stats.noCat} / classroom ${stats.noRoom} / creator ${stats.noCreator}`);
     if (opts.apply) { idmap.save(); console.log(`\n✅ 已写入 ${opts.target} 并保存 idmap（${idmap.fileName()}）`); }
     else console.log(`\n🟢 dry-run 完成（已回滚未落库）。加 --apply 真正执行。`);

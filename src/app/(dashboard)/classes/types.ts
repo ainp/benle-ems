@@ -49,7 +49,7 @@ export interface CourseOption {
   name: string;
   // 后端 getAllCoursesSimple 已返回；用于前端判定 rolling/seasonal 并做笛卡尔积展开
   skus?: { seasonality?: string | null }[];
-  // 现行体系(双账户)标记：true=选「正规课/假期课」账户;false/缺=历史走季节笛卡尔积
+  // 现行体系(双账户)标记：true=选「常规课/假期课」账户;false/缺=历史走季节笛卡尔积
   isDualAccount?: boolean;
   // 现行体系折叠品类用(getAllCoursesSimple 返回)
   categoryId?: string;
