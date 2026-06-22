@@ -23,28 +23,29 @@
 - [x] P1〔§3.5 dev 彩排〕首跑炸 locale（后台 C locale 把全角括号字节并入变量名，line 61）→ 治本 `${APP_MOUNT_SRC}` + 还原字典 + UTF-8 重跑 → **15/15 校区全绿** + L2 池(更新21226/新建3700/弃用8020) + 章10+签名7977 七牛。lessons #323
 - [x] P2 dev verify：`verify-dual-account-migration` **12/0**（正规16298/假期8628）+ `verify-dual-account-gate` **闸门=0**（命中白名单11907全归账）✅
 
-#### 阶段 A · prod 从头重迁
-- [ ] A1〔用户·终端〕`./deploy.sh prod ssh-deploy`（本轮非强制·建议照跑；验收：migration 已 apply + 5 门禁全绿）
-- [ ] A2〔用户·交互〕`./deploy.sh prod db-reset`（输 `YES` / `WIPE-QINIU` / `ADMIN_PASS`×2；备份自动落 `/opt/ems/backups/`）
-- [ ] A3〔用户·UI〕系统设置导入 7 城市学校字典（A4 硬前置，`minSchoolHits` 门禁）
-- [ ] A3.5〔Claude〕清 182 个 prod idmap → `_stale`（两种命名 `*.prod.json` + `*.prod.d*.json` 都移）
-- [ ] A4〔用户·终端〕开 SSH 隧道(keepalive `ServerAliveInterval=30`) + `migrate-all --apply --prod`（15 校区，约 20min~2.7h；断点 `--from-dept=N` 续）
-- [ ] A4.5〔用户·终端〕`./deploy.sh prod rehost-files`（章 10 + 签名 ~7964 → 七牛；跑到剩余=0；之后 15432 隧道会 idle 断，A5 前重开）
-- [ ] A5〔Claude·只读〕`verify-dual-account-migration --prod`（12/0）+ `verify-dual-account-gate --prod`（=0）+ 抽查 `/api/file` 200
-- [ ] A6〔用户·终端〕`docker restart app-claude` 刷白名单缓存（TTL 5min）+ prod smoke 登录抽查
+#### 阶段 A · prod 从头重迁 ✅ 全部完成
+- [x] A1 ssh-deploy ✅ migration up-to-date + 6 容器 healthy
+- [x] A2 db-reset ✅ 干净骨架（HQ/6角色/admin/12级别/4分类·2课程·18SKU·48期模板/11政策/3配置）+ 备份 `ems-before-reset-20260622-005739.sql.gz`(26M)
+- [x] A3 字典 ✅ school_dicts **9671** / campus_schools 0
+- [x] A3.5 清 idmap ✅ 182 个 → `_stale_20260622-010148_prod_remigrate`（dev idmap 未动）
+- [x] A4 重迁 ✅ **15/15 校区**（2h40m54s；113 斗门井岸 45min 最慢）+ Layer2 自包含
+- [x] A4.5 re-host ✅ 章 10 + 签名 **7977** → 七牛（agreements 12640 行 / http 残留 0）
+- [x] A5 校验 ✅ verify **12/0**（正规16298/假期8628/Class1878）+ gate **0** + /api/file 章200(jpeg)·签名200(png)。⚠️ 排查到 RLS 假阴性 → lessons #324
+- [x] A6 重启 ✅ app-claude healthy + http 200（白名单缓存刷新；Claude 代做）
 
-#### 阶段 B · prod → dev 完整镜像
-- [ ] B1〔Claude〕`bash scripts/remirror-dev-from-prod.sh`（data-only、排除 `_prisma_migrations`、自带 dev 备份）
-- [ ] B2〔Claude 跑 + 用户验收〕`verify-dual-account-migration.ts`（dev）+ 登录验收（校区只剩真实 15 个、课时分常规/假期账户、班级带品类+账户徽标）
+#### 阶段 B · prod → dev 完整镜像 ✅ B1/B2 完成（待用户登录验收）
+- [x] B1 remirror ✅ data-only：dev 备份26M + prod dump + TRUNCATE载入；orders21724/items37108/periods30959/skus354/courses36/classes(courseId)1878
+- [x] B2 dev verify ✅ **12/0**（正规16298/假期8628/Class1878，与 prod A5 逐项一致 = dev=prod 镜像成功）
+  - [ ] 待用户 dev 登录验收（校区只剩真实 15、课时分常规/假期、班级品类+账户徽标）
 
 ### 最终验收清单（runbook §8）
-- [ ] dev 彩排 verify 全绿（P2 开工闸门）
-- [ ] A5 prod verify + gate 全绿
-- [ ] prod 校区只含真实 15 校区、无 50 个 seed 测试校区
-- [ ] prod 学生课时常规/假期分账户、订单/班级归账正确
-- [ ] 章/签名搬七牛、`/api/file` 读 200 image/jpeg
-- [ ] B2 dev verify 全绿 + dev=prod 关键表计数相等
-- [ ] dev 可用 `admin` / `ADMIN_PASS` 登录、双账户 UI 正常
+- [x] dev 彩排 verify 全绿（P2 开工闸门）
+- [x] A5 prod verify + gate 全绿
+- [x] prod 校区只含真实 15 校区（A4 15/15；用户 smoke 可终验）
+- [x] prod 学生课时常规/假期分账户、归账正确（12/0）
+- [x] 章/签名搬七牛、`/api/file` 读 200（章 jpeg / 签名 png）
+- [x] B2 dev verify 全绿 + dev=prod 计数一致（16298/8628/1878 逐项相等）
+- [ ] dev 可用 `admin` / `ADMIN_PASS` 登录、双账户 UI 正常（待用户验收）
 
 ---
 

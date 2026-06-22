@@ -3481,3 +3481,11 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 - **双保险=运行带 UTF-8 locale**：重跑显式 `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 bash …` 覆盖后台 C locale。修 line 61 + 带 locale 双管，重跑 [1]-[8] 全过。
 - **失败现场判损再续作**：脚本 `set -euo pipefail` 在 [4] echo 前挂，[2] `migrate reset` 已清空 dev 库（含 school_dicts）。完整重跑需 dev 字典非空（[1] dump 源）→ 先用首跑 [1] 落的 `/tmp/dev-rehearsal-dicts-*.sql`（9671 条）灌回 dev，再重跑（[1] dump 9671→[2] reset 清→[5] 还原 9671 自洽）。通则：彩排脚本中途挂，先判「挂在哪步 + 库被破坏到什么程度」，再选「续跑 / 还原后重跑」，别盲目重跑（[1] 会 dump 到空字典）。
 - **通用律**：① 凡可能在**后台/cron/CI 等非交互环境**跑的 bash，别赌 locale——`$VAR` 一律写 `${VAR}`，尤其后接中文。② Claude 用 `run_in_background` 跑含中文 echo 的脚本前，意识到它与前台 locale 可能不同。③ 与 [[lessons #322]] 同族（「执行环境差异致脚本在某上下文失效」）：#322 是「裸 docker 绕 --env-file → env 空」，本条是「后台 locale ≠ 前台 → 变量解析异」。验证：dev 彩排 15/15 + 双账户 12/0 + gate=0 + L2 自包含（更新21226/新建3700/弃用8020）+ 章10签名7977 七牛。
+
+### #324 prod 数据核对用容器默认连接（ems_app）被 M2.6 RLS deny-by-default 过滤成假阴性 → 必须 DIRECT_URL superuser（2026-06-22 A5）
+
+从头重迁 A5 抽查 `/api/file`：`docker exec app-claude node` 裸 `new PrismaClient()` 查 `agreements` 得 **0 行** → 险判「签名 re-host 没生效」，连查 dev 也 0，绕了一圈排查脚本/表名。真相：
+- **容器默认 `DATABASE_URL` 角色是 `ems_app`（非 superuser），裸 PrismaClient 无 RLS 上下文 → M2.6 deny-by-default 把 `agreements`（org 隔离表）过滤成 0 行可见**。`SELECT current_user` 一查便知（`ems_app` vs `ems_prod`）。re-host 脚本用 `DIRECT_URL`（`ems_prod` superuser，`rolbypassrls`）才见真实 **12640 行**（签名 /api/file 7977 / http 残留 0）。
+- **为何 campus 查得到、agreements 查不到**：两表 RLS policy 不同——`campuses` 无 org 隔离 policy（公章 200 正常），`agreements` 有 → 无上下文 `ems_app` 被 deny。**「部分表查得到部分查不到」是 RLS 选择性隔离的指纹，不是数据缺失**。
+- **铁律**：Claude 自跑 prod/dev 只读数据核对，**一律显式 `new PrismaClient({datasources:{db:{url:process.env.DIRECT_URL}}})`**（容器内）或经 `PROD_DIRECT_URL` 隧道（superuser 绕 RLS）。`verify-*` 脚本本就用 `PROD_DIRECT_URL`，故 A5-a/b 的 12/0 准确；只有手写临时抽查图省事用默认连接才中招。判据：**临时核对脚本第一行先 `SELECT current_user`，非 superuser 立刻换 `DIRECT_URL`**。
+- 关联 [[lessons #322]] 同族（执行上下文差异致结果异）+ memory M2.6 RLS（早记「无上下文连接 deny / superuser 绕过」）：本条是它在「Claude 临时验证脚本」场景的具体复发与判别法。基础设施隔离对**自动化核对脚本**同样生效，别假设「我是 admin 通道就能看全」。
