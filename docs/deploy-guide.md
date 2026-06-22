@@ -42,6 +42,7 @@
 - `.env.{development,production}.local`：真实密钥，**chmod 600，不进 Git**。
 - `.env.{...}.local.enc`：sops + age 加密产物，**可进 Git**（团队共享密钥，见 §8）。
 - 部署时 `--env-file` 双加载：模板在前、`.local` 在后覆盖（后者优先）。
+- **容器运行时密钥（WECHAT/QINIU/支付等）靠 compose `${VAR}` 插值注入，而 compose 插值只认 `--env-file` 指定的文件 + shell 环境（**不会**自动读 `.env.{dev,prod}.local`）→ 启停一律走 `deploy.sh`（`up`/`restart`/`down`，内部 `compose()` 带双 `--env-file`）。裸 `docker compose up` / `docker compose restart` 无 `--env-file` 会让 `${VAR}` 全空 → 容器 build 崩于 `Production env missing required keys`（app 启动期 `src/lib/env.ts` 强校验）或 compose 解析期 `variable not set`。`docker restart <容器>` 保留容器创建时固化的 env，**修不了已坏的空 env**，必须 `up`（recreate）重注入。验证插值是否生效：`docker exec app-claude printenv WECHAT_APP_ID` 非空。（lessons #322）**
 
 ### 2.3 容器时区 = `Asia/Shanghai`（lessons #290）
 dev 与 prod 的 `app` + `postgres` 容器都在 compose 里设 `TZ=Asia/Shanghai`（postgres 额外 `command: -c timezone=Asia/Shanghai`）。这让 `date-fns` 的 `startOfMonth/startOfDay` 等按上海时区算「本月/本日」，dev/prod 口径一致。**改容器 TZ 是高危操作**：`$queryRaw` 注入 `Date` 时 node-pg 序列化 TZ 与 pg 会话 TZ 必须同步，否则窗口偏移 8 小时。
@@ -284,6 +285,7 @@ ssh deploy@ems.ben-le.cn "ls -lh /opt/ems/backups/"
 | 部署后所有 prod 密钥被清空 | 旧 bug：scp 覆盖了 `.env.production.local` | 已根治（永不 scp .local）；如误删用 `/opt/ems/.env.production.local.bak.*` 恢复（lessons #168） |
 | dev/prod 同数据「本月」数字不同 | 容器 TZ 不一致（UTC vs Shanghai） | 两端 compose 都设 `TZ=Asia/Shanghai`（lessons #290） |
 | `docker compose restart` 刷一屏 `variable not set` | restart 命令没带 `--env-file` | 用 `remote_compose`/`compose` helper（已修） |
+| dev `build 崩：Production env missing required keys`（反复重试像「构建很久」） | 容器以空 env 创建：裸 `docker restart`/`compose up` 绕过 `--env-file`，`${WECHAT_*}`/`${QINIU_*}` 插值为空，`&&` 短路 + `restart:unless-stopped` 死循环 | `./deploy.sh dev up` 重建（recreate 注入真实 env）；`docker restart` 修不了坏 env。验证 `docker exec app-claude printenv WECHAT_APP_ID` 非空（lessons #322） |
 | 系统盘膨胀至 97% | dangling 镜像堆积 | `docker image prune -f`（ssh-deploy 已自动，§11） |
 | 镜像平台不匹配 | Mac arm64 vs VPS amd64 | `docker build --platform linux/amd64`（已内置） |
 | cross-platform build ~25min | QEMU 模拟 x86 | 本地 native build + Docker 只打包（已内置，~4min） |

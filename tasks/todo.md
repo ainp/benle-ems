@@ -1,5 +1,53 @@
 # 任务清单 - 多校区教务管理系统逆向与重构工程
 
+## 2026-06-22：prod 从头重迁（89f2b18 纳入 single-run）+ dev 镜像 🚧 规划已定·待批准开工
+
+> **触发**：`89f2b18` 给 `01_org_campus.ts` 补 `aliveById` 幽灵防御（迁移代码改动）。
+> 按铁律 [[reset-remigrate-on-code-change]] 升级为**从头重迁**，把该改动纳入一次干净 single-run provenance。
+> **用户决策（2026-06-22）**：① 先跑完整 dev 彩排再动 prod；② 按现有 main 干净重迁，不改任何迁移逻辑、旧库源不动。
+> 照做手册：`docs/prod-remigration-and-dev-mirror-runbook.md`（A1→A6 + B1→B2，上轮 #320/#321 实战验证）
+
+### 本轮核查结论（开工前已查实）
+- ✅ `src/` + `prisma/`（schema/migration）自上次 prod 重迁(`af7cdf3`)后**零改动** → 最新 migration 仍 `20260617022349_add_dual_account_type`，db-reset 重建 schema 正确（含双账户列）。
+- ✅ 迁移代码改动**仅** `89f2b18`（01_org_campus aliveById 防御，纯兜底；从头重迁 idmap 已清不触发，行为与上轮等价）。
+- 🟡 因 `src/`/`prisma` 零改动，**A1 ssh-deploy 本轮非强制**（prod 镜像已含全部 app 代码 + 双账户 migration）；但建议照跑以保 single-run provenance（镜像=当前 main HEAD）。
+- ⚠️ prod idmap 残留 **182 个** `_idmap/*.prod*.json`（13 无后缀 + 169 带 dept 后缀）→ A3.5 必清，否则 `loadGlobalMap` 命中已清空旧 newId → FK 违反（lessons #316）。
+- ⚠️ 工作区 3 文档未提交（deploy-guide/dev-setup/lessons #322 沉淀）→ 开工前先 commit，保持重迁期工作区干净。
+- ✅ 前置就绪：dev 6 容器全 healthy / `.prod-tunnel.env` 有 `PROD_DIRECT_URL` / `.env.test.local` 有 `ADMIN_PASS` / `prisma/seed-data` 在。
+- 校区 15 个（直营 9：114/113/115/116/117/118/119/120/121 + 加盟 6：122/123/124/125/126/127），catalog builder=114；字典覆盖 7 城市：珠海/中山/东莞/武汉/西安/榆林/神木。
+
+### 阶段分工（prod 写入由**用户终端**执行；Claude 跑开工前置 + dev 彩排 + A5 只读校验 + B dev 镜像）
+
+#### 开工前置〔Claude〕
+- [ ] P0 commit 工作区 3 文档（deploy-guide/dev-setup/lessons）保持工作区干净
+- [ ] P1〔§3.5 dev 彩排〕`bash scripts/dev-rehearsal-remigrate.sh`（7 步绕 seed.ts 污染、dev 全链从头重迁）
+- [ ] P2 dev 彩排验证：`verify-dual-account-migration.ts`（双账户 12/0 + accountType↔seasonTag 一致）+ `verify-dual-account-gate.ts`（gate=0）→ **全绿才进 prod（开工闸门）**
+
+#### 阶段 A · prod 从头重迁
+- [ ] A1〔用户·终端〕`./deploy.sh prod ssh-deploy`（本轮非强制·建议照跑；验收：migration 已 apply + 5 门禁全绿）
+- [ ] A2〔用户·交互〕`./deploy.sh prod db-reset`（输 `YES` / `WIPE-QINIU` / `ADMIN_PASS`×2；备份自动落 `/opt/ems/backups/`）
+- [ ] A3〔用户·UI〕系统设置导入 7 城市学校字典（A4 硬前置，`minSchoolHits` 门禁）
+- [ ] A3.5〔Claude〕清 182 个 prod idmap → `_stale`（两种命名 `*.prod.json` + `*.prod.d*.json` 都移）
+- [ ] A4〔用户·终端〕开 SSH 隧道(keepalive `ServerAliveInterval=30`) + `migrate-all --apply --prod`（15 校区，约 20min~2.7h；断点 `--from-dept=N` 续）
+- [ ] A4.5〔用户·终端〕`./deploy.sh prod rehost-files`（章 10 + 签名 ~7964 → 七牛；跑到剩余=0；之后 15432 隧道会 idle 断，A5 前重开）
+- [ ] A5〔Claude·只读〕`verify-dual-account-migration --prod`（12/0）+ `verify-dual-account-gate --prod`（=0）+ 抽查 `/api/file` 200
+- [ ] A6〔用户·终端〕`docker restart app-claude` 刷白名单缓存（TTL 5min）+ prod smoke 登录抽查
+
+#### 阶段 B · prod → dev 完整镜像
+- [ ] B1〔Claude〕`bash scripts/remirror-dev-from-prod.sh`（data-only、排除 `_prisma_migrations`、自带 dev 备份）
+- [ ] B2〔Claude 跑 + 用户验收〕`verify-dual-account-migration.ts`（dev）+ 登录验收（校区只剩真实 15 个、课时分常规/假期账户、班级带品类+账户徽标）
+
+### 最终验收清单（runbook §8）
+- [ ] dev 彩排 verify 全绿（P2 开工闸门）
+- [ ] A5 prod verify + gate 全绿
+- [ ] prod 校区只含真实 15 校区、无 50 个 seed 测试校区
+- [ ] prod 学生课时常规/假期分账户、订单/班级归账正确
+- [ ] 章/签名搬七牛、`/api/file` 读 200 image/jpeg
+- [ ] B2 dev verify 全绿 + dev=prod 关键表计数相等
+- [ ] dev 可用 `admin` / `ADMIN_PASS` 登录、双账户 UI 正常
+
+---
+
 ## 2026-06-19：prod 从头重迁（count 修复升级为标准重迁）+ dev 镜像 🚧 进行中
 
 > **触发**：`c42540b`（订单课时 count 漏乘修复）改了 `05_orders.ts`。上次靠两个 patch 增量打 prod；

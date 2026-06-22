@@ -82,6 +82,8 @@ docker restart app-claude
 npx tsc --noEmit
 ```
 
+> ⚠️ **`docker restart app-claude` 仅在容器已由 `./deploy.sh dev up` 正确创建时才安全**：它保留容器现有 env、重跑 `npm install && build`，日常改代码靠它没问题。但若 build 报 `Production env missing required keys`，说明容器 env 注入坏了（多半被裸 `docker compose up` / `docker restart` 在无 `--env-file` 的情况下重建过）——`docker restart` 保留的是坏掉的空 env，**修不好**，必须 `./deploy.sh dev up` 重建（recreate 才会重新注入真实密钥）。原理：compose 的 `${WECHAT_APP_ID}`/`${QINIU_*}` 等运行时密钥靠 `--env-file` 插值，而 docker compose **不会**自动读 `.env.development.local`，只有 `deploy.sh` 的 `compose()` 才带双 `--env-file`。详见 §9 与 lessons #322。
+
 ## 6. ⚠️ Cloudflare Tunnel + Clash 兼容性陷阱（lessons #156 必读）
 
 **症状**：`https://ems-dev-claude.ben-le.net` 返回 CF 530（origin unreachable）；`docker logs tunnel-claude` 持续 `TLS handshake with edge error: EOF`。
@@ -134,7 +136,7 @@ dev 创建订单时 console 会打印 `[wechat-pay MOCK dev]` 前缀日志便于
 | `./deploy.sh dev decrypt` | sops 解密 .env.development.local |
 | `./deploy.sh dev encrypt` | 加密为 .enc 提交 Git |
 | `./deploy.sh dev db-reset` | 重置 dev DB |
-| `docker restart app-claude` | 仅重启 app 容器（代码改后触发 build） |
+| `docker restart app-claude` | 仅重启 app 容器（代码改后触发 build）。**前提：容器已由 `deploy.sh dev up` 正确创建**；若 build 报 env missing 改用 `up` 重建（lessons #322） |
 | `docker exec app-claude npx prisma studio` | 浏览 DB |
 
 ## 9. troubleshooting
@@ -145,6 +147,7 @@ dev 创建订单时 console 会打印 `[wechat-pay MOCK dev]` 前缀日志便于
 | 401 重定向到 /login | Next.js chunk hash 漂移 | `docker restart app-claude` 重建 |
 | `sops 解密失败 no master key` | age key 文件路径不对 | `SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt` |
 | `env 校验失败` 启动崩 | 缺必填字段 | 看错误信息 → 补齐 `.env.development.local` |
+| `build 崩：Production env missing required keys` | 容器以空 env 创建：裸 `docker restart`/`compose up` 绕过 `--env-file`，`${WECHAT_*}`/`${QINIU_*}` 插值为空 | `./deploy.sh dev up` 重建（recreate 才注入真实 env）；`docker restart` 修不了坏 env。验证：`docker exec app-claude printenv WECHAT_APP_ID` 非空（lessons #322） |
 | Prisma migrate 报"schema 已存在" | DB 残留 | `./deploy.sh dev db-reset` 重置 |
 
 ## 10. 进阶
