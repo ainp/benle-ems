@@ -58,7 +58,7 @@ echo "═══ [4/7] seed-prod 骨架（按容器是否 bind mount /app 选择�
 [ -d prisma/seed-data ] || { echo "❌ 本地缺 prisma/seed-data（git tracked）。先 `git restore prisma/seed-data` 再重跑。"; exit 1; }
 APP_MOUNT_SRC=$(docker inspect app-claude --format '{{range .Mounts}}{{if eq .Destination "/app"}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true)
 if [ -n "$APP_MOUNT_SRC" ]; then
-  echo "    检测到 /app bind mount（$APP_MOUNT_SRC）→ 容器内即本地文件，跳过 docker cp（避免 rm 透 mount 删本地源）"
+  echo "    检测到 /app bind mount（${APP_MOUNT_SRC}）→ 容器内即本地文件，跳过 docker cp（避免 rm 透 mount 删本地源）"
 else
   docker cp prisma/seed-prod.cjs app-claude:/app/prisma/seed-prod.cjs >/dev/null
   docker exec -u root app-claude rm -rf /app/prisma/seed-data

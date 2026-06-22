@@ -18,10 +18,10 @@
 
 ### 阶段分工（prod 写入由**用户终端**执行；Claude 跑开工前置 + dev 彩排 + A5 只读校验 + B dev 镜像）
 
-#### 开工前置〔Claude〕
-- [ ] P0 commit 工作区 3 文档（deploy-guide/dev-setup/lessons）保持工作区干净
-- [ ] P1〔§3.5 dev 彩排〕`bash scripts/dev-rehearsal-remigrate.sh`（7 步绕 seed.ts 污染、dev 全链从头重迁）
-- [ ] P2 dev 彩排验证：`verify-dual-account-migration.ts`（双账户 12/0 + accountType↔seasonTag 一致）+ `verify-dual-account-gate.ts`（gate=0）→ **全绿才进 prod（开工闸门）**
+#### 开工前置〔Claude〕✅ 全绿 — 开工闸门已过，可进 prod A 阶段
+- [x] P0 commit 工作区 4 文档（含本轮 todo）→ `cf594a9`
+- [x] P1〔§3.5 dev 彩排〕首跑炸 locale（后台 C locale 把全角括号字节并入变量名，line 61）→ 治本 `${APP_MOUNT_SRC}` + 还原字典 + UTF-8 重跑 → **15/15 校区全绿** + L2 池(更新21226/新建3700/弃用8020) + 章10+签名7977 七牛。lessons #323
+- [x] P2 dev verify：`verify-dual-account-migration` **12/0**（正规16298/假期8628）+ `verify-dual-account-gate` **闸门=0**（命中白名单11907全归账）✅
 
 #### 阶段 A · prod 从头重迁
 - [ ] A1〔用户·终端〕`./deploy.sh prod ssh-deploy`（本轮非强制·建议照跑；验收：migration 已 apply + 5 门禁全绿）
