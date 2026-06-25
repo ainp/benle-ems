@@ -130,6 +130,7 @@ npx tsx scripts/verify-dual-account-gate.ts        # gate 指标=0
 
 - **结果**：prod = 空业务数据 + seed-prod 干净骨架（HQ org / 角色 / admin / 课程级别字典 / 课程目录 / 优惠政策）+ 双账户 schema；七牛/Meili/Redis 全空。
 - **失败回滚**：用步骤 1 的备份 `gunzip -c <备份> | docker exec -i postgres-claude psql -U <user> -d <db>` 恢复。
+- **⚠️ 步骤 7 密码两次不一致 / seed 中途失败的补救（lessons #325）**：此时库已 reset 干净但 seed-prod **一行没跑**（`err` 在调用 seed 之前）→ prod 纯空库。**不能用 `./deploy.sh prod seed` 补**——`cmd_seed`（deploy.sh:262）跑 `node seed-prod.cjs` 不传 `ADMIN_INITIAL_PASSWORD`，seed-prod.cjs 在 admin 不存在时 `exit(1)`。**正解：重跑整个 `./deploy.sh prod db-reset`**（幂等，七牛已空 wipe 秒过、库已空 reset 幂等）。**密码用复制粘贴避免手输错**：另开终端 `grep '^ADMIN_PASS=' .env.test.local` 看值，输入/确认两处都粘贴同一值。
 
 ### A3 · 导入各城市学校字典〔用户 · UI〕
 

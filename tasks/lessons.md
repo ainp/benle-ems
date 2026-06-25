@@ -3489,3 +3489,11 @@ sweep 在 `--sweep-only` **dry-run**（无 --apply）下也执行（预览模式
 - **为何 campus 查得到、agreements 查不到**：两表 RLS policy 不同——`campuses` 无 org 隔离 policy（公章 200 正常），`agreements` 有 → 无上下文 `ems_app` 被 deny。**「部分表查得到部分查不到」是 RLS 选择性隔离的指纹，不是数据缺失**。
 - **铁律**：Claude 自跑 prod/dev 只读数据核对，**一律显式 `new PrismaClient({datasources:{db:{url:process.env.DIRECT_URL}}})`**（容器内）或经 `PROD_DIRECT_URL` 隧道（superuser 绕 RLS）。`verify-*` 脚本本就用 `PROD_DIRECT_URL`，故 A5-a/b 的 12/0 准确；只有手写临时抽查图省事用默认连接才中招。判据：**临时核对脚本第一行先 `SELECT current_user`，非 superuser 立刻换 `DIRECT_URL`**。
 - 关联 [[lessons #322]] 同族（执行上下文差异致结果异）+ memory M2.6 RLS（早记「无上下文连接 deny / superuser 绕过」）：本条是它在「Claude 临时验证脚本」场景的具体复发与判别法。基础设施隔离对**自动化核对脚本**同样生效，别假设「我是 admin 通道就能看全」。
+
+### #325 db-reset 步骤7 admin 密码两次不一致 → 补救必须重跑整个 db-reset，不能 `deploy.sh prod seed`（cmd_seed 不传 ADMIN_INITIAL_PASSWORD）（2026-06-24 从头重迁 A2）
+
+从头重迁 A2 `deploy.sh prod db-reset`，步骤 [7/7] admin 密码两次输入不一致 → `err "两次输入不一致"`（deploy.sh:719）中止。此时库已 `migrate reset`（空表 + 双账户 schema）+ 七牛/Meili/Redis 已清，但 **seed-prod.cjs 一行没跑**（`err` 发生在调用 seed 的行 727 之前）→ prod 纯空库（`orgs/roles/users/dicts` 全 0，只读 count 坐实）。沉淀：
+- **直觉补救 `./deploy.sh prod seed` 会失败**：`cmd_seed`（deploy.sh:262）跑 `node seed-prod.cjs` **不传 `ADMIN_INITIAL_PASSWORD`**；而 seed-prod.cjs 在「admin 不存在 + 无密码」时 `process.exit(1)`（行 124-125「admin 用户不存在，需要设置 ADMIN_INITIAL_PASSWORD」）。**只有 db-reset 步骤 7（deploy.sh:727）用 `-e ADMIN_INITIAL_PASSWORD_B64=<base64>` 安全喂密码**（base64 中转规避空格/shell 元字符两层解析，源自 2026-06-14 历史 bug）。cmd_seed 设计用途是「已有 admin 的幂等补种子」，刻意不含建 admin（避免误重置密码）。
+- **正解 = 重跑整个 `./deploy.sh prod db-reset`**：幂等安全——步骤 1 多备份一份（无害）、步骤 3 migrate reset 重建空库（幂等）、**步骤 4 七牛 wipe 这次 0 对象秒过**（首跑已删 7987）、Meili/Redis 已空、步骤 7 重新 seed。代价仅几分钟，无脏状态残留。
+- **密码避坑用复制粘贴**：`read -rsp` 不回显但能粘。先另开终端 `grep '^ADMIN_PASS=' .env.test.local` 看值，复制纯密码，两处提示（输入 + 确认）都粘贴 → 必定一致。手输易在大小写/特殊符号上错。
+- **通用律**：① 交互步骤失败于「需密码处」时，先确认补救路径是否同样喂密码——别假设同名子命令（`seed`）== 完整流程里的那一步（`db-reset` 步骤 7）。② `read` 校验失败发生在调用业务脚本**之前** → 先判「库被破坏到什么程度」（本例纯空库，需完整重跑而非补单步），再选补救，与 [[lessons #323]]「彩排脚本中途挂先判损再续作」同源。③ 破坏性脚本若把「建初始管理员」并入 reset，单独的 seed 子命令往往刻意不含建 admin，二者不可互相替代。
