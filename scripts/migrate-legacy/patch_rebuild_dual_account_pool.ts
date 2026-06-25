@@ -132,37 +132,46 @@ async function main() {
       }
     }
 
-    // 按 group 聚合 + delta 保留法算 group_consumed + 分摊到行
+    // 按 group(student×root×accountType) 聚合：用 08f 写的 season 钱包级 log 真实消耗算剩余（退役 delta 保留法，
+    //   plan_classhour_consumption_fix）。group_remaining = Σ购买 − Σlog消耗。
+    //   缺失型（消耗把购买吃满≈0 但旧库钱包仍有余额 = 老学员早期订单不在旧库）→ skipGroups：保留旧钱包 ClassHour
+    //   运营真值、不重建（订单期 period 装不下 > 购买的钱包余额）。
     const groups = new Map<string, Tgt[]>();
     for (const t of targets.values()) (groups.get(t.groupKey) ?? groups.set(t.groupKey, []).get(t.groupKey)!).push(t);
+    const skipGroups = new Set<string>();
     for (const [gk, ts] of groups) {
       const groupPurchased = ts.reduce((s, t) => s + t.hours, 0);
-      const periodConsumed = ts.reduce((s, t) => s + t.consumed, 0);
+      const periodConsumed = ts.reduce((s, t) => s + t.consumed, 0);  // = Σ consumedHours（08f season钱包级log填满）
       const lp = legacyPool.get(gk);
-      const groupConsumed = lp && lp.purchased > 0
-        ? clamp(lp.purchased - lp.remaining, 0, groupPurchased)   // 保留旧库已消耗
-        : clamp(periodConsumed, 0, groupPurchased);               // 新缺账户用考勤
-      const dist = distributeConsumed(ts, groupConsumed);
+      const orderRemaining = clamp(groupPurchased - periodConsumed, 0, groupPurchased);
+      const walletRemaining = lp ? Math.max(0, lp.remaining) : 0;
+      if (orderRemaining < 0.5 && walletRemaining > 0.5) { skipGroups.add(gk); continue; }  // 缺失型 → 保留旧钱包
+      const dist = distributeConsumed(ts, clamp(periodConsumed, 0, groupPurchased));
       for (const t of ts) t.remaining = t.hours - (dist.get(t) ?? 0);
     }
 
-    // 规划：复用/新建/弃用
+    // 规划：复用/新建/弃用（缺失型 skipGroups 跳过重建，其旧钱包 ClassHour 保留不弃用）
     const usedIds = new Set<string>();
     let upCount = 0, crCount = 0;
     for (const t of targets.values()) {
+      if (skipGroups.has(t.groupKey)) continue;  // 缺失组：不重建（保留旧钱包）
       const cands = (byItemAcct.get(`${t.orderItemId}|${t.accountType}`) ?? []).filter((c) => !usedIds.has(c.id));
       if (cands.length) { usedIds.add(cands.sort((a, b) => b.period - a.period)[0].id); upCount++; } else crCount++;
     }
-    const toDeprecate = existing.filter((c) => !usedIds.has(c.id) && !c.deprecated);
+    const toDeprecate = existing.filter((c) =>
+      !usedIds.has(c.id) && !c.deprecated &&
+      !skipGroups.has(`${c.studentId}|${c.rootCategoryId}|${c.accountType}`));  // 缺失组旧钱包 ClassHour 保留
 
-    // 影响面
+    // 影响面（after = 重建组 target + 缺失组保留的旧钱包 active）
     const beforeActive = existing.filter((c) => !c.deprecated);
     const beforePeriod = beforeActive.reduce((s, c) => s + c.period, 0);
     const beforeRemains = beforeActive.reduce((s, c) => s + c.periodRemains, 0);
-    const afterPeriod = [...targets.values()].reduce((s, t) => s + t.hours, 0);
-    const afterRemains = [...targets.values()].reduce((s, t) => s + (t.remaining ?? 0), 0);
+    const skipActive = beforeActive.filter((c) => skipGroups.has(`${c.studentId}|${c.rootCategoryId}|${c.accountType}`));
+    const rebuilt = [...targets.values()].filter((t) => !skipGroups.has(t.groupKey));
+    const afterPeriod = rebuilt.reduce((s, t) => s + t.hours, 0) + skipActive.reduce((s, c) => s + c.period, 0);
+    const afterRemains = rebuilt.reduce((s, t) => s + (t.remaining ?? 0), 0) + skipActive.reduce((s, c) => s + c.periodRemains, 0);
     console.log(`\n── 规划 ──`);
-    console.log(`复用更新 ${upCount} | 新建 ${crCount} | 弃用 ${toDeprecate.length}（游离 ${toDeprecate.filter((c) => !c.orderId).length}）`);
+    console.log(`复用更新 ${upCount} | 新建 ${crCount} | 弃用 ${toDeprecate.length}（游离 ${toDeprecate.filter((c) => !c.orderId).length}）| 缺失组保留旧钱包 ${skipGroups.size}`);
     console.log(`双账户池 period: ${beforePeriod} → ${afterPeriod}（${afterPeriod - beforePeriod >= 0 ? "+" : ""}${afterPeriod - beforePeriod}）`);
     console.log(`双账户池 periodRemains: ${beforeRemains} → ${afterRemains}（${afterRemains - beforeRemains >= 0 ? "+" : ""}${afterRemains - beforeRemains}）`);
 
@@ -176,6 +185,7 @@ async function main() {
     let u = 0, cr = 0, dep = 0;
     await runInTx(prisma, opts, async (tx) => {
       for (const t of targets.values()) {
+        if (skipGroups.has(t.groupKey)) continue;  // 缺失组：保留旧钱包 ClassHour，不重建
         const hours = t.hours, remains = t.remaining ?? hours;
         const unitPrice = hours > 0 ? Math.round(t.tuition / hours) : 0;
         const tuitionRemains = hours > 0 ? Math.round(t.tuition * remains / hours) : 0;

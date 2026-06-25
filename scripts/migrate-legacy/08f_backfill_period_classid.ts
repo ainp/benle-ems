@@ -41,14 +41,23 @@ async function main() {
   if (Object.keys(classMap).length === 0) throw new Error("缺 08a_classes idmap（先跑 08a --apply）");
   if (Object.keys(spuMap).length === 0) throw new Error("缺 06_products idmap");
 
-  // 旧库：班级学生 + 其购课 spu 的 season_tag
+  // 旧库：班级学生 + 其购课 spu 的 season_tag + **真实扣课消耗**（class_hour_log 净额，非 classes_student.deducted_period 冗余字段）。
+  // 决策（2026-06-25，plan_classhour_consumption_fix）：消耗源统一为 classes_class_hour_log 真实流水（op1扣课/op3退课/op6微调净额）。
+  //   deducted_period 是冗余累计字段、部分漏统计；log 是每次扣课的权威记录。`deducted_period` 别名保留以最小化下游改动，值已替换为 log。
   const legacy = await getLegacyConn();
   const [rows] = await legacy.query<any[]>(
-    `SELECT cs.id, cs.student_id, cs.classes_id, cs.course_id, cs.deducted_period, sp.season_tag
+    `SELECT cs.id, cs.student_id, cs.classes_id, cs.course_id, sp.season_tag,
+            COALESCE(lg.consumed, 0) AS deducted_period
      FROM classes_student cs
      JOIN classes_info ci ON ci.id=cs.classes_id
      JOIN product_spu sp ON sp.id=cs.course_id
-     WHERE cs.deleted=0 AND ci.deleted=0 AND ci.dept_id=? ORDER BY cs.id ASC`, [opts.deptId]);
+     LEFT JOIN (
+       SELECT l.student_id, l.classes_id, -SUM(l.qty) AS consumed
+       FROM classes_class_hour_log l JOIN classes_info ci2 ON ci2.id=l.classes_id
+       WHERE ci2.dept_id=? AND (l.deleted=0 OR l.deleted IS NULL)
+       GROUP BY l.student_id, l.classes_id
+     ) lg ON lg.student_id=cs.student_id AND lg.classes_id=cs.classes_id
+     WHERE cs.deleted=0 AND ci.deleted=0 AND ci.dept_id=? ORDER BY cs.id ASC`, [opts.deptId, opts.deptId]);
   await legacy.end();
   console.log(`\n旧库 dept ${opts.deptId} 班级学生（带 spu season）: ${rows.length}`);
 
@@ -59,7 +68,7 @@ async function main() {
     ...Object.values(studentMap),
     ...rows.map((r: any) => globalStudentMap[String(r.student_id)]).filter((x): x is string => !!x),
   ])];
-  const stats = { filled: 0, crossCampus: 0, ambiguous: 0, noMatch: 0, skipNoClass: 0, skipNoStudent: 0, skipLocal: 0, skipNoCourse: 0, withConsumed: 0, sumConsumed: 0, clamped: 0 };
+  const stats = { filled: 0, crossCampus: 0, ambiguous: 0, noMatch: 0, skipNoClass: 0, skipNoStudent: 0, skipLocal: 0, skipNoCourse: 0, withConsumed: 0, sumConsumed: 0, clamped: 0, overflow: 0 };
   const used = new Set<string>(); // 防一对多重复占用（dry-run/apply 一致）
   try {
     // ① 事务外预加载本校区学生的候选订单期（一次 findMany，避免事务内 N 次查询撑爆 prod 隧道 timeout）。
@@ -90,8 +99,15 @@ async function main() {
     // 次级按 id 排序：同 seqNo（跨多笔订单各有 seqNo=1）时 tie-break 确定，保证回填可复现
     for (const arr of index.values()) arr.sort((a, b) => a.seqNo - b.seqNo || a.id.localeCompare(b.id));
 
-    // ② 内存匹配，收集回填计划（纯内存，不写库）
-    const plan: Array<{ id: string; classId: string; consumedHours: number }> = [];
+    // ② 内存匹配（纯内存，不写库）。两阶段：
+    //   阶段1 逐班匹配 classId（班↔期，一班一期）+ 按 (student,course,season) **season 钱包级累计真实 log 消耗**。
+    //   阶段2 把 season 钱包总消耗**填满式分摊**到该 key 已匹配期（早 seqNo 先扣，各期 clamp[0,periodHours]）。
+    //   动机（plan_classhour_consumption_fix）：旧系统按 season 钱包合并扣（如 2026_Y 含 26秋季80+2026年20=100容量），
+    //     旧逻辑逐班匹配单期 + min(deducted,periodHours) 会把消耗截在小容量期（班1598 的 36 落「2026年20」期被 clamp 丢16）。
+    //     改账户级填满分摊后，2026_Y 的 52 落 100 容量池不丢，account 余额对齐旧系统真值。超 season 池容量的残余丢弃
+    //     （= 老学员早期订单不在旧库），其 account 余额由 L2 patch fallback 旧库钱包 period_remains 兜底。
+    const consumedByKey = new Map<string, number>();  // keyOf → Σ真实log（season钱包总消耗，不逐期clamp）
+    const matchedByKey = new Map<string, Array<{ id: string; periodHours: number; seqNo: number; classId: string }>>();
     for (const r of rows) {
       const classId = classMap[String(r.classes_id)];
       // 学生解析：本校区 idmap 优先；未命中走跨校区借读全局兜底（其期挂他 dept，已纳入 studentNewIds 候选范围）。
@@ -106,18 +122,30 @@ async function main() {
       if (!courseId) { stats.skipNoCourse++; continue; }    // 购课 spu 未迁成 Course（归档/旧体验课等）
       const { season, year } = parseSeasonTag(r.season_tag as string);
       const seasonYear = season ? year : null;              // 与 05_orders OrderItemPeriod 同口径
-      const candidates = index.get(keyOf(studentId, courseId, season, seasonYear)) ?? [];
+      const key = keyOf(studentId, courseId, season, seasonYear);
+      // season 钱包级累计真实 log（SQL 已把 deducted_period 别名替换为 class_hour_log 净额）。不在此 clamp。
+      consumedByKey.set(key, (consumedByKey.get(key) ?? 0) + Math.round(Number(r.deducted_period) || 0));
+      // classId 逐班匹配单期（一班一期，used 防重复占用）。
+      const candidates = index.get(key) ?? [];
       const pick = candidates.find((c) => !used.has(c.id));
       if (!pick) { stats.noMatch++; continue; }
       if (candidates.length > 1) stats.ambiguous++;
       used.add(pick.id);
-      // 同步历史消耗：consumedHours = min(round(该班已耗课时), 该期总课时)，clamp 防负剩余（route.ts:62/87、退费转期 UI 依赖此字段）。
-      const rawConsumed = Math.round(Number(r.deducted_period) || 0);
-      const consumedHours = Math.min(rawConsumed, pick.periodHours);
-      if (rawConsumed > pick.periodHours) stats.clamped++;
-      if (consumedHours > 0) { stats.withConsumed++; stats.sumConsumed += consumedHours; }
-      plan.push({ id: pick.id, classId, consumedHours });
+      (matchedByKey.get(key) ?? matchedByKey.set(key, []).get(key)!).push({ id: pick.id, periodHours: pick.periodHours, seqNo: pick.seqNo, classId });
       stats.filled++;
+    }
+    // 阶段2：season 钱包总消耗 → 填满式分摊到该 key 已匹配期（consumedHours 仍 ≤ periodHours，满足退费/转期 UI 依赖）。
+    const plan: Array<{ id: string; classId: string; consumedHours: number }> = [];
+    for (const [key, matched] of matchedByKey) {
+      matched.sort((a, b) => a.seqNo - b.seqNo || a.id.localeCompare(b.id));
+      let remain = consumedByKey.get(key) ?? 0;
+      for (const m of matched) {
+        const consumedHours = Math.min(Math.max(remain, 0), m.periodHours);
+        plan.push({ id: m.id, classId: m.classId, consumedHours });
+        if (consumedHours > 0) { stats.withConsumed++; stats.sumConsumed += consumedHours; }
+        remain -= consumedHours;
+      }
+      if (remain > 0.5) { stats.overflow += Math.round(remain); stats.clamped++; }  // 超 season 池容量 → L2 fallback 钱包
     }
 
     // ③ 写入：reset + 逐条回填**包在单事务**（runInTx，任一失败整体回滚，杜绝"重置完只回填一半"脏态）。
@@ -158,7 +186,7 @@ async function main() {
     console.log(`\n统计:`);
     console.log(`  回填 classId: ${stats.filled} / ${rows.length}（命中率 ${matchRate}%）`);
     console.log(`  其中跨校区借读期: ${stats.crossCampus}`);
-    console.log(`  同步消耗 consumedHours>0: ${stats.withConsumed}（合计 ${stats.sumConsumed} 课时；clamp 到 periodHours 的 ${stats.clamped} 条）`);
+    console.log(`  同步消耗 consumedHours>0: ${stats.withConsumed}（合计 ${stats.sumConsumed} 课时；season池超容残余 ${stats.overflow} 课时 / ${stats.clamped} 个钱包 → account 余额由 L2 fallback 旧库钱包）`);
     console.log(`  其中一对多歧义(取 seqNo 最小): ${stats.ambiguous}`);
     console.log(`  未匹配订单期（学生无对应未选班期）: ${stats.noMatch}`);
     console.log(`  跳过: 班级未命中 ${stats.skipNoClass} / 学生全局未迁 ${stats.skipNoStudent} / 购课spu未迁成Course ${stats.skipNoCourse}${orphansOnly ? ` / 本校区存量(增量不碰) ${stats.skipLocal}` : ""}`);
